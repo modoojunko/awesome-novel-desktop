@@ -252,6 +252,14 @@ async def _settings_intro(
         # 体检吃简介正文：面板传当前编辑值；agent 侧读已保存值（未保存改动会提示）。
         synopsis = await _saved_synopsis(ctx)
         if not synopsis:
+            if "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
+                return ToolResult(
+                    ok=False,
+                    summary=(
+                        "读不到已保存的简介——本页还有没保存的改动，"
+                        "先把简介保存再体检；如果还没写，就先写两句。"
+                    ),
+                )
             return ToolResult(ok=False, summary="简介还是空的——先写两句再体检。")
         body = {"title": title, "content": synopsis}
 
@@ -264,7 +272,8 @@ async def _settings_intro(
     payload = {"action": action, "result": result}
     summary = _intro_check_digest(result) if action == "check" else _intro_draft_digest(result)
     if action == "check" and "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
-        summary += "\n（体检的是已保存的简介；本页还有没保存的改动，先保存再体检更准。）"
+        # 放首行：工具步折叠行/会话存档只留首行＋首个条目（assistant/loop.py:_step_note）
+        summary = "（体检的是已保存的简介；本页还有没保存的改动，先保存再体检更准。）\n" + summary
     return ToolResult(
         ok=True,
         summary=summary,

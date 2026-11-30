@@ -246,6 +246,64 @@ async def test_settings_intro_check_lists_gaps_and_taboo(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_settings_intro_check_unsaved_empty_says_save(monkeypatch):
+    """页面有未保存草稿、已保存简介为空：不能说「简介还是空的」，要提示先保存。"""
+    from assistant import tools_settings
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def _synopsis(ctx):
+        return ""
+
+    async def _must_not_call(*args, **kwargs):
+        raise AssertionError("空简介不该调体检核")
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr(tools_settings, "_saved_synopsis", _synopsis)
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", _must_not_call)
+    ctx = tools_settings.ToolContext(
+        novel_id="n", root_path="", user_id="u", page_unsaved=("设定面板",)
+    )
+    res = await tools_settings._settings_intro(ctx, "check")
+
+    assert res.ok is False
+    assert "没保存" in res.summary
+    assert "先把简介保存" in res.summary
+    assert "简介还是空的" not in res.summary
+
+
+@pytest.mark.asyncio
+async def test_settings_intro_check_unsaved_warning_is_first_line(monkeypatch):
+    """已保存简介存在但本页有未保存改动：提示放首行，工具步折叠行才看得到。"""
+    from assistant import tools_settings
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def _synopsis(ctx):
+        return "已保存的简介正文"
+
+    async def fake_intro(novel_id, action, user_id, body=None):
+        return {
+            "six_segments": [{"name": "钩子", "status": "ok", "note": ""}],
+            "taboo": {"hits": []},
+            "verdict": "ok",
+        }
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr(tools_settings, "_saved_synopsis", _synopsis)
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", fake_intro)
+    ctx = tools_settings.ToolContext(
+        novel_id="n", root_path="", user_id="u", page_unsaved=("设定面板",)
+    )
+    res = await tools_settings._settings_intro(ctx, "check")
+
+    assert res.ok is True
+    assert res.summary.startswith("（体检的是已保存的简介")
+
+
+@pytest.mark.asyncio
 async def test_settings_field_genre_points_are_listed(monkeypatch):
     from assistant import tools_settings
 
@@ -359,17 +417,50 @@ async def test_worldbuilding_draft_uses_saved_current(monkeypatch):
 
     monkeypatch.setattr(tools, "_saved_world_current", fake_current)
     monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
-    ctx = ToolContext(novel_id="n", root_path="", user_id="u")
+    ctx = ToolContext(
+        novel_id="n", root_path="", user_id="u", page_unsaved=("设定面板",)
+    )
 
     res = await _draft_worldbuilding(ctx, topic="世界舞台")
     assert res.ok is True
     assert calls[0]["current"] == "作者已写：力量来自血契"
     assert "补全后的世界舞台" in res.summary
+    # 提示放首行，工具步折叠行才看得到
+    assert res.summary.startswith("（本页有没保存的改动，AI 只按已保存的这格补")
 
-    # 模型显式给了 current（作家刚说的新想法）时优先，不再读保存值
+    # 模型显式给了 current（作家刚说的新想法）时优先，不再读保存值，也不提示
     calls.clear()
-    await _draft_worldbuilding(ctx, topic="世界舞台", current="页面上刚写的")
+    res = await _draft_worldbuilding(ctx, topic="世界舞台", current="页面上刚写的")
     assert calls[0]["current"] == "页面上刚写的"
+    assert not res.summary.startswith("（本页有没保存的改动")
+
+
+@pytest.mark.asyncio
+async def test_worldbuilding_draft_warns_unsaved_empty_saved(monkeypatch):
+    """已保存这格为空、页面有未保存草稿：也要提示，不能静默从零起草。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return ""
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": "从题材起的舞台", "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(
+        novel_id="n", root_path="", user_id="u", page_unsaved=("设定面板",)
+    )
+
+    res = await _draft_worldbuilding(ctx, topic="世界舞台")
+    assert res.ok is True
+    assert calls[0]["current"] == ""
+    assert res.summary.startswith("（本页有没保存的改动")
+    assert "这格已保存内容是空的" in res.summary
 
 
 @pytest.mark.asyncio

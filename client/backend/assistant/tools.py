@@ -1212,7 +1212,8 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
     # 不推翻）。agent 侧模型未必主动读页面——这里兜底读已保存的这格，防止
     # 「作者写了半截，AI 当没看见从零编」。
     current_text = str(current or "").strip()
-    if not current_text:
+    used_saved = not current_text
+    if used_saved:
         current_text = await _saved_world_current(ctx, topic_text)
     result = await draft_world_cap(
         ctx.novel_id, ctx.user_id,
@@ -1233,10 +1234,14 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
             pass
     text = draft if isinstance(draft, str) else _json_dump(draft)
     summary = digest_text(f"世界观「{topic_text}」候选已出", text)
-    if not str(current or "").strip() and current_text and "设定面板" in (
-        getattr(ctx, "page_unsaved", ()) or ()
-    ):
-        summary += "\n（这格还有没保存的改动，AI 只按已保存的字补；先保存再起草更准。）"
+    if used_saved and "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
+        # 放首行：工具步折叠行/会话存档只留首行＋首个条目（assistant/loop.py:_step_note）
+        warning = (
+            "（本页有没保存的改动，AI 只按已保存的这格补；先保存再起草更准。）"
+            if current_text
+            else "（本页有没保存的改动，这格已保存内容是空的；框里已经写了的话，先保存再起草。）"
+        )
+        summary = warning + "\n" + summary
     return ToolResult(
         ok=True,
         summary=summary,
