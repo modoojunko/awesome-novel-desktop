@@ -65,12 +65,25 @@ def test_catalog_has_kind_labels_and_boundary_block():
     assert "生成正文走方案卡" in tool_catalog_text("ch:og")
 
 
-def test_discipline_per_thread():
+def test_discipline_per_thread(monkeypatch):
     """域纪律分节随域切换；共享段（身份）不受影响。"""
+    # 单测钉 C 端兜底稿：强制 pack 缺失，避免本机装了包时断言漂移
+    from assistant import prompt_text
+
+    monkeypatch.setattr(prompt_text, "json_map", lambda name: None)
     assert discipline_of_thread("ch:og").startswith("章纲纪律")
     assert discipline_of_thread("ch:prose").startswith("正文纪律")
     assert discipline_of_thread("vol").startswith("卷纲纪律")
     assert discipline_of_thread("set:x").startswith("设定纪律")
+    # 设定顺序与简介访谈（c-agent-intro-interview）：前项是后项的输入，起草当前项
+    # 不预读后面的项；简介先问三问再出卡，不在对话里直接写。
+    set_disc = discipline_of_thread("set:intro")
+    for kw in (
+        "题材→简介→世界→角色→主线", "不要预读后面的项", "想写个什么故事",
+        "先访谈", "basis=title", "settings_intro(draft) 的访谈回执", "answers",
+        "draft_arc 的 material",
+    ):
+        assert kw in set_disc
     # 默认域＝仅全局背景段（c-agent-writing-flow-context：背景全域注入，域纪律仍随域）
     from assistant.scopes import WORKFLOW_BACKGROUND
 
@@ -91,14 +104,16 @@ def test_discipline_per_thread():
     assert "身份" in og_sys  # 共享身份段不变
 
 
-def test_workflow_background_in_every_thread():
+def test_workflow_background_in_every_thread(monkeypatch):
     """写作流程背景段全域注入（c-agent-writing-flow-context）：概念＋能力指针＋判断启发。
 
     事故实锤（2026-11-19）：模型不知「归档＝本章完结信号」，对已写完未归档的前沿章
     锚死「下一章」。背景段给概念与 read_progress 指针，行为决策留给模型（boss 拍板：
     不铸硬闸、不搞窄正则 prime）。"""
+    from assistant import prompt_text
     from assistant.scopes import WORKFLOW_BACKGROUND, discipline_of_thread
 
+    monkeypatch.setattr(prompt_text, "json_map", lambda name: None)
     # 关键语义钉：归档＝完结信号；拿不准先查进度——启发式，非强制脚本
     assert "归档是「这一章完结」的唯一信号" in WORKFLOW_BACKGROUND
     assert "read_progress" in WORKFLOW_BACKGROUND
@@ -108,6 +123,28 @@ def test_workflow_background_in_every_thread():
         assert "写作流程背景" in discipline_of_thread(t), t
     # 字节稳定：常量单源，重复拼装不漂移
     assert discipline_of_thread("ch:og").count("写作流程背景") == 1
+
+
+def test_discipline_reads_prompt_pack_override(monkeypatch):
+    """包里有 assistant_discipline 就整键覆盖；章节页签仍追加导航。"""
+    from assistant import prompt_text
+
+    pack = {
+        "设定": "包里的设定纪律",
+        "workflow": "包里的写作流程背景",
+        "nav": "包里的导航纪律",
+    }
+    monkeypatch.setattr(prompt_text, "json_map", lambda name: pack)
+
+    set_text = discipline_of_thread("set:intro")
+    assert "包里的设定纪律" in set_text
+    assert "包里的写作流程背景" in set_text
+    assert "包里的导航纪律" not in set_text  # 设定页签不追加章节导航
+
+    og_text = discipline_of_thread("ch:og")
+    assert "包里的导航纪律" in og_text
+    # 包没给章纲键 → 回落 C 端兜底稿，不整段丢
+    assert "章纲纪律" in og_text
 
 
 class _ScriptedClient:

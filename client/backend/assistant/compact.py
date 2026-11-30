@@ -349,6 +349,18 @@ CONTINUATION_CONTRACT = (
     "context was compacted. If you need the contents of a file noted above, re-read it."
 )
 
+# 压缩提示词包（boss 拍板 2026-11-30）：assistant_compact 分层模板
+# （system=摘要员契约，user={span}）＋ assistant_compact_continuation 片段；
+# 包缺失回落上方 C 端兜底稿。
+COMPACT_PROMPT = "assistant_compact"
+COMPACT_CONTINUATION_PROMPT = "assistant_compact_continuation"
+
+
+def _continuation_contract() -> str:
+    from assistant.prompt_text import text
+
+    return text(COMPACT_CONTINUATION_PROMPT, CONTINUATION_CONTRACT)
+
 
 def _render_span(span: list[dict[str, Any]], *, budget_chars: int = _SPAN_BUDGET_CHARS) -> str:
     """The summarized span as compact text for the summarizer. Tool results are clipped
@@ -398,9 +410,16 @@ def summarizer_messages(
             "[previous compaction summary — fold its still-relevant content into the new "
             "summary]\n" + prior_summary + "\n\n[conversation since]\n" + body
         )
+    from assistant.prompt_text import layers
+
+    pack = layers(COMPACT_PROMPT, span=body)
+    if pack:
+        system, user = pack
+    else:
+        system, user = SUMMARY_SYSTEM_PROMPT, body
     return [
-        {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
-        {"role": "user", "content": body},
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
     ]
 
 
@@ -530,7 +549,7 @@ def compacted_block(state: CompactionState) -> str:
                 )
             ]
         parts += [f"- {u}" for u in state.user_messages]
-    parts += ["", CONTINUATION_CONTRACT, "</compacted-history>"]
+    parts += ["", _continuation_contract(), "</compacted-history>"]
     return "\n".join(parts)
 
 

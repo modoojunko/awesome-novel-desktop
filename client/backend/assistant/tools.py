@@ -1138,14 +1138,86 @@ async def _add_chapter(ctx, volume_ref: str = "vol-1", title: str = ""):
 # ── 世界观三件（读/产卡类，不写回）────────────────────────────────────
 
 
+# 世界要素中文名 → v2 键（标签从写白名单单源派生，不手抄第二份；再收几个简写
+# 别名——工具描述里写的是「代价/历史/铁律」，模型可能不按全名传）
+_WORLD_TOPIC_KEYS = {
+    label: key
+    for key, label in SETTINGS_FIELD_WRITE["world"].items()
+    if key != "no_power"
+}
+_WORLD_TOPIC_ALIASES = {
+    "舞台": "stage",
+    "力量": "power",
+    "代价": "cost",
+    "历史": "history",
+    "铁律": "constraints",
+    "细节": "extra",
+}
+
+
+def _world_topic_key(topic: str) -> str:
+    topic = str(topic or "").strip()
+    key = _WORLD_TOPIC_KEYS.get(topic)
+    if key:
+        return key
+    for alias, k in _WORLD_TOPIC_ALIASES.items():
+        if alias in topic:
+            return k
+    return ""
+
+
+def _world_text(value: Any) -> str:
+    """世界格现值 → 一段可读底稿（条目格拼「名：值」行，与面板 currentTextOf 同口径）。"""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        lines = []
+        for item in value:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("key") or "").strip()
+                note = str(item.get("note") or item.get("value") or "").strip()
+                line = f"{name}：{note}" if name and note else name or note
+            else:
+                line = str(item or "").strip()
+            if line:
+                lines.append(line)
+        return "\n".join(lines)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value or "").strip()
+
+
+async def _saved_world_current(ctx: ToolContext, topic: str) -> str:
+    """当前格已保存的作者底稿（面板把未保存的半稿直传；agent 只能读落盘）。"""
+    key = _world_topic_key(topic)
+    if not key:
+        return ""
+    try:
+        from filesystem.paths import KEY_TO_PATH
+        from filesystem.storage import get_storage
+
+        raw = await get_storage().read_yaml(ctx.root_path, KEY_TO_PATH["world"]) or {}
+    except Exception:  # noqa: BLE001——底稿读不到不阻断起草
+        return ""
+    return _world_text(raw.get(key))
+
+
 async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", current: str = ""):
     from assistant.caps.world import draft_world_cap
 
-    if not str(topic or "").strip():
+    topic_text = str(topic or "").strip()
+    if not topic_text:
         return _struct_fail("告诉我要素名（力量体系/代价/历史/势力/铁律……）。")
+    # 面板端点会把当前格作者底稿直传 current（未保存的半稿也算，AI 在其上补全
+    # 不推翻）。agent 侧模型未必主动读页面——这里兜底读已保存的这格，防止
+    # 「作者写了半截，AI 当没看见从零编」。
+    current_text = str(current or "").strip()
+    used_saved = not current_text
+    if used_saved:
+        current_text = await _saved_world_current(ctx, topic_text)
     result = await draft_world_cap(
         ctx.novel_id, ctx.user_id,
-        {"topic": str(topic).strip(), "shape": str(shape or "text"), "current": str(current or "")},
+        {"topic": topic_text, "shape": str(shape or "text"), "current": current_text},
     )
     draft = result.get("draft") or result.get("content") or result
     # 生成核偶发把 {value: 文本} 包成 dict 或再包一层 JSON 串（真机实锤）——
@@ -1161,10 +1233,18 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
         except (ValueError, TypeError):
             pass
     text = draft if isinstance(draft, str) else _json_dump(draft)
-    topic_text = str(topic).strip()
+    summary = digest_text(f"世界观「{topic_text}」候选已出", text)
+    if used_saved and "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
+        # 放首行：工具步折叠行/会话存档只留首行＋首个条目（assistant/loop.py:_step_note）
+        warning = (
+            "（本页有没保存的改动，AI 只按已保存的这格补；先保存再起草更准。）"
+            if current_text
+            else "（本页有没保存的改动，这格已保存内容是空的；框里已经写了的话，先保存再起草。）"
+        )
+        summary = warning + "\n" + summary
     return ToolResult(
         ok=True,
-        summary=digest_text(f"世界观「{topic_text}」候选已出", text),
+        summary=summary,
         card={"kind": "text", "payload": {"topic": topic_text, "draft": text, "origin": "divergent"}},
     )
 
@@ -1359,8 +1439,8 @@ STRUCTURE_TOOLS: tuple = (
 WORLD_TOOLS: tuple = (
     Tool(
         name="draft_worldbuilding", kind="card", risk_level="high", feature_key="settings-ai-fields",
-        parameters={"type": "object", "properties": {"topic": {"type": "string", "description": "世界要素名（力量体系/代价/历史/势力/铁律……任意）"}, "shape": {"type": "string", "enum": ["text", "kv", "faction"], "description": "落格形状"}, "current": {"type": "string", "description": "当前格已有文字（半稿也算，模板在其上补全不推翻）"}}, "required": ["topic"]},
-        description="按主题起草世界观候选（一段话/条目/势力行）。设定·世界观语境用；产物过目采纳。", fn=_draft_worldbuilding_fn,
+        parameters={"type": "object", "properties": {"topic": {"type": "string", "description": "世界要素名（力量体系/代价/历史/势力/铁律……任意）"}, "shape": {"type": "string", "enum": ["text", "kv", "faction"], "description": "落格形状"}, "current": {"type": "string", "description": "当前格已有文字（作者刚说的新想法也放这里；不传＝自动读已保存的这格）"}}, "required": ["topic"]},
+        description="按主题起草世界观候选（一段话/条目/势力行）。不传 current 时自动按已保存的这格底稿补全，不推翻作者原文。设定·世界观语境用；产物过目采纳。", fn=_draft_worldbuilding_fn,
     ),
     Tool(
         name="check_worldbuilding", kind="card", risk_level="high", feature_key="settings-ai-fields",

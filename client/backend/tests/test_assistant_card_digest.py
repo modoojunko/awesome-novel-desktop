@@ -97,12 +97,91 @@ def test_flatten_fields_never_dumps_dict():
 # ── 病 A：简介/题材/伏笔的摘要 ──────────────────────────────────────────
 
 
+class _IntroProject:
+    name = "测试书"
+
+
+@pytest.mark.asyncio
+async def test_settings_intro_interview_reads_prompt_pack(monkeypatch):
+    """访谈脚本优先读提示词包：包改文本不用发 C 端。"""
+    from assistant import prompt_text, tools_settings
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr(prompt_text, "text", lambda name, fallback="": "包里的简介访谈")
+    ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
+    res = await tools_settings._settings_intro(ctx, "draft")
+
+    assert res.ok is True
+    assert res.card is None
+    assert res.summary == "包里的简介访谈"
+
+
+@pytest.mark.asyncio
+async def test_settings_intro_draft_asks_before_writing(monkeypatch):
+    """没答三问不调生成核：先把三问回给模型去问作家（面板两段式同款）。"""
+    from assistant import tools_settings
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def _must_not_call(*args, **kwargs):
+        raise AssertionError("没答三问不该调生成核")
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", _must_not_call)
+    ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
+    res = await tools_settings._settings_intro(ctx, "draft")
+
+    assert res.ok is True
+    assert res.card is None
+    for kw in ("主角是谁", "什么味道", "必须保留", "skipped=true"):
+        assert kw in res.summary
+
+
+@pytest.mark.asyncio
+async def test_settings_intro_draft_passes_answers_and_title(monkeypatch):
+    """作家三问答案与书名都进生成核；空答案不占键。"""
+    from assistant import tools_settings
+
+    calls = []
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def fake_intro(novel_id, action, user_id, body=None):
+        calls.append(body)
+        return {
+            "candidates": [{"label": "铁匠", "synopsis": "第一条正文，结尾甲。"}],
+            "act": "replace",
+        }
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", fake_intro)
+    ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
+    res = await tools_settings._settings_intro(
+        ctx,
+        "draft",
+        answers={"protagonist": " 守卫新兵 ", "taste": "", "musts": "保留钟楼"},
+    )
+
+    assert res.ok is True
+    assert calls == [
+        {
+            "title": "测试书",
+            "answers": {"protagonist": "守卫新兵", "musts": "保留钟楼"},
+        }
+    ]
+
+
 @pytest.mark.asyncio
 async def test_settings_intro_draft_summary_has_all_three(monkeypatch):
     from assistant import tools_settings
 
-    async def _ok(ctx):
-        return True
+    async def _project(ctx):
+        return _IntroProject()
 
     async def fake_intro(novel_id, action, user_id, body=None):
         return {
@@ -114,10 +193,10 @@ async def test_settings_intro_draft_summary_has_all_three(monkeypatch):
             "act": "replace",
         }
 
-    monkeypatch.setattr(tools_settings, "_project_ok", _ok)
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
     monkeypatch.setattr("assistant.caps.settings.intro_ai_action", fake_intro)
     ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
-    res = await tools_settings._settings_intro(ctx, "draft")
+    res = await tools_settings._settings_intro(ctx, "draft", skipped=True)
 
     assert res.ok is True
     assert "（共 3 条）" in res.summary
@@ -133,10 +212,16 @@ async def test_settings_intro_draft_summary_has_all_three(monkeypatch):
 async def test_settings_intro_check_lists_gaps_and_taboo(monkeypatch):
     from assistant import tools_settings
 
-    async def _ok(ctx):
-        return True
+    calls = []
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def _synopsis(ctx):
+        return "已保存的简介正文"
 
     async def fake_intro(novel_id, action, user_id, body=None):
+        calls.append(body)
         return {
             "six_segments": [
                 {"name": "钩子", "status": "missing", "note": "没有悬念", "excerpt": ""},
@@ -146,7 +231,8 @@ async def test_settings_intro_check_lists_gaps_and_taboo(monkeypatch):
             "verdict": "weak",
         }
 
-    monkeypatch.setattr(tools_settings, "_project_ok", _ok)
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr(tools_settings, "_saved_synopsis", _synopsis)
     monkeypatch.setattr("assistant.caps.settings.intro_ai_action", fake_intro)
     ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
     res = await tools_settings._settings_intro(ctx, "check")
@@ -156,16 +242,78 @@ async def test_settings_intro_check_lists_gaps_and_taboo(monkeypatch):
     assert "钩子：没有悬念" in res.summary
     assert "触线·开篇说教" in res.summary
     assert "主角" not in res.summary  # 达标段只计数
+    assert calls == [{"title": "测试书", "content": "已保存的简介正文"}]
+
+
+@pytest.mark.asyncio
+async def test_settings_intro_check_unsaved_empty_says_save(monkeypatch):
+    """页面有未保存草稿、已保存简介为空：不能说「简介还是空的」，要提示先保存。"""
+    from assistant import tools_settings
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def _synopsis(ctx):
+        return ""
+
+    async def _must_not_call(*args, **kwargs):
+        raise AssertionError("空简介不该调体检核")
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr(tools_settings, "_saved_synopsis", _synopsis)
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", _must_not_call)
+    ctx = tools_settings.ToolContext(
+        novel_id="n", root_path="", user_id="u", page_unsaved=("设定面板",)
+    )
+    res = await tools_settings._settings_intro(ctx, "check")
+
+    assert res.ok is False
+    assert "没保存" in res.summary
+    assert "先把简介保存" in res.summary
+    assert "简介还是空的" not in res.summary
+
+
+@pytest.mark.asyncio
+async def test_settings_intro_check_unsaved_warning_is_first_line(monkeypatch):
+    """已保存简介存在但本页有未保存改动：提示放首行，工具步折叠行才看得到。"""
+    from assistant import tools_settings
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def _synopsis(ctx):
+        return "已保存的简介正文"
+
+    async def fake_intro(novel_id, action, user_id, body=None):
+        return {
+            "six_segments": [{"name": "钩子", "status": "ok", "note": ""}],
+            "taboo": {"hits": []},
+            "verdict": "ok",
+        }
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr(tools_settings, "_saved_synopsis", _synopsis)
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", fake_intro)
+    ctx = tools_settings.ToolContext(
+        novel_id="n", root_path="", user_id="u", page_unsaved=("设定面板",)
+    )
+    res = await tools_settings._settings_intro(ctx, "check")
+
+    assert res.ok is True
+    assert res.summary.startswith("（体检的是已保存的简介")
 
 
 @pytest.mark.asyncio
 async def test_settings_field_genre_points_are_listed(monkeypatch):
     from assistant import tools_settings
 
-    async def _ok(ctx):
-        return True
+    calls = []
 
-    async def fake_field(novel_id, user_id, stype, field, context=None):
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def fake_field(novel_id, user_id, stype, field, context=None, title=""):
+        calls.append(title)
         return {
             "value": [
                 {"value": "看点A", "note": "说明A"},
@@ -173,7 +321,7 @@ async def test_settings_field_genre_points_are_listed(monkeypatch):
             ]
         }
 
-    monkeypatch.setattr(tools_settings, "_project_ok", _ok)
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
     monkeypatch.setattr("assistant.caps.settings.generate_settings_field", fake_field)
     ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
     res = await tools_settings._settings_field(ctx, "genre", "core_promise", "主要看什么")
@@ -181,19 +329,20 @@ async def test_settings_field_genre_points_are_listed(monkeypatch):
     assert "1. 看点A（说明A）" in res.summary
     assert "2. 看点B（说明B）" in res.summary
     assert "{'value'" not in res.summary
+    assert calls == ["测试书"]  # 书名进生成核（面板端点同款）
 
 
 @pytest.mark.asyncio
 async def test_settings_field_forbidden_maps_tag_to_label(monkeypatch):
     from assistant import tools_settings
 
-    async def _ok(ctx):
-        return True
+    async def _project(ctx):
+        return _IntroProject()
 
-    async def fake_field(novel_id, user_id, stype, field, context=None):
+    async def fake_field(novel_id, user_id, stype, field, context=None, title=""):
         return {"value": [{"tagId": "forbidden:no-deus-ex-machina"}]}
 
-    monkeypatch.setattr(tools_settings, "_project_ok", _ok)
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
     monkeypatch.setattr("assistant.caps.settings.generate_settings_field", fake_field)
     ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
     res = await tools_settings._settings_field(ctx, "genre", "forbidden_list", "绝对禁止")
@@ -240,6 +389,78 @@ async def test_hooks_draft_and_check_summaries(monkeypatch):
 
 
 # ── 病 B：原本零内容的八个工具 ──────────────────────────────────────────
+
+
+def test_world_text_serializes_entry_shapes():
+    """世界条目格 → 底稿行：kv 用「键：值」，势力用「名：注」。"""
+    from assistant.tools import _world_text
+
+    assert _world_text([{"key": "王都", "value": "旧王朝最后一座城"}]) == "王都：旧王朝最后一座城"
+    assert _world_text([{"name": "教会", "note": "掌圣徽与审判"}]) == "教会：掌圣徽与审判"
+    assert _world_text("一段舞台") == "一段舞台"
+
+
+@pytest.mark.asyncio
+async def test_worldbuilding_draft_uses_saved_current(monkeypatch):
+    """面板会把当前格底稿直传；agent 不传时兜底读已保存的这格，不推翻作者半稿。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return "作者已写：力量来自血契"
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": "补全后的世界舞台", "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(
+        novel_id="n", root_path="", user_id="u", page_unsaved=("设定面板",)
+    )
+
+    res = await _draft_worldbuilding(ctx, topic="世界舞台")
+    assert res.ok is True
+    assert calls[0]["current"] == "作者已写：力量来自血契"
+    assert "补全后的世界舞台" in res.summary
+    # 提示放首行，工具步折叠行才看得到
+    assert res.summary.startswith("（本页有没保存的改动，AI 只按已保存的这格补")
+
+    # 模型显式给了 current（作家刚说的新想法）时优先，不再读保存值，也不提示
+    calls.clear()
+    res = await _draft_worldbuilding(ctx, topic="世界舞台", current="页面上刚写的")
+    assert calls[0]["current"] == "页面上刚写的"
+    assert not res.summary.startswith("（本页有没保存的改动")
+
+
+@pytest.mark.asyncio
+async def test_worldbuilding_draft_warns_unsaved_empty_saved(monkeypatch):
+    """已保存这格为空、页面有未保存草稿：也要提示，不能静默从零起草。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return ""
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": "从题材起的舞台", "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(
+        novel_id="n", root_path="", user_id="u", page_unsaved=("设定面板",)
+    )
+
+    res = await _draft_worldbuilding(ctx, topic="世界舞台")
+    assert res.ok is True
+    assert calls[0]["current"] == ""
+    assert res.summary.startswith("（本页有没保存的改动")
+    assert "这格已保存内容是空的" in res.summary
 
 
 @pytest.mark.asyncio

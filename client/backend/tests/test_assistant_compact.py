@@ -158,3 +158,26 @@ def test_remap_boundary_none_passthrough():
     assert c.remap_boundary(None, [_msg("user", "q")]) is None
     state = c.CompactionState(boundary_index=1, summary_text="", working_state="", user_messages=[])
     assert c.remap_boundary(state, [_msg("user", "q")]) is None
+
+
+def test_compact_prompt_reads_prompt_pack(monkeypatch):
+    """压缩提示词包优先；缺包回落 C 端兜底稿（改话术不用发 C 端）。"""
+    from assistant import prompt_text
+
+    def fake_layers(name, **values):
+        return "包里的摘要契约", "包里的用户段：" + values["span"]
+
+    monkeypatch.setattr(prompt_text, "layers", fake_layers)
+    monkeypatch.setattr(prompt_text, "text", lambda name, fallback="": "包里的续跑契约")
+
+    msgs = c.summarizer_messages([_msg("user", "继续写")])
+    assert msgs[0]["content"] == "包里的摘要契约"
+    assert msgs[1]["content"].startswith("包里的用户段：")
+    assert c._continuation_contract() == "包里的续跑契约"
+
+    # 缺包：system/user/continuation 都回落 C 端兜底
+    monkeypatch.setattr(prompt_text, "layers", lambda *a, **k: None)
+    monkeypatch.setattr(prompt_text, "text", lambda name, fallback="": fallback)
+    msgs = c.summarizer_messages([_msg("user", "继续写")])
+    assert msgs[0]["content"] == c.SUMMARY_SYSTEM_PROMPT
+    assert c._continuation_contract() == c.CONTINUATION_CONTRACT
