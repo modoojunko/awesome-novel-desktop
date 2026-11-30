@@ -493,6 +493,31 @@ async def test_worldbuilding_draft_warns_unsaved_empty_saved(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_worldbuilding_draft_infers_entry_shape_and_value(monkeypatch):
+    """势力/铁律只传 topic 时按题名补 shape，并保留结构化 value 供写回。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return ""
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": [{"name": "教会", "note": "掌圣徽"}], "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(novel_id="n", root_path="", user_id="u")
+
+    res = await _draft_worldbuilding(ctx, topic="势力")
+    assert calls[0]["shape"] == "faction"
+    assert res.card["payload"]["shape"] == "faction"
+    assert res.card["payload"]["value"] == [{"name": "教会", "note": "掌圣徽"}]
+
+
+@pytest.mark.asyncio
 async def test_worldbuilding_draft_puts_text_in_summary(monkeypatch):
     from assistant.tools import ToolContext, _draft_worldbuilding
 
@@ -546,6 +571,9 @@ async def test_arc_draft_summary_has_fullstory_and_ending(monkeypatch):
     assert "结局画面：关门那一刻" in res.summary
     assert "主角终态：成了守门人" in res.summary
     assert "还没写进书里" in res.summary
+    assert res.card["payload"]["stype"] == "story"
+    assert res.card["payload"]["field"] == "arc"
+    assert res.card["payload"]["arc_action"] == "draft"
 
 
 @pytest.mark.asyncio

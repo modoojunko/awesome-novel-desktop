@@ -323,6 +323,10 @@ async def _draft_arc(
         value = dict(result["value"])
         value["constraints_used"] = _constraint_lines(constraints_text)
         result = {**result, "value": value}
+    if action in ("draft", "calibrate") and isinstance(result.get("value"), dict):
+        # 主线草稿/校准卡可采纳（c-agent-settings-card-writeback）：payload 顶层带
+        # story.arc 写回位置与动作；前端据此 merge 结局三问/全景（校准不能覆盖全景）。
+        result = {**result, "stype": "story", "field": "arc", "arc_action": action}
     kind = "report" if action == "check" else "text"
     return _tool_result_from_card(kind, result, _arc_digest(action, result.get("value")))
 

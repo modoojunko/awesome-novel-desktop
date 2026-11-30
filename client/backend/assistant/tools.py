@@ -1215,10 +1215,19 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
     used_saved = not current_text
     if used_saved:
         current_text = await _saved_world_current(ctx, topic_text)
+    # 面板 chips 只传 topic；条目格形状按题名补默认（与 WorldSettingPanel SINK_SHAPE
+    # 同口径）——否则势力/铁律被当成一段话生成，写回时没有结构化条目。
+    shape_text = str(shape or "text").strip()
+    if shape_text == "text":
+        if topic_text in ("势力",):
+            shape_text = "faction"
+        elif topic_text in ("世界铁律", "铁律", "历史与旧账", "历史", "更多世界细节", "细节"):
+            shape_text = "kv"
     result = await draft_world_cap(
         ctx.novel_id, ctx.user_id,
-        {"topic": topic_text, "shape": str(shape or "text"), "current": current_text},
+        {"topic": topic_text, "shape": shape_text, "current": current_text},
     )
+    raw_value = result.get("value") if isinstance(result, dict) else None
     draft = result.get("draft") or result.get("content") or result
     # 生成核偶发把 {value: 文本} 包成 dict 或再包一层 JSON 串（真机实锤）——
     # 剥回纯文本，卡面可读、采纳写回不会把 JSON 串存进世界字段
@@ -1245,7 +1254,16 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
     return ToolResult(
         ok=True,
         summary=summary,
-        card={"kind": "text", "payload": {"topic": topic_text, "draft": text, "origin": "divergent"}},
+        card={
+            "kind": "text",
+            "payload": {
+                "topic": topic_text,
+                "draft": text,
+                "origin": "divergent",
+                "value": raw_value,
+                "shape": shape_text,
+            },
+        },
     )
 
 

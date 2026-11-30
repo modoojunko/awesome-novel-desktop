@@ -7,6 +7,7 @@ Depends 占位按位传），失败归一 CapabilityError（人话消息，工�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
@@ -119,6 +120,20 @@ async def arc_ai_action(
 # 字段 → 作家看得懂的标签（授权卡/回执共用；键名是内部契约，绝不上卡面）
 # genre 不含 theme/sub_genre（c-agent-page-field-truth）：题材目录写走
 # settings_genre_pick 采纳卡单一通道（前端成对写整包 PUT），不在此开第二写路。
+def _clean_battlefield(value: Any) -> Any:
+    """battlefield 契约是 list[str]；生成核给 [{tagId}|{text}]，写回前归一。"""
+    if not isinstance(value, list):
+        return value
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, dict):
+            item = item.get("tagId") or item.get("text") or item.get("value") or ""
+        text = str(item or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
 SETTINGS_FIELD_WRITE: dict[str, dict[str, str]] = {
     "genre": {
         "core_promise": "核心承诺",
@@ -213,6 +228,8 @@ async def write_settings_field_cap(
 
             card = await get_novel_genre(db, novel_id)
             before = str(card.get(field, "") or "")
+            if field == "battlefield":
+                value = _clean_battlefield(value)
             merged = {**card, field: value}
             try:
                 payload = NovelGenreIn.model_validate(merged).model_dump()

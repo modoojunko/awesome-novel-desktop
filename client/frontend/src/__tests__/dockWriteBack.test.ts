@@ -75,6 +75,16 @@ describe("settings 字段卡写回", () => {
     expect(putBody.cost_ratio).toBe(7);
   });
 
+  it("battlefield {tagId|text} 归一成字符串再写（定对手卡）", async () => {
+    apiState.get.mockResolvedValue({ battlefield: [] });
+    await writeBackSettingsField(P, {
+      stype: "genre", field: "battlefield",
+      value: [{ tagId: "battlefield:status" }, { text: "脸面" }, ""],
+    });
+    const putBody = apiState.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(putBody.battlefield).toEqual(["battlefield:status", "脸面"]);
+  });
+
   it("core_promise 多看点数组：core_promise 置空、note 拼接（镜像面板多选语义）", async () => {
     apiState.get.mockResolvedValue({ core_promise: "", promise_note: "旧的句子", forbidden_list: [] });
     await writeBackSettingsField(P, {
@@ -105,6 +115,49 @@ describe("settings 字段卡写回", () => {
     await expect(writeBackSettingsField(P, { stype: "genre", field: "", value: 1 })).rejects.toThrow("写入位置");
     expect(apiState.put).not.toHaveBeenCalled();
   });
+
+  it("story.synopsis 走专端点 /story（不是 /settings/story）", async () => {
+    const receipt = await writeBackSettingsField(P, {
+      stype: "story", field: "synopsis", value: "新的简介全文",
+    });
+    expect(apiState.get).not.toHaveBeenCalled();
+    expect(apiState.put).toHaveBeenCalledWith(`/novels/${P}/story`, { synopsis: "新的简介全文" });
+    expect(receipt).toContain("简介");
+  });
+
+  it("story.arc 起草走 /story/arc：全景+结局覆盖，保留其余字段", async () => {
+    apiState.get.mockResolvedValue({
+      fullstory: "旧全景",
+      ending: { scene: "旧幕", hero: "旧人", tone: "旧调" },
+      volumes: [1],
+    });
+    const receipt = await writeBackSettingsField(P, {
+      stype: "story", field: "arc", arc_action: "draft",
+      value: { fullstory: "新全景", ending: { scene: "新幕", hero: "新人", tone: "冷" } },
+    });
+    expect(apiState.get).toHaveBeenCalledWith(`/novels/${P}/story/arc`);
+    expect(apiState.put).toHaveBeenCalledWith(`/novels/${P}/story/arc`, {
+      fullstory: "新全景",
+      ending: { scene: "新幕", hero: "新人", tone: "冷" },
+      volumes: [1],
+    });
+    expect(receipt).toContain("主线");
+  });
+
+  it("story.arc 校准只合并结局三问，不洗全景", async () => {
+    apiState.get.mockResolvedValue({
+      fullstory: "旧全景",
+      ending: { scene: "旧幕", hero: "旧人", tone: "旧调" },
+    });
+    const receipt = await writeBackSettingsField(P, {
+      stype: "story", field: "arc", arc_action: "calibrate",
+      value: { scene: "新幕", hero: "新人", tone: "冷", note: "说明" },
+    });
+    const putBody = apiState.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(putBody.fullstory).toBe("旧全景");
+    expect(putBody.ending).toEqual({ scene: "新幕", hero: "新人", tone: "冷" });
+    expect(receipt).toContain("结局");
+  });
 });
 
 describe("世界观卡写回", () => {
@@ -119,6 +172,25 @@ describe("世界观卡写回", () => {
   it("条目格（factions）拒绝文本直写", async () => {
     apiState.get.mockResolvedValue({ factions: [] });
     await expect(writeBackWorld(P, { topic: "factions", draft: "散文草稿" })).rejects.toThrow("条目格");
+  });
+
+  it("中文 topic 映射到 v2 键（力量体系→power）", async () => {
+    apiState.get.mockResolvedValue({ stage: "灰港", power: "" });
+    await writeBackWorld(P, { topic: "力量体系", draft: "血源共鸣四阶" });
+    const putBody = apiState.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(putBody.power).toBe("血源共鸣四阶");
+    expect(putBody.stage).toBe("灰港");
+  });
+
+  it("势力条目卡按结构化 value 写 factions（不丢条目）", async () => {
+    apiState.get.mockResolvedValue({ factions: [{ name: "旧教会", note: "旧" }] });
+    await writeBackWorld(P, {
+      topic: "势力",
+      draft: "教会：掌圣徽",
+      value: [{ name: "教会", note: "掌圣徽" }],
+    });
+    const putBody = apiState.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(putBody.factions).toEqual([{ name: "教会", note: "掌圣徽" }]);
   });
 });
 

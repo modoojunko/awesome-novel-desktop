@@ -115,3 +115,12 @@ def test_genre_prime_hint_reads_catalog_on_narrow_intent():
     assert genre_prime_hint("set:genre", "根据标题帮我选题材", explicit) == explicit
     assert genre_prime_hint("ch:og", "根据标题帮我选题材") is None
     assert genre_prime_hint("set:genre", "给我几个爽点") is None
+
+
+def test_clean_battlefield_normalizes_dicts_to_ids():
+    """battlefield 写回契约是 list[str]；生成核的 {tagId}/{text} 要归一。"""
+    from assistant.caps.settings import _clean_battlefield
+
+    assert _clean_battlefield(
+        [{"tagId": "battlefield:status"}, {"text": "脸面"}, "", None]
+    ) == ["battlefield:status", "脸面"]
