@@ -209,6 +209,35 @@ async def test_settings_intro_draft_summary_has_all_three(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_settings_intro_draft_card_carries_adopt_target(monkeypatch):
+    """卡面可采纳：候选提到 payload 顶层 + story.synopsis 写回位置；不预置 value。"""
+    from assistant import tools_settings
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def fake_intro(novel_id, action, user_id, body=None):
+        return {
+            "candidates": [
+                {"label": "甲", "synopsis": "第一版简介"},
+                {"label": "乙", "synopsis": "第二版简介"},
+            ],
+            "act": "replace",
+        }
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", fake_intro)
+    ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
+    res = await tools_settings._settings_intro(ctx, "draft", skipped=True)
+
+    payload = res.card["payload"]
+    assert payload["stype"] == "story"
+    assert payload["field"] == "synopsis"
+    assert [c["synopsis"] for c in payload["candidates"]] == ["第一版简介", "第二版简介"]
+    assert "value" not in payload  # 写哪条由作家在卡上选
+
+
+@pytest.mark.asyncio
 async def test_settings_intro_check_lists_gaps_and_taboo(monkeypatch):
     from assistant import tools_settings
 

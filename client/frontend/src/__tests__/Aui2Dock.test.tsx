@@ -23,6 +23,18 @@ const modelState = vi.hoisted(() => ({
   currentModel: "deepseek-flash" as string | null,
 }));
 
+const writeBackState = vi.hoisted(() => ({
+  settings: vi.fn(),
+}));
+
+vi.mock("@/lib/dockWriteBack", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    writeBackSettingsField: writeBackState.settings,
+  };
+});
+
 vi.mock("@/hooks/useModelStatus", () => ({
   useModelStatus: () => ({
     modelOptions: modelState.options,
@@ -85,6 +97,8 @@ beforeEach(() => {
   chatApiState.loadAssistantSession.mockResolvedValue(sess());
   chatApiState.setPermissionTier.mockResolvedValue(undefined);
   chatApiState.approveGate.mockResolvedValue({ ok: true });
+  writeBackState.settings.mockReset();
+  writeBackState.settings.mockResolvedValue("已写进设定并保存");
 });
 
 describe("Aui2Dock 授权模式选择器（两层；输入框底栏 pill）", () => {
@@ -1322,5 +1336,45 @@ describe("Aui2Dock 快捷 chips 切页（React key 唯一性）", () => {
       );
       expect(labels).toEqual(["铺这一卷", "拆下一章", "卷纲体检"]);
     });
+  });
+});
+
+// 简介三候选卡（c-agent-intro-card-adopt）：卡上要有选择 + 采纳按钮，
+// 点采纳按选中的那条写回 story.synopsis——不能只把候选当只读文本展示。
+describe("Aui2Dock 简介候选卡采纳", () => {
+  it("选中第 2 条后点采纳，按选中的梗概写回 synopsis", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-intro",
+      kind: "text",
+      payload: {
+        stype: "story",
+        field: "synopsis",
+        candidates: [
+          { label: "甲", synopsis: "第一版简介" },
+          { label: "乙", synopsis: "第二版简介" },
+        ],
+      },
+    });
+
+    const candidates = await screen.findAllByTestId(/^intro-candidate-/);
+    expect(candidates).toHaveLength(2);
+    expect(screen.getByTestId("chat-adopt")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("intro-candidate-1"));
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(writeBackState.settings).toHaveBeenCalledWith("p1", {
+        stype: "story",
+        field: "synopsis",
+        value: "第二版简介",
+      }),
+    );
   });
 });
