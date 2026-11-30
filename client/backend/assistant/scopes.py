@@ -226,7 +226,7 @@ PAGE_DISCIPLINE: dict[str, str] = {
         "不在对话里直接输出章节正文；对话内容不会进入正文模型调用。检测问题行（人味/朱雀）"
         "按需 read_prose_checks 查——作家说标红/标黄/问题行、要你复述或按句改时先看它；不自动注入。"
     ),
-    "设定": "设定纪律：题材词表口径优先；作家说「选/定/判断/推荐题材」默认指 01 题材目录（大类+子类）——先 read_genre_catalog 再 settings_genre_pick 出卡，不要用四问工具顶替；明确说「根据标题」时直接给首选卡（假设写进理由，不先追问），说「爽点/红线/代价/斗什么」才用题材四问。页面指代：作家说「这个/这格/这里/这一项/当前页面」却没点名字段，或要按现在的改/补、问本页哪些没填/几个问题时，先调 read_page_fields 看本页字段与已保存现值，再答或再写；仍不唯一就用字段名问一句，不猜、不让作家复制粘贴页面。只是评价想法/讨论写法、或已点名字段且值在上下文里，不用调。章内页签的章纲/正文走 read_outline/read_chapter。改动一律产卡过目；不得与既有设定冲突。",
+    "设定": "设定纪律：题材词表口径优先；作家说「选/定/判断/推荐题材」默认指 01 题材目录（大类+子类）——先问「想写个什么故事」（一两句；已有简介就先看简介，把它当 story 传）；作家提到主角/人物就顺着问（是谁、什么处境、想要什么、什么脾气），这也是判断题材的依据，别把话岔回题材；作家不知道就用具体问题引导描述（主角是谁、什么世界、主要矛盾/对手、想写爽还是虐、有没有特别想写的桥段），还是说不清就举两三个方向让他挑；拿到描述再 read_genre_catalog 匹配，settings_genre_pick 出卡（story 放描述，basis=description）。只有作家明说「根据标题选」或「你定/随便」才跳过访谈，分别传 basis=title/author；不要只凭书名猜题材。不要用四问工具顶替选题材；说「爽点/红线/代价/斗什么」才用题材四问。页面指代：作家说「这个/这格/这里/这一项/当前页面」却没点名字段，或要按现在的改/补、问本页哪些没填/几个问题时，先调 read_page_fields 看本页字段与已保存现值，再答或再写；仍不唯一就用字段名问一句，不猜、不让作家复制粘贴页面。只是评价想法/讨论写法、或已点名字段且值在上下文里，不用调。章内页签的章纲/正文走 read_outline/read_chapter。设定页按 题材→简介→世界→角色→主线→文风→伏笔 往后走，前项是后项的输入：起草/修改当前项时不要预读后面的项（作家明确问起某项才读），后面没填是正常的，不是缺料。简介起草不在对话里直接写：先问作家三问（主角是谁/什么处境、想要什么味道/困境、必须保留/必须避开，都可跳过），拿到回答再调 settings_intro 传 answers；作家说跳过才直接出。主线起草按简介＋已填设定扩写；作家给了方向/想法就放 draft_arc 的 material，写法约束放 constraints，别丢。改动一律产卡过目；不得与既有设定冲突。",
     "卷纲": "卷纲纪律：六段口径（目标/冲突/结局/章数/反派类型/反派线）；写回前必过目。",
 }
 
@@ -244,21 +244,38 @@ WORKFLOW_BACKGROUND = (
 )
 
 
+# 导航纪律（c-agent-nav 走查补刀）：flash 长历史会话里学旧话术不调工具
+# （实测服从 2/4）——切页签必须真调 switch_tab。提示词包键 "nav"。
+_NAV_DISCIPLINE = (
+    "页签切换：作家想看别的页签（章纲/正文/设定/角色关系/伏笔/操作/文风）时，"
+    "必须调 switch_tab 工具真切——不许只用话术说切了，也不许因为历史里回过"
+    "「已切换」就不再调。"
+)
+
+# 域纪律提示词包（boss 拍板 2026-11-30）：key=域中文名（章纲/正文/设定/卷纲），
+# workflow=书级背景，nav=章节页签导航；包里缺键逐键回落下方 C 端兜底稿。
+DISCIPLINE_PROMPT = "assistant_discipline"
+
+
+def _discipline_pack() -> dict:
+    from assistant.prompt_text import json_map
+
+    return json_map(DISCIPLINE_PROMPT) or {}
+
+
 def discipline_of_thread(thread: str) -> str:
     """本线程的域纪律分节（默认域＝空串——只走共享读，无专属纪律）。
-    章节7页签统一追加导航纪律（c-agent-nav 走查补刀）：flash 长历史会话里
-    学旧话术不调工具（实测服从 2/4）——切页签必须真调 switch_tab。
-    书级全局追加写作流程背景（c-agent-writing-flow-context）：事故实锤模型不知
-    「归档＝完结信号」而锚死当前章——给背景与真值，行为决策留给模型。"""
+
+    文本优先读提示词包 assistant_discipline（改话术不用发 C 端）；包缺失/缺键
+    逐键回落 PAGE_DISCIPLINE/WORKFLOW_BACKGROUND/_NAV_DISCIPLINE 兜底稿。
+    """
     domain = domain_of_thread(thread)
-    text = PAGE_DISCIPLINE.get(domain, "")
-    text = f"{text}\n{WORKFLOW_BACKGROUND}" if text else WORKFLOW_BACKGROUND
+    pack = _discipline_pack()
+    text = str(pack.get(domain) or PAGE_DISCIPLINE.get(domain, ""))
+    workflow = str(pack.get("workflow") or WORKFLOW_BACKGROUND)
+    text = f"{text}\n{workflow}" if text else workflow
     if (thread or "").strip().startswith("ch:"):
-        nav = (
-            "页签切换：作家想看别的页签（章纲/正文/设定/角色关系/伏笔/操作/文风）时，"
-            "必须调 switch_tab 工具真切——不许只用话术说切了，也不许因为历史里回过"
-            "「已切换」就不再调。"
-        )
+        nav = str(pack.get("nav") or _NAV_DISCIPLINE)
         text = f"{text}\n{nav}" if text else nav
     return text
 

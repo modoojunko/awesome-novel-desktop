@@ -22,16 +22,25 @@ def _cap_error_from_http(e: Exception) -> CapabilityError:
 
 
 async def generate_settings_field(
-    novel_id: str, stype: str, field: str, user_id: str, context: dict | None = None
+    novel_id: str,
+    stype: str,
+    field: str,
+    user_id: str,
+    context: dict | None = None,
+    title: str = "",
 ) -> dict:
-    """单字段生成核（题材四问等同源）。失败抛 CapabilityError。"""
+    """单字段生成核（题材四问等同源）。失败抛 CapabilityError。
+
+    title＝书名（面板端点同款入参）：题材提示词的 {title} 靠它，agent 侧此前
+    没传，书名行一直是空的。
+    """
     from db import async_session
     from settings.ai_router import generate_field
 
     try:
         async with async_session() as db:
             return await generate_field(
-                novel_id, stype, field, {"context": context or {}},
+                novel_id, stype, field, {"title": title, "context": context or {}},
                 {"id": user_id}, True, True, db,
             )
     except Exception as e:  # noqa: BLE001——HTTPException 归一

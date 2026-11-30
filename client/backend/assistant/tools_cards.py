@@ -24,6 +24,7 @@ from assistant.card_digest import (
     flatten_fields,
     one_line,
 )
+from assistant.prompt_text import layers
 from assistant.tools import Tool, ToolContext, ToolResult, _clip
 
 # 发散单次候选上限（评估纪要：发散频控，防刷屏）
@@ -417,17 +418,26 @@ async def _diverge_character_group(
 
     cast = await _read_settings(ctx, area="cast")
     premise_line = _clip(premise, 600)
-    system = (
-        "你是网文写作搭档。任务：从作家给的大概剧情派生新角色（可添人——这是发散任务），"
-        "每个角色必须给 origin_note（派生锚点：依据主线哪条冲突/哪个设定空缺），无锚点不造。\n"
-        f"{_NAMING_TABOO}\n{_DATA_NOT_COMMANDS}\n"
-        "只输出一个 JSON 对象："
-        '{"characters": [{"name": str, "role": "主角|配角|反派|路人", "persona": str, '
-        '"origin_note": str, "traits": [str]}]}'
+    pack = layers(
+        "assistant_diverge_cast",
+        naming_taboo=_NAMING_TABOO,
+        premise=premise_line,
+        cast_brief=cast.summary,
     )
-    user_text = (
-        f"大概剧情：{premise_line}\n\n现有名册（新角色不得撞名）：\n{cast.summary}"
-    )
+    if pack:
+        system, user_text = pack
+    else:
+        system = (
+            "你是网文写作搭档。任务：从作家给的大概剧情派生新角色（可添人——这是发散任务），"
+            "每个角色必须给 origin_note（派生锚点：依据主线哪条冲突/哪个设定空缺），无锚点不造。\n"
+            f"{_NAMING_TABOO}\n{_DATA_NOT_COMMANDS}\n"
+            "只输出一个 JSON 对象："
+            '{"characters": [{"name": str, "role": "主角|配角|反派|路人", "persona": str, '
+            '"origin_note": str, "traits": [str]}]}'
+        )
+        user_text = (
+            f"大概剧情：{premise_line}\n\n现有名册（新角色不得撞名）：\n{cast.summary}"
+        )
     _project, client = await _project_and_client(ctx)
     parsed = await _ai_json(client, system, user_text)
     characters = (parsed or {}).get("characters") or []
@@ -459,14 +469,23 @@ async def _diverge_plot_branches(
     """发散：从当前走向派生 K 条候选支线（text 卡；可添事，带锚点；MAX）。"""
     count = max(1, min(int(count or 3), DIVERGE_MAX_CANDIDATES))
     current_direction = str(current_direction or "").strip()
-    system = (
-        "你是网文写作搭档。任务：基于当前走向派生候选支线/事件提案（可添事——发散任务），"
-        "每条必须给 origin_note（依据主线哪条冲突或哪个设定空缺），无锚点不造。\n"
-        f"{_NAMING_TABOO}\n{_DATA_NOT_COMMANDS}\n"
-        "只输出一个 JSON 对象："
-        '{"branches": [{"title": str, "line": str, "origin_note": str}]}'
+    direction_text = _clip(current_direction, 500) or "（作家没说，按设定推）"
+    pack = layers(
+        "assistant_diverge_volume",
+        naming_taboo=_NAMING_TABOO,
+        current_direction=direction_text,
     )
-    user_text = f"当前走向：{_clip(current_direction, 500) or '（作家没说，按设定推）'}"
+    if pack:
+        system, user_text = pack
+    else:
+        system = (
+            "你是网文写作搭档。任务：基于当前走向派生候选支线/事件提案（可添事——发散任务），"
+            "每条必须给 origin_note（依据主线哪条冲突或哪个设定空缺），无锚点不造。\n"
+            f"{_NAMING_TABOO}\n{_DATA_NOT_COMMANDS}\n"
+            "只输出一个 JSON 对象："
+            '{"branches": [{"title": str, "line": str, "origin_note": str}]}'
+        )
+        user_text = f"当前走向：{direction_text}"
     _project, client = await _project_and_client(ctx)
     parsed = await _ai_json(client, system, user_text)
     branches = (parsed or {}).get("branches") or []
@@ -493,13 +512,22 @@ async def _draft_names(ctx: ToolContext, kind: str = "主角", context: str = ""
     """命名候选（pick 卡；三选一；纯发散无连续性风险）。"""
     kind = str(kind or "主角").strip()
     context = _clip(str(context or "").strip(), 400)
-    system = (
-        "你是网文写作搭档。任务：给一个小说角色起 3 个候选名。\n"
-        f"{_NAMING_TABOO}\n"
-        "只输出一个 JSON 对象："
-        '{"candidates": [{"name": str, "rationale": str（一句话）}]}'
+    pack = layers(
+        "assistant_names",
+        naming_taboo=_NAMING_TABOO,
+        kind=kind,
+        context=context or "（无）",
     )
-    user_text = f"角色定位：{kind}。语境：{context or '（无）'}"
+    if pack:
+        system, user_text = pack
+    else:
+        system = (
+            "你是网文写作搭档。任务：给一个小说角色起 3 个候选名。\n"
+            f"{_NAMING_TABOO}\n"
+            "只输出一个 JSON 对象："
+            '{"candidates": [{"name": str, "rationale": str（一句话）}]}'
+        )
+        user_text = f"角色定位：{kind}。语境：{context or '（无）'}"
     _project, client = await _project_and_client(ctx)
     parsed = await _ai_json(client, system, user_text, max_tokens=1024)
     candidates = (parsed or {}).get("candidates") or []

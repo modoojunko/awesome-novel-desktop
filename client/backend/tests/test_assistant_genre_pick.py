@@ -21,7 +21,11 @@ async def test_read_genre_catalog_lists_closed_catalog():
 @pytest.mark.asyncio
 async def test_pick_emits_catalog_card_without_writing():
     res = await _settings_genre_pick(
-        None, theme="都市", sub_genre="都市职场", note="书名带夜班"
+        None,
+        theme="都市",
+        sub_genre="都市职场",
+        note="夜班便利店对上了都市职场",
+        story="主角在夜班便利店遇到各种怪事",
     )
     assert res.ok is True
     assert res.card == {
@@ -29,22 +33,58 @@ async def test_pick_emits_catalog_card_without_writing():
         "payload": {
             "stype": "genre",
             "field": "catalog",
-            "value": {"theme": "都市", "sub_genre": "都市职场", "note": "书名带夜班"},
+            "value": {"theme": "都市", "sub_genre": "都市职场", "note": "夜班便利店对上了都市职场"},
         },
     }
     assert "01 题材" in res.summary
+    assert "按你的故事描述匹配" in res.summary
 
 
 @pytest.mark.asyncio
-async def test_pick_allows_theme_only():
-    res = await _settings_genre_pick(None, theme="都市", sub_genre="", note="")
+async def test_pick_interview_reads_prompt_pack(monkeypatch):
+    """访谈脚本优先读提示词包：包改文本不用发 C 端。"""
+    from assistant import prompt_text
+
+    monkeypatch.setattr(prompt_text, "text", lambda name, fallback="": "包里的题材访谈")
+    res = await _settings_genre_pick(None, theme="都市")
+    assert res.ok is True
+    assert res.card is None
+    assert res.summary == "包里的题材访谈"
+
+
+@pytest.mark.asyncio
+async def test_pick_asks_for_story_before_choosing():
+    """没说故事就不出卡：先把「想写个什么故事」回给模型去问作家。"""
+    res = await _settings_genre_pick(
+        None, theme="都市", sub_genre="都市职场", note="书名带夜班"
+    )
+    assert res.ok is True
+    assert res.card is None
+    for kw in ("想写个什么故事", "主角是什么人", "什么脾气", "basis=title", "basis=author"):
+        assert kw in res.summary
+
+
+@pytest.mark.asyncio
+async def test_pick_allows_title_basis_without_story():
+    """作家明说按标题选：不问故事，直接出卡。"""
+    res = await _settings_genre_pick(None, theme="都市", sub_genre="", note="", basis="title")
     assert res.ok is True
     assert res.card["payload"]["value"] == {"theme": "都市", "sub_genre": "", "note": ""}
+    assert "按书名匹配" in res.summary
+
+
+@pytest.mark.asyncio
+async def test_pick_allows_author_basis_without_story():
+    """作家说「你定/随便」：不问故事，直接出卡。"""
+    res = await _settings_genre_pick(None, theme="都市", sub_genre="", note="", basis="author")
+    assert res.ok is True
+    assert res.card is not None
+    assert "按你的要求定" in res.summary
 
 
 @pytest.mark.asyncio
 async def test_pick_rejects_unknown_theme_with_readable_list():
-    res = await _settings_genre_pick(None, theme="不存在的题材")
+    res = await _settings_genre_pick(None, theme="不存在的题材", basis="title")
     assert res.ok is False
     assert res.card is None
     assert "只能从目录" in res.summary
@@ -52,7 +92,7 @@ async def test_pick_rejects_unknown_theme_with_readable_list():
 
 @pytest.mark.asyncio
 async def test_pick_rejects_sub_not_under_theme():
-    res = await _settings_genre_pick(None, theme="都市", sub_genre="都市职场2")
+    res = await _settings_genre_pick(None, theme="都市", sub_genre="都市职场2", basis="title")
     assert res.ok is False
     assert res.card is None
     assert "可选" in res.summary

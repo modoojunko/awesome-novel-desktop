@@ -35,10 +35,13 @@ def _clip(text: str, budget: int) -> str:
     return text[: budget - 1] + "…"
 
 
-async def _project_ok(ctx: ToolContext) -> bool:
+async def _load_project(ctx: ToolContext):
     async with async_session() as db:
-        project = await get_novel(db, ctx.novel_id, ctx.user_id)
-        return project is not None
+        return await get_novel(db, ctx.novel_id, ctx.user_id)
+
+
+async def _project_ok(ctx: ToolContext) -> bool:
+    return await _load_project(ctx) is not None
 
 
 def _vocab_labels(kind: str) -> dict[str, str]:
@@ -100,12 +103,19 @@ async def _settings_field(
     summary_head: str,
 ) -> ToolResult:
     """万能量：单字段生成核（generate_field 直调——与 HTTP 端点同核同提示词）。"""
-    if not await _project_ok(ctx):
+    project = await _load_project(ctx)
+    if project is None:
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
     from assistant.caps.settings import CapabilityError, generate_settings_field
 
     try:
-        result = await generate_settings_field(ctx.novel_id, stype, field, ctx.user_id)
+        result = await generate_settings_field(
+            ctx.novel_id,
+            stype,
+            field,
+            ctx.user_id,
+            title=str(getattr(project, "name", "") or ""),
+        )
     except CapabilityError as e:
         return ToolResult(ok=False, summary=e.message)
     value = result.get("value")
@@ -167,18 +177,94 @@ def _intro_draft_digest(result: dict) -> str:
     )
 
 
-async def _settings_intro(ctx: ToolContext, action: str) -> ToolResult:
-    """简介 AI 核（caps.settings.intro_ai_action——与面板端点同核）。"""
-    if not await _project_ok(ctx):
+_INTRO_ANSWER_KEYS = ("protagonist", "taste", "musts")
+
+# 起草前先问作家三问（面板 c-intro-draft-interview 同款）：agent 不许自己编主角和
+# 冲突，也不许拿下游设定（世界/角色/主线）当素材——那些排在简介后面，简介阶段
+# 本来就可能空着。没回答就不调生成核，把三问直接回给模型去问。
+_INTRO_INTERVIEW = (
+    "起草简介前，先用你的话问作家三件事（都可以跳过）："
+    "一、主角是谁、什么处境；二、想要什么味道、什么困境；"
+    "三、有什么必须保留、必须避开的。"
+    "这一步先别调工具，直接把三问问作家；作家回答后（或说跳过）再调 settings_intro："
+    "答了就把回答放进 answers，作家说跳过就传 skipped=true。"
+    "别自己替作家编主角和冲突，也别在对话里直接写简介。"
+)
+
+
+def _intro_interview_text() -> str:
+    """访谈脚本优先读提示词包（assistant_interview_intro），缺包用内置稿。"""
+    from assistant.prompt_text import text
+
+    return text("assistant_interview_intro", _INTRO_INTERVIEW)
+
+
+def _truthy(value: Any) -> bool:
+    """布尔入参容错（文本协议可能把 true 传成字符串；看不懂一律按 false＝先问）。"""
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "yes", "skip", "skipped", "是", "跳过")
+
+
+def _intro_answers(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key in _INTRO_ANSWER_KEYS:
+        value = str(raw.get(key) or "").strip()
+        if value:
+            out[key] = value[:200]
+    return out
+
+
+async def _saved_synopsis(ctx: ToolContext) -> str:
+    """已保存的简介（体检的输入；面板传当前编辑值，agent 侧只能读落盘的）。"""
+    from filesystem.storage import get_storage
+
+    story = await get_storage().read_yaml(ctx.root_path, "story.yaml") or {}
+    return str(story.get("synopsis") or "").strip()
+
+
+async def _settings_intro(
+    ctx: ToolContext,
+    action: str,
+    answers: dict[str, Any] | None = None,
+    skipped: bool = False,
+) -> ToolResult:
+    """简介 AI 核（caps.settings.intro_ai_action——与面板端点同核）。
+
+    draft 走面板同款两段式：先问作家三问（可跳过），拿到回答再生成；没回答就
+    不调生成核，避免「只凭题材替作家编一本」。书名是生成核的输入（面板端点
+    同款），agent 侧此前没传，提示词里的书名行一直是空的。
+    """
+    project = await _load_project(ctx)
+    if project is None:
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
+
+    action = str(action or "").strip()
+    title = str(getattr(project, "name", "") or "")
+    clean = _intro_answers(answers)
+    if action == "draft":
+        if not clean and not _truthy(skipped):
+            return ToolResult(ok=True, summary=_intro_interview_text())
+        body: dict[str, Any] = {"title": title, "answers": clean}
+    else:
+        # 体检吃简介正文：面板传当前编辑值；agent 侧读已保存值（未保存改动会提示）。
+        synopsis = await _saved_synopsis(ctx)
+        if not synopsis:
+            return ToolResult(ok=False, summary="简介还是空的——先写两句再体检。")
+        body = {"title": title, "content": synopsis}
+
     from assistant.caps.settings import CapabilityError, intro_ai_action
 
     try:
-        result = await intro_ai_action(ctx.novel_id, action, ctx.user_id)
+        result = await intro_ai_action(ctx.novel_id, action, ctx.user_id, body=body)
     except CapabilityError as e:
         return ToolResult(ok=False, summary=e.message)
     payload = {"action": action, "result": result}
     summary = _intro_check_digest(result) if action == "check" else _intro_draft_digest(result)
+    if action == "check" and "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
+        summary += "\n（体检的是已保存的简介；本页还有没保存的改动，先保存再体检更准。）"
     return ToolResult(
         ok=True,
         summary=summary,
@@ -306,8 +392,39 @@ async def _read_page_fields(ctx: ToolContext) -> ToolResult:
 # 选题材——模型没有目录时只能拿 core_promise 顶替（2026-11-21 真机实锤）。
 
 
+_GENRE_INTERVIEW = (
+    "选题材前先问作家：想写个什么故事？一两句就行。"
+    "作家提到主角或某个人物时，顺着问两句：他是谁、什么处境、想要什么、什么脾气；"
+    "这些也是判断题材的依据，别把话岔回题材。"
+    "作家不知道，就用几个具体问题引导他说：主角是什么人、在什么世界、"
+    "最主要的矛盾或对手是什么、想写爽的还是虐的、有没有特别想写的桥段；"
+    "还是说不清，就举两三个方向（如都市异能/西式奇幻/现实职场）问他哪个更像想写的，再顺着追问。"
+    "这一步先别调工具，直接把问题问作家；拿到描述后再 read_genre_catalog，"
+    "按描述匹配大类+子类，调 settings_genre_pick 出卡（story 放描述，basis=description）。"
+    "作家明说「根据标题选」传 basis=title；说「你定/随便」传 basis=author。"
+    "别只凭书名猜题材。"
+)
+
+
+def _genre_interview_text() -> str:
+    """题材访谈脚本优先读提示词包（assistant_interview_genre），缺包用内置稿。"""
+    from assistant.prompt_text import text
+
+    return text("assistant_interview_genre", _GENRE_INTERVIEW)
+
+
+def _genre_basis(value: Any) -> str:
+    """匹配依据归一（文本协议可能传中文；看不懂一律按 description＝先问）。"""
+    v = str(value or "").strip().lower()
+    if v in ("title", "book", "书名", "标题", "按标题", "按书名"):
+        return "title"
+    if v in ("author", "you", "你定", "随便", "作者", "听你的"):
+        return "author"
+    return "description"
+
+
 async def _read_genre_catalog(ctx: ToolContext, **_model_extra: Any) -> ToolResult:
-    """读封闭题材目录（大类+子类+解读/案例）——供模型按标题判断，读类不落库。"""
+    """读封闭题材目录（大类+子类+解读/案例）——供模型按描述匹配，读类不落库。"""
     from genres.theme_catalog import THEMES
 
     lines: list[str] = []
@@ -322,10 +439,12 @@ async def _read_genre_catalog(ctx: ToolContext, **_model_extra: Any) -> ToolResu
         summary=(
             "题材目录（只能从这里选）：\n"
             + "\n".join(lines)
-            + "\n\n下一步：从上面选一个最贴合书名的 theme（可带 sub_genre），"
-            "调 settings_genre_pick 出采纳卡；不要用题材四问代替选题材。"
-            "作家只让『根据标题选』时直接给一张首选卡（可附一句备选），"
-            "不要先追问世界观；拿不准的假设写进 note，让作家在卡上改。"
+            + "\n\n下一步：按作家描述的故事选一个最贴合的 theme（可带 sub_genre），"
+            "调 settings_genre_pick 出采纳卡（story 放描述，basis=description）；"
+            "若还没问过作家想写什么，先问（不知道就引导描述），别只凭书名猜。"
+            "给已有书判断题材时先看简介，把简介当 story 传；"
+            "作家明说『根据标题选』才 basis=title，且不要先追问世界观。"
+            "不要用题材四问代替选题材。"
         ),
     )
 
@@ -335,13 +454,20 @@ async def _settings_genre_pick(
     theme: str = "",
     sub_genre: str = "",
     note: str = "",
+    story: str = "",
+    basis: str = "description",
 ) -> ToolResult:
-    """题材目录推荐卡：只产卡不写库；theme/sub_genre 按封闭目录校验。"""
+    """题材目录推荐卡：只产卡不写库；theme/sub_genre 按封闭目录校验。
+
+    选题材默认先访谈：story（作家描述的故事）为空且 basis=description 时不出卡，
+    把引导问题回给模型去问。作家明说按标题选/让你定才用 basis=title/author 跳过。
+    """
     from genres.theme_catalog import THEMES, sub_type_entry, theme_entry
 
     th = str(theme or "").strip()
     sub = str(sub_genre or "").strip()
     why = _clip(str(note or "").strip(), 400)
+    basis_key = _genre_basis(basis)
     entry = theme_entry(th)
     if entry is None:
         names = "、".join(t["name"] for t in THEMES)
@@ -361,11 +487,18 @@ async def _settings_genre_pick(
                 "也可以只定大类（sub_genre 留空）。"
             ),
         )
+    if basis_key == "description" and not str(story or "").strip():
+        return ToolResult(ok=True, summary=_genre_interview_text())
     label = f"{th} / {sub}" if sub else th
     tail = f"。{why}" if why else ""
+    basis_note = {
+        "description": "按你的故事描述匹配",
+        "title": "按书名匹配",
+        "author": "按你的要求定",
+    }[basis_key]
     return ToolResult(
         ok=True,
-        summary=f"题材建议：{label}{tail}（过目后采纳写入 01 题材）",
+        summary=f"题材建议：{label}{tail}（{basis_note}；过目后采纳写入 01 题材）",
         card={
             "kind": "text",
             "payload": {
@@ -601,9 +734,11 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
         kind="read",
         parameters={"type": "object", "properties": {}},
         description=(
-            "读题材目录（36 个大类+子类，含每类的解读与案例）。作家说「根据标题选/定/"
-            "判断题材」「这本书算什么题材」「推荐个题材」时，先调本工具看目录，再用 "
-            "settings_genre_pick 出采纳卡。不要用题材四问（爽点/红线/代价/斗什么）代替选题材。"
+            "读题材目录（36 个大类+子类，含每类的解读与案例）。作家要选题材/判断题材时："
+            "若还没问过，先问想写个什么故事（不知道就用具体问题引导描述），"
+            "拿到描述后再调本工具，按描述匹配并用 settings_genre_pick 出卡；"
+            "给已有书判断题材时先看简介/故事；只有作家明说「根据标题选」才直接从标题判断。"
+            "不要用题材四问（爽点/红线/代价/斗什么）代替选题材。"
         ),
         fn=_read_genre_catalog,
     ),
@@ -616,12 +751,26 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
             "properties": {
                 "theme": {"type": "string", "description": "题材大类（必须来自 read_genre_catalog）"},
                 "sub_genre": {"type": "string", "description": "子类（可空；必须属于该大类）"},
-                "note": {"type": "string", "description": "推荐理由（一句话，给作家看）"},
+                "note": {"type": "string", "description": "推荐理由（一句话，给作家看；说清描述里哪点对上了）"},
+                "story": {"type": "string", "description": "作家描述的故事（一两句；匹配题材的依据）"},
+                "basis": {
+                    "type": "string",
+                    "enum": ["description", "title", "author"],
+                    "description": (
+                        "匹配依据：description=按作家描述（默认，story 必填）；"
+                        "title=作家让按书名选；author=作家让你定/随便"
+                    ),
+                },
             },
             "required": ["theme"],
         },
         description=(
             "把选定的 01 题材（大类+子类）做成采纳卡，作家点「采纳·写入」后落到题材面板。"
+            "先问作家想写个什么故事：有描述就按描述从目录匹配（story + basis=description）；"
+            "描述里带了主角/人物就一起用，note 说清主角/世界哪点对上了；"
+            "已有简介就把简介当 story 传；作家不知道就引导描述；"
+            "只有作家明说「根据标题选」（basis=title）或"
+            "「你定/随便」（basis=author）才跳过访谈。"
             "只用于选题材；爽点/红线/吃苦/战场用对应的题材四问工具。"
         ),
         fn=_settings_genre_pick,
@@ -644,10 +793,31 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
                     "enum": ["draft", "check"],
                     "description": "draft 起草候选 / check 体检",
                 },
+                "answers": {
+                    "type": "object",
+                    "description": (
+                        "作家对三问的回答（都可空）：protagonist=主角是谁/什么处境；"
+                        "taste=想要的味道/困境；musts=必须保留/必须避开。"
+                    ),
+                    "properties": {
+                        "protagonist": {"type": "string", "description": "主角是谁、什么处境"},
+                        "taste": {"type": "string", "description": "想要的味道/困境"},
+                        "musts": {"type": "string", "description": "必须保留/必须避开"},
+                    },
+                },
+                "skipped": {
+                    "type": "boolean",
+                    "description": "作家明确说跳过三问、直接按题材出稿时传 true",
+                },
             },
             "required": ["action"],
         },
-        description="简介 AI：draft 按三问起草候选；check 体检简介是否只有设定没钩子",
+        description=(
+            "简介 AI：draft 先问作家三问（主角/味道/保留避开，都可跳过），"
+            "拿到回答放进 answers 再出三条候选——工具自带书名＋题材目录＋五格，"
+            "不用先读设定；没带回答调 draft 会先把三问回给你，不会直接生成；"
+            "作家说跳过才传 skipped=true。check 体检简介是否只有设定没钩子。"
+        ),
         fn=_settings_intro,
     ),
 )
