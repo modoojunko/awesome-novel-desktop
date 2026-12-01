@@ -270,6 +270,16 @@ async def _settings_intro(
     except CapabilityError as e:
         return ToolResult(ok=False, summary=e.message)
     payload = {"action": action, "result": result}
+    if action == "draft":
+        # 卡面可采纳（c-agent-intro-card-adopt）：把候选提到 payload 顶层并带写回位置，
+        # 前端 ArtifactCard 才能出「选一条 + 采纳 · 写入」。value 不预置——写哪条由
+        # 作家在卡上选，不能默认第一条。
+        payload["stype"] = "story"
+        payload["field"] = "synopsis"
+        payload["candidates"] = [
+            c for c in result.get("candidates") or []
+            if isinstance(c, dict) and str(c.get("synopsis") or "").strip()
+        ]
     summary = _intro_check_digest(result) if action == "check" else _intro_draft_digest(result)
     if action == "check" and "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
         # 放首行：工具步折叠行/会话存档只留首行＋首个条目（assistant/loop.py:_step_note）
@@ -826,6 +836,12 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
             "拿到回答放进 answers 再出三条候选——工具自带书名＋题材目录＋五格，"
             "不用先读设定；没带回答调 draft 会先把三问回给你，不会直接生成；"
             "作家说跳过才传 skipped=true。check 体检简介是否只有设定没钩子。"
+            "draft 出卡后作家可在卡上选一条，点「采纳 · 写入」；"
+            "作家在对话里说「采纳第 N 条」时，先看摘要里那一条："
+            "末尾标着「…（本条续在卡上）」，说明这条在摘要里没给全——"
+            "别写回，也别自己补写，请作家在卡上选中第 N 条，点「采纳 · 写入」；"
+            "没这个标记就照常调 write_settings_field"
+            "（stype=story、field=synopsis、value=该条正文，不带序号和候选名）写回。"
         ),
         fn=_settings_intro,
     ),

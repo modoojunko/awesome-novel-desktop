@@ -22,6 +22,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
 import {
+  worldCardAdoptable,
   writeBackCharacter,
   writeBackSettingsField,
   writeBackVolume,
@@ -228,6 +229,67 @@ function ProsePlanBody({
   );
 }
 
+type IntroCandidate = { label?: string; synopsis?: string };
+
+/** 简介候选选择卡体（c-agent-intro-card-adopt）：选一条，footer「采纳 · 写入」落简介。 */
+function IntroCandidatesBody({
+  candidates,
+  picked,
+  onPick,
+}: {
+  candidates: IntroCandidate[];
+  picked: number;
+  onPick: (i: number) => void;
+}) {
+  return (
+    <div className="cd-intro-candidates" data-testid="intro-candidates">
+      {candidates.map((c, i) => {
+        const active = picked === i;
+        return (
+          <button
+            key={i}
+            type="button"
+            className={`cd-intro-candidate${active ? " picked" : ""}`}
+            aria-pressed={active}
+            data-testid={`intro-candidate-${i}`}
+            onClick={() => onPick(i)}
+            style={{
+              display: "block",
+              width: "100%",
+              textAlign: "left",
+              margin: "0 0 8px",
+              padding: "8px 10px",
+              borderRadius: 8,
+              border: active ? "1.5px solid var(--accent)" : "1px solid var(--border)",
+              background: active ? "var(--accent-soft)" : "transparent",
+              cursor: "pointer",
+              color: "inherit",
+              font: "inherit",
+            }}
+          >
+            <b
+              style={{
+                display: "block",
+                fontSize: 12,
+                color: active ? "var(--accent)" : "var(--muted)",
+                marginBottom: 4,
+              }}
+            >
+              {i + 1} · {c.label || `候选 ${i + 1}`}
+            </b>
+            <span style={{ display: "block", fontSize: 13, lineHeight: 1.7, whiteSpace: "pre-wrap" }}>
+              {c.synopsis || ""}
+            </span>
+          </button>
+        );
+      })}
+      <p style={{ margin: "2px 0 0", fontSize: 11.5, color: "var(--muted)" }}>
+        选一条，点下面「采纳 · 写入」；也可以直接说「采纳第 2 条」。
+      </p>
+    </div>
+  );
+}
+
 function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   const { data, id } = props;
   const ctx = useContext(DockCtx);
@@ -242,10 +304,28 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   const isSettingsField = payload.stype != null && payload.field != null && payload.value != null;
   const isWorldCard =
     data.kind === "text" && payload.topic != null && payload.draft != null && payload.vol_no == null;
+  const worldAdoptable =
+    !isWorldCard || worldCardAdoptable(String(payload.topic ?? ""), payload.value);
   const isCharacterDraft = payload.character_draft != null;
+  // 简介三候选卡（c-agent-intro-card-adopt）：候选在 payload 顶层、带 story.synopsis
+  // 写回位置；选一条后 footer 采纳。value 不在 payload（不能默认写第一条）。
+  const introCandidates = Array.isArray(payload.candidates)
+    ? (payload.candidates as IntroCandidate[]).filter((c) => c && typeof c === "object")
+    : [];
+  const isIntroDraft =
+    data.kind === "text" &&
+    payload.stype === "story" &&
+    payload.field === "synopsis" &&
+    introCandidates.length > 0;
+  const [introPick, setIntroPick] = useState(0);
   // 正文方案卡（c-agent-dialog-prose）：不写书——「开始生成」宿主桥开流
   const isProsePlan = data.kind === "prose_plan";
-  const adoptable = isVolumeDraft || isSettingsField || isWorldCard || isCharacterDraft;
+  const adoptable =
+    isVolumeDraft ||
+    isSettingsField ||
+    (isWorldCard && worldAdoptable) ||
+    isCharacterDraft ||
+    isIntroDraft;
   // 生成模型选择位（c-prose-plan-model-select）：默认本书模型；失效选择（配置被删
   // /模型不在清单）回退本书模型——请求也不得发旧按次对
   const [proseModelKey, setProseModelKey] = useState("");
@@ -280,6 +360,15 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
         receipt = await writeBackWorld(data.projectId, payload);
       } else if (isCharacterDraft) {
         receipt = await writeBackCharacter(data.projectId, payload);
+      } else if (isIntroDraft) {
+        const picked = introCandidates[introPick] ?? introCandidates[0];
+        const synopsis = String(picked?.synopsis ?? "").trim();
+        if (!synopsis) throw new Error("这张卡没有可写入的简介候选。");
+        receipt = await writeBackSettingsField(data.projectId, {
+          stype: "story",
+          field: "synopsis",
+          value: synopsis,
+        });
       } else {
         throw new Error("这张卡没有对应的写入动作——按卡面提示回面板操作。");
       }
@@ -301,7 +390,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
       }
       ctx.up({ id, role: "assistant", content: "", msgStatus: "finished", cards: [{ code: "artifact", data: { ...data, status: "adopted" } }] });
       // 写回后按域刷新（c-agent-panel-consolidate）：settings 域走宿主 dirty 守卫
-      ctx.refreshDomain?.(isSettingsField || isWorldCard ? "settings" : "chapters");
+      ctx.refreshDomain?.(isSettingsField || isWorldCard || isIntroDraft ? "settings" : "chapters");
       ctx.up({ id: `rcpt-${id}`, role: "assistant", content: receipt });
     } catch (e) {
       ctx.up({
@@ -352,7 +441,9 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
       <div className="cd-card-head">
         <b>{isProsePlan ? "正文方案" : "产物"}</b>
         {status === "adopted" && (
-          <span className="cd-badge ok">{isProsePlan ? "已开始生成 ✓" : "已建卡 ✓"}</span>
+          <span className="cd-badge ok">
+            {isProsePlan ? "已开始生成 ✓" : isCharacterDraft ? "已建卡 ✓" : "已采纳 ✓"}
+          </span>
         )}
         {status === "stale" && <span className="cd-badge">旧版</span>}
       </div>
@@ -369,6 +460,12 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
                 }
               : undefined
           }
+        />
+      ) : isIntroDraft ? (
+        <IntroCandidatesBody
+          candidates={introCandidates}
+          picked={introPick}
+          onPick={setIntroPick}
         />
       ) : (
         <CardBody kind={data.kind} payload={payload} />
@@ -397,7 +494,11 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
               采纳 · 写入
             </button>
           )}
-          {status === "stale" ? (
+          {isWorldCard && !worldAdoptable ? (
+            <span className="cd-dim">
+              这张是描述稿——去世界面板手动贴成条目。
+            </span>
+          ) : status === "stale" ? (
             <span className="cd-dim">
               {isProsePlan ? "已有新方案开生成过——点「开始生成」换成这一版。" : "已有一版采纳过——点采纳就换成这一版。"}
             </span>
@@ -1107,6 +1208,11 @@ function cardTargetKey(kind: string, payload: unknown): string {
   if (typeof d.ref === "string" && d.ref) return d.ref;
   if (typeof d.entry_id === "string" && d.entry_id) return d.entry_id;
   if (typeof d.chapter_ref === "string" && d.chapter_ref) return d.chapter_ref;
+  // 设定字段卡按字段判 stale（简介三候选/题材目录/世界格）；原先一律按 kind="text"
+  // 会把不同字段的卡互相标旧（c-agent-intro-card-adopt）。
+  if (typeof d.stype === "string" && d.stype && typeof d.field === "string" && d.field) {
+    return `${d.stype}.${d.field}`;
+  }
   return kind;
 }
 

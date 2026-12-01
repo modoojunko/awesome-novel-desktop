@@ -365,6 +365,59 @@ def test_write_settings_field_cap_genre_merges_without_clobber(monkeypatch):
     assert res["entity"] == "settings:genre:battlefield"
 
 
+def test_write_settings_field_cap_core_promise_splits_value_and_note(monkeypatch):
+    """review P3：agent 直写看点 {value,note} 要拆两字段——整 dict 塞 str 字段 400。"""
+    from assistant.caps.settings import write_settings_field_cap
+
+    card = {"core_promise": "旧承诺", "promise_note": "旧备注", "forbidden_list": []}
+    storage = _FakeStorage({})
+    put_capture: dict = {}
+    _patch_settings_env(monkeypatch, storage, card, put_capture)
+
+    res = _run(
+        write_settings_field_cap(
+            "n1", "genre", "core_promise",
+            {"value": "以弱破强", "note": "读者要看到弱者翻盘"}, "u1",
+        )
+    )
+    payload = put_capture["payload"]
+    assert payload["core_promise"] == "以弱破强"
+    assert payload["promise_note"] == "读者要看到弱者翻盘"
+    assert res["before"] == "旧承诺"
+    assert "以弱破强" in res["after"]
+    assert "弱者翻盘" in res["after"]  # 卡面回执是人话，不是裸 JSON
+
+    # 单条 dict 无 note：不洗掉作者既有 promise_note
+    _run(write_settings_field_cap("n1", "genre", "core_promise", {"value": "绝处逢生"}, "u1"))
+    assert put_capture["payload"]["core_promise"] == "绝处逢生"
+    assert put_capture["payload"]["promise_note"] == "旧备注"
+
+
+def test_preview_write_settings_field_core_promise_is_human_text(monkeypatch):
+    """授权卡「改成什么」是人话：{value,note} 不能原样上卡（boss 红线裸 JSON）。"""
+    from assistant.tools import get_tool
+
+    tool = get_tool("write_settings_field")
+    assert tool is not None and tool.preview_builder is not None
+
+    card = {"core_promise": "旧承诺", "promise_note": "旧备注"}
+    _patch_settings_env(monkeypatch, _FakeStorage({}), card, {})
+    project = SimpleNamespace(id="n1", root_path="/tmp/page-ops-book")
+    pv = _run(
+        tool.preview_builder(
+            {
+                "stype": "genre",
+                "field": "core_promise",
+                "value": {"value": "以弱破强", "note": "读者要看到弱者翻盘"},
+            },
+            project,
+        )
+    )
+    after = pv["changes"][0]["after"]
+    assert after == "以弱破强（读者要看到弱者翻盘）"
+    assert "{" not in after and "value" not in after
+
+
 def test_write_settings_field_cap_story_and_world(monkeypatch):
     """story.synopsis 单键写不覆盖 story.yaml 其他键；world v2 键合并写。"""
     from assistant.caps.settings import write_settings_field_cap

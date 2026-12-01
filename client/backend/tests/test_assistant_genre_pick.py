@@ -115,3 +115,53 @@ def test_genre_prime_hint_reads_catalog_on_narrow_intent():
     assert genre_prime_hint("set:genre", "根据标题帮我选题材", explicit) == explicit
     assert genre_prime_hint("ch:og", "根据标题帮我选题材") is None
     assert genre_prime_hint("set:genre", "给我几个爽点") is None
+
+
+def test_clean_battlefield_normalizes_dicts_to_ids():
+    """battlefield 写回契约是 list[str]；生成核的 {tagId}/{text} 要归一。"""
+    from assistant.caps.settings import _clean_battlefield
+
+    assert _clean_battlefield(
+        [{"tagId": "battlefield:status"}, {"text": "脸面"}, "", None]
+    ) == ["battlefield:status", "脸面"]
+
+
+def test_ensure_genre_value_rejects_empty_candidates():
+    """空候选不能写：否则采纳会把作者已有禁区/战场/看点清空。"""
+    import pytest
+
+    from assistant.caps.settings import CapabilityError, _ensure_genre_value
+
+    for field, value in (
+        ("forbidden_list", []),
+        ("battlefield", []),
+        ("core_promise", ""),
+        ("core_promise", {"value": "", "note": ""}),
+    ):
+        with pytest.raises(CapabilityError):
+            _ensure_genre_value(field, value)
+
+    _ensure_genre_value("forbidden_list", [{"tagId": "forbidden:no-deus-ex-machina"}])
+    _ensure_genre_value("battlefield", ["battlefield:status"])
+    _ensure_genre_value("core_promise", {"value": "以弱破强"})
+
+
+def test_core_promise_fields_maps_ai_value_shapes():
+    """生成核的 {value,note}/多看点数组不能整包塞 core_promise（NovelGenreIn 是 str）。"""
+    from assistant.caps.settings import _core_promise_fields
+
+    assert _core_promise_fields({"value": "以弱破强", "note": "读者要看到弱者翻盘"}) == {
+        "core_promise": "以弱破强",
+        "promise_note": "读者要看到弱者翻盘",
+    }
+    # 只有 note：不写空标签，note 落到 promise_note
+    assert _core_promise_fields({"note": "翻盘瞬间要爽"}) == {
+        "core_promise": "",
+        "promise_note": "翻盘瞬间要爽",
+    }
+    # 多看点数组：镜像面板多选语义——标签置空、各条 note 拼接
+    assert _core_promise_fields(
+        [{"value": "以弱破强", "note": "弱者翻盘"}, {"value": "绝处逢生", "note": "死里逃生"}]
+    ) == {"core_promise": "", "promise_note": "弱者翻盘\n死里逃生"}
+    # 纯字符串原样
+    assert _core_promise_fields("以弱破强") == {"core_promise": "以弱破强"}

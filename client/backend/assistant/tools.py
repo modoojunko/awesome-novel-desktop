@@ -1202,7 +1202,7 @@ async def _saved_world_current(ctx: ToolContext, topic: str) -> str:
     return _world_text(raw.get(key))
 
 
-async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", current: str = ""):
+async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: str = ""):
     from assistant.caps.world import draft_world_cap
 
     topic_text = str(topic or "").strip()
@@ -1215,10 +1215,22 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
     used_saved = not current_text
     if used_saved:
         current_text = await _saved_world_current(ctx, topic_text)
+    # 面板 chips 只传 topic；条目格形状按题名补默认（与 WorldSettingPanel SINK_SHAPE
+    # 同口径）——否则势力/铁律被当成一段话生成，写回时没有结构化条目。
+    # 只在**没传**时推断；模型显式要 text（写一段话）必须尊重。
+    shape_text = str(shape or "").strip()
+    if not shape_text:
+        if topic_text in ("势力",):
+            shape_text = "faction"
+        elif topic_text in ("世界铁律", "铁律", "历史与旧账", "历史", "更多世界细节", "细节"):
+            shape_text = "kv"
+        else:
+            shape_text = "text"
     result = await draft_world_cap(
         ctx.novel_id, ctx.user_id,
-        {"topic": topic_text, "shape": str(shape or "text"), "current": current_text},
+        {"topic": topic_text, "shape": shape_text, "current": current_text},
     )
+    raw_value = result.get("value") if isinstance(result, dict) else None
     draft = result.get("draft") or result.get("content") or result
     # 生成核偶发把 {value: 文本} 包成 dict 或再包一层 JSON 串（真机实锤）——
     # 剥回纯文本，卡面可读、采纳写回不会把 JSON 串存进世界字段
@@ -1232,7 +1244,14 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
                 draft = inner.get("value") or inner.get("draft") or inner.get("text") or draft
         except (ValueError, TypeError):
             pass
-    text = draft if isinstance(draft, str) else _json_dump(draft)
+    if isinstance(draft, list):
+        # 条目格（势力/铁律等）是列表：摘要＝人话逐行「名目：内容」，不能 _json_dump
+        # 上对话——step note/模型工具结果都读摘要（review P2：chips 本版首次产条目卡）。
+        text = _world_text(draft)
+    elif isinstance(draft, str):
+        text = draft
+    else:
+        text = _json_dump(draft)
     summary = digest_text(f"世界观「{topic_text}」候选已出", text)
     if used_saved and "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
         # 放首行：工具步折叠行/会话存档只留首行＋首个条目（assistant/loop.py:_step_note）
@@ -1245,7 +1264,16 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
     return ToolResult(
         ok=True,
         summary=summary,
-        card={"kind": "text", "payload": {"topic": topic_text, "draft": text, "origin": "divergent"}},
+        card={
+            "kind": "text",
+            "payload": {
+                "topic": topic_text,
+                "draft": text,
+                "origin": "divergent",
+                "value": raw_value,
+                "shape": shape_text,
+            },
+        },
     )
 
 
@@ -1779,7 +1807,7 @@ async def _preview_write_settings_field(args: dict, project):
     字段回喂模型改对再来——作家不该看到一张写不成的授权单（2026-11-21 实锤：
     story.premise 弹卡裸 JSON）。读现值失败才回落（闸不受影响）。
     """
-    from assistant.caps.settings import read_settings_field
+    from assistant.caps.settings import _core_promise_fields, read_settings_field
 
     stype = str(args.get("stype") or "")
     field = str(args.get("field") or "")
@@ -1806,10 +1834,18 @@ async def _preview_write_settings_field(args: dict, project):
             before = await read_settings_field(project.id, stype, field, "")
         except Exception:  # noqa: BLE001——读不到现值就只给 after（闸不受影响）
             before = ""
+    # 卡面上「改成什么」必须是人话：core_promise 的 {value,note}/多看点数组
+    # 原样上卡就是裸 JSON（boss 红线）——与写核同口径拆成一句话。
+    after = value
+    if stype == "genre" and field == "core_promise":
+        fields = _core_promise_fields(value)
+        after = fields["core_promise"] or fields.get("promise_note") or ""
+        if fields.get("promise_note") and fields.get("core_promise"):
+            after = f"{fields['core_promise']}（{fields['promise_note']}）"
     return {
         "tool": "write_settings_field",
         "entity": f"settings:{stype}:{field}",
-        "changes": [{"field": field, "label": label, "before": before, "after": value}],
+        "changes": [{"field": field, "label": label, "before": before, "after": after}],
     }
 
 

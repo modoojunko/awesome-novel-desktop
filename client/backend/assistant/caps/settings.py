@@ -7,6 +7,7 @@ Depends 占位按位传），失败归一 CapabilityError（人话消息，工�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
@@ -119,6 +120,62 @@ async def arc_ai_action(
 # 字段 → 作家看得懂的标签（授权卡/回执共用；键名是内部契约，绝不上卡面）
 # genre 不含 theme/sub_genre（c-agent-page-field-truth）：题材目录写走
 # settings_genre_pick 采纳卡单一通道（前端成对写整包 PUT），不在此开第二写路。
+def _clean_battlefield(value: Any) -> Any:
+    """battlefield 契约是 list[str]；生成核给 [{tagId}|{text}]，写回前归一。"""
+    if not isinstance(value, list):
+        return value
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, dict):
+            item = item.get("tagId") or item.get("text") or item.get("value") or ""
+        text = str(item or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _core_promise_fields(value: Any) -> dict[str, str]:
+    """core_promise 的 AI 值拆写：dict→标签+note，list→只拼 note（面板多选同口径）。"""
+    if isinstance(value, list):
+        notes = []
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("note") or item.get("value") or "").strip()
+            if text:
+                notes.append(text)
+        return {"core_promise": "", "promise_note": "\n".join(notes)}
+    if isinstance(value, dict):
+        out = {"core_promise": str(value.get("value") or value.get("core_promise") or "").strip()}
+        note = str(value.get("note") or value.get("promise_note") or "").strip()
+        if note:
+            out["promise_note"] = note
+        return out
+    return {"core_promise": str(value or "").strip()}
+
+
+def _ensure_genre_value(field: str, value: Any) -> None:
+    """空候选不写：生成核空数组/空值会清空作者已有禁区/战场/看点。"""
+    if field in ("forbidden_list", "battlefield"):
+        if not isinstance(value, list) or not value:
+            raise CapabilityError("卡上没有候选，不能清空已有设定——回题材面板重出。")
+    elif field == "core_promise":
+        if isinstance(value, list):
+            usable = any(
+                isinstance(item, dict)
+                and (str(item.get("value") or "").strip() or str(item.get("note") or "").strip())
+                for item in value
+            )
+        elif isinstance(value, dict):
+            usable = bool(
+                str(value.get("value") or "").strip() or str(value.get("note") or "").strip()
+            )
+        else:
+            usable = bool(str(value or "").strip())
+        if not usable:
+            raise CapabilityError("卡上没有可用看点，不能清空已有设定——回题材面板重出。")
+
+
 SETTINGS_FIELD_WRITE: dict[str, dict[str, str]] = {
     "genre": {
         "core_promise": "核心承诺",
@@ -213,14 +270,25 @@ async def write_settings_field_cap(
 
             card = await get_novel_genre(db, novel_id)
             before = str(card.get(field, "") or "")
-            merged = {**card, field: value}
+            if field == "battlefield":
+                value = _clean_battlefield(value)
+            _ensure_genre_value(field, value)
+            if field == "core_promise":
+                merged = {**card, **_core_promise_fields(value)}
+            else:
+                merged = {**card, field: value}
             try:
                 payload = NovelGenreIn.model_validate(merged).model_dump()
             except Exception as e:  # noqa: BLE001——校验失败归一人话
                 raise CapabilityError(f"写入后校验不过（字段值不合法）：{e}") from e
             await put_novel_genre(db, novel_id, payload)
             await db.commit()
-            return {"entity": f"settings:{stype}:{field}", "before": before, "after": str(value)}
+            after = merged.get(field)
+            if field == "core_promise":
+                after = merged.get("core_promise") or merged.get("promise_note") or ""
+                if merged.get("core_promise") and merged.get("promise_note"):
+                    after = f"{merged['core_promise']}（{merged['promise_note']}）"
+            return {"entity": f"settings:{stype}:{field}", "before": before, "after": str(after or "")}
 
         if stype == "story":
             story = await get_storage().read_yaml(project.root_path, "story.yaml") or {}

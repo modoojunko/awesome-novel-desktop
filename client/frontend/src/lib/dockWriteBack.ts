@@ -2,11 +2,45 @@
 // 从 Aui2Dock 抽出为纯函数（lib 层可单测）；写回走各面既有 PUT/建卡链，
 // 写完由调用方（ArtifactCard）上抛 refreshDomain 走宿主 dirty 守卫刷新面板。
 
-// 世界观文本格 sink（factions/constraints 是条目数组——文本草稿不直写，回执引导手动贴）
+// 世界观卡 topic 是中文要素名；写回字段是 v2 短键（面板 SINK_TOPIC 同口径）。
+// 简写别名对齐后端 _WORLD_TOPIC_ALIASES（assistant/tools.py）——工具描述给模型的
+// 是「力量体系/代价/历史/势力/铁律」，别名不认就会把结构化条目卡误判成描述稿。
+// 英文键保留兼容旧卡/测试。
+const WORLD_TOPIC_TO_KEY: Record<string, string> = {
+  世界舞台: "stage",
+  力量体系: "power",
+  力量的代价: "cost",
+  历史与旧账: "history",
+  势力: "factions",
+  世界铁律: "constraints",
+  更多世界细节: "extra",
+  舞台: "stage",
+  力量: "power",
+  代价: "cost",
+  历史: "history",
+  铁律: "constraints",
+  细节: "extra",
+  stage: "stage",
+  power: "power",
+  cost: "cost",
+  history: "history",
+  factions: "factions",
+  constraints: "constraints",
+  extra: "extra",
+};
 const WORLD_TEXT_SINKS = new Set(["stage", "power", "cost"]);
+const WORLD_ENTRY_KEYS = new Set(["history", "factions", "constraints", "extra"]);
 
 export function worldTopicWritable(topic: string): boolean {
-  return WORLD_TEXT_SINKS.has(topic);
+  return WORLD_TEXT_SINKS.has(WORLD_TOPIC_TO_KEY[topic] ?? topic);
+}
+
+/** 这张世界卡现在能不能被采纳：文本格看 sink；条目格必须有结构化 rows。
+ *  显式 shape=text 的势力/铁律卡是描述稿，写回层没目标——卡面不出采纳按钮。 */
+export function worldCardAdoptable(topic: string, value: unknown): boolean {
+  const key = WORLD_TOPIC_TO_KEY[topic] ?? topic;
+  if (WORLD_ENTRY_KEYS.has(key)) return Array.isArray(value) && value.length > 0;
+  return WORLD_TEXT_SINKS.has(key);
 }
 
 export async function writeBackVolume(
@@ -38,6 +72,59 @@ export async function writeBackSettingsField(
     throw new Error("这张卡没带写入位置（stype/field 缺失）——回面板手动贴一下。");
   }
   const { api } = await import("@/lib/api");
+  // story 不走 /settings/{stype}：SINGLE_FILE_TYPES 明确排除 story（settings/router.py），
+  // 专端点是 /novels/{id}/story 与 /story/arc（novels/router.py）。
+  if (stype === "story") {
+    if (field === "synopsis") {
+      const synopsis = String(payload.value ?? "").trim();
+      await api.put(`/novels/${projectId}/story`, { synopsis });
+      return "已写进简介并保存——切回简介面板就能看到。";
+    }
+    if (field === "arc") {
+      // 主线卡两种动作：draft=全景+结局一起覆盖；calibrate=只合并结局三问，
+      // 绝不能把全景洗掉（面板 StoryArcForm 同语义）。空卡不写——面板端也是
+      // 只有 fullstory/三问有内容才给采纳，否则会把作者现有主线洗空。
+      const value = (payload.value ?? {}) as Record<string, unknown>;
+      const ending =
+        value.ending && typeof value.ending === "object"
+          ? (value.ending as Record<string, unknown>)
+          : value;
+      const action = String(payload.arc_action ?? "");
+      const draftMode = action === "draft" || (!action && value.fullstory != null);
+      if (draftMode) {
+        if (!String(value.fullstory ?? "").trim()) {
+          throw new Error("这张主线草稿没有全景内容，不能采纳——回主线面板重出。");
+        }
+      } else if (!["scene", "hero", "tone"].some((k) => String(ending[k] ?? "").trim())) {
+        throw new Error("这张结局校准卡三问都是空的，不能采纳——回主线面板重出。");
+      }
+      const cur = (await api.get(`/novels/${projectId}/story/arc`)) as Record<string, unknown> | null;
+      const next = { ...(cur ?? {}) };
+      const curEnding =
+        next.ending && typeof next.ending === "object"
+          ? (next.ending as Record<string, unknown>)
+          : {};
+      if (draftMode) {
+        next.fullstory = value.fullstory;
+        next.ending = {
+          scene: String(ending.scene ?? ""),
+          hero: String(ending.hero ?? ""),
+          tone: String(ending.tone ?? ""),
+        };
+      } else {
+        next.ending = {
+          scene: String(ending.scene ?? curEnding.scene ?? ""),
+          hero: String(ending.hero ?? curEnding.hero ?? ""),
+          tone: String(ending.tone ?? curEnding.tone ?? ""),
+        };
+      }
+      await api.put(`/novels/${projectId}/story/arc`, next);
+      return payload.arc_action === "calibrate"
+        ? "已写进结局三问并保存——切回主线面板就能看到。"
+        : "已写进主线并保存——切回主线面板就能看到。";
+    }
+    throw new Error("story 只支持 synopsis/arc 写回。");
+  }
   const cur = (await api.get(`/novels/${projectId}/settings/${stype}`)) as Record<string, unknown> | null;
   const data = { ...(cur ?? {}) };
   // 01 题材目录卡（c-agent-genre-pick）：theme/sub_genre 成对写，其余字段保持。
@@ -56,7 +143,48 @@ export async function writeBackSettingsField(
   // （forbidden_list/battlefield 为归一化数组、cost_ratio 为数值——形状即契约）。
   // 多看点数组（复测 P2 补刀）：镜像面板多选语义——core_promise 置空、note 拼接各条，
   // 不把数组塞进字符串字段（toString＝[object Object] 污染）。
-  let merged: Record<string, unknown> = { [field]: payload.value };
+  let fieldValue = payload.value;
+  // battlefield 契约是 list[str]；生成核给 [{tagId}|{text}]——写回前归一，
+  // 否则 /settings/genre 的 NovelGenreIn 校验不过（定对手卡采纳 400）。
+  if (stype === "genre" && field === "battlefield" && Array.isArray(fieldValue)) {
+    fieldValue = fieldValue
+      .map((item) => {
+        if (item && typeof item === "object") {
+          const o = item as Record<string, unknown>;
+          return String(o.tagId ?? o.text ?? o.value ?? "").trim();
+        }
+        return String(item ?? "").trim();
+      })
+      .filter(Boolean);
+  }
+  // 空候选不写：生成核返回空数组/空值时卡面仍可能出采纳按钮，直接 PUT 会把
+  // 作者已有禁区/战场/看点洗掉（面板 AI 卡无候选时不给有效采纳）。
+  if (stype === "genre") {
+    if (field === "forbidden_list" || field === "battlefield") {
+      if (!Array.isArray(fieldValue) || fieldValue.length === 0) {
+        throw new Error("卡上没有候选，不能清空已有设定——回题材面板重出。");
+      }
+    } else if (field === "core_promise") {
+      const usable = Array.isArray(fieldValue)
+        ? fieldValue.some((item) => {
+            if (!item || typeof item !== "object") return false;
+            const o = item as Record<string, unknown>;
+            return !!(String(o.value ?? "").trim() || String(o.note ?? "").trim());
+          })
+        : typeof fieldValue === "string"
+          ? fieldValue.trim().length > 0
+          : !!fieldValue && typeof fieldValue === "object"
+            ? !!(
+                String((fieldValue as Record<string, unknown>).value ?? "").trim() ||
+                String((fieldValue as Record<string, unknown>).note ?? "").trim()
+              )
+            : false;
+      if (!usable) {
+        throw new Error("卡上没有可用看点，不能清空已有设定——回题材面板重出。");
+      }
+    }
+  }
+  let merged: Record<string, unknown> = { [field]: fieldValue };
   if (field === "core_promise" && payload.value != null) {
     const v = payload.value;
     if (Array.isArray(v)) {
@@ -86,14 +214,43 @@ export async function writeBackWorld(
   payload: Record<string, unknown>,
 ): Promise<string> {
   const topic = String(payload.topic ?? "");
+  const key = WORLD_TOPIC_TO_KEY[topic] ?? topic;
   const draft = String(payload.draft ?? "").trim();
   if (!topic || !draft) {
     throw new Error("这张卡没带写入位置（topic/draft 缺失）——回面板手动贴一下。");
   }
-  if (!worldTopicWritable(topic)) {
-    throw new Error(`「${topic}」是条目格，草稿是散文形态——照着卡在面板上贴成条目更稳。`);
-  }
   const { api } = await import("@/lib/api");
+  if (WORLD_ENTRY_KEYS.has(key)) {
+    const rows = payload.value;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new Error(`「${topic}」是条目格，这张卡没带结构化条目——回世界面板贴一下。`);
+    }
+    const cur = (await api.get(`/novels/${projectId}/settings/world`)) as Record<string, unknown> | null;
+    const caps: Record<string, number> = { factions: 6, constraints: 10, history: 100, extra: 50 };
+    const keyOf = (row: unknown): string => {
+      if (!row || typeof row !== "object") return "";
+      const o = row as Record<string, unknown>;
+      return String(key === "factions" ? o.name ?? "" : o.key ?? "").trim();
+    };
+    const existing = Array.isArray(cur?.[key]) ? (cur[key] as unknown[]) : [];
+    // 与面板 WorldSettingPanel.adopt 同语义：按名/键去重、只追加新行——整格替换
+    // 会在 AI 只回增量/截断时丢掉作者已有条目（c-world-draft-input P2）。
+    const seen = new Set(existing.map(keyOf).filter(Boolean));
+    const add = rows.filter((row) => {
+      const k = keyOf(row);
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    const next = [...existing, ...add].slice(0, caps[key] ?? rows.length);
+    const data = { ...(cur ?? {}), [key]: next };
+    await api.put(`/novels/${projectId}/settings/world`, data);
+    const added = next.length - existing.length;
+    return `已加入世界·${topic} ${added} 条（原 ${existing.length} → ${next.length}）——切回面板就能看到。`;
+  }
+  if (!WORLD_TEXT_SINKS.has(key)) {
+    throw new Error(`「${topic}」不是可写回的世界要素——回世界面板贴一下。`);
+  }
   const cur = (await api.get(`/novels/${projectId}/settings/world`)) as Record<string, unknown> | null;
   const data = { ...(cur ?? {}) };
   // 生成端偶发双层 JSON 串（后端已剥一层，这里再兜一次）——存纯文本
@@ -106,7 +263,7 @@ export async function writeBackWorld(
   } catch {
     /* 非 JSON 串原样写 */
   }
-  data[topic] = text;
+  data[key] = text;
   await api.put(`/novels/${projectId}/settings/world`, data);
   return "已写进世界设定并保存——切回面板就能看到。";
 }

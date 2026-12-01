@@ -208,3 +208,74 @@ describe("CardBody 题材采纳卡（c-agent-genre-pick）", () => {
     expect(screen.queryByText("value")).toBeNull();
   });
 });
+
+describe("主线 arc 卡标签", () => {
+  it("fullstory/ending 走人话标签，不露内部键", () => {
+    renderBody("text", {
+      stype: "story",
+      field: "arc",
+      value: {
+        fullstory: "从矿工做到术士",
+        ending: { scene: "关门那一刻", hero: "成了守门人", tone: "冷" },
+      },
+    });
+    expect(screen.getByText("全书走向")).toBeTruthy();
+    expect(screen.getByText("从矿工做到术士")).toBeTruthy();
+    expect(screen.getByText("结局画面")).toBeTruthy();
+    expect(screen.getByText("主角终态")).toBeTruthy();
+    expect(screen.getByText("基调")).toBeTruthy();
+    expect(screen.queryByText("fullstory")).toBeNull();
+  });
+
+  it("校准卡三问全部上卡面，note 只落备注（review P2 盲采纳）", () => {
+    renderBody("text", {
+      stype: "story",
+      field: "arc",
+      arc_action: "calibrate",
+      value: {
+        scene: "火烧钟楼那一夜",
+        hero: "独自守住了城门",
+        tone: "又冷又燃",
+        note: "把结局收紧到一夜之内",
+      },
+    });
+    expect(screen.getByText("结局画面")).toBeTruthy();
+    expect(screen.getByText("火烧钟楼那一夜")).toBeTruthy();
+    expect(screen.getByText("主角终态")).toBeTruthy();
+    expect(screen.getByText("独自守住了城门")).toBeTruthy();
+    expect(screen.getByText("基调")).toBeTruthy();
+    expect(screen.getByText("备注")).toBeTruthy();
+    expect(screen.getByText("把结局收紧到一夜之内")).toBeTruthy();
+  });
+});
+
+describe("世界观条目卡（draft_worldbuilding kv/faction）", () => {
+  it("势力条目按「名＋内容」逐行，不出 0/1 编号", () => {
+    renderBody("text", {
+      topic: "势力",
+      draft: "教会：掌圣徽",
+      shape: "faction",
+      value: [
+        { name: "教会", note: "掌圣徽与审判" },
+        { name: "王室", note: "收税与征兵" },
+      ],
+    });
+    expect(screen.getByText("教会")).toBeTruthy();
+    expect(screen.getByText("掌圣徽与审判")).toBeTruthy();
+    expect(screen.getByText("王室")).toBeTruthy();
+    expect(screen.queryByText("0")).toBeNull();
+    expect(screen.queryByText("1")).toBeNull();
+  });
+
+  it("铁律条目按「名目＋内容」逐行，不露英文键 key", () => {
+    renderBody("text", {
+      topic: "世界铁律",
+      draft: "铁律一：不许复活",
+      shape: "kv",
+      value: [{ key: "铁律一", value: "不许复活" }],
+    });
+    expect(screen.getByText("铁律一")).toBeTruthy();
+    expect(screen.getByText("不许复活")).toBeTruthy();
+    expect(screen.queryByText("key")).toBeNull();
+  });
+});

@@ -209,6 +209,35 @@ async def test_settings_intro_draft_summary_has_all_three(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_settings_intro_draft_card_carries_adopt_target(monkeypatch):
+    """卡面可采纳：候选提到 payload 顶层 + story.synopsis 写回位置；不预置 value。"""
+    from assistant import tools_settings
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    async def fake_intro(novel_id, action, user_id, body=None):
+        return {
+            "candidates": [
+                {"label": "甲", "synopsis": "第一版简介"},
+                {"label": "乙", "synopsis": "第二版简介"},
+            ],
+            "act": "replace",
+        }
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", fake_intro)
+    ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
+    res = await tools_settings._settings_intro(ctx, "draft", skipped=True)
+
+    payload = res.card["payload"]
+    assert payload["stype"] == "story"
+    assert payload["field"] == "synopsis"
+    assert [c["synopsis"] for c in payload["candidates"]] == ["第一版简介", "第二版简介"]
+    assert "value" not in payload  # 写哪条由作家在卡上选
+
+
+@pytest.mark.asyncio
 async def test_settings_intro_check_lists_gaps_and_taboo(monkeypatch):
     from assistant import tools_settings
 
@@ -464,6 +493,86 @@ async def test_worldbuilding_draft_warns_unsaved_empty_saved(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_worldbuilding_draft_infers_entry_shape_and_value(monkeypatch):
+    """势力/铁律只传 topic 时按题名补 shape，并保留结构化 value 供写回。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return ""
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": [{"name": "教会", "note": "掌圣徽"}], "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(novel_id="n", root_path="", user_id="u")
+
+    res = await _draft_worldbuilding(ctx, topic="势力")
+    assert calls[0]["shape"] == "faction"
+    assert res.card["payload"]["shape"] == "faction"
+    assert res.card["payload"]["value"] == [{"name": "教会", "note": "掌圣徽"}]
+    # 摘要/卡面草稿是人话逐条——条目列表不许 _json_dump 上对话（review P2）
+    assert res.card["payload"]["draft"] == "教会：掌圣徽"
+    assert "教会：掌圣徽" in res.summary
+    assert "[{" not in res.summary and '"name"' not in res.summary
+
+
+@pytest.mark.asyncio
+async def test_worldbuilding_draft_kv_alias_summary_is_human_lines(monkeypatch):
+    """「铁律」别名 → kv 条目；摘要按「名目：内容」逐行，模型工具结果不是 JSON。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return ""
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": [{"key": "铁律一", "value": "不许复活"}], "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(novel_id="n", root_path="", user_id="u")
+
+    res = await _draft_worldbuilding(ctx, topic="铁律")
+    assert calls[0]["shape"] == "kv"
+    assert res.card["payload"]["draft"] == "铁律一：不许复活"
+    assert "铁律一：不许复活" in res.summary
+    assert '"key"' not in res.summary
+
+
+@pytest.mark.asyncio
+async def test_worldbuilding_draft_respects_explicit_text_shape(monkeypatch):
+    """模型显式要一段话（shape=text）时不能被题名推断改成 faction。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return ""
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": "一段关于势力的描述", "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(novel_id="n", root_path="", user_id="u")
+
+    res = await _draft_worldbuilding(ctx, topic="势力", shape="text")
+    assert calls[0]["shape"] == "text"
+    assert res.card["payload"]["shape"] == "text"
+    assert res.card["payload"]["value"] == "一段关于势力的描述"
+
+
+@pytest.mark.asyncio
 async def test_worldbuilding_draft_puts_text_in_summary(monkeypatch):
     from assistant.tools import ToolContext, _draft_worldbuilding
 
@@ -517,6 +626,9 @@ async def test_arc_draft_summary_has_fullstory_and_ending(monkeypatch):
     assert "结局画面：关门那一刻" in res.summary
     assert "主角终态：成了守门人" in res.summary
     assert "还没写进书里" in res.summary
+    assert res.card["payload"]["stype"] == "story"
+    assert res.card["payload"]["field"] == "arc"
+    assert res.card["payload"]["arc_action"] == "draft"
 
 
 @pytest.mark.asyncio
