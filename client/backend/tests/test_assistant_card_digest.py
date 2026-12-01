@@ -518,6 +518,31 @@ async def test_worldbuilding_draft_infers_entry_shape_and_value(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_worldbuilding_draft_respects_explicit_text_shape(monkeypatch):
+    """模型显式要一段话（shape=text）时不能被题名推断改成 faction。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return ""
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": "一段关于势力的描述", "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(novel_id="n", root_path="", user_id="u")
+
+    res = await _draft_worldbuilding(ctx, topic="势力", shape="text")
+    assert calls[0]["shape"] == "text"
+    assert res.card["payload"]["shape"] == "text"
+    assert res.card["payload"]["value"] == "一段关于势力的描述"
+
+
+@pytest.mark.asyncio
 async def test_worldbuilding_draft_puts_text_in_summary(monkeypatch):
     from assistant.tools import ToolContext, _draft_worldbuilding
 

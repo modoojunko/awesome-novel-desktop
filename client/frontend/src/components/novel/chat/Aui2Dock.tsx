@@ -434,7 +434,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
         <b>{isProsePlan ? "正文方案" : "产物"}</b>
         {status === "adopted" && (
           <span className="cd-badge ok">
-            {isProsePlan ? "已开始生成 ✓" : isIntroDraft ? "已采纳 ✓" : "已建卡 ✓"}
+            {isProsePlan ? "已开始生成 ✓" : isCharacterDraft ? "已建卡 ✓" : "已采纳 ✓"}
           </span>
         )}
         {status === "stale" && <span className="cd-badge">旧版</span>}

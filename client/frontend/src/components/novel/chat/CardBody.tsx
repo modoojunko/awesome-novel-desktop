@@ -14,7 +14,7 @@ const GENERIC_LABELS: Record<string, string> = {
   persona: "人设", duty: "差事", entrance: "进场", exit_note: "退场",
   checks: "自检", warnings: "提醒", diff: "差异", one_liner: "一句话",
   constraints_used: "写法约束", value: "内容", theme: "题材", sub_genre: "子类",
-  reason: "理由",
+  reason: "理由", fullstory: "全书走向", scene: "结局画面", hero: "主角终态", tone: "基调",
 };
 
 /** 设定字段 → 人话标签（设定卡主键是 stype/field，不能再露 value 裸键）。 */
@@ -34,6 +34,7 @@ const SETTINGS_FIELD_LABELS: Record<string, string> = {
   factions: "势力",
   constraints: "世界铁律",
   extra: "更多世界细节",
+  arc: "主线",
 };
 
 function genericLabel(k: string): string {

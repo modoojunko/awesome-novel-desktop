@@ -173,9 +173,27 @@ export async function writeBackWorld(
       throw new Error(`「${topic}」是条目格，这张卡没带结构化条目——回世界面板贴一下。`);
     }
     const cur = (await api.get(`/novels/${projectId}/settings/world`)) as Record<string, unknown> | null;
-    const data = { ...(cur ?? {}), [key]: rows };
+    const caps: Record<string, number> = { factions: 6, constraints: 10, history: 100, extra: 50 };
+    const keyOf = (row: unknown): string => {
+      if (!row || typeof row !== "object") return "";
+      const o = row as Record<string, unknown>;
+      return String(key === "factions" ? o.name ?? "" : o.key ?? "").trim();
+    };
+    const existing = Array.isArray(cur?.[key]) ? (cur[key] as unknown[]) : [];
+    // 与面板 WorldSettingPanel.adopt 同语义：按名/键去重、只追加新行——整格替换
+    // 会在 AI 只回增量/截断时丢掉作者已有条目（c-world-draft-input P2）。
+    const seen = new Set(existing.map(keyOf).filter(Boolean));
+    const add = rows.filter((row) => {
+      const k = keyOf(row);
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    const next = [...existing, ...add].slice(0, caps[key] ?? rows.length);
+    const data = { ...(cur ?? {}), [key]: next };
     await api.put(`/novels/${projectId}/settings/world`, data);
-    return `已写进世界·${topic}并保存——切回面板就能看到。`;
+    const added = next.length - existing.length;
+    return `已加入世界·${topic} ${added} 条（原 ${existing.length} → ${next.length}）——切回面板就能看到。`;
   }
   if (!WORLD_TEXT_SINKS.has(key)) {
     throw new Error(`「${topic}」不是可写回的世界要素——回世界面板贴一下。`);

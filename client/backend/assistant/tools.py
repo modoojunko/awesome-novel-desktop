@@ -1202,7 +1202,7 @@ async def _saved_world_current(ctx: ToolContext, topic: str) -> str:
     return _world_text(raw.get(key))
 
 
-async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", current: str = ""):
+async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: str = ""):
     from assistant.caps.world import draft_world_cap
 
     topic_text = str(topic or "").strip()
@@ -1217,12 +1217,15 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
         current_text = await _saved_world_current(ctx, topic_text)
     # 面板 chips 只传 topic；条目格形状按题名补默认（与 WorldSettingPanel SINK_SHAPE
     # 同口径）——否则势力/铁律被当成一段话生成，写回时没有结构化条目。
-    shape_text = str(shape or "text").strip()
-    if shape_text == "text":
+    # 只在**没传**时推断；模型显式要 text（写一段话）必须尊重。
+    shape_text = str(shape or "").strip()
+    if not shape_text:
         if topic_text in ("势力",):
             shape_text = "faction"
         elif topic_text in ("世界铁律", "铁律", "历史与旧账", "历史", "更多世界细节", "细节"):
             shape_text = "kv"
+        else:
+            shape_text = "text"
     result = await draft_world_cap(
         ctx.novel_id, ctx.user_id,
         {"topic": topic_text, "shape": shape_text, "current": current_text},

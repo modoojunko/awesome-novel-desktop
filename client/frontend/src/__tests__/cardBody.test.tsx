@@ -208,3 +208,22 @@ describe("CardBody 题材采纳卡（c-agent-genre-pick）", () => {
     expect(screen.queryByText("value")).toBeNull();
   });
 });
+
+describe("主线 arc 卡标签", () => {
+  it("fullstory/ending 走人话标签，不露内部键", () => {
+    renderBody("text", {
+      stype: "story",
+      field: "arc",
+      value: {
+        fullstory: "从矿工做到术士",
+        ending: { scene: "关门那一刻", hero: "成了守门人", tone: "冷" },
+      },
+    });
+    expect(screen.getByText("全书走向")).toBeTruthy();
+    expect(screen.getByText("从矿工做到术士")).toBeTruthy();
+    expect(screen.getByText("结局画面")).toBeTruthy();
+    expect(screen.getByText("主角终态")).toBeTruthy();
+    expect(screen.getByText("基调")).toBeTruthy();
+    expect(screen.queryByText("fullstory")).toBeNull();
+  });
+});

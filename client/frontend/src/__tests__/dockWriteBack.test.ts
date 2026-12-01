@@ -182,15 +182,22 @@ describe("世界观卡写回", () => {
     expect(putBody.stage).toBe("灰港");
   });
 
-  it("势力条目卡按结构化 value 写 factions（不丢条目）", async () => {
+  it("势力条目卡按名去重追加，不洗掉作者已有条目", async () => {
     apiState.get.mockResolvedValue({ factions: [{ name: "旧教会", note: "旧" }] });
-    await writeBackWorld(P, {
+    const receipt = await writeBackWorld(P, {
       topic: "势力",
       draft: "教会：掌圣徽",
-      value: [{ name: "教会", note: "掌圣徽" }],
+      value: [
+        { name: "教会", note: "掌圣徽" },
+        { name: "旧教会", note: "重复" },
+      ],
     });
     const putBody = apiState.put.mock.calls[0][1] as Record<string, unknown>;
-    expect(putBody.factions).toEqual([{ name: "教会", note: "掌圣徽" }]);
+    expect(putBody.factions).toEqual([
+      { name: "旧教会", note: "旧" },
+      { name: "教会", note: "掌圣徽" },
+    ]);
+    expect(receipt).toContain("1 条");
   });
 });
 
