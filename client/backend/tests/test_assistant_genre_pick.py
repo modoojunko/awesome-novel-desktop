@@ -124,3 +124,23 @@ def test_clean_battlefield_normalizes_dicts_to_ids():
     assert _clean_battlefield(
         [{"tagId": "battlefield:status"}, {"text": "脸面"}, "", None]
     ) == ["battlefield:status", "脸面"]
+
+
+def test_ensure_genre_value_rejects_empty_candidates():
+    """空候选不能写：否则采纳会把作者已有禁区/战场/看点清空。"""
+    import pytest
+
+    from assistant.caps.settings import CapabilityError, _ensure_genre_value
+
+    for field, value in (
+        ("forbidden_list", []),
+        ("battlefield", []),
+        ("core_promise", ""),
+        ("core_promise", {"value": "", "note": ""}),
+    ):
+        with pytest.raises(CapabilityError):
+            _ensure_genre_value(field, value)
+
+    _ensure_genre_value("forbidden_list", [{"tagId": "forbidden:no-deus-ex-machina"}])
+    _ensure_genre_value("battlefield", ["battlefield:status"])
+    _ensure_genre_value("core_promise", {"value": "以弱破强"})

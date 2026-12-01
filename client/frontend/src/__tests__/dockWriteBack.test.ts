@@ -20,6 +20,7 @@ vi.mock("@/lib/api", () => ({ api: apiState }));
 vi.mock("@/lib/charactersApi", () => ({ charactersApi: charsState }));
 
 import {
+  worldCardAdoptable,
   writeBackCharacter,
   writeBackSettingsField,
   writeBackWorld,
@@ -116,6 +117,19 @@ describe("settings 字段卡写回", () => {
     expect(apiState.put).not.toHaveBeenCalled();
   });
 
+  it("空候选的题材卡拒写，不清已有禁区/战场/看点", async () => {
+    await expect(
+      writeBackSettingsField(P, { stype: "genre", field: "forbidden_list", value: [] }),
+    ).rejects.toThrow("没有候选");
+    await expect(
+      writeBackSettingsField(P, { stype: "genre", field: "battlefield", value: [] }),
+    ).rejects.toThrow("没有候选");
+    await expect(
+      writeBackSettingsField(P, { stype: "genre", field: "core_promise", value: "" }),
+    ).rejects.toThrow("没有可用看点");
+    expect(apiState.put).not.toHaveBeenCalled();
+  });
+
   it("story.synopsis 走专端点 /story（不是 /settings/story）", async () => {
     const receipt = await writeBackSettingsField(P, {
       stype: "story", field: "synopsis", value: "新的简介全文",
@@ -158,6 +172,22 @@ describe("settings 字段卡写回", () => {
     expect(putBody.ending).toEqual({ scene: "新幕", hero: "新人", tone: "冷" });
     expect(receipt).toContain("结局");
   });
+
+  it("空主线草稿/校准拒写，不清已有全景与结局", async () => {
+    await expect(
+      writeBackSettingsField(P, {
+        stype: "story", field: "arc", arc_action: "draft",
+        value: { fullstory: "", ending: { scene: "有画面" } },
+      }),
+    ).rejects.toThrow("没有全景");
+    await expect(
+      writeBackSettingsField(P, {
+        stype: "story", field: "arc", arc_action: "calibrate",
+        value: { scene: "", hero: "", tone: "" },
+      }),
+    ).rejects.toThrow("三问都是空的");
+    expect(apiState.put).not.toHaveBeenCalled();
+  });
 });
 
 describe("世界观卡写回", () => {
@@ -198,6 +228,12 @@ describe("世界观卡写回", () => {
       { name: "教会", note: "掌圣徽" },
     ]);
     expect(receipt).toContain("1 条");
+  });
+
+  it("显式 text 的势力卡不可采纳；文本格/结构化条目可采纳", () => {
+    expect(worldCardAdoptable("势力", "一段描述")).toBe(false);
+    expect(worldCardAdoptable("势力", [{ name: "教会", note: "掌圣徽" }])).toBe(true);
+    expect(worldCardAdoptable("力量体系", "血源共鸣")).toBe(true);
   });
 });
 

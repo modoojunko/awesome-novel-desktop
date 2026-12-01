@@ -1378,3 +1378,23 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     );
   });
 });
+
+// 显式 shape=text 的势力/铁律卡是描述稿：写回层没目标，卡面不能出采纳按钮。
+describe("Aui2Dock 世界描述稿卡", () => {
+  it("势力 text 卡不出采纳，提示去世界面板贴条目", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-world-text",
+      kind: "text",
+      payload: { topic: "势力", draft: "教会负责掌圣徽与审判", shape: "text", value: "一段描述" },
+    });
+    await screen.findByText("这张是描述稿——去世界面板手动贴成条目。");
+    expect(screen.queryByTestId("chat-adopt")).toBeNull();
+  });
+});

@@ -22,6 +22,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
 import {
+  worldCardAdoptable,
   writeBackCharacter,
   writeBackSettingsField,
   writeBackVolume,
@@ -303,6 +304,8 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   const isSettingsField = payload.stype != null && payload.field != null && payload.value != null;
   const isWorldCard =
     data.kind === "text" && payload.topic != null && payload.draft != null && payload.vol_no == null;
+  const worldAdoptable =
+    !isWorldCard || worldCardAdoptable(String(payload.topic ?? ""), payload.value);
   const isCharacterDraft = payload.character_draft != null;
   // 简介三候选卡（c-agent-intro-card-adopt）：候选在 payload 顶层、带 story.synopsis
   // 写回位置；选一条后 footer 采纳。value 不在 payload（不能默认写第一条）。
@@ -317,7 +320,12 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   const [introPick, setIntroPick] = useState(0);
   // 正文方案卡（c-agent-dialog-prose）：不写书——「开始生成」宿主桥开流
   const isProsePlan = data.kind === "prose_plan";
-  const adoptable = isVolumeDraft || isSettingsField || isWorldCard || isCharacterDraft || isIntroDraft;
+  const adoptable =
+    isVolumeDraft ||
+    isSettingsField ||
+    (isWorldCard && worldAdoptable) ||
+    isCharacterDraft ||
+    isIntroDraft;
   // 生成模型选择位（c-prose-plan-model-select）：默认本书模型；失效选择（配置被删
   // /模型不在清单）回退本书模型——请求也不得发旧按次对
   const [proseModelKey, setProseModelKey] = useState("");
@@ -486,7 +494,11 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
               采纳 · 写入
             </button>
           )}
-          {status === "stale" ? (
+          {isWorldCard && !worldAdoptable ? (
+            <span className="cd-dim">
+              这张是描述稿——去世界面板手动贴成条目。
+            </span>
+          ) : status === "stale" ? (
             <span className="cd-dim">
               {isProsePlan ? "已有新方案开生成过——点「开始生成」换成这一版。" : "已有一版采纳过——点采纳就换成这一版。"}
             </span>

@@ -134,6 +134,28 @@ def _clean_battlefield(value: Any) -> Any:
     return out
 
 
+def _ensure_genre_value(field: str, value: Any) -> None:
+    """空候选不写：生成核空数组/空值会清空作者已有禁区/战场/看点。"""
+    if field in ("forbidden_list", "battlefield"):
+        if not isinstance(value, list) or not value:
+            raise CapabilityError("卡上没有候选，不能清空已有设定——回题材面板重出。")
+    elif field == "core_promise":
+        if isinstance(value, list):
+            usable = any(
+                isinstance(item, dict)
+                and (str(item.get("value") or "").strip() or str(item.get("note") or "").strip())
+                for item in value
+            )
+        elif isinstance(value, dict):
+            usable = bool(
+                str(value.get("value") or "").strip() or str(value.get("note") or "").strip()
+            )
+        else:
+            usable = bool(str(value or "").strip())
+        if not usable:
+            raise CapabilityError("卡上没有可用看点，不能清空已有设定——回题材面板重出。")
+
+
 SETTINGS_FIELD_WRITE: dict[str, dict[str, str]] = {
     "genre": {
         "core_promise": "核心承诺",
@@ -230,6 +252,7 @@ async def write_settings_field_cap(
             before = str(card.get(field, "") or "")
             if field == "battlefield":
                 value = _clean_battlefield(value)
+            _ensure_genre_value(field, value)
             merged = {**card, field: value}
             try:
                 payload = NovelGenreIn.model_validate(merged).model_dump()

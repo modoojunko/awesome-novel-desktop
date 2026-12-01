@@ -27,6 +27,14 @@ export function worldTopicWritable(topic: string): boolean {
   return WORLD_TEXT_SINKS.has(WORLD_TOPIC_TO_KEY[topic] ?? topic);
 }
 
+/** 这张世界卡现在能不能被采纳：文本格看 sink；条目格必须有结构化 rows。
+ *  显式 shape=text 的势力/铁律卡是描述稿，写回层没目标——卡面不出采纳按钮。 */
+export function worldCardAdoptable(topic: string, value: unknown): boolean {
+  const key = WORLD_TOPIC_TO_KEY[topic] ?? topic;
+  if (WORLD_ENTRY_KEYS.has(key)) return Array.isArray(value) && value.length > 0;
+  return WORLD_TEXT_SINKS.has(key);
+}
+
 export async function writeBackVolume(
   projectId: string,
   payload: Record<string, unknown>,
@@ -66,19 +74,29 @@ export async function writeBackSettingsField(
     }
     if (field === "arc") {
       // 主线卡两种动作：draft=全景+结局一起覆盖；calibrate=只合并结局三问，
-      // 绝不能把全景洗掉（面板 StoryArcForm 同语义）。先读现值再整卡 PUT。
-      const cur = (await api.get(`/novels/${projectId}/story/arc`)) as Record<string, unknown> | null;
-      const next = { ...(cur ?? {}) };
+      // 绝不能把全景洗掉（面板 StoryArcForm 同语义）。空卡不写——面板端也是
+      // 只有 fullstory/三问有内容才给采纳，否则会把作者现有主线洗空。
       const value = (payload.value ?? {}) as Record<string, unknown>;
       const ending =
         value.ending && typeof value.ending === "object"
           ? (value.ending as Record<string, unknown>)
           : value;
+      const action = String(payload.arc_action ?? "");
+      const draftMode = action === "draft" || (!action && value.fullstory != null);
+      if (draftMode) {
+        if (!String(value.fullstory ?? "").trim()) {
+          throw new Error("这张主线草稿没有全景内容，不能采纳——回主线面板重出。");
+        }
+      } else if (!["scene", "hero", "tone"].some((k) => String(ending[k] ?? "").trim())) {
+        throw new Error("这张结局校准卡三问都是空的，不能采纳——回主线面板重出。");
+      }
+      const cur = (await api.get(`/novels/${projectId}/story/arc`)) as Record<string, unknown> | null;
+      const next = { ...(cur ?? {}) };
       const curEnding =
         next.ending && typeof next.ending === "object"
           ? (next.ending as Record<string, unknown>)
           : {};
-      if (value.fullstory != null) {
+      if (draftMode) {
         next.fullstory = value.fullstory;
         next.ending = {
           scene: String(ending.scene ?? ""),
@@ -130,6 +148,33 @@ export async function writeBackSettingsField(
         return String(item ?? "").trim();
       })
       .filter(Boolean);
+  }
+  // 空候选不写：生成核返回空数组/空值时卡面仍可能出采纳按钮，直接 PUT 会把
+  // 作者已有禁区/战场/看点洗掉（面板 AI 卡无候选时不给有效采纳）。
+  if (stype === "genre") {
+    if (field === "forbidden_list" || field === "battlefield") {
+      if (!Array.isArray(fieldValue) || fieldValue.length === 0) {
+        throw new Error("卡上没有候选，不能清空已有设定——回题材面板重出。");
+      }
+    } else if (field === "core_promise") {
+      const usable = Array.isArray(fieldValue)
+        ? fieldValue.some((item) => {
+            if (!item || typeof item !== "object") return false;
+            const o = item as Record<string, unknown>;
+            return !!(String(o.value ?? "").trim() || String(o.note ?? "").trim());
+          })
+        : typeof fieldValue === "string"
+          ? fieldValue.trim().length > 0
+          : !!fieldValue && typeof fieldValue === "object"
+            ? !!(
+                String((fieldValue as Record<string, unknown>).value ?? "").trim() ||
+                String((fieldValue as Record<string, unknown>).note ?? "").trim()
+              )
+            : false;
+      if (!usable) {
+        throw new Error("卡上没有可用看点，不能清空已有设定——回题材面板重出。");
+      }
+    }
   }
   let merged: Record<string, unknown> = { [field]: fieldValue };
   if (field === "core_promise" && payload.value != null) {
