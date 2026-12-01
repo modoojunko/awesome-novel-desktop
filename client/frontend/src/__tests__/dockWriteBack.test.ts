@@ -235,6 +235,26 @@ describe("世界观卡写回", () => {
     expect(worldCardAdoptable("势力", [{ name: "教会", note: "掌圣徽" }])).toBe(true);
     expect(worldCardAdoptable("力量体系", "血源共鸣")).toBe(true);
   });
+
+  it("简写别名与后端 _WORLD_TOPIC_ALIASES 对齐（铁律/历史/代价）", async () => {
+    expect(worldCardAdoptable("铁律", [{ key: "铁律一", value: "不许复活" }])).toBe(true);
+    expect(worldCardAdoptable("历史", [{ key: "旧战争", value: "二十年前" }])).toBe(true);
+    expect(worldCardAdoptable("代价", "每次施法折寿一年")).toBe(true);
+
+    apiState.get.mockResolvedValue({ constraints: [], cost: "" });
+    await writeBackWorld(P, {
+      topic: "铁律",
+      draft: "铁律一：不许复活",
+      value: [{ key: "铁律一", value: "不许复活" }],
+    });
+    const putBody = apiState.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(putBody.constraints).toEqual([{ key: "铁律一", value: "不许复活" }]);
+
+    apiState.put.mockClear();
+    await writeBackWorld(P, { topic: "代价", draft: "每次施法折寿一年" });
+    const putBody2 = apiState.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(putBody2.cost).toBe("每次施法折寿一年");
+  });
 });
 
 describe("角色卡写回", () => {

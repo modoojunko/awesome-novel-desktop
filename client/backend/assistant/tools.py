@@ -1244,7 +1244,14 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: s
                 draft = inner.get("value") or inner.get("draft") or inner.get("text") or draft
         except (ValueError, TypeError):
             pass
-    text = draft if isinstance(draft, str) else _json_dump(draft)
+    if isinstance(draft, list):
+        # 条目格（势力/铁律等）是列表：摘要＝人话逐行「名目：内容」，不能 _json_dump
+        # 上对话——step note/模型工具结果都读摘要（review P2：chips 本版首次产条目卡）。
+        text = _world_text(draft)
+    elif isinstance(draft, str):
+        text = draft
+    else:
+        text = _json_dump(draft)
     summary = digest_text(f"世界观「{topic_text}」候选已出", text)
     if used_saved and "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
         # 放首行：工具步折叠行/会话存档只留首行＋首个条目（assistant/loop.py:_step_note）

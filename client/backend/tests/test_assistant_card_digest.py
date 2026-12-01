@@ -515,6 +515,36 @@ async def test_worldbuilding_draft_infers_entry_shape_and_value(monkeypatch):
     assert calls[0]["shape"] == "faction"
     assert res.card["payload"]["shape"] == "faction"
     assert res.card["payload"]["value"] == [{"name": "教会", "note": "掌圣徽"}]
+    # 摘要/卡面草稿是人话逐条——条目列表不许 _json_dump 上对话（review P2）
+    assert res.card["payload"]["draft"] == "教会：掌圣徽"
+    assert "教会：掌圣徽" in res.summary
+    assert "[{" not in res.summary and '"name"' not in res.summary
+
+
+@pytest.mark.asyncio
+async def test_worldbuilding_draft_kv_alias_summary_is_human_lines(monkeypatch):
+    """「铁律」别名 → kv 条目；摘要按「名目：内容」逐行，模型工具结果不是 JSON。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return ""
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": [{"key": "铁律一", "value": "不许复活"}], "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(novel_id="n", root_path="", user_id="u")
+
+    res = await _draft_worldbuilding(ctx, topic="铁律")
+    assert calls[0]["shape"] == "kv"
+    assert res.card["payload"]["draft"] == "铁律一：不许复活"
+    assert "铁律一：不许复活" in res.summary
+    assert '"key"' not in res.summary
 
 
 @pytest.mark.asyncio

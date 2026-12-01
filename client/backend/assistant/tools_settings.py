@@ -835,10 +835,13 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
             "简介 AI：draft 先问作家三问（主角/味道/保留避开，都可跳过），"
             "拿到回答放进 answers 再出三条候选——工具自带书名＋题材目录＋五格，"
             "不用先读设定；没带回答调 draft 会先把三问回给你，不会直接生成；"
-            "作家说跳过才传 skipped=true。出卡后作家可在卡上选一条点「采纳 · 写入」；"
-            "作家在对话里说「采纳第 N 条」时，调 write_settings_field"
-            "（stype=story、field=synopsis、value=该条全文）写回。"
-            "check 体检简介是否只有设定没钩子。"
+            "作家说跳过才传 skipped=true。check 体检简介是否只有设定没钩子。"
+            "draft 出卡后作家可在卡上选一条，点「采纳 · 写入」；"
+            "作家在对话里说「采纳第 N 条」时，先看摘要里那一条："
+            "末尾标着「…（本条续在卡上）」，说明这条在摘要里没给全——"
+            "别写回，也别自己补写，请作家在卡上选中第 N 条，点「采纳 · 写入」；"
+            "没这个标记就照常调 write_settings_field"
+            "（stype=story、field=synopsis、value=该条正文，不带序号和候选名）写回。"
         ),
         fn=_settings_intro,
     ),

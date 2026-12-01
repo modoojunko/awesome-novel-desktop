@@ -3,6 +3,8 @@
 // 写完由调用方（ArtifactCard）上抛 refreshDomain 走宿主 dirty 守卫刷新面板。
 
 // 世界观卡 topic 是中文要素名；写回字段是 v2 短键（面板 SINK_TOPIC 同口径）。
+// 简写别名对齐后端 _WORLD_TOPIC_ALIASES（assistant/tools.py）——工具描述给模型的
+// 是「力量体系/代价/历史/势力/铁律」，别名不认就会把结构化条目卡误判成描述稿。
 // 英文键保留兼容旧卡/测试。
 const WORLD_TOPIC_TO_KEY: Record<string, string> = {
   世界舞台: "stage",
@@ -12,6 +14,12 @@ const WORLD_TOPIC_TO_KEY: Record<string, string> = {
   势力: "factions",
   世界铁律: "constraints",
   更多世界细节: "extra",
+  舞台: "stage",
+  力量: "power",
+  代价: "cost",
+  历史: "history",
+  铁律: "constraints",
+  细节: "extra",
   stage: "stage",
   power: "power",
   cost: "cost",

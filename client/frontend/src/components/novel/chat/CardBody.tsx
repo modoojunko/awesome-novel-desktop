@@ -276,6 +276,48 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
         </div>
       );
     }
+    // 主线卡（draft/calibrate）单独成行：draft＝全景+结局，calibrate＝结局三问+说明。
+    // 不能走下面的 value/note 通用口——校准卡没有 value/text 正文键，只有 note，
+    // 三问会被「备注」挡住看不见（review P2：作家等于盲采纳）。
+    if (field === "arc") {
+      const v = (data.value ?? {}) as Record<string, unknown>;
+      const ending = (
+        v.ending && typeof v.ending === "object" ? v.ending : v
+      ) as Record<string, unknown>;
+      const arcRows: [string, string][] = [];
+      const fullstory = String(v.fullstory ?? "").trim();
+      if (fullstory) arcRows.push(["全书走向", fullstory]);
+      for (const [key, label] of [
+        ["scene", "结局画面"],
+        ["hero", "主角终态"],
+        ["tone", "基调"],
+      ] as const) {
+        const text = String(ending[key] ?? "").trim();
+        if (text) arcRows.push([label, text]);
+      }
+      const note = String(v.note ?? "").trim();
+      if (note) arcRows.push(["备注", note]);
+      const used = Array.isArray(v.constraints_used)
+        ? (v.constraints_used as unknown[]).map(String).filter(Boolean)
+        : [];
+      if (used.length) arcRows.push(["写法约束", used.join("；")]);
+      const warnings = Array.isArray(v.name_warnings)
+        ? (v.name_warnings as unknown[]).map(String).filter(Boolean)
+        : [];
+      if (warnings.length) arcRows.push(["名册外专名", warnings.join("、")]);
+      if (arcRows.length) {
+        return (
+          <div className="cd-draft">
+            {arcRows.map(([k, val]) => (
+              <div key={k} className="cd-draft-row">
+                <b>{k}</b>
+                <span>{_clip(val, 300)}</span>
+              </div>
+            ))}
+          </div>
+        );
+      }
+    }
     const label = SETTINGS_FIELD_LABELS[field] ?? field;
     const value = data.value;
     const rows: [string, string][] = [];
@@ -308,6 +350,30 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
               <span>{_clip(v, 300)}</span>
             </div>
           ))}
+        </div>
+      );
+    }
+  }
+  // 世界观条目卡（draft_worldbuilding 的 kv/faction 产物）：逐条「名目＋内容」。
+  // 不走通用数组兜底——那会把条目显示成「0/1」编号，kv 行的 key 还会露成英文键
+  // （review P2：条目形状是面板 chips 在本版首次产出的卡）。
+  if (data.topic != null && Array.isArray(data.value) && data.value.length > 0) {
+    const entryRows = data.value.filter(
+      (x): x is Record<string, unknown> => !!x && typeof x === "object",
+    );
+    if (entryRows.length) {
+      return (
+        <div className="cd-draft">
+          {entryRows.map((row, i) => {
+            const name = String(row.name ?? row.key ?? "").trim();
+            const detail = String(row.note ?? row.value ?? "").trim();
+            return (
+              <div key={i} className="cd-draft-row">
+                <b>{name || `第 ${i + 1} 条`}</b>
+                {detail ? <span>{_clip(detail, 300)}</span> : null}
+              </div>
+            );
+          })}
         </div>
       );
     }
