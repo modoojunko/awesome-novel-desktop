@@ -144,3 +144,24 @@ def test_ensure_genre_value_rejects_empty_candidates():
     _ensure_genre_value("forbidden_list", [{"tagId": "forbidden:no-deus-ex-machina"}])
     _ensure_genre_value("battlefield", ["battlefield:status"])
     _ensure_genre_value("core_promise", {"value": "以弱破强"})
+
+
+def test_core_promise_fields_maps_ai_value_shapes():
+    """生成核的 {value,note}/多看点数组不能整包塞 core_promise（NovelGenreIn 是 str）。"""
+    from assistant.caps.settings import _core_promise_fields
+
+    assert _core_promise_fields({"value": "以弱破强", "note": "读者要看到弱者翻盘"}) == {
+        "core_promise": "以弱破强",
+        "promise_note": "读者要看到弱者翻盘",
+    }
+    # 只有 note：不写空标签，note 落到 promise_note
+    assert _core_promise_fields({"note": "翻盘瞬间要爽"}) == {
+        "core_promise": "",
+        "promise_note": "翻盘瞬间要爽",
+    }
+    # 多看点数组：镜像面板多选语义——标签置空、各条 note 拼接
+    assert _core_promise_fields(
+        [{"value": "以弱破强", "note": "弱者翻盘"}, {"value": "绝处逢生", "note": "死里逃生"}]
+    ) == {"core_promise": "", "promise_note": "弱者翻盘\n死里逃生"}
+    # 纯字符串原样
+    assert _core_promise_fields("以弱破强") == {"core_promise": "以弱破强"}

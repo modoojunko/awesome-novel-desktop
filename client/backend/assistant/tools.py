@@ -1800,7 +1800,7 @@ async def _preview_write_settings_field(args: dict, project):
     字段回喂模型改对再来——作家不该看到一张写不成的授权单（2026-11-21 实锤：
     story.premise 弹卡裸 JSON）。读现值失败才回落（闸不受影响）。
     """
-    from assistant.caps.settings import read_settings_field
+    from assistant.caps.settings import _core_promise_fields, read_settings_field
 
     stype = str(args.get("stype") or "")
     field = str(args.get("field") or "")
@@ -1827,10 +1827,18 @@ async def _preview_write_settings_field(args: dict, project):
             before = await read_settings_field(project.id, stype, field, "")
         except Exception:  # noqa: BLE001——读不到现值就只给 after（闸不受影响）
             before = ""
+    # 卡面上「改成什么」必须是人话：core_promise 的 {value,note}/多看点数组
+    # 原样上卡就是裸 JSON（boss 红线）——与写核同口径拆成一句话。
+    after = value
+    if stype == "genre" and field == "core_promise":
+        fields = _core_promise_fields(value)
+        after = fields["core_promise"] or fields.get("promise_note") or ""
+        if fields.get("promise_note") and fields.get("core_promise"):
+            after = f"{fields['core_promise']}（{fields['promise_note']}）"
     return {
         "tool": "write_settings_field",
         "entity": f"settings:{stype}:{field}",
-        "changes": [{"field": field, "label": label, "before": before, "after": value}],
+        "changes": [{"field": field, "label": label, "before": before, "after": after}],
     }
 
 
