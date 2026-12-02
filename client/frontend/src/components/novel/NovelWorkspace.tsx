@@ -1376,6 +1376,7 @@ export default function NovelWorkspace() {
               projectId={projectId}
               volumeRef={volumeSelId}
               wb={wb}
+              visibleRegistry={visibleRegistryRef.current}
               onGoChapter={handleChapterJump}
               onVolumeMutated={() => void refresh()}
               onDirtyChange={handleVolumeDirty}

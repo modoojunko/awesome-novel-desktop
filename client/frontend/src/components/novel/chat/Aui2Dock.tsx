@@ -385,7 +385,25 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
     try {
       let receipt: string;
       if (isVolumeDraft) {
-        receipt = await writeBackVolume(data.projectId, payload);
+        const draft = (payload.draft ?? {}) as Record<string, unknown>;
+        const volNo = payload.vol_no;
+        const ref = `vol-${volNo}`;
+        const fields: Record<string, unknown> = {
+          ...draft,
+          title: draft.title ?? draft.name,
+          core_conflict: draft.core_conflict ?? draft.conflict,
+        };
+        delete fields.name;
+        delete fields.conflict;
+        const visible = ctx.streamVolumeFields
+          ? await ctx.streamVolumeFields(ref, fields)
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackVolume(data.projectId, payload);
+        }
       } else if (isSettingsField) {
         const stype = String(payload.stype ?? "");
         const field = String(payload.field ?? "");
@@ -1589,6 +1607,7 @@ export function Aui2Dock({
       refreshDomain,
       streamSettingsField,
       streamChapterFields,
+      streamVolumeFields,
       proseStart: onProsePlanStart,
       // 方案卡生成模型候选（c-prose-plan-model-select）：与底栏助手模型同一份状态
       proseModel: {
@@ -1603,6 +1622,7 @@ export function Aui2Dock({
       refreshDomain,
       streamSettingsField,
       streamChapterFields,
+      streamVolumeFields,
       onProsePlanStart,
       proseModelOptions,
       modelStatus.aiState,

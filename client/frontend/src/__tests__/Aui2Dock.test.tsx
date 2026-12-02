@@ -1447,6 +1447,49 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     expect(stream).not.toHaveBeenCalled();
   });
 
+  it("卷纲草案卡命中可见写回时不再后台直写", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进卷纲并保存。");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamVolumeFields={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-volume-visible",
+      kind: "text",
+      payload: {
+        vol_no: 1,
+        draft: {
+          name: "卷一",
+          summary: "新概要",
+          conflict: "新冲突",
+          ending: "新结局",
+          chapter_target: 20,
+          antagonist_type: "人物",
+          antagonist_line: "执法官",
+        },
+      },
+    });
+    await screen.findByTestId("chat-adopt");
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith("vol-1", {
+        title: "卷一",
+        summary: "新概要",
+        core_conflict: "新冲突",
+        ending: "新结局",
+        chapter_target: 20,
+        antagonist_type: "人物",
+        antagonist_line: "执法官",
+      }),
+    );
+    await screen.findByText("已写进卷纲并保存。");
+  });
+
   it("章纲补全卡命中可见写回：changes/mood 归一后批量填入", async () => {
     chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
     const stream = vi.fn().mockResolvedValue("已写进章纲并保存。");
