@@ -1378,6 +1378,75 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     );
   });
 
+  it("直接写工具成功后先可见重放，onDone 等填入完成再派发 effects", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const deferred: { resolve: ((v: string) => void) | null } = { resolve: null };
+    const stream = vi.fn().mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    const onEffects = vi.fn();
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 卷纲"
+        scope={SCOPE}
+        streamSettingsField={stream}
+        onEffects={onEffects}
+      />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "step_end",
+      stepId: "s1",
+      tool: "write_settings_field",
+      ok: true,
+      args: { stype: "story", field: "synopsis", value: "新简介" },
+      writeLog: { entity: "settings:story:synopsis" },
+    });
+    sse.drive({
+      type: "run_end",
+      effects: [{ action: "refresh", domain: "settings" }],
+    });
+    sse.done();
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith("story", "synopsis", "新简介", ""),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onEffects).not.toHaveBeenCalled();
+    deferred.resolve?.("已写进简介并保存。");
+    await waitFor(() => expect(onEffects).toHaveBeenCalledTimes(1));
+  });
+
+  it("直接写工具 ok=false 不重放", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("不该调用");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamSettingsField={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "step_end",
+      stepId: "s1",
+      tool: "write_settings_field",
+      ok: false,
+      args: { stype: "story", field: "synopsis", value: "新简介" },
+      writeLog: { entity: "settings:story:synopsis" },
+    });
+    sse.drive({ type: "run_end" });
+    sse.done();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stream).not.toHaveBeenCalled();
+  });
+
   it("世界文本卡命中可见写回时不再后台直写", async () => {
     chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
     const stream = vi.fn().mockResolvedValue("已写进「力量体系」并保存。");

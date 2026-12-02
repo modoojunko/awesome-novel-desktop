@@ -367,6 +367,24 @@ export default function NovelWorkspace() {
   // 可见写回注册表（c-agent-visible-page-fill）：目标键含 projectId；页面加载完成
   // 才注册，离开即注销。未注册＝目标不可见/未加载——返回 null，由 dock 回落后台写回。
   const visibleRegistryRef = useRef<VisibleFieldRegistry>(createVisibleFieldRegistry());
+  const streamChapterFields = useCallback(
+    async (ref: string, fields: Record<string, unknown>) => {
+      const registry = visibleRegistryRef.current;
+      const target = visibleTarget(projectId, "chapter", ref, "fields");
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, fields);
+    },
+    [projectId],
+  );
+  const streamVolumeFields = useCallback(
+    async (ref: string, fields: Record<string, unknown>) => {
+      const registry = visibleRegistryRef.current;
+      const target = visibleTarget(projectId, "volume", ref, "fields");
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, fields);
+    },
+    [projectId],
+  );
   const streamSettingsField = useCallback(
     async (stype: string, field: string, value: unknown, label?: string) => {
       const registry = visibleRegistryRef.current;
@@ -1579,6 +1597,8 @@ export default function NovelWorkspace() {
             }}
             onProsePlanStart={handleProsePlanStart}
             streamSettingsField={streamSettingsField}
+            streamChapterFields={streamChapterFields}
+            streamVolumeFields={streamVolumeFields}
             onStreamingChange={(v) => {
               // 流式存活上抛（树锁定守卫；Aui2 契约与 ChatDock 同款）
               chatStreamingRef.current = v;

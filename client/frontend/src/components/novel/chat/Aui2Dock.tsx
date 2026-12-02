@@ -126,6 +126,16 @@ const DockCtx = createContext<{
     value: unknown,
     label?: string,
   ) => Promise<string | null>;
+  /** 章纲批量可见写回（c-agent-visible-page-fill）：写步成功后重放；不可见返回 null。 */
+  streamChapterFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+  ) => Promise<string | null>;
+  /** 卷纲批量可见写回：写步成功后重放；不可见返回 null。 */
+  streamVolumeFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+  ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：确认弹窗与开流在宿主；
    *  onStarted 只在真正开流后回调（弹窗取消则永不回调——卡面不得提前翻「已开始」）；
    *  modelSelection＝按次模型对（c-prose-plan-model-select：选了非本书模型才随行） */
@@ -1300,6 +1310,8 @@ export function Aui2Dock({
   autoAsk,
   onProsePlanStart,
   streamSettingsField,
+  streamChapterFields,
+  streamVolumeFields,
 }: {
   projectId: string;
   page: string;
@@ -1331,6 +1343,16 @@ export function Aui2Dock({
     field: string,
     value: unknown,
     label?: string,
+  ) => Promise<string | null>;
+  /** 章纲批量可见写回（c-agent-visible-page-fill）：写步成功后重放；不可见返回 null。 */
+  streamChapterFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+  ) => Promise<string | null>;
+  /** 卷纲批量可见写回：写步成功后重放；不可见返回 null。 */
+  streamVolumeFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
   ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：payload.prompt=卡上
    *  提示词全文、payload.picks=选中写法条目——宿主走归档拦截/确认弹窗/开流；
@@ -1441,6 +1463,8 @@ export function Aui2Dock({
   const abortRef = useRef<(() => void) | null>(null);
   /** agent 写操作 effects 缓存（run_end 携带，onDone 时回调宿主） */
   const pendingEffectsRef = useRef<{ action: string; domain: string; target?: string }[]>([]);
+  /** 本 run 的可见写入 Promise：onDone 先等其完成再派发 effects，避免刷新打断动画。 */
+  const pendingVisibleWritesRef = useRef<Promise<string | null>[]>([]);
   /** 停止当前 run（服务端协同取消优先；端点失败回落本地断流） */
   const stopRun = useCallback(() => {
     const localAbort = abortRef.current;
@@ -2122,6 +2146,42 @@ export function Aui2Dock({
                   ],
                 };
               });
+              // c-agent-visible-page-fill：直接写工具成功后，命中可见页面则重放
+              // （服务端已写，前端再保存一次是幂等）；ok=false 绝不重放。
+              if (e.ok === true) {
+                const args = (e.args && typeof e.args === "object"
+                  ? e.args
+                  : {}) as Record<string, unknown>;
+                const writeLog = (e as Record<string, unknown>).writeLog as
+                  | Record<string, unknown>
+                  | undefined;
+                const entity = String(writeLog?.entity ?? "");
+                let visible: Promise<string | null> | null = null;
+                if (tool === "write_settings_field" && streamSettingsField) {
+                  const stype = String(args.stype ?? "");
+                  const field = String(args.field ?? "");
+                  if (stype && field && (!entity || entity === `settings:${stype}:${field}`)) {
+                    visible = streamSettingsField(stype, field, args.value, "");
+                  }
+                } else if (tool === "write_chapter_fields" && streamChapterFields) {
+                  const ref = String(args.chapter_ref ?? "");
+                  if (ref && (!entity || entity === `chapter:${ref}`)) {
+                    visible = streamChapterFields(
+                      ref,
+                      (args.fields as Record<string, unknown>) ?? {},
+                    );
+                  }
+                } else if (tool === "write_volume_fields" && streamVolumeFields) {
+                  const ref = String(args.ref ?? "");
+                  if (ref && (!entity || entity === `volume:${ref}`)) {
+                    visible = streamVolumeFields(
+                      ref,
+                      (args.fields as Record<string, unknown>) ?? {},
+                    );
+                  }
+                }
+                if (visible) pendingVisibleWritesRef.current.push(visible);
+              }
               // delta 段按步分段（c-agent-narration-persist）：上一模型的叙述尾巴
               // 不得带进下一步的前缀对账——否则下一步收口整段被误判「非覆盖」，
               // 已流 delta 与整段 narration 双份上屏（回归钉实锤）。
@@ -2325,6 +2385,11 @@ export function Aui2Dock({
               msgStatus: "finished",
               cards: [{ code: "error", data: { message: msg } }],
             });
+            // 断网/停止：结算本 run 的可见写入，清空 effects，避免悬挂/误刷新。
+            const failedWrites = pendingVisibleWritesRef.current;
+            pendingVisibleWritesRef.current = [];
+            pendingEffectsRef.current = [];
+            void Promise.allSettled(failedWrites);
             setStreaming(false);
             onStreamingChange?.(false);
             abortRef.current = null;
@@ -2366,16 +2431,20 @@ export function Aui2Dock({
             setStreaming(false);
             onStreamingChange?.(false);
             abortRef.current = null;
-            // agent 写操作 effects 回调宿主（NovelWorkspace 按域刷新）
-            if (pendingEffectsRef.current.length > 0 && onEffects) {
-              onEffects(pendingEffectsRef.current);
-              pendingEffectsRef.current = [];
-            }
+            // agent 写操作 effects 回调宿主：先等本 run 的可见写入结算，再刷新；
+            // 避免重挂/重拉把刚完成的可见填入打断。
+            const writes = pendingVisibleWritesRef.current;
+            const effects = pendingEffectsRef.current;
+            pendingVisibleWritesRef.current = [];
+            pendingEffectsRef.current = [];
+            void Promise.allSettled(writes).then(() => {
+              if (effects.length > 0 && onEffects) onEffects(effects);
+            });
           },
         },
       );
     },
-    [projectId, page, scope.chapterRef, pageUnsaved, getPageProse, upsertProc, onStreamingChange, onEffects, onEffect],
+    [projectId, page, scope.chapterRef, pageUnsaved, getPageProse, upsertProc, onStreamingChange, onEffects, onEffect, streamSettingsField, streamChapterFields, streamVolumeFields],
   );
 
   // 面板「让助手办」自动提交（c-agent-panel-consolidate）：seq 消费一次即记账
