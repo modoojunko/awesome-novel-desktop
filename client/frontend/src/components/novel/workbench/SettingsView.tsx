@@ -255,6 +255,19 @@ export default function SettingsView({
     );
     return () => offs.forEach((off) => off());
   }, [panel, projectId, visibleRegistry]);
+
+  // 主线面板：arc 卡（起草/校准共用）注册 story:arc；applier 只应用卡里出现的字段。
+  useEffect(() => {
+    if (!visibleRegistry || panel !== "arc") return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "story", "arc"),
+      async (value, meta) => {
+        const h = arcFormRef.current;
+        if (!h) return null;
+        return await h.applyAssistantField("arc", value, meta);
+      },
+    );
+  }, [panel, projectId, visibleRegistry]);
   /** 世界面板句柄：save 落库；runAi 由右栏 AI 卡/格头快捷钮调用（world-setting-v2）。 */
 // D13：AI 行的门控只读后端 ai_state 一次分派（不再 useFeature + 本地推导两处判）
   const { aiState, aiMessage, refresh: refreshAiState } = useModelStatus(projectId);
