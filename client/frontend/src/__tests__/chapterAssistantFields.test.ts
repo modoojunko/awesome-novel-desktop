@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   chapterAssistantFieldsToOgForm,
   chapterAssistantFieldsToPartial,
+  ogToForm,
+  ogToPartial,
 } from "@/components/novel/workbench/chapterForm";
 
 describe("chapterAssistantFields*（章纲可见写回）", () => {
@@ -57,5 +59,21 @@ describe("chapterAssistantFields*（章纲可见写回）", () => {
     expect(partial.plot_items).toEqual(["第一段"]);
     expect(partial.emotional_design).toEqual({ primary_mood: "压抑" });
     expect(partial.plot_stage).toBe("冲突初现");
+  });
+});
+
+describe("章纲旧表单覆盖回归（c-agent-visible-page-fill）", () => {
+  it("助手写入后作家编辑其它字段并保存：助手字段保持新值", () => {
+    const existing = { outline: { summary: "旧概要", characters: [] } };
+    const oldForm = ogToForm(existing as never);
+    const afterAssistant = {
+      ...oldForm,
+      ...chapterAssistantFieldsToOgForm({ summary: "助手新概要" }),
+    };
+    // 作家随后编辑另一个字段并触发保存
+    const editing = { ...afterAssistant, challenge: "作家新挑战" };
+    const partial = ogToPartial(editing, existing as never);
+    expect(partial.outline?.summary).toBe("助手新概要");
+    expect(partial.challenge).toBe("作家新挑战");
   });
 });

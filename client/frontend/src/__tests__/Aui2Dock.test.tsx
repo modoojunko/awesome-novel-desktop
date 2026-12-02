@@ -1447,6 +1447,37 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     expect(stream).not.toHaveBeenCalled();
   });
 
+  it("章纲补全卡命中可见写回：changes/mood 归一后批量填入", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进章纲并保存。");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamChapterFields={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-og-fill",
+      kind: "text",
+      payload: {
+        chapter_ref: "vol-1-ch-2",
+        fills: { summary: "新概要", changes: "新变化", mood: "压抑" },
+      },
+    });
+    await screen.findByTestId("chat-adopt");
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith("vol-1-ch-2", {
+        summary: "新概要",
+        required_changes: "新变化",
+        primary_mood: "压抑",
+      }),
+    );
+    await screen.findByText("已写进章纲并保存。");
+  });
+
   it("世界文本卡命中可见写回时不再后台直写", async () => {
     chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
     const stream = vi.fn().mockResolvedValue("已写进「力量体系」并保存。");

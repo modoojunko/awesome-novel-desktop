@@ -242,7 +242,7 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
             <span>{typeof v === "string" ? v : JSON.stringify(v)}</span>
           </div>
         ))}
-        <p className="cd-dim">产物不落库——到章纲表单核对后采纳保存。</p>
+        <p className="cd-dim">采纳后写进章纲并保存；到章纲页核对。</p>
       </div>
     );
   }

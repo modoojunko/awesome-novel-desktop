@@ -268,6 +268,20 @@ export async function writeBackWorld(
   return "已写进世界设定并保存——切回面板就能看到。";
 }
 
+/** 章纲补全卡（settings_og_fill）的后台兜底：只提交卡上的字段。 */
+export async function writeBackChapterFields(
+  projectId: string,
+  ref: string,
+  fields: Record<string, unknown>,
+): Promise<string> {
+  const { chapterAssistantFieldsToPartial } = await import(
+    "@/components/novel/workbench/chapterForm"
+  );
+  const { api } = await import("@/lib/api");
+  await api.put(`/novels/${projectId}/chapters/${ref}`, chapterAssistantFieldsToPartial(fields));
+  return "已写进章纲并保存。";
+}
+
 export async function writeBackCharacter(
   projectId: string,
   payload: Record<string, unknown>,

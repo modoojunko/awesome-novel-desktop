@@ -25,6 +25,7 @@ import {
   WORLD_ENTRY_KEYS,
   WORLD_TOPIC_TO_KEY,
   worldCardAdoptable,
+  writeBackChapterFields,
   writeBackCharacter,
   writeBackSettingsField,
   writeBackVolume,
@@ -339,6 +340,9 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
     payload.field === "synopsis" &&
     introCandidates.length > 0;
   const [introPick, setIntroPick] = useState(0);
+  // 章纲补全卡（settings_og_fill）：只显示填充项；采纳后写进章纲。
+  const isOgFill =
+    data.kind === "text" && payload.chapter_ref != null && payload.fills != null;
   // 正文方案卡（c-agent-dialog-prose）：不写书——「开始生成」宿主桥开流
   const isProsePlan = data.kind === "prose_plan";
   const adoptable =
@@ -346,7 +350,8 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
     isSettingsField ||
     (isWorldCard && worldAdoptable) ||
     isCharacterDraft ||
-    isIntroDraft;
+    isIntroDraft ||
+    isOgFill;
   // 生成模型选择位（c-prose-plan-model-select）：默认本书模型；失效选择（配置被删
   // /模型不在清单）回退本书模型——请求也不得发旧按次对
   const [proseModelKey, setProseModelKey] = useState("");
@@ -430,6 +435,30 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
             field: "synopsis",
             value: synopsis,
           });
+        }
+      } else if (isOgFill) {
+        const ref = String(payload.chapter_ref ?? "");
+        const raw = (payload.fills ?? {}) as Record<string, unknown>;
+        const fields: Record<string, unknown> = { ...raw };
+        if ("changes" in fields) {
+          fields.required_changes = fields.changes;
+          delete fields.changes;
+        }
+        if ("mood" in fields) {
+          fields.primary_mood = fields.mood;
+          delete fields.mood;
+        }
+        if (!ref || Object.keys(fields).length === 0) {
+          throw new Error("这张卡没有可写入的章纲字段。");
+        }
+        const visible = ctx.streamChapterFields
+          ? await ctx.streamChapterFields(ref, fields)
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackChapterFields(data.projectId, ref, fields);
         }
       } else {
         throw new Error("这张卡没有对应的写入动作——按卡面提示回面板操作。");
@@ -1553,6 +1582,7 @@ export function Aui2Dock({
       markAdopted,
       refreshDomain,
       streamSettingsField,
+      streamChapterFields,
       proseStart: onProsePlanStart,
       // 方案卡生成模型候选（c-prose-plan-model-select）：与底栏助手模型同一份状态
       proseModel: {
@@ -1566,6 +1596,7 @@ export function Aui2Dock({
       markAdopted,
       refreshDomain,
       streamSettingsField,
+      streamChapterFields,
       onProsePlanStart,
       proseModelOptions,
       modelStatus.aiState,
