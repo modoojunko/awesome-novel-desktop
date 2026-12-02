@@ -1369,6 +1369,7 @@ export default function NovelWorkspace() {
               aiWriteSignal={aiWriteSignal}
               chatNavSeq={chatNav.seq}
               chatNavTab={chatNav.tab}
+              visibleRegistry={visibleRegistryRef.current}
             />
           ) : volumeSelId ? (
             <VolumeWorkspace

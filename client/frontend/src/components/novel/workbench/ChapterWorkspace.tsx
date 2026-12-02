@@ -54,11 +54,15 @@ import {
   REQ_FIELDS,
   ogFormIssues,
   ogGaps,
+  chapterAssistantFieldsToOgForm,
+  chapterAssistantFieldsToPartial,
   ogPatchFromFills,
   ogToForm,
   ogToPartial,
   type OgForm,
 } from "./chapterForm";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 import PlotDrawModal from "./PlotDrawModal";
 import AiCheckModal from "./AiCheckModal";
 import CastReviewModal from "./CastReviewModal";
@@ -146,6 +150,8 @@ interface ChapterWorkspaceProps {
   onRevert: (ref: string) => void;
   /** chapter-rewrite：树刷新（useWorkbench.refresh——旧稿分组与角标只在树 hook 里） */
   onTreeRefresh: () => Promise<void> | void;
+  /** 可见写回注册表（c-agent-visible-page-fill）：章纲页签+当前章时注册 chapter:<ref>:fields */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 const fmt = (n: number) => n.toLocaleString("zh-CN");
@@ -171,6 +177,7 @@ export default function ChapterWorkspace({
   onWriteProgress,
   onRevert,
   onTreeRefresh,
+  visibleRegistry,
 }: ChapterWorkspaceProps) {
   const store = useChapterData(projectId, chapterRef);
   const { wordCount, saveState, targetWords, setTargetWords } = store;
@@ -437,6 +444,8 @@ export default function ChapterWorkspace({
   }, [refreshCharacterNames]);
 
 const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
+  const ogFormRef = useRef(ogForm);
+  ogFormRef.current = ogForm;
   const [ogStatus, setOgStatus] = useState("");
   const ogStatusRef = useRef(ogStatus);
   useEffect(() => {
@@ -617,6 +626,115 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     [archived],
   );
 
+  // ── 助手可见写回（c-agent-visible-page-fill）────────────────────────────
+  const OG_FIELD_IDS: Record<string, string> = {
+    summary: "wf-summary",
+    characters: "wf-chars",
+    challenge: "wf-challenge",
+    plot_stage: "wf-stage",
+    required_changes: "wf-changes",
+    prohibitions: "wf-ban",
+    primary_mood: "wf-mood",
+    ladder_exit: "wf-ladder",
+    word_target: "wf-wt",
+    plot_items: "wf-plots",
+  };
+  const readOgFlat = useCallback(() => {
+    const f = ogFormRef.current;
+    const split = (v: string) => v.split("\n").map((x) => x.trim()).filter(Boolean);
+    return {
+      summary: f.summary,
+      characters: split(f.chars),
+      challenge: f.challenge,
+      plot_stage: f.stage,
+      ladder_exit: f.ladder,
+      plot_items: f.plots,
+      required_changes: split(f.changes),
+      prohibitions: split(f.ban),
+      primary_mood: f.mood,
+      word_target: Number(f.wt) || 0,
+    };
+  }, []);
+  const writeOgFlat = useCallback((patch: Record<string, unknown>) => {
+    const formPatch = chapterAssistantFieldsToOgForm(patch);
+    ogFormRef.current = { ...ogFormRef.current, ...formPatch };
+    setOgForm((f) => ({ ...f, ...formPatch }));
+    setOgEditing(true);
+  }, []);
+  const saveOgFlat = useCallback(
+    async (patch: Record<string, unknown>) => {
+      clearOgAutoSave();
+      ogSaveEpochRef.current++;
+      const partial = chapterAssistantFieldsToPartial(patch);
+      await outline.saveChapterPatch(chapterRef, partial);
+      const formPatch = chapterAssistantFieldsToOgForm(patch);
+      let snap: Record<string, unknown> = {};
+      try {
+        snap = JSON.parse(ogSnapRef.current) as Record<string, unknown>;
+      } catch {
+        /* 快照损坏：只保留本次写入 */
+      }
+      ogSnapRef.current = JSON.stringify({ ...snap, ...formPatch });
+      setOgForm((f) => ({ ...f, ...formPatch }));
+    },
+    [clearOgAutoSave, outline, chapterRef],
+  );
+  const { applyPatchVisible } = useAssistantFieldFill({
+    specs: {
+      summary: { kind: "text" },
+      characters: { kind: "list" },
+      challenge: { kind: "text" },
+      plot_stage: { kind: "enum" },
+      ladder_exit: { kind: "text" },
+      plot_items: { kind: "rows" },
+      required_changes: { kind: "list" },
+      prohibitions: { kind: "list" },
+      primary_mood: { kind: "enum" },
+      word_target: { kind: "number" },
+    },
+    read: readOgFlat,
+    write: writeOgFlat,
+    saveFields: saveOgFlat,
+    resolveElement: (field) => document.getElementById(OG_FIELD_IDS[field] ?? `wf-${field}`),
+  });
+  const applyAssistantChapterFields = useCallback(
+    async (
+      fields: Record<string, unknown>,
+      meta?: { label?: string },
+    ): Promise<string | null> => {
+      if (chTab !== "og" || archived || ogLoadingRef.current) return null;
+      const flat: Record<string, unknown> = {};
+      for (const key of Object.keys(OG_FIELD_IDS)) {
+        if (key in fields) flat[key] = fields[key];
+      }
+      if (Object.keys(flat).length === 0) return null;
+      setOgEditing(true);
+      try {
+        return await applyPatchVisible(flat, {
+          label: meta?.label,
+          receipt: "已写进章纲并保存。",
+          recordText: "已写进章纲并保存。",
+          announce: "已写进章纲。",
+        });
+      } catch (e) {
+        if (e instanceof FieldNotVisibleError) return null;
+        throw e;
+      }
+    },
+    [applyPatchVisible, chTab, archived],
+  );
+  useEffect(() => {
+    if (!visibleRegistry || chTab !== "og" || archived) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "chapter", chapterRef, "fields"),
+      async (value, meta) =>
+        await applyAssistantChapterFields(
+          (value as Record<string, unknown>) ?? {},
+          meta,
+        ),
+    );
+  }, [visibleRegistry, chTab, archived, projectId, chapterRef, applyAssistantChapterFields]);
+
   /** 确认后以服务端为准回读 status（失败则徽标停在草稿）；返回最新 status */
   const reloadStatus = useCallback(async (): Promise<string> => {
     try {
@@ -731,8 +849,6 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
   saveOgRef.current = saveOg;
   const outlineRef = useRef(outline);
   outlineRef.current = outline;
-  const ogFormRef = useRef(ogForm);
-  ogFormRef.current = ogForm;
   const handlePlotEdit = useCallback(() => {
     killPlotReceipt();
   }, [killPlotReceipt]);

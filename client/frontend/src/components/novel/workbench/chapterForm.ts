@@ -165,6 +165,63 @@ export function ogFormIssues(
   return issues;
 }
 
+/** 助手可见写回：后端 10 字段 → OgForm 局部（只含本次字段）。 */
+export function chapterAssistantFieldsToOgForm(
+  fields: Record<string, unknown>,
+): Partial<OgForm> {
+  const out: Partial<OgForm> = {};
+  const str = (v: unknown) => String(v ?? "");
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+  if ("summary" in fields) out.summary = str(fields.summary);
+  if ("characters" in fields) out.chars = list(fields.characters).join("\n");
+  if ("challenge" in fields) out.challenge = str(fields.challenge);
+  if ("plot_stage" in fields) out.stage = str(fields.plot_stage);
+  if ("ladder_exit" in fields) out.ladder = str(fields.ladder_exit);
+  if ("plot_items" in fields) {
+    out.plots = list(fields.plot_items)
+      .map((x) => x.slice(0, PLOT_MAX_LEN))
+      .slice(0, PLOT_MAX_ITEMS);
+  }
+  if ("required_changes" in fields) out.changes = list(fields.required_changes).join("\n");
+  if ("prohibitions" in fields) out.ban = list(fields.prohibitions).join("\n");
+  if ("primary_mood" in fields) out.mood = str(fields.primary_mood);
+  if ("word_target" in fields) out.wt = fields.word_target == null ? "" : String(fields.word_target);
+  return out;
+}
+
+/** 助手可见写回：后端 10 字段 → PUT /chapters/{ref} 的 partial（只含本次字段）。 */
+export function chapterAssistantFieldsToPartial(
+  fields: Record<string, unknown>,
+): Partial<ChapterData> {
+  const outline: Record<string, unknown> = {};
+  const memo: Record<string, unknown> = {};
+  const out: Record<string, unknown> = {};
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+  if ("summary" in fields) outline.summary = String(fields.summary ?? "");
+  if ("characters" in fields) outline.characters = list(fields.characters);
+  if (Object.keys(outline).length) out.outline = outline;
+  if ("challenge" in fields) out.challenge = String(fields.challenge ?? "");
+  if ("plot_stage" in fields) out.plot_stage = String(fields.plot_stage ?? "");
+  if ("ladder_exit" in fields) out.ladder_exit = String(fields.ladder_exit ?? "");
+  if ("plot_items" in fields) {
+    out.plot_items = list(fields.plot_items)
+      .map((x) => x.slice(0, PLOT_MAX_LEN))
+      .filter((x) => x.trim() !== "")
+      .slice(0, PLOT_MAX_ITEMS);
+  }
+  if ("required_changes" in fields) memo.required_changes = list(fields.required_changes);
+  if ("prohibitions" in fields) memo.prohibitions = list(fields.prohibitions);
+  if (Object.keys(memo).length) out.memo = memo;
+  if ("primary_mood" in fields) {
+    out.emotional_design = { primary_mood: String(fields.primary_mood ?? "") };
+  }
+  if ("word_target" in fields) {
+    const n = Number(fields.word_target);
+    out.word_target = Number.isFinite(n) ? n : null;
+  }
+  return out as Partial<ChapterData>;
+}
+
 /** 保留 existing 中未知扩展键（后端 forward-compat），只覆写表单覆盖的字段 */
 export function ogToPartial(
   form: OgForm,
