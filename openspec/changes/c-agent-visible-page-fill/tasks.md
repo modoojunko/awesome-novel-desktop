@@ -26,7 +26,7 @@
 - [x] 4.1 简介：`streamSynopsis` 迁共享 hook，字段级保存 + 回执撤销；面板起草/补缺失/润色采纳改可见填入+自动保存；注册 `settings:<pid>:story:synopsis`；验收＝`introPanel.stream` 与新增单测全绿
 - [x] 4.2 题材：五字段 spec（promise_note 文本、core_promise+note、forbidden/battlefield 逐项、cost_ratio 滑动、catalog theme/sub_genre 落值高亮）+ `saveField` 读-改-写；面板 AI 采纳改走可见+字段级保存；验收＝单测覆盖五字段/撤销/其它字段保持 dirty
 - [x] 4.3 主线：`useStoryArc.saveField`（GET+merge+PUT）；起草/校准/基调采纳逐字/落值+高亮+自动保存；注册 `settings:<pid>:story:arc`；验收＝单测覆盖起草/校准/撤销/不洗其它字段
-- [ ] 4.4 世界：文本流、条目逐行（合并/去重/上限）、no_power 高亮；面板 AI 采纳改可见+自动保存；注册 `settings:<pid>:world:*`；验收＝单测覆盖文本/合并/开关/撤销
+- [x] 4.4 世界：文本流、条目逐行（合并/去重/上限）、no_power 高亮；面板 AI 采纳改可见+自动保存；注册 `settings:<pid>:world:*`；验收＝单测覆盖文本/合并/开关/撤销
 - [ ] 4.5 dock 卡路由：settings/world/arc/catalog/intro 卡命中注册表→可见填入+字段级保存并跳过 writeBack/refresh；未命中回退；失败卡片不翻已采纳；验收＝Aui2Dock 单测命中/未命中/失败三态
 - [ ] 4.6 直接写工具重放：`step_end.ok===true && writeLog.entity` 匹配才排入 per-run 可见写；onDone 先清 UI、await 本 run 写入、再派发 effects；失败/不可见不做客户端写；验收＝集成测试：ok=false 不填、可见写先填后 effects、混写不丢刷新
 - [ ] 4.7 生命周期：切书/切页/切章/停止/断网/unmount 取消并结算；自动授权写不抢聚焦/脏字段（后台写+查看/应用）；验收＝单测覆盖跨书不写、停止不悬挂、聚焦不覆盖

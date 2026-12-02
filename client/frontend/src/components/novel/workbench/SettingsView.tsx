@@ -256,6 +256,32 @@ export default function SettingsView({
     return () => offs.forEach((off) => off());
   }, [panel, projectId, visibleRegistry]);
 
+  // 世界面板：八个字段分别注册；条目合并/上限由面板 applier 负责。
+  useEffect(() => {
+    if (!visibleRegistry || panel !== "world") return;
+    const fields = [
+      "stage",
+      "power",
+      "cost",
+      "no_power",
+      "history",
+      "factions",
+      "constraints",
+      "extra",
+    ];
+    const offs = fields.map((field) =>
+      visibleRegistry.register(
+        visibleTarget(projectId, "settings", "world", field),
+        async (value, meta) => {
+          const h = worldRef.current;
+          if (!h) return null;
+          return await h.applyAssistantField(field, value, meta);
+        },
+      ),
+    );
+    return () => offs.forEach((off) => off());
+  }, [panel, projectId, visibleRegistry]);
+
   // 主线面板：arc 卡（起草/校准共用）注册 story:arc；applier 只应用卡里出现的字段。
   useEffect(() => {
     if (!visibleRegistry || panel !== "arc") return;

@@ -22,6 +22,8 @@ import {
 import { useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
 import {
+  WORLD_ENTRY_KEYS,
+  WORLD_TOPIC_TO_KEY,
   worldCardAdoptable,
   writeBackCharacter,
   writeBackSettingsField,
@@ -380,7 +382,19 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
           receipt = await writeBackSettingsField(data.projectId, payload);
         }
       } else if (isWorldCard) {
-        receipt = await writeBackWorld(data.projectId, payload);
+        const topic = String(payload.topic ?? "");
+        const key = WORLD_TOPIC_TO_KEY[topic] ?? topic;
+        const value = WORLD_ENTRY_KEYS.has(key) ? payload.value : payload.draft;
+        // 世界面板可见时先逐字/逐行填入并保存；不可见回落后台写回+刷新。
+        const visible = ctx.streamSettingsField
+          ? await ctx.streamSettingsField("world", key, value, topic)
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackWorld(data.projectId, payload);
+        }
       } else if (isCharacterDraft) {
         receipt = await writeBackCharacter(data.projectId, payload);
       } else if (isIntroDraft) {

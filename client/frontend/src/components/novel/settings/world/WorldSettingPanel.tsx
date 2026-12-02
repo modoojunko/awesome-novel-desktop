@@ -20,6 +20,8 @@ import {
 } from "@/lib/ai";
 import { toast } from "@/lib/toast";
 import { useDirtyState } from "@/hooks/useDirtyState";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { useSerialSave } from "@/hooks/useSerialSave";
 import { SettingSaveHandle } from "../FormField";
 import { useChangeReceipt, type ChangeReceiptState } from "../ChangeReceipt";
 import AiCardModal from "../AiCardModal";
@@ -47,6 +49,58 @@ const EMPTY: WorldData = {
   constraints: [],
   extra: [],
 };
+
+const WORLD_ROW_CAPS: Record<string, number> = {
+  history: 100,
+  factions: 6,
+  constraints: 10,
+  extra: 50,
+};
+
+/** 助手可见写回：条目按 name/factions、key/其余去重追加，保留既有上限。 */
+export function mergeWorldRows(
+  field: "history" | "factions" | "constraints" | "extra",
+  current: Array<Record<string, unknown>>,
+  incoming: unknown[],
+): Array<Record<string, unknown>> {
+  const cap = WORLD_ROW_CAPS[field] ?? 50;
+  const keyOf = (row: unknown): string => {
+    if (!row || typeof row !== "object") return String(row ?? "").trim();
+    const o = row as Record<string, unknown>;
+    return String(field === "factions" ? o.name ?? "" : o.key ?? o.name ?? "").trim();
+  };
+  const normalize = (row: unknown): Record<string, unknown> | null => {
+    if (typeof row === "string") {
+      const text = row.trim();
+      if (!text) return null;
+      return field === "factions" ? { name: text, note: "" } : { key: text, value: "" };
+    }
+    if (!row || typeof row !== "object") return null;
+    const o = row as Record<string, unknown>;
+    if (field === "factions") {
+      const name = String(o.name ?? o.key ?? "").trim();
+      if (!name) return null;
+      return { name, note: String(o.note ?? o.value ?? "").trim() };
+    }
+    const key = String(o.key ?? o.name ?? "").trim();
+    if (!key) return null;
+    const out: Record<string, unknown> = { key, value: String(o.value ?? o.note ?? "") };
+    if (o.origin) out.origin = String(o.origin);
+    return out;
+  };
+  const out = current.slice(0, cap).map((r) => ({ ...r }));
+  const seen = new Set(out.map(keyOf).filter(Boolean));
+  for (const row of incoming) {
+    const next = normalize(row);
+    if (!next) continue;
+    const k = keyOf(next);
+    if (!k || seen.has(k)) continue;
+    out.push(next);
+    seen.add(k);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
 
 const LOCK_SUGGESTS = [
   "能力上限",
@@ -139,6 +193,12 @@ export interface WorldPanelProps {
 export interface WorldPanelHandle extends SettingSaveHandle {
   runAi: (key: WorldAiField | "check") => Promise<void>;
   clearAi: () => void;
+  /** 助手可见写回（c-agent-visible-page-fill）：只保存本次字段；未就绪/不可见返回 null。 */
+  applyAssistantField: (
+    field: string,
+    value: unknown,
+    meta?: { label?: string },
+  ) => Promise<string | null>;
 }
 
 const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function WorldSettingPanel(
@@ -148,7 +208,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
   const [world, setWorld] = useState<WorldData>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [theme, setTheme] = useState<{ theme: string; sub: string } | null>(null);
-  const { snapshotLoaded, markSaved, markDirty } = useDirtyState(world, onDirtyChange);
+  const { snapshotLoaded, markSaved, markDirty, getSnapshot } = useDirtyState(world, onDirtyChange);
   const { record } = useChangeReceipt(onReceiptChange);
 
   // ── AI 出卡确认弹窗（c-settings-ai-confirm-modal）：每行缓存最近一版结果，
@@ -221,6 +281,100 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     setWorld((prev) => ({ ...prev, ...p }));
     markDirty();
   };
+
+  /** 可见写回：同步写 state + ref。 */
+  const writeFields = useCallback((next: Record<string, unknown>) => {
+    const cast = next as Partial<WorldData>;
+    dataRef.current = { ...dataRef.current, ...cast };
+    setWorld((prev) => ({ ...prev, ...cast }));
+  }, []);
+
+  /** 字段级保存：GET 当前世界 → 合并本次字段 → PUT；快照只合并本次字段。 */
+  const saveFieldPayload = useSerialSave(
+    useCallback(
+      async (fields: Record<string, unknown>) => {
+        const cur = (await api.get(
+          `/novels/${projectId}/settings/world`,
+        )) as Record<string, unknown> | null;
+        await api.put(`/novels/${projectId}/settings/world`, {
+          ...(cur ?? {}),
+          ...fields,
+        });
+        const snap = getSnapshot() as WorldData | null;
+        snapshotLoaded({ ...(snap ?? EMPTY), ...(fields as Partial<WorldData>) });
+      },
+      [projectId, getSnapshot, snapshotLoaded],
+    ),
+  );
+
+  const { applyPatchVisible } = useAssistantFieldFill({
+    specs: {
+      stage: { kind: "text", maxLen: 800 },
+      power: { kind: "text", maxLen: 800 },
+      cost: { kind: "text", maxLen: 800 },
+      no_power: { kind: "enum" },
+      history: { kind: "rows" },
+      factions: { kind: "rows" },
+      constraints: { kind: "rows" },
+      extra: { kind: "rows" },
+    },
+    read: () => ({ ...dataRef.current }),
+    write: writeFields,
+    saveFields: saveFieldPayload,
+    record: (text, revert) => record(text, () => {}, revert),
+    resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
+  });
+
+  const WORLD_FIELD_LABEL: Record<string, string> = {
+    stage: "世界舞台",
+    power: "力量体系",
+    cost: "力量的代价",
+    no_power: "现实向",
+    history: "历史与旧账",
+    factions: "势力",
+    constraints: "世界铁律",
+    extra: "更多世界细节",
+  };
+
+  const applyAssistantField = useCallback(
+    async (field: string, value: unknown, meta?: { label?: string }) => {
+      let next: Partial<WorldData> | null = null;
+      if (field === "stage" || field === "power" || field === "cost") {
+        const text = String(value ?? "");
+        if (!text.trim()) return null;
+        next = { [field]: text };
+      } else if (field === "no_power") {
+        const flag =
+          typeof value === "boolean"
+            ? value
+            : ["true", "1", "yes"].includes(String(value ?? "").trim().toLowerCase());
+        next = { no_power: flag };
+      } else if (field in WORLD_ROW_CAPS) {
+        if (!Array.isArray(value) || value.length === 0) return null;
+        const key = field as "history" | "factions" | "constraints" | "extra";
+        const merged = mergeWorldRows(
+          key,
+          dataRef.current[key] as Array<Record<string, unknown>>,
+          value,
+        );
+        next = { [key]: merged } as Partial<WorldData>;
+      }
+      if (!next) return null;
+      const label = WORLD_FIELD_LABEL[field] ?? field;
+      try {
+        return await applyPatchVisible(next as Record<string, unknown>, {
+          label: meta?.label,
+          receipt: `已写进「${label}」并保存。`,
+          recordText: `已写进「${label}」并保存。`,
+          announce: `已写进${label}。`,
+        });
+      } catch (e) {
+        if (e instanceof FieldNotVisibleError) return null;
+        throw e;
+      }
+    },
+    [applyPatchVisible],
+  );
 
   // ── 保存（gap3：确认前先落库；存草稿同一入口） ──────────────────────────
   const save = useCallback(async (): Promise<boolean> => {
@@ -454,6 +608,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     () => ({
       save,
       markDirty,
+      applyAssistantField,
       clearAi: () => {
         setCards({});
         setVersions({});
@@ -466,7 +621,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
       runAi: (key) => runAi(key),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [save, runAi],
+    [save, runAi, applyAssistantField],
   );
 
   const noPower = world.no_power;
@@ -560,6 +715,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
           <textarea
             className="textarea"
             rows={3}
+            data-ai-field="stage"
             data-od-id="stage-input"
             value={world.stage}
             maxLength={800}
@@ -577,7 +733,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
           <span className="m-name">力量体系</span>
           <span className="m-why">力量叫什么、分几级、怎么获得——上限要写死</span>
         </div>
-        <div className="pwr-switch" data-od-id="no-power-switch">
+        <div className="pwr-switch" data-od-id="no-power-switch" data-ai-field="no_power">
           <button
             className="switch-btn"
             type="button"
@@ -600,6 +756,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
             <textarea
               className="textarea"
               rows={3}
+              data-ai-field="power"
               data-od-id="power-text"
               value={world.power}
               maxLength={800}
@@ -629,6 +786,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
             <textarea
               className="textarea"
               rows={3}
+              data-ai-field="cost"
               data-od-id="cost-input"
               value={world.cost}
               maxLength={800}
@@ -646,7 +804,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
           <span className="m-name">势力</span>
           <span className="m-why">谁和谁在争：先立两三个，各自想要什么、是敌是友</span>
         </div>
-        <div className="fac-list">
+        <div className="fac-list" data-ai-field="factions">
           {world.factions.map((f, i) => (
             <div className="fac-row" key={i}>
               <input
@@ -699,7 +857,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
       </div>
 
       {/* 05 世界铁律 */}
-      <div className="mod" data-od-id="mod-lock">
+      <div className="mod" data-od-id="mod-lock" data-ai-field="constraints">
         <div className="mod-head">
           <span className="m-no">{worldModNo("世界铁律", noPower)}</span>
           <span className="m-name">世界铁律</span>
@@ -726,7 +884,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
           <svg className="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="13" height="13"><path d="m6 9 6 6 6-6" /></svg>
         </summary>
         <div className="inner">
-          <div className="field" style={{ marginBottom: 12 }}>
+          <div className="field" style={{ marginBottom: 12 }} data-ai-field="history">
             <label>
               历史与旧账
               <span className="hint">「世界至今」活账本——创建期可空；写作期归档后 AI 在「操作」页签给出世界要素建议，逐条采纳</span>
@@ -742,7 +900,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
               rowOdId="hist-row"
             />
           </div>
-          <div className="field">
+          <div className="field" data-ai-field="extra">
             <label>
               更多名目<span className="hint">只挑剧情会用到的，其余不写</span>
             </label>
