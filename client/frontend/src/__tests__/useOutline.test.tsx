@@ -6,7 +6,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 // （入口是 onToggle 非 await 调用，必须吞错不能 rethrow）。
 // ---------------------------------------------------------------------------
 
-const apiState = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const apiState = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
 const toastState = vi.hoisted(() => ({
   error: vi.fn(),
   success: vi.fn(),
@@ -33,6 +33,7 @@ const TREE = {
 beforeEach(() => {
   apiState.get.mockReset();
   apiState.post.mockReset();
+  apiState.put.mockReset();
   toastState.error.mockReset();
   apiState.get.mockResolvedValue(TREE);
 });
@@ -218,5 +219,18 @@ describe("deriveOutlineStatus 归档投影（c-og-badge-archived-confirm）", ()
     );
     const { result } = await mountHook();
     expect(result.current.chapterStatuses.get("vol-1-ch-1")).toBe("in_progress");
+  });
+});
+
+describe("saveChapterPatch", () => {
+  it("只 PUT 本次字段，不整表合并旧 chaptersMap", async () => {
+    apiState.put.mockResolvedValue({});
+    const { result } = await mountHook();
+    await act(async () => {
+      await result.current.saveChapterPatch("vol-1-ch-1", { challenge: "新挑战" });
+    });
+    expect(apiState.put).toHaveBeenCalledWith("/novels/p1/chapters/vol-1-ch-1", {
+      challenge: "新挑战",
+    });
   });
 });

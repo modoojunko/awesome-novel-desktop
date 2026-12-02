@@ -116,6 +116,10 @@ export interface UseOutlineReturn {
   allConfirmed: boolean;
   loadChapterData(ref: string): Promise<ChapterData>;
   saveChapter(ref: string, data: Partial<ChapterData>): Promise<{ warnings?: string[] }>;
+  saveChapterPatch(
+    ref: string,
+    patch: Partial<ChapterData>,
+  ): Promise<{ warnings?: string[] }>;
   confirmChapter(ref: string): Promise<void>;
   unconfirmChapter(ref: string): Promise<void>;
   transitionToPrompt(): Promise<void>;
@@ -286,6 +290,39 @@ export function useOutline(projectId: string): UseOutlineReturn {
     [projectId, volumes],
   );
 
+  // c-agent-visible-page-fill：只提交本次字段（presence-gated），不把旧
+  // chaptersMap 整表合并进去——避免助手写入被旧快照覆盖。
+  const saveChapterPatch = useCallback(
+    async (ref: string, patch: Partial<ChapterData>) => {
+      const res = (await api.put(`/novels/${projectId}/chapters/${ref}`, patch)) as {
+        warnings?: string[];
+      };
+      const merged = {
+        ...(chaptersMapRef.current.get(ref) ?? ({} as ChapterData)),
+        ...patch,
+      } as ChapterData;
+      setChaptersMap((prev) => {
+        const next = new Map(prev);
+        next.set(ref, merged);
+        return next;
+      });
+      setChapterStatuses((prev) => {
+        const next = new Map(prev);
+        for (const vol of volumes) {
+          for (const ch of vol.chapters) {
+            if (ch.ref === ref) {
+              next.set(ref, deriveOutlineStatus(ch, merged));
+              break;
+            }
+          }
+        }
+        return next;
+      });
+      return { warnings: res?.warnings };
+    },
+    [projectId, volumes],
+  );
+
   // -----------------------------------------------------------------------
   // Confirm a single chapter
   // -----------------------------------------------------------------------
@@ -402,6 +439,7 @@ export function useOutline(projectId: string): UseOutlineReturn {
     ...computed,
     loadChapterData,
     saveChapter,
+    saveChapterPatch,
     confirmChapter,
     unconfirmChapter,
     transitionToPrompt,
