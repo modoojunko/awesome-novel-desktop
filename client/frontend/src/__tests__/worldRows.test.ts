@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { mergeWorldRows } from "@/components/novel/settings/world/WorldSettingPanel";
+import {
+  coerceWorldBool,
+  mergeWorldRows,
+} from "@/components/novel/settings/world/WorldSettingPanel";
 
 describe("mergeWorldRows（世界可见写回）", () => {
   it("势力按 name 去重追加，保留上限 6", () => {
@@ -35,5 +38,16 @@ describe("mergeWorldRows（世界可见写回）", () => {
       ...Array.from({ length: 10 }, (_, i) => ({ name: `势力${i}`, note: "" })),
     ]);
     expect(merged.length).toBe(6);
+  });
+});
+
+describe("coerceWorldBool（no_power 可见写回）", () => {
+  it("与后端同口径：中文是/开与 true 系列为真", () => {
+    for (const v of [true, 1, "true", "1", "yes", "是", "开", " 是 "]) {
+      expect(coerceWorldBool(v)).toBe(true);
+    }
+    for (const v of [false, 0, "false", "0", "no", "否", "关", ""]) {
+      expect(coerceWorldBool(v)).toBe(false);
+    }
   });
 });

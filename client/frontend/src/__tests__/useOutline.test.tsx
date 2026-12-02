@@ -233,4 +233,27 @@ describe("saveChapterPatch", () => {
       challenge: "新挑战",
     });
   });
+
+  it("同族键一层深合并：只写 characters 不清掉缓存的 summary，状态不回退", async () => {
+    apiState.put.mockResolvedValue({});
+    apiState.get.mockImplementation((url: string) =>
+      String(url).includes("/chapters/vol-1-ch-1")
+        ? Promise.resolve({ outline: { summary: "旧概要", characters: ["旧角"] } })
+        : Promise.resolve(TREE),
+    );
+    const { result } = await mountHook();
+    await act(async () => {
+      await result.current.loadChapterData("vol-1-ch-1");
+    });
+    await act(async () => {
+      await result.current.saveChapterPatch("vol-1-ch-1", {
+        outline: { characters: ["新角"] },
+      } as never);
+    });
+    expect(result.current.chaptersMap.get("vol-1-ch-1")?.outline).toEqual({
+      summary: "旧概要",
+      characters: ["新角"],
+    });
+    expect(result.current.chapterStatuses.get("vol-1-ch-1")).toBe("in_progress");
+  });
 });

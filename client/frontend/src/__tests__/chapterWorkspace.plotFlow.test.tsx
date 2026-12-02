@@ -26,6 +26,11 @@ import { api, request } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import ChapterWorkspace from "@/components/novel/workbench/ChapterWorkspace";
 import { INITIAL_PROSE_AI_STATE } from "@/components/novel/workbench/ProsePane";
+import {
+  createVisibleFieldRegistry,
+  visibleTarget,
+  type VisibleFieldRegistry,
+} from "@/lib/visibleFieldRegistry";
 
 const mockApi = api as unknown as {
   get: ReturnType<typeof vi.fn>;
@@ -81,6 +86,15 @@ function makeOutline(server: Record<string, unknown>, prior: PriorChapter[] = []
       });
       return {};
     }),
+    saveChapterPatch: vi.fn(async (ref: string, patch: Record<string, any>) => {
+      const cur = map.get(ref) ?? { volume: 1, chapter: 2, title: "锚点", status: "draft" };
+      map.set(ref, {
+        ...cur,
+        ...patch,
+        outline: { ...(cur.outline ?? {}), ...(patch.outline ?? {}) },
+      });
+      return {};
+    }),
     confirmChapter: vi.fn(async () => {}),
     unconfirmChapter: vi.fn(async () => {}),
     refetchTree: vi.fn(async () => {}),
@@ -104,6 +118,8 @@ function mount(opts: {
   prior?: PriorChapter[];
   /** 本章来源（历史章滚动不写 last_write 用例） */
   origin?: "authored" | "import";
+  /** 助手可见写回注册表（可见填入用例） */
+  visibleRegistry?: VisibleFieldRegistry;
 }) {
   const prior = opts.prior ?? [];
   const outline = makeOutline(opts.server, prior);
@@ -142,6 +158,7 @@ function mount(opts: {
         aiWriteSignal={0}
         onRevert={() => {}}
         onTreeRefresh={async () => {}}
+        visibleRegistry={opts.visibleRegistry}
       />
     </MemoryRouter>,
   );
@@ -531,5 +548,45 @@ describe("抽卡携带表单字数（c-scene-density 联动）", () => {
     const saved = localStorage.getItem("pref.book.p1.last_write");
     expect(saved).toBeTruthy();
     expect(JSON.parse(saved!)).toMatchObject({ ref: REF });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 助手可见写回（c-agent-visible-page-fill）：默认查看态没有 wf-* 控件，
+// 写回必须先切编辑态并等一帧再解析，否则永远 FieldNotVisible。
+// ---------------------------------------------------------------------------
+describe("助手可见写回（章纲查看态）", () => {
+  it("查看态采纳：进编辑态、逐字落入并字段级保存", async () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      matches: q.includes("prefers-reduced-motion"),
+      media: q,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      const registry = createVisibleFieldRegistry();
+      const { outline } = mount({ server: { ...FULL }, visibleRegistry: registry });
+      await waitFor(() => expect(screen.getByTestId("og-view")).toBeTruthy());
+      const target = visibleTarget("p1", "chapter", REF, "fields");
+      await waitFor(() => expect(registry.has(target)).toBe(true));
+
+      let receipt: string | null = null;
+      await act(async () => {
+        receipt = await registry.apply(target, { summary: "AI 新概要" }, {});
+      });
+      expect(receipt).not.toBeNull();
+
+      expect(outline.saveChapterPatch).toHaveBeenCalledWith(REF, {
+        outline: { summary: "AI 新概要" },
+      });
+      expect(screen.getByDisplayValue("AI 新概要")).toBeTruthy();
+      expect(screen.queryByTestId("og-view")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

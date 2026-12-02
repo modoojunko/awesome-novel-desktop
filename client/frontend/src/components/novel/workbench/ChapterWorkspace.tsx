@@ -22,6 +22,7 @@ import {
   type RefObject,
   useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
 import OgPane, { flashField } from "./OgPane";
 import ArchiveStages, { useElapsedSec } from "./ArchiveStages";
 import SimModal from "./SimModal";
@@ -336,6 +337,8 @@ export default function ChapterWorkspace({
   const [showHistory, setShowHistory] = useState(false);
   // 章纲查看/编辑两态（对齐卷纲）：默认查看态，切章回落查看
   const [ogEditing, setOgEditing] = useState(false);
+  const ogEditingRef = useRef(ogEditing);
+  ogEditingRef.current = ogEditing;
   // 正文查看/编辑两态（c-prose-edit-gate）：默认只读阅读，切章回落查看
   // 本章写法块（c-kb-write-block）：ProsePane SSE 事件上抛，经 onRailData 透传右栏
   const [writeBlock, setWriteBlock] = useState<WriteBlockPayload | null>(null);
@@ -377,6 +380,21 @@ export default function ChapterWorkspace({
       return;
     }
     void store.reload();
+    // 章纲不在场（别的页签/查看态）时写回走后台 PUT：表单干净就同步回读，
+    // 切回章纲页签直接看到新值（脏表单保持作家版本不覆盖）。
+    if (!ogLoadingRef.current && JSON.stringify(ogFormRef.current) === ogSnapRef.current) {
+      void outline
+        .loadChapterData(chapterRef)
+        .then((d) => {
+          const f = ogToForm(d);
+          setOgForm(f);
+          ogSnapRef.current = JSON.stringify(f);
+          setOgStatus(d.status ?? "");
+        })
+        .catch(() => {
+          /* 回读失败保持现表单，下次进入再取 */
+        });
+    }
   }, [chatRefreshSeq]);
 
   // 续写恢复信号（顶栏 CTA）：落正文页签 + 进编辑态（续写＝写作意图），
@@ -701,6 +719,18 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     write: writeOgFlat,
     saveFields: saveOgFlat,
     resetKey: `${projectId}:${chapterRef}`,
+    // 自动授权写保护：该格有未保存编辑就不抢（自动保存窗口/失败后同保护）。
+    isFieldDirty: (field) => {
+      let snapForm: OgForm;
+      try {
+        snapForm = JSON.parse(ogSnapRef.current) as OgForm;
+      } catch {
+        return false;
+      }
+      const snapFlat = ogFormToAssistantFlat(snapForm);
+      const curFlat = ogFormToAssistantFlat(ogFormRef.current);
+      return JSON.stringify(snapFlat[field]) !== JSON.stringify(curFlat[field]);
+    },
     resolveElement: (field) => document.getElementById(OG_FIELD_IDS[field] ?? `wf-${field}`),
   });
   const applyAssistantChapterFields = useCallback(
@@ -714,7 +744,11 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
         if (key in fields) flat[key] = fields[key];
       }
       if (Object.keys(flat).length === 0) return null;
-      setOgEditing(true);
+      // 查看态没有输入框（wf-* 只在编辑态挂载）：先同步切编辑态，控件挂载后再解析，
+      // 否则 resolveElement 全空 → 可见写回永远落空。flushSync 保证这一步在
+      // 微任务里立即提交（setTimeout 0 不保证先于 React 调度）。
+      flushSync(() => setOgEditing(true));
+      if (archived || ogLoadingRef.current) return null;
       try {
         return await applyPatchVisible(flat, {
           label: meta?.label,

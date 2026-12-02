@@ -297,13 +297,36 @@ export function useOutline(projectId: string): UseOutlineReturn {
       const res = (await api.put(`/novels/${projectId}/chapters/${ref}`, patch)) as {
         warnings?: string[];
       };
-      const merged = {
-        ...(chaptersMapRef.current.get(ref) ?? ({} as ChapterData)),
-        ...patch,
-      } as ChapterData;
+      // 同族键（outline/memo/emotional_design）一层深合并：只写 characters 时
+      // 不能把缓存里的 outline.summary 顶掉（否则章状态被判回 unfilled）。
+      const base = { ...(chaptersMapRef.current.get(ref) ?? ({} as ChapterData)) } as Record<
+        string,
+        unknown
+      >;
+      const merged: Record<string, unknown> = { ...base };
+      for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
+        const prev = base[key];
+        if (
+          (key === "outline" || key === "memo" || key === "emotional_design") &&
+          value &&
+          typeof value === "object" &&
+          !Array.isArray(value) &&
+          prev &&
+          typeof prev === "object" &&
+          !Array.isArray(prev)
+        ) {
+          merged[key] = {
+            ...(prev as Record<string, unknown>),
+            ...(value as Record<string, unknown>),
+          };
+        } else {
+          merged[key] = value;
+        }
+      }
+      const mergedChapter = merged as ChapterData;
       setChaptersMap((prev) => {
         const next = new Map(prev);
-        next.set(ref, merged);
+        next.set(ref, mergedChapter);
         return next;
       });
       setChapterStatuses((prev) => {
@@ -311,7 +334,7 @@ export function useOutline(projectId: string): UseOutlineReturn {
         for (const vol of volumes) {
           for (const ch of vol.chapters) {
             if (ch.ref === ref) {
-              next.set(ref, deriveOutlineStatus(ch, merged));
+              next.set(ref, deriveOutlineStatus(ch, mergedChapter));
               break;
             }
           }

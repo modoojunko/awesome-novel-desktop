@@ -14,6 +14,7 @@ import {
   prefersReducedMotion,
   revealList,
   streamText,
+  whenCompositionEnds,
 } from "@/lib/assistantFill";
 
 export interface AssistantFieldFillOptions {
@@ -102,6 +103,12 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
 
   const runApply = useCallback(
     async (patch: Record<string, unknown>, meta: ApplyMeta): Promise<string> => {
+      const generationAtStart = generationRef.current;
+      // IME 组合输入期间不启动逐字动画（先完成组合或取消），避免吞字。
+      await whenCompositionEnds();
+      if (!mountedRef.current || generationAtStart !== generationRef.current) {
+        throw new FillAbortedError();
+      }
       const specs = specsRef.current;
       const fields = Object.keys(patch).filter((field) => specs[field]);
       if (fields.length === 0) {
@@ -120,55 +127,88 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
           throw new AutoWriteSkippedError(field);
         }
       }
+      // 填入期间锁成 readOnly（不是 disabled）：期间作家敲的字不会被最后一帧吞掉。
+      const locks: Array<{ el: HTMLInputElement | HTMLTextAreaElement; readOnly: boolean }> = [];
+      for (const field of fields) {
+        const root = resolveRef.current(field);
+        if (!root) continue;
+        const controls: Array<HTMLInputElement | HTMLTextAreaElement> = [];
+        if (root instanceof HTMLInputElement || root instanceof HTMLTextAreaElement) {
+          controls.push(root);
+        }
+        root.querySelectorAll("input, textarea").forEach((node) => {
+          if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) {
+            controls.push(node);
+          }
+        });
+        for (const control of controls) {
+          if (control.readOnly) continue;
+          control.readOnly = true;
+          locks.push({ el: control, readOnly: false });
+        }
+      }
+      const unlock = () => {
+        for (const { el, readOnly } of locks) el.readOnly = readOnly;
+      };
       const before: Record<string, unknown> = {};
       for (const field of fields) before[field] = readRef.current()[field];
 
-      const generation = generationRef.current;
+      const generation = generationAtStart;
       const controller = new AbortController();
       abortRef.current?.abort();
       abortRef.current = controller;
       const signal = controller.signal;
 
-      for (const field of fields) {
-        if (!mountedRef.current) throw new FillAbortedError();
-        const spec = specs[field];
-        const value = patch[field];
-        if (spec.kind === "text") {
-          const text = String(value ?? "").slice(0, spec.maxLen ?? Number.MAX_SAFE_INTEGER);
-          await streamText(text, (partial) => writeRef.current({ [field]: partial }), { signal });
-        } else if (spec.kind === "list" || spec.kind === "rows") {
-          const list = Array.isArray(value) ? value : [];
-          await revealList(list, (partial) => writeRef.current({ [field]: partial }), { signal });
-        } else if (spec.kind === "number") {
-          const from = Number(before[field] ?? 0);
-          const to = Number(value ?? 0);
-          await animateNumber(from, to, (n) => writeRef.current({ [field]: n }), { signal });
-        } else {
-          writeRef.current({ [field]: value });
+      try {
+        for (const field of fields) {
+          if (!mountedRef.current) throw new FillAbortedError();
+          const spec = specs[field];
+          const value = patch[field];
+          if (spec.kind === "text") {
+            const text = String(value ?? "").slice(0, spec.maxLen ?? Number.MAX_SAFE_INTEGER);
+            await streamText(text, (partial) => writeRef.current({ [field]: partial }), { signal });
+          } else if (spec.kind === "list" || spec.kind === "rows") {
+            const list = Array.isArray(value) ? value : [];
+            await revealList(list, (partial) => writeRef.current({ [field]: partial }), { signal });
+          } else if (spec.kind === "number") {
+            const from = Number(before[field] ?? 0);
+            const to = Number(value ?? 0);
+            await animateNumber(from, to, (n) => writeRef.current({ [field]: n }), { signal });
+          } else {
+            writeRef.current({ [field]: value });
+          }
+          flashField(resolveRef.current(field));
         }
-        flashField(resolveRef.current(field));
-      }
 
-      if (!mountedRef.current || generation !== generationRef.current) {
-        throw new FillAbortedError();
+        if (!mountedRef.current || generation !== generationRef.current) {
+          throw new FillAbortedError();
+        }
+        // 动画后写最终值（逐项/逐字最后一步可能不是精确终态）
+        writeRef.current(patch);
+        await saveRef.current(patch);
+        const finalBefore = Object.fromEntries(fields.map((f) => [f, before[f]]));
+        recordRef.current?.(meta.recordText ?? meta.receipt, async () => {
+          writeRef.current(finalBefore);
+          await saveRef.current(finalBefore);
+        });
+        announce(meta.announce ?? meta.receipt);
+        return meta.receipt;
+      } finally {
+        unlock();
       }
-      // 动画后写最终值（逐项/逐字最后一步可能不是精确终态）
-      writeRef.current(patch);
-      await saveRef.current(patch);
-      const finalBefore = Object.fromEntries(fields.map((f) => [f, before[f]]));
-      recordRef.current?.(meta.recordText ?? meta.receipt, async () => {
-        writeRef.current(finalBefore);
-        await saveRef.current(finalBefore);
-      });
-      announce(meta.announce ?? meta.receipt);
-      return meta.receipt;
     },
     [],
   );
 
   const applyPatchVisible = useCallback(
     (patch: Record<string, unknown>, meta: ApplyMeta): Promise<string> => {
-      const run = chainRef.current.then(() => runApply(patch, meta));
+      // 排队时记代次：resetKey 变更后（切书/切章/切卷）排队项直接作废，
+      // 不能拿旧补丁往新页面上写。
+      const generation = generationRef.current;
+      const run = chainRef.current.then(() => {
+        if (generation !== generationRef.current) throw new FillAbortedError();
+        return runApply(patch, meta);
+      });
       chainRef.current = run.catch(() => undefined);
       return run;
     },

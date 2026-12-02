@@ -179,6 +179,87 @@ describe("useAssistantFieldFill · 切书/切章取消", () => {
   });
 });
 
+describe("useAssistantFieldFill · 排队项随 resetKey 作废", () => {
+  it("切章时后一个排队 apply 不落到新页面：拒绝且不保存", async () => {
+    motion(true);
+    let release: (() => void) | null = null;
+    const save = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValue(undefined);
+    const form = { current: { synopsis: "旧" } as Record<string, unknown> };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    el.scrollIntoView = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ resetKey }: { resetKey: string }) =>
+        useAssistantFieldFill({
+          specs: { synopsis: { kind: "text" } },
+          read: () => form.current,
+          write: (patch) => {
+            form.current = { ...form.current, ...patch };
+          },
+          saveFields: save,
+          resetKey,
+          resolveElement: () => el,
+        }),
+      { initialProps: { resetKey: "p1:vol-1-ch-1" } },
+    );
+
+    let first: Promise<string> | null = null;
+    let second: Promise<string> | null = null;
+    act(() => {
+      first = result.current.applyPatchVisible({ synopsis: "旧章补丁" }, { receipt: "1" });
+      second = result.current.applyPatchVisible({ synopsis: "排队补丁" }, { receipt: "2" });
+    });
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+
+    // 正在保存旧章时切章：排队项必须作废，不能拿旧补丁写新章。
+    rerender({ resetKey: "p1:vol-1-ch-2" });
+    await act(async () => {
+      release?.();
+      await first!;
+    });
+    await expect(second!).rejects.toBeInstanceOf(Error);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).not.toHaveBeenCalledWith({ synopsis: "排队补丁" });
+  });
+});
+
+describe("useAssistantFieldFill · 填入期间目标控件只读", () => {
+  it("锁 readOnly 防吞字；完成后恢复", async () => {
+    motion(true);
+    const el = document.createElement("textarea");
+    document.body.appendChild(el);
+    Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    el.scrollIntoView = vi.fn();
+    let readOnlyDuringSave: boolean | null = null;
+    const save = vi.fn().mockImplementation(async () => {
+      readOnlyDuringSave = el.readOnly;
+    });
+    const { result } = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { synopsis: { kind: "text" } },
+        read: () => ({ synopsis: "旧" }),
+        write: () => {},
+        saveFields: save,
+        resolveElement: () => el,
+      }),
+    );
+    await act(async () => {
+      await result.current.applyPatchVisible({ synopsis: "新" }, { receipt: "x" });
+    });
+    expect(readOnlyDuringSave).toBe(true);
+    expect(el.readOnly).toBe(false);
+  });
+});
+
 describe("useAssistantFieldFill · 自动授权写不抢聚焦字段", () => {
   it("source=auto 遇聚焦字段：抛 AutoWriteSkippedError、不保存；显式采纳照常", async () => {
     motion(true);

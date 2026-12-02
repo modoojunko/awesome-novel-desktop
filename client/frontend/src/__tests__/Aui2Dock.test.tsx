@@ -1423,6 +1423,34 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     await waitFor(() => expect(onEffects).toHaveBeenCalledTimes(1));
   });
 
+  it("卷纲工具裸数字 ref 归一后重放（entity/入参都是 vol-N）", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进卷纲并保存。");
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 卷纲"
+        scope={SCOPE}
+        streamVolumeFields={stream}
+      />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "step_end",
+      stepId: "s1",
+      tool: "write_volume_fields",
+      ok: true,
+      args: { ref: "1", fields: { summary: "新卷纲" } },
+      writeLog: { entity: "volume:vol-1" },
+    });
+    sse.drive({ type: "run_end" });
+    sse.done();
+    await waitFor(() => expect(stream).toHaveBeenCalledWith("vol-1", { summary: "新卷纲" }, true));
+  });
+
   it("直接写工具 ok=false 不重放", async () => {
     chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
     const stream = vi.fn().mockResolvedValue("不该调用");

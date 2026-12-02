@@ -121,3 +121,24 @@ describe("assistantFill", () => {
     expect(live?.textContent).toBe("已写进简介。");
   });
 });
+
+describe("IME 组合输入与中断文案", () => {
+  it("composition 期间 whenCompositionEnds 等待结束才放行", async () => {
+    const { whenCompositionEnds } = await import("@/lib/assistantFill");
+    document.dispatchEvent(new Event("compositionstart"));
+    let released = false;
+    const pending = whenCompositionEnds(2000).then(() => {
+      released = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(released).toBe(false);
+    document.dispatchEvent(new Event("compositionend"));
+    await pending;
+    expect(released).toBe(true);
+  });
+
+  it("中断错误对外是中文人话（不露 fill aborted）", () => {
+    expect(new FillAbortedError().message).not.toContain("fill aborted");
+    expect(new FillAbortedError().message).toContain("没有保存");
+  });
+});

@@ -57,6 +57,12 @@ const WORLD_ROW_CAPS: Record<string, number> = {
   extra: 50,
 };
 
+/** 现实向开关：与后端 _coerce_world_bool 同口径（中文「是/开」也是真）。 */
+export function coerceWorldBool(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  return ["true", "1", "yes", "是", "开"].includes(String(value ?? "").trim().toLowerCase());
+}
+
 /** 助手可见写回：条目按 name/factions、key/其余去重追加，保留既有上限。 */
 export function mergeWorldRows(
   field: "history" | "factions" | "constraints" | "extra",
@@ -351,11 +357,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
         if (!text.trim()) return null;
         next = { [field]: text };
       } else if (field === "no_power") {
-        const flag =
-          typeof value === "boolean"
-            ? value
-            : ["true", "1", "yes"].includes(String(value ?? "").trim().toLowerCase());
-        next = { no_power: flag };
+        next = { no_power: coerceWorldBool(value) };
       } else if (field in WORLD_ROW_CAPS) {
         if (!Array.isArray(value) || value.length === 0) return null;
         const key = field as "history" | "factions" | "constraints" | "extra";

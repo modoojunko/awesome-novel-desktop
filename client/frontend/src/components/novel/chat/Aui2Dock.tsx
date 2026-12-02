@@ -2239,7 +2239,10 @@ export function Aui2Dock({
                     );
                   }
                 } else if (tool === "write_volume_fields" && streamVolumeFields) {
-                  const ref = String(args.ref ?? "");
+                  // 后端把裸数字 ref 归一成 vol-N（writeLog.entity 同口径）——这里同法，
+                  // 否则 entity 对不上、注册表键也找不到，可见重放会静默跳过。
+                  const raw = String(args.ref ?? "").trim();
+                  const ref = raw && !raw.startsWith("vol-") ? `vol-${raw}` : raw;
                   if (ref && (!entity || entity === `volume:${ref}`)) {
                     visible = streamVolumeFields(
                       ref,

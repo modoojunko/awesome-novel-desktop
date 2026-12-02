@@ -20,9 +20,36 @@ export interface FillTiming {
 
 export class FillAbortedError extends Error {
   constructor() {
-    super("fill aborted");
+    // 会被卡片/面板的 catch 直接上屏：说人话，别露内部代号。
+    super("这次写入中断了，没有保存——再点一次采纳就行");
     this.name = "FillAbortedError";
   }
+}
+
+// IME 组合输入跟踪：组合期间不启动逐字动画（先完成组合或取消），避免吞字。
+let composing = false;
+if (typeof document !== "undefined") {
+  document.addEventListener("compositionstart", () => {
+    composing = true;
+  }, true);
+  document.addEventListener("compositionend", () => {
+    composing = false;
+  }, true);
+}
+
+/** 等当前 IME 组合结束（无组合立即返回；最长 timeoutMs，防事件缺失挂死）。 */
+export function whenCompositionEnds(timeoutMs = 3000): Promise<void> {
+  if (!composing || typeof document === "undefined") return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer: number | null = null;
+    const done = () => {
+      document.removeEventListener("compositionend", done, true);
+      if (timer !== null) window.clearTimeout(timer);
+      resolve();
+    };
+    document.addEventListener("compositionend", done, true);
+    timer = window.setTimeout(done, timeoutMs);
+  });
 }
 
 export function prefersReducedMotion(): boolean {
