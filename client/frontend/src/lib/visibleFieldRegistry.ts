@@ -4,7 +4,7 @@
 
 export type VisibleApply = (
   value: unknown,
-  meta?: { label?: string; action?: string },
+  meta?: { label?: string; action?: string; auto?: boolean },
 ) => Promise<string | null>;
 
 export type VisibleTargetKind = "settings" | "chapter" | "volume";
@@ -21,7 +21,7 @@ export function visibleTarget(
 
 export interface VisibleFieldRegistry {
   register(target: string, fn: VisibleApply): () => void;
-  apply(target: string, value: unknown, meta?: { label?: string; action?: string }): Promise<string | null>;
+  apply(target: string, value: unknown, meta?: { label?: string; action?: string; auto?: boolean }): Promise<string | null>;
   has(target: string): boolean;
   clear(): void;}
 

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import {
+  AutoWriteSkippedError,
   FieldNotVisibleError,
   useAssistantFieldFill,
 } from "@/hooks/useAssistantFieldFill";
@@ -175,5 +176,49 @@ describe("useAssistantFieldFill · 切书/切章取消", () => {
     rerender({ resetKey: "p2" });
     await expect(pending).rejects.toBeInstanceOf(Error);
     expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe("useAssistantFieldFill · 自动授权写不抢聚焦字段", () => {
+  it("source=auto 遇聚焦字段：抛 AutoWriteSkippedError、不保存；显式采纳照常", async () => {
+    motion(true);
+    const save = vi.fn().mockResolvedValue(undefined);
+    const form = { current: { synopsis: "旧" } as Record<string, unknown> };
+    const el = document.createElement("textarea");
+    document.body.appendChild(el);
+    Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    el.scrollIntoView = vi.fn();
+    el.focus();
+
+    const { result } = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { synopsis: { kind: "text" } },
+        read: () => form.current,
+        write: (patch) => {
+          form.current = { ...form.current, ...patch };
+        },
+        saveFields: save,
+        resolveElement: () => el,
+      }),
+    );
+
+    await expect(
+      result.current.applyPatchVisible(
+        { synopsis: "自动写" },
+        { receipt: "x", source: "auto" },
+      ),
+    ).rejects.toBeInstanceOf(AutoWriteSkippedError);
+    expect(save).not.toHaveBeenCalled();
+
+    let receipt: string | null = null;
+    await act(async () => {
+      receipt = await result.current.applyPatchVisible(
+        { synopsis: "采纳写" },
+        { receipt: "已写进。", source: "adopt" },
+      );
+    });
+    expect(receipt).toBe("已写进。");
+    expect(form.current.synopsis).toBe("采纳写");
+    expect(save).toHaveBeenCalledWith({ synopsis: "采纳写" });
   });
 });

@@ -16,7 +16,7 @@ import ImportNotice from "./ImportNotice";
 import { DataEnter } from "./DataEnter";
 import { toast } from "@/lib/toast";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { AutoWriteSkippedError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { useSerialSave } from "@/hooks/useSerialSave";
 import {
   visibleTarget,
@@ -226,7 +226,7 @@ export default function SettingsView({
       async (value, meta) => {
         const h = introRef.current;
         if (!h || !h.isReady()) return null;
-        return await h.streamSynopsis(String(value ?? ""), meta?.label);
+        return await h.streamSynopsis(String(value ?? ""), meta?.label, undefined, meta?.auto);
       },
     );
   }, [panel, projectId, visibleRegistry]);
@@ -1422,8 +1422,13 @@ export interface IntroHandle extends SettingSaveHandle {
   /** 是否已体检（补缺失的前置守卫，D14/O-3）。 */
   hasIntrospected: () => boolean;
   /** 采纳卡流式写回（c-intro-stream-adopt）：正文逐字填进输入框，填完调保存接口；
-   *  resolve＝落库回执，reject＝保存失败（内容已填在框里）。 */
-  streamSynopsis: (text: string, label?: string) => Promise<string>;
+   *  resolve＝落库回执（不可见/自动写跳过返回 null），reject＝保存失败（内容已填在框里）。 */
+  streamSynopsis: (
+    text: string,
+    label?: string,
+    recordText?: string,
+    auto?: boolean,
+  ) => Promise<string | null>;
   /** 面板数据已加载且无加载错误（可见写回注册门禁）。 */
   isReady: () => boolean;
 }
@@ -1484,7 +1489,13 @@ const IntroPanel = forwardRef<
     );
 
     const streamSynopsisRef = useRef<
-      ((text: string, label?: string, recordText?: string) => Promise<string>) | null
+      | ((
+          text: string,
+          label?: string,
+          recordText?: string,
+          auto?: boolean,
+        ) => Promise<string | null>)
+      | null
     >(null);
 
     const { applyPatchVisible } = useAssistantFieldFill({
@@ -1884,7 +1895,7 @@ const IntroPanel = forwardRef<
 
     /** 采纳卡写回：共享 hook 逐字填空 → 字段级保存 → 回执撤销。 */
     const streamSynopsis = useCallback(
-      async (text: string, label?: string, recordText?: string) => {
+      async (text: string, label?: string, recordText?: string, auto?: boolean) => {
         const full = String(text ?? "").slice(0, INTRO_MAX_LEN);
         if (!full.trim()) throw new Error("这条候选是空的，没法写进简介");
         const prev = synopsisRef.current;
@@ -1899,8 +1910,15 @@ const IntroPanel = forwardRef<
                 recordText ??
                 `已采纳「AI 起草${label ? ` · ${label}` : ""}」，简介 ${prev.length} 字 → ${full.length} 字`,
               announce: "已写进简介。",
+              source: auto ? "auto" : "adopt",
             },
           );
+        } catch (e) {
+          if (e instanceof AutoWriteSkippedError) {
+            toast.info("AI 已写进书里；这个字段你正在改，没有自动填——保存后切回来看。");
+            return null;
+          }
+          throw e;
         } finally {
           setFilling(false);
         }

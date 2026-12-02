@@ -126,16 +126,19 @@ const DockCtx = createContext<{
     field: string,
     value: unknown,
     label?: string,
+    auto?: boolean,
   ) => Promise<string | null>;
   /** 章纲批量可见写回（c-agent-visible-page-fill）：写步成功后重放；不可见返回 null。 */
   streamChapterFields?: (
     ref: string,
     fields: Record<string, unknown>,
+    auto?: boolean,
   ) => Promise<string | null>;
   /** 卷纲批量可见写回：写步成功后重放；不可见返回 null。 */
   streamVolumeFields?: (
     ref: string,
     fields: Record<string, unknown>,
+    auto?: boolean,
   ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：确认弹窗与开流在宿主；
    *  onStarted 只在真正开流后回调（弹窗取消则永不回调——卡面不得提前翻「已开始」）；
@@ -1372,16 +1375,19 @@ export function Aui2Dock({
     field: string,
     value: unknown,
     label?: string,
+    auto?: boolean,
   ) => Promise<string | null>;
   /** 章纲批量可见写回（c-agent-visible-page-fill）：写步成功后重放；不可见返回 null。 */
   streamChapterFields?: (
     ref: string,
     fields: Record<string, unknown>,
+    auto?: boolean,
   ) => Promise<string | null>;
   /** 卷纲批量可见写回：写步成功后重放；不可见返回 null。 */
   streamVolumeFields?: (
     ref: string,
     fields: Record<string, unknown>,
+    auto?: boolean,
   ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：payload.prompt=卡上
    *  提示词全文、payload.picks=选中写法条目——宿主走归档拦截/确认弹窗/开流；
@@ -2192,7 +2198,7 @@ export function Aui2Dock({
                   const stype = String(args.stype ?? "");
                   const field = String(args.field ?? "");
                   if (stype && field && (!entity || entity === `settings:${stype}:${field}`)) {
-                    visible = streamSettingsField(stype, field, args.value, "");
+                    visible = streamSettingsField(stype, field, args.value, "", true);
                   }
                 } else if (tool === "write_chapter_fields" && streamChapterFields) {
                   const ref = String(args.chapter_ref ?? "");
@@ -2200,6 +2206,7 @@ export function Aui2Dock({
                     visible = streamChapterFields(
                       ref,
                       (args.fields as Record<string, unknown>) ?? {},
+                      true,
                     );
                   }
                 } else if (tool === "write_volume_fields" && streamVolumeFields) {
@@ -2208,6 +2215,7 @@ export function Aui2Dock({
                     visible = streamVolumeFields(
                       ref,
                       (args.fields as Record<string, unknown>) ?? {},
+                      true,
                     );
                   }
                 }

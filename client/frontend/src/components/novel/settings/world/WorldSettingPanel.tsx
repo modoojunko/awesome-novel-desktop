@@ -20,7 +20,7 @@ import {
 } from "@/lib/ai";
 import { toast } from "@/lib/toast";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { useSerialSave } from "@/hooks/useSerialSave";
 import { SettingSaveHandle } from "../FormField";
 import { useChangeReceipt, type ChangeReceiptState } from "../ChangeReceipt";
@@ -197,7 +197,7 @@ export interface WorldPanelHandle extends SettingSaveHandle {
   applyAssistantField: (
     field: string,
     value: unknown,
-    meta?: { label?: string },
+    meta?: { label?: string; auto?: boolean },
   ) => Promise<string | null>;
 }
 
@@ -338,7 +338,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
   };
 
   const applyAssistantField = useCallback(
-    async (field: string, value: unknown, meta?: { label?: string }) => {
+    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
       let next: Partial<WorldData> | null = null;
       if (field === "stage" || field === "power" || field === "cost") {
         const text = String(value ?? "");
@@ -368,9 +368,14 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
           receipt: `已写进「${label}」并保存。`,
           recordText: `已写进「${label}」并保存。`,
           announce: `已写进${label}。`,
+          source: meta?.auto ? "auto" : "adopt",
         });
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;
+        if (e instanceof AutoWriteSkippedError) {
+          toast.info("AI 已写进书里；这个字段你正在改，没有自动填——保存后切回来看。");
+          return null;
+        }
         throw e;
       }
     },

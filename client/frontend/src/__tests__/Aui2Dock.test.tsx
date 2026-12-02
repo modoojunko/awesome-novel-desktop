@@ -1415,7 +1415,7 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     });
     sse.done();
     await waitFor(() =>
-      expect(stream).toHaveBeenCalledWith("story", "synopsis", "新简介", ""),
+      expect(stream).toHaveBeenCalledWith("story", "synopsis", "新简介", "", true),
     );
     await new Promise((r) => setTimeout(r, 10));
     expect(onEffects).not.toHaveBeenCalled();

@@ -61,7 +61,11 @@ import {
   ogToPartial,
   type OgForm,
 } from "./chapterForm";
-import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import {
+  AutoWriteSkippedError,
+  FieldNotVisibleError,
+  useAssistantFieldFill,
+} from "@/hooks/useAssistantFieldFill";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 import PlotDrawModal from "./PlotDrawModal";
 import AiCheckModal from "./AiCheckModal";
@@ -701,7 +705,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
   const applyAssistantChapterFields = useCallback(
     async (
       fields: Record<string, unknown>,
-      meta?: { label?: string },
+      meta?: { label?: string; auto?: boolean },
     ): Promise<string | null> => {
       if (chTab !== "og" || archived || ogLoadingRef.current) return null;
       const flat: Record<string, unknown> = {};
@@ -716,9 +720,14 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
           receipt: "已写进章纲并保存。",
           recordText: "已写进章纲并保存。",
           announce: "已写进章纲。",
+          source: meta?.auto ? "auto" : "adopt",
         });
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;
+        if (e instanceof AutoWriteSkippedError) {
+          toast.info("AI 已写进书里；这个字段你正在改，没有自动填——保存后切回来看。");
+          return null;
+        }
         throw e;
       }
     },

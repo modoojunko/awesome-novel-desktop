@@ -368,25 +368,25 @@ export default function NovelWorkspace() {
   // 才注册，离开即注销。未注册＝目标不可见/未加载——返回 null，由 dock 回落后台写回。
   const visibleRegistryRef = useRef<VisibleFieldRegistry>(createVisibleFieldRegistry());
   const streamChapterFields = useCallback(
-    async (ref: string, fields: Record<string, unknown>) => {
+    async (ref: string, fields: Record<string, unknown>, auto?: boolean) => {
       const registry = visibleRegistryRef.current;
       const target = visibleTarget(projectId, "chapter", ref, "fields");
       if (!registry.has(target)) return null;
-      return await registry.apply(target, fields);
+      return await registry.apply(target, fields, { auto });
     },
     [projectId],
   );
   const streamVolumeFields = useCallback(
-    async (ref: string, fields: Record<string, unknown>) => {
+    async (ref: string, fields: Record<string, unknown>, auto?: boolean) => {
       const registry = visibleRegistryRef.current;
       const target = visibleTarget(projectId, "volume", ref, "fields");
       if (!registry.has(target)) return null;
-      return await registry.apply(target, fields);
+      return await registry.apply(target, fields, { auto });
     },
     [projectId],
   );
   const streamSettingsField = useCallback(
-    async (stype: string, field: string, value: unknown, label?: string) => {
+    async (stype: string, field: string, value: unknown, label?: string, auto?: boolean) => {
       const registry = visibleRegistryRef.current;
       // 01 题材目录卡＝theme+sub_genre 成对写；任一段不可见则整卡回落后台写回。
       if (stype === "genre" && field === "catalog") {
@@ -395,16 +395,16 @@ export default function NovelWorkspace() {
         const sub = String(one.sub_genre ?? "").trim();
         const themeTarget = visibleTarget(projectId, "settings", "genre", "theme");
         if (!theme || !registry.has(themeTarget)) return null;
-        await registry.apply(themeTarget, theme, { label });
+        await registry.apply(themeTarget, theme, { label, auto });
         if (sub) {
           const subTarget = visibleTarget(projectId, "settings", "genre", "sub_genre");
-          if (registry.has(subTarget)) await registry.apply(subTarget, sub, { label });
+          if (registry.has(subTarget)) await registry.apply(subTarget, sub, { label, auto });
         }
         return `已写进 01 题材：${theme}${sub ? ` / ${sub}` : ""}。`;
       }
       const target = visibleTarget(projectId, "settings", stype, field);
       if (!registry.has(target)) return null;
-      return await registry.apply(target, value, { label });
+      return await registry.apply(target, value, { label, auto });
     },
     [projectId],
   );

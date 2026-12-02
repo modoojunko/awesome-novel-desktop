@@ -38,12 +38,22 @@ export interface ApplyMeta {
   /** 页脚回执文案；缺省用 receipt。 */
   recordText?: string;
   announce?: string;
+  /** adopt＝作家显式采纳（可覆盖）；auto＝助手自动授权写（聚焦/正在编辑的字段不抢）。 */
+  source?: "adopt" | "auto";
 }
 
 export class FieldNotVisibleError extends Error {
   constructor(field: string) {
     super(`field not visible: ${field}`);
     this.name = "FieldNotVisibleError";
+  }
+}
+
+/** 自动授权写遇到聚焦/正在编辑的目标字段：不抢填，调用方回落后台写并提示。 */
+export class AutoWriteSkippedError extends Error {
+  constructor(field: string) {
+    super(`auto write skipped focused field: ${field}`);
+    this.name = "AutoWriteSkippedError";
   }
 }
 
@@ -97,6 +107,13 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
       for (const field of fields) {
         const el = resolveRef.current(field);
         if (!ensureVisible(el)) throw new FieldNotVisibleError(field);
+        if (
+          meta.source === "auto" &&
+          el &&
+          (el === document.activeElement || el.contains(document.activeElement))
+        ) {
+          throw new AutoWriteSkippedError(field);
+        }
       }
       const before: Record<string, unknown> = {};
       for (const field of fields) before[field] = readRef.current()[field];

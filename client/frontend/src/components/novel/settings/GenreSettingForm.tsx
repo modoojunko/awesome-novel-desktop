@@ -19,7 +19,7 @@ import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { Ico, P } from "@/components/icons";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { useSerialSave } from "@/hooks/useSerialSave";
 import { genreAi, aiBlockReason, type GenreAiField } from "@/lib/ai";
 import { settingsPanelCommand } from "@/lib/chatRegistry";
@@ -63,7 +63,7 @@ export type GenreHandle = SettingSaveHandle & {
   applyAssistantField: (
     field: string,
     value: unknown,
-    meta?: { label?: string },
+    meta?: { label?: string; auto?: boolean },
   ) => Promise<string | null>;
 };
 
@@ -490,7 +490,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
   });
 
   const applyAssistantField = useCallback(
-    async (field: string, value: unknown, meta?: { label?: string }) => {
+    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
       const next = normalizeGenreAssistantValue(field, value);
       if (!next) return null;
       const label = GENRE_FIELD_LABEL[field] ?? field;
@@ -500,9 +500,14 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
           receipt: `已写进「${label}」并保存。`,
           recordText: `已写进「${label}」并保存。`,
           announce: `已写进${label}。`,
+          source: meta?.auto ? "auto" : "adopt",
         });
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;
+        if (e instanceof AutoWriteSkippedError) {
+          toast.info("AI 已写进书里；这个字段你正在改，没有自动填——保存后切回来看。");
+          return null;
+        }
         throw e;
       }
     },

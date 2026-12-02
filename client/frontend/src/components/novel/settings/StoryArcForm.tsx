@@ -24,7 +24,7 @@ import {
   type ChangeReceiptState,
 } from "@/components/novel/settings/ChangeReceipt";
 import { useStoryArc, type ArcCtl, type ArcData } from "./useStoryArc";
-import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 
 export type { ArcData } from "./useStoryArc";
 
@@ -48,7 +48,7 @@ export interface ArcFormHandle extends SettingSaveHandle {
   applyAssistantField: (
     field: string,
     value: unknown,
-    meta?: { label?: string },
+    meta?: { label?: string; auto?: boolean },
   ) => Promise<string | null>;
 }
 
@@ -138,7 +138,7 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
   });
 
   const applyAssistantField = useCallback(
-    async (field: string, value: unknown, meta?: { label?: string }) => {
+    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
       if (field !== "arc" || c.loading || c.loadError) return null;
       const v = (value ?? {}) as Record<string, unknown>;
       const endingRaw =
@@ -158,9 +158,14 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
           receipt: "已写进主线并保存。",
           recordText: "已写进主线并保存。",
           announce: "已写进主线。",
+          source: meta?.auto ? "auto" : "adopt",
         });
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;
+        if (e instanceof AutoWriteSkippedError) {
+          toast.info("AI 已写进书里；这个字段你正在改，没有自动填——保存后切回来看。");
+          return null;
+        }
         throw e;
       }
     },
