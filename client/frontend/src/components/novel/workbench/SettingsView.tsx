@@ -17,6 +17,7 @@ import { DataEnter } from "./DataEnter";
 import { toast } from "@/lib/toast";
 import { useDirtyState } from "@/hooks/useDirtyState";
 import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { useSerialSave } from "@/hooks/useSerialSave";
 import {
   visibleTarget,
   type VisibleFieldRegistry,
@@ -1403,16 +1404,19 @@ const IntroPanel = forwardRef<
     // 前置守卫（O-3）：补缺失必须先体检拿到缺失段
     const introspectedRef = useRef(false);
 
-    /** 字段级保存：只提交 synopsis；快照用保存的 payload（不用 await 后的 state）。 */
-    const saveSynopsis = useCallback(
-      async (fields: Record<string, unknown>) => {
-        const text = String(fields.synopsis ?? "").slice(0, INTRO_MAX_LEN);
-        await api.updateStory(projectId, text);
-        baseTextRef.current = text;
-        setSynopsis(text);
-        snapshotLoaded(text);
-      },
-      [projectId, snapshotLoaded],
+    /** 字段级保存：只提交 synopsis；快照用保存的 payload（不用 await 后的 state）。
+     *  串行队列：与手点「存草稿/确认完成」共用，避免旧请求覆盖新值。 */
+    const saveSynopsis = useSerialSave(
+      useCallback(
+        async (fields: Record<string, unknown>) => {
+          const text = String(fields.synopsis ?? "").slice(0, INTRO_MAX_LEN);
+          await api.updateStory(projectId, text);
+          baseTextRef.current = text;
+          setSynopsis(text);
+          snapshotLoaded(text);
+        },
+        [projectId, snapshotLoaded],
+      ),
     );
 
     const { applyPatchVisible } = useAssistantFieldFill({

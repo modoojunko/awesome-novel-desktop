@@ -41,3 +41,39 @@ export function volumeFormToPayload(f: VolumeFormData): Record<string, unknown> 
     chapter_target: target === "" ? null : Number(target),
   };
 }
+
+/** 助手可见写回：只把本次传入的卷字段转成 PUT payload（presence-gated）。 */
+export const VOLUME_FIELD_KEYS = [
+  "title",
+  "summary",
+  "core_conflict",
+  "ending",
+  "antagonist_type",
+  "antagonist_line",
+  "chapter_target",
+] as const;
+
+export function volumeFieldsToPayload(fields: Record<string, unknown>): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  for (const key of VOLUME_FIELD_KEYS) {
+    if (!(key in fields)) continue;
+    if (key === "chapter_target") {
+      const raw = fields[key];
+      if (raw == null || String(raw).trim() === "") {
+        payload.chapter_target = null;
+        continue;
+      }
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1 || n > 9999) {
+        throw new Error("章数目标须为 1-9999，留空为不设");
+      }
+      payload.chapter_target = n;
+    } else if (key === "antagonist_type") {
+      const value = String(fields[key] ?? "").trim();
+      payload.antagonist_type = value || null;
+    } else {
+      payload[key] = String(fields[key] ?? "");
+    }
+  }
+  return payload;
+}

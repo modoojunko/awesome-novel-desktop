@@ -13,6 +13,7 @@ import { beatOf } from "@/lib/volumePacing";
 import { volumePacingApi } from "@/lib/volumePacingApi";
 import {
   toVolumeFormData,
+  volumeFieldsToPayload,
   volumeFormToPayload,
   type VolumeFormData,
 } from "../volume/form";
@@ -331,6 +332,37 @@ export default function VolumeWorkspace({
       setSaving(false);
     }
   };
+
+  /** 助手可见写回（c-agent-visible-page-fill）：只 PUT 本次字段，更新本地详情，
+   *  不关闭编辑器、不整卷重载。 */
+  const saveVolumePatch = useCallback(
+    async (fields: Record<string, unknown>) => {
+      const payload = volumeFieldsToPayload(fields);
+      if (Object.keys(payload).length === 0) throw new Error("没有可写入的卷字段");
+      await api.put(`/novels/${projectId}/volumes/${volumeRef}`, payload);
+      setDetail((prev) => (prev ? ({ ...prev, ...payload } as VolumeDetail) : prev));
+      setForm((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev };
+        if ("title" in payload) next.title = String(payload.title ?? "");
+        if ("summary" in payload) next.summary = String(payload.summary ?? "");
+        if ("core_conflict" in payload) next.core_conflict = String(payload.core_conflict ?? "");
+        if ("ending" in payload) next.ending = String(payload.ending ?? "");
+        if ("antagonist_type" in payload) {
+          next.antagonist_type = String(payload.antagonist_type ?? "");
+        }
+        if ("antagonist_line" in payload) {
+          next.antagonist_line = String(payload.antagonist_line ?? "");
+        }
+        if ("chapter_target" in payload) {
+          next.chapter_target = payload.chapter_target == null ? "" : String(payload.chapter_target);
+        }
+        return next;
+      });
+      onVolumeMutated();
+    },
+    [projectId, volumeRef, onVolumeMutated],
+  );
 
   const label = detail ? nodeLabel("卷", detail.volume, detail.title) : "";
   const mainlineCount = detail?.chapters.length ?? 0;
