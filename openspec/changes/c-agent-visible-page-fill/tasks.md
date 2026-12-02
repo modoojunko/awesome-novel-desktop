@@ -53,6 +53,7 @@
 - [x] 7.3 运行 `cd client/frontend && npx tsc --noEmit`，记录零错结论
 - [x] 7.4 运行 `cd client/frontend && npx vitest run`，记录全量通过结论（含本 change 新增/更新用例）
 - [ ] 7.5 运行相关 e2e（设定/章纲/助手采纳涉及用例），记录通过结论；不触共享段，`node scripts/design-cross.mjs` 免跑，引用 proposal Design Impact 判定
+  - 实测（2026-12-02，独立栈 wt21：5674/8600/19600）：`chat-dock.spec.ts` 17/17 通过（本 change 直接覆盖采纳写回链；顺手把 ⑫ 的锚点断言收窄到 `chat-card-struct` 卡内——#1143 摘要人话化后过程泡泡 header 也含同句，全局 getByText 撞 strict mode）；`settings-forms.spec.ts` 12/17 通过，5 条存量红：①「按题材填文风」`ai-style-kb`、②「角色体检」`data-aiact="check"`、③「一键立卡」`data-aiact="cardDraft"`——三处面板右栏 AI 行已随 c-agent-panel-consolidate 收编进 dock，选择器在 main 源码即不存在；④「分组列表新建」undo 后角色 chip 等不到（非本 change 改动面）；⑤「认知区提示」1280 视口下角色卷宗表单被右栏挤窄，格位 hint 不可见（存量布局）。②③④⑤ 与可见写回改动无交集，另案处理
 - [ ] 7.6 真机走查（需用户批准装包后进行）：简介/题材/主线/世界/章纲/文风/伏笔/角色/卷纲各来一次「卡采纳 + 对话直接写」，确认逐字/逐项/滑动可见、折叠/视口外先展开、自动保存、刷新不回退、撤销可用、失败有出口；记录走查结果
 - [ ] 7.7 `openspec validate c-agent-visible-page-fill --strict` 通过；归档前补齐实际门禁输出与真机结论
   - 已通过：`openspec validate c-agent-visible-page-fill --strict` → valid；真机结论待装包

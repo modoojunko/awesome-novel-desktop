@@ -758,7 +758,11 @@ test.describe("chat-dock 界面测试（c-writing-agent 批G）", () => {
     });
     await sendViaDock(page, "大胆一点，帮我添个反派");
     await expect(page.getByText("草案·发散")).toBeVisible({ timeout: 30000 });
-    await expect(page.getByText("派生自主线")).toBeVisible();
+    // 锚点只在卡面里断言：工具过程泡泡 header 的描述（#1143 摘要人话化）同样含
+    // 「锚点：派生自…」，全局 getByText 会撞 strict mode（2026-12-02 实测）。
+    await expect(
+      page.getByTestId("chat-card-struct").getByText("派生自主线"),
+    ).toBeVisible();
     await new Promise((res) => setTimeout(res, 600));
     expect(characterCreated).toBe(0); // 只产卡——无自动建卡
     await restore();
