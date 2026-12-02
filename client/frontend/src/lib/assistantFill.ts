@@ -183,7 +183,17 @@ export function ensureVisible(el: Element | null): boolean {
     parent = parent.parentElement;
   }
   el.scrollIntoView?.({ block: "center", inline: "nearest" });
-  return el.getClientRects().length > 0;
+  if (el.getClientRects().length > 0) return true;
+  if (!el.isConnected) return false;
+  // jsdom 无布局：已连接且祖先链没有显式隐藏（display:none/visibility:hidden）视为可见；
+  // 真实浏览器里被隐藏的字段仍会被祖先样式拦下。
+  let node: Element | null = el;
+  while (node) {
+    const style = window.getComputedStyle(node);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    node = node.parentElement;
+  }
+  return true;
 }
 
 /** 控件短暂高亮（只改颜色/阴影，不改尺寸）；reduced-motion 下静态高亮。 */

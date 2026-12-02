@@ -100,6 +100,7 @@ describe("assistantFill", () => {
 
     const hidden = document.createElement("div");
     Object.defineProperty(hidden, "getClientRects", { value: () => [] });
+    hidden.style.display = "none";
     document.body.appendChild(hidden);
     expect(ensureVisible(hidden)).toBe(false);
     expect(ensureVisible(null)).toBe(false);

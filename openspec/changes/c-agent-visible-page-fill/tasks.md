@@ -40,7 +40,7 @@
 
 ## 6. P3 其余页面（文风/伏笔/角色/卷纲）
 
-- [ ] 6.1 文风：AI 采纳可见填入（role 文本流、rules/craft/fewShots/banned/samples 逐项、tics 逐行）+ 字段级保存；验收＝单测覆盖三类采纳/撤销/其它区保持 dirty
+- [x] 6.1 文风：AI 采纳可见填入（role 文本流、rules/craft/fewShots/banned/samples 逐项、tics 逐行）+ 字段级保存；验收＝单测覆盖三类采纳/撤销/其它区保持 dirty
 - [x] 6.2 伏笔：AI 候选逐条出现 + 高亮；收束补丁落值高亮（沿用自动保存）；验收＝单测逐条插入/补丁
 - [ ] 6.3 角色：草案卡可见建卡、选中、persona 逐字（走既有 setField 队列）、409 重载重试；不可见回退后台；验收＝单测可见/不可见/冲突
 - [x] 6.4 卷纲：草案卡/`write_volume_fields` 当前卷可见填入 + `saveVolumePatch`（不关编辑器）；别的卷回退 + volumes 刷新；验收＝单测当前卷/别的卷/保存失败不关编辑器
