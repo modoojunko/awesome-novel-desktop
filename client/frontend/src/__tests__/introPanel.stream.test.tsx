@@ -3,6 +3,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import SettingsView from "@/components/novel/workbench/SettingsView";
+import {
+  createVisibleFieldRegistry,
+  visibleTarget,
+} from "@/lib/visibleFieldRegistry";
 
 const apiState = vi.hoisted(() => ({
   get: vi.fn(),
@@ -25,9 +29,9 @@ vi.mock("@/hooks/useModelStatus", () => ({
   useModelStatus: () => ({ aiState: "ready", status: "configured", hasKeys: true, loading: false }),
 }));
 
-type StreamFn = ((text: string, label?: string) => Promise<string>) | null;
+const target = visibleTarget("p1", "settings", "story", "synopsis");
 
-function renderIntro(streamRef: { current: StreamFn }) {
+function renderIntro(registry: ReturnType<typeof createVisibleFieldRegistry>) {
   return render(
     <SettingsView
       onAskAssistant={vi.fn()}
@@ -37,7 +41,7 @@ function renderIntro(streamRef: { current: StreamFn }) {
       confirmedStatus={{}}
       confirmSetting={vi.fn().mockResolvedValue(true)}
       novelName="测试小说"
-      streamRef={streamRef as React.MutableRefObject<StreamFn>}
+      visibleRegistry={registry}
     />,
   );
 }
@@ -67,16 +71,22 @@ beforeEach(() => {
 describe("简介采纳流式写回（c-intro-stream-adopt）", () => {
   it("填完才保存：系统减弱动态时直接填全文，保存成功返回回执并挂撤销", async () => {
     motionStub(true);
-    const streamRef: { current: StreamFn } = { current: null };
-    const { container } = renderIntro(streamRef);
-    await waitFor(() => expect(streamRef.current).toBeTruthy());
+    const registry = createVisibleFieldRegistry();
+    const { container } = renderIntro(registry);
+    await waitFor(() => expect(registry.has(target)).toBe(true));
+    await waitFor(() => expect(apiState.fetchStory).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
     const ta = container.querySelector("textarea") as HTMLTextAreaElement;
+    Object.defineProperty(ta, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    ta.scrollIntoView = vi.fn();
     expect(ta.value).toBe("");
 
     const text = "术士的召唤阵还没画完，恶魔先递来一张欠条。他穿进魔兽无限这个版本，知道全部机制。";
-    let receipt = "";
+    let receipt: string | null = null;
     await act(async () => {
-      receipt = await streamRef.current!(text, "甲");
+      receipt = await registry.apply(target, text, { label: "甲" });
     });
 
     expect(receipt).toBe("已写进简介并保存。");
@@ -97,16 +107,24 @@ describe("简介采纳流式写回（c-intro-stream-adopt）", () => {
     });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
 
-    const streamRef: { current: StreamFn } = { current: null };
-    const { container } = renderIntro(streamRef);
-    await waitFor(() => expect(streamRef.current).toBeTruthy());
+    const registry = createVisibleFieldRegistry();
+    const { container } = renderIntro(registry);
+    await waitFor(() => expect(registry.has(target)).toBe(true));
+    await waitFor(() => expect(apiState.fetchStory).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
     const ta = container.querySelector("textarea") as HTMLTextAreaElement;
+    Object.defineProperty(ta, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    ta.scrollIntoView = vi.fn();
     const text = "abcdefghijklmnopqrstuvwxyz0123456789";
 
-    let pending: Promise<string> | null = null;
-    act(() => {
-      pending = streamRef.current!(text, "乙");
+    let pending: Promise<string | null> | null = null;
+    await act(async () => {
+      pending = registry.apply(target, text, { label: "乙" });
+      await Promise.resolve();
     });
+    await vi.waitFor(() => expect(rafCbs.length).toBeGreaterThan(0));
     // 起帧：进度 0 → 只出现第一个字，还没有保存
     act(() => {
       rafCbs[0](0);

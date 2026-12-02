@@ -17,7 +17,7 @@
 
 - [x] 3.1 新增 `client/frontend/src/lib/assistantFill.ts`：`streamText`/`revealList`/`revealRows`/`animateNumber`/`flashField`/`ensureVisible`/`announce`，token 取消 + reduced-motion；验收＝单测覆盖逐字/逐项/数值/取消/折叠展开/无布局位移
 - [x] 3.2 新增 `client/frontend/src/hooks/useAssistantFieldFill.ts`：字段 spec、read/write/saveField/record、多字段顺序、字段级保存、快照用保存 payload、回执撤销、并发 token 结算；验收＝单测覆盖单/多字段/撤销/替换/失败/保存期间输入
-- [ ] 3.3 `NovelWorkspace` 可见写回注册表：键含 projectId、loaded 门禁、run/页面绑定、cleanup identity 检查；验收＝单测：注册/注销/未加载不命中/跨书不命中/StrictMode 双挂
+- [x] 3.3 `NovelWorkspace` 可见写回注册表：键含 projectId、loaded 门禁、run/页面绑定、cleanup identity 检查；验收＝单测：注册/注销/未加载不命中/跨书不命中/StrictMode 双挂
 - [ ] 3.4 字段级保存基础设施：`saveChapterPatch`（useOutline）、`saveVolumePatch`（不关闭编辑器）、各面板 `saveField` 适配（读-改-写/partial + 串行 latest-wins）；验收＝单测：旧请求返回不覆盖新值、409 可重载
 - [ ] 3.5 样式与 a11y：`.ai-fill-flash`（只用 accent/accent-soft）、`data-ai-field` 约定、readOnly/aria-live/IME 组合；验收＝`npm run design:lint` 通过 + 单测覆盖类名与 aria-live
 

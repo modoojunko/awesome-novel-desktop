@@ -33,6 +33,8 @@ export interface AssistantFieldFillOptions {
 export interface ApplyMeta {
   label?: string;
   receipt: string;
+  /** 页脚回执文案；缺省用 receipt。 */
+  recordText?: string;
   announce?: string;
 }
 
@@ -119,7 +121,7 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
       writeRef.current(patch);
       await saveRef.current(patch);
       const finalBefore = Object.fromEntries(fields.map((f) => [f, before[f]]));
-      recordRef.current?.(meta.receipt, async () => {
+      recordRef.current?.(meta.recordText ?? meta.receipt, async () => {
         writeRef.current(finalBefore);
         await saveRef.current(finalBefore);
       });

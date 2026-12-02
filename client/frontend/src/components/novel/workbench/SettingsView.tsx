@@ -16,6 +16,11 @@ import ImportNotice from "./ImportNotice";
 import { DataEnter } from "./DataEnter";
 import { toast } from "@/lib/toast";
 import { useDirtyState } from "@/hooks/useDirtyState";
+import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import {
+  visibleTarget,
+  type VisibleFieldRegistry,
+} from "@/lib/visibleFieldRegistry";
 import { type SettingSaveHandle } from "@/components/novel/settings/FormField";
 import WorldSettingPanel from "@/components/novel/settings/world/WorldSettingPanel";
 import type { WorldPanelHandle } from "@/components/novel/settings/world/WorldSettingPanel";
@@ -124,11 +129,9 @@ export interface SettingsViewProps {
   refreshSeq?: number;
   refreshNote?: boolean;
   onRefreshNoteSeen?: () => void;
-  /** 简介采纳流式写回（c-intro-stream-adopt）：当前是简介面板时注册「流式填入＋保存」；
-   *  其余面板/未挂载为 null——dock 采纳卡回落后台写回。 */
-  streamRef?: React.MutableRefObject<
-    ((text: string, label?: string) => Promise<string>) | null
-  >;
+  /** 简介采纳流式写回（c-agent-visible-page-fill）：当前是简介面板且已加载时注册
+   *  story:synopsis 目标；其余面板/未加载不注册——dock 采纳卡回落后台写回。 */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 /** 旧面板键 → 新面板键（外部 jump 载荷兼容）；默认＝设定首项「题材」（c-genre-first-order） */
@@ -144,7 +147,7 @@ function normalizePanel(v: string | undefined): string {
 export default function SettingsView({
   projectId, initialPanel, homeSeq, settingsStatus, confirmedStatus, charStale, confirmSetting,
   onRefreshConfirmState, onDirtyChange, onGoWrite, novelName, onPanelChange,
-  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, streamRef,
+  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry,
 }: SettingsViewProps) {
   const [panel, setPanel] = useState(() => normalizePanel(initialPanel));
   useEffect(() => {
@@ -213,22 +216,19 @@ export default function SettingsView({
   const arcFormRef = useRef<ArcFormHandle>(null);
   const genreRef = useRef<GenreHandle>(null);
   const introRef = useRef<IntroHandle>(null);
-  // 简介采纳的流式写回（c-intro-stream-adopt）：只在简介面板挂载时暴露给宿主；
-  // 其余面板置 null，dock 采纳卡自动回落后台写回+域刷新。
+  // 可见写回注册（c-agent-visible-page-fill）：只在简介面板注册 story:synopsis；
+  // applier 再查 isReady（加载完成且无加载错误），未就绪返回 null 让 dock 回落后台写。
   useEffect(() => {
-    if (!streamRef) return;
-    streamRef.current =
-      panel === "intro"
-        ? (text: string, label?: string) => {
-            const h = introRef.current;
-            if (!h) return Promise.reject(new Error("简介面板还没挂好——稍后再点一次采纳"));
-            return h.streamSynopsis(text, label);
-          }
-        : null;
-    return () => {
-      streamRef.current = null;
-    };
-  }, [panel, streamRef]);
+    if (!visibleRegistry || panel !== "intro") return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "story", "synopsis"),
+      async (value, meta) => {
+        const h = introRef.current;
+        if (!h || !h.isReady()) return null;
+        return await h.streamSynopsis(String(value ?? ""), meta?.label);
+      },
+    );
+  }, [panel, projectId, visibleRegistry]);
   /** 世界面板句柄：save 落库；runAi 由右栏 AI 卡/格头快捷钮调用（world-setting-v2）。 */
 // D13：AI 行的门控只读后端 ai_state 一次分派（不再 useFeature + 本地推导两处判）
   const { aiState, aiMessage, refresh: refreshAiState } = useModelStatus(projectId);
@@ -1359,6 +1359,8 @@ export interface IntroHandle extends SettingSaveHandle {
   /** 采纳卡流式写回（c-intro-stream-adopt）：正文逐字填进输入框，填完调保存接口；
    *  resolve＝落库回执，reject＝保存失败（内容已填在框里）。 */
   streamSynopsis: (text: string, label?: string) => Promise<string>;
+  /** 面板数据已加载且无加载错误（可见写回注册门禁）。 */
+  isReady: () => boolean;
 }
 
 /** 标题对照三态的展示文案（只提示，不代改书名）。 */
@@ -1379,8 +1381,6 @@ const IntroPanel = forwardRef<
 >(function IntroPanel({ projectId, novelName, onDirtyChange, onReceiptChange }, ref) {
     const [synopsis, setSynopsis] = useState("");
     const [saving, setSaving] = useState(false);
-    /** AI 采纳正在往框里流式填字：只读防手输被逐帧覆盖。 */
-    const [streaming, setStreaming] = useState(false);
     const taRef = useRef<HTMLTextAreaElement>(null);
     // P3-4：用户已手动输入时，晚到的挂载 fetch 不得覆盖输入
     const editedRef = useRef(false);
@@ -1395,18 +1395,46 @@ const IntroPanel = forwardRef<
     useLayoutEffect(() => {
       synopsisRef.current = synopsis;
     });
-    // 简介采纳流式写回（c-intro-stream-adopt）：token 防并发替换，RAF 句柄供打断
-    const streamTokenRef = useRef(0);
-    const streamRafRef = useRef<number | null>(null);
-    const streamAbortRef = useRef<((err: Error) => void) | null>(null);
+    // 简介采纳流式写回（c-agent-visible-page-fill）：共享 hook 负责逐字/保存/回执撤销；
+    // 这里只补「加载完成门禁」与「填入中只读」。
+    const [filling, setFilling] = useState(false);
+    const loadedRef = useRef(false);
+    const loadErrorRef = useRef(false);
     // 前置守卫（O-3）：补缺失必须先体检拿到缺失段
     const introspectedRef = useRef(false);
+
+    /** 字段级保存：只提交 synopsis；快照用保存的 payload（不用 await 后的 state）。 */
+    const saveSynopsis = useCallback(
+      async (fields: Record<string, unknown>) => {
+        const text = String(fields.synopsis ?? "").slice(0, INTRO_MAX_LEN);
+        await api.updateStory(projectId, text);
+        baseTextRef.current = text;
+        setSynopsis(text);
+        snapshotLoaded(text);
+      },
+      [projectId, snapshotLoaded],
+    );
+
+    const { applyPatchVisible } = useAssistantFieldFill({
+      specs: { synopsis: { kind: "text", maxLen: INTRO_MAX_LEN } },
+      read: () => ({ synopsis: synopsisRef.current }),
+      write: (patch) => {
+        if (!("synopsis" in patch)) return;
+        editedRef.current = true;
+        setSynopsis(String(patch.synopsis ?? ""));
+        setTextHint(false);
+      },
+      saveFields: saveSynopsis,
+      record: (text, revert) => recordChange(text, () => {}, revert),
+      resolveElement: () => taRef.current,
+    });
 
     useEffect(() => {
       let cancelled = false;
       api
         .fetchStory(projectId)
         .then((r) => {
+          loadedRef.current = true;
           if (!cancelled && !editedRef.current) {
             setSynopsis(r.synopsis ?? "");
             baseRef.current = r.synopsis ?? "";
@@ -1414,7 +1442,9 @@ const IntroPanel = forwardRef<
             snapshotLoaded(r.synopsis ?? "");
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          loadErrorRef.current = true;
+        });
       return () => {
         cancelled = true;
       };
@@ -1798,94 +1828,28 @@ const IntroPanel = forwardRef<
       [synopsis, cards, openCached, runRequest, openDraftForm, showDraftResults],
     );
 
-    /** 采纳卡写回（c-intro-stream-adopt）：先把候选正文流式填进输入框（用户看得见），
-     *  填完再调保存接口；成功后挂回执（可一步撤销）。重复采纳会打断上一轮动画并
-     *  reject 上一轮的 Promise（旧卡不会一直停在「写入中…」）。 */
+    /** 采纳卡写回：共享 hook 逐字填空 → 字段级保存 → 回执撤销。 */
     const streamSynopsis = useCallback(
-      (text: string, label?: string) =>
-        new Promise<string>((resolve, reject) => {
-          const full = String(text ?? "").slice(0, INTRO_MAX_LEN);
-          if (!full.trim()) {
-            reject(new Error("这条候选是空的，没法写进简介"));
-            return;
-          }
-          // 新一轮接管：停旧动画，并让旧 Promise 落地（对应卡片走失败回执）
-          streamAbortRef.current?.(new Error("已被新一次采纳替换"));
-          const token = ++streamTokenRef.current;
-          if (streamRafRef.current != null) {
-            cancelAnimationFrame(streamRafRef.current);
-            streamRafRef.current = null;
-          }
-          streamAbortRef.current = reject;
-          const prev = synopsisRef.current;
-          editedRef.current = true;
-          setStreaming(true);
-          const stopStreaming = () => {
-            if (streamTokenRef.current === token) setStreaming(false);
-          };
-          const settle = (fn: () => void) => {
-            if (streamAbortRef.current === reject) streamAbortRef.current = null;
-            fn();
-          };
-          const finish = async () => {
-            if (streamTokenRef.current !== token) return;
-            setSynopsis(full);
-            baseTextRef.current = full;
-            setTextHint(false);
-            try {
-              // 填完才保存：输入框里看到的就是要写进书里的那一版
-              await api.updateStory(projectId, full);
-            } catch {
-              stopStreaming();
-              settle(() =>
-                reject(new Error("简介没保存上——内容已填在框里，点「保存修改」再试一次")),
-              );
-              return;
-            }
-            if (streamTokenRef.current !== token) return;
-            stopStreaming();
-            snapshotLoaded(full);
-            recordChange(
-              `已采纳「AI 起草${label ? ` · ${label}` : ""}」，简介 ${prev.length} 字 → ${full.length} 字`,
-              () => {
-                /* 正文已在 finish 里落地 */
-              },
-              async () => {
-                await api.updateStory(projectId, prev);
-                editedRef.current = true;
-                setSynopsis(prev);
-                baseTextRef.current = prev;
-                snapshotLoaded(prev);
-              },
-            );
-            settle(() => resolve("已写进简介并保存。"));
-          };
-          const reduced =
-            typeof window !== "undefined" &&
-            (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false);
-          if (reduced || full.length <= 12) {
-            void finish();
-            return;
-          }
-          const startedAt = performance.now();
-          const duration = Math.min(1600, Math.max(500, full.length * 3.5));
-          const tick = (now: number) => {
-            if (streamTokenRef.current !== token) return;
-            const p = Math.min(1, (now - startedAt) / duration);
-            // easeOutCubic：开头快、收尾轻，像「写出来」而不是进度条
-            const eased = 1 - Math.pow(1 - p, 3);
-            setSynopsis(full.slice(0, Math.max(1, Math.floor(full.length * eased))));
-            if (taRef.current) taRef.current.scrollTop = taRef.current.scrollHeight;
-            if (p < 1) {
-              streamRafRef.current = requestAnimationFrame(tick);
-            } else {
-              streamRafRef.current = null;
-              void finish();
-            }
-          };
-          streamRafRef.current = requestAnimationFrame(tick);
-        }),
-      [projectId, recordChange, snapshotLoaded],
+      async (text: string, label?: string) => {
+        const full = String(text ?? "").slice(0, INTRO_MAX_LEN);
+        if (!full.trim()) throw new Error("这条候选是空的，没法写进简介");
+        const prev = synopsisRef.current;
+        setFilling(true);
+        try {
+          return await applyPatchVisible(
+            { synopsis: full },
+            {
+              label,
+              receipt: "已写进简介并保存。",
+              recordText: `已采纳「AI 起草${label ? ` · ${label}` : ""}」，简介 ${prev.length} 字 → ${full.length} 字`,
+              announce: "已写进简介。",
+            },
+          );
+        } finally {
+          setFilling(false);
+        }
+      },
+      [applyPatchVisible],
     );
 
     useImperativeHandle(
@@ -1897,6 +1861,7 @@ const IntroPanel = forwardRef<
         runAi,
         markDirty,
         streamSynopsis,
+        isReady: () => loadedRef.current && !loadErrorRef.current,
         clearAi: () => {
           setCards({});
           setVersions({});
@@ -1927,7 +1892,7 @@ const IntroPanel = forwardRef<
             placeholder="用几句话讲讲这个故事是关于什么的（主角、世界、核心冲突）"
             value={synopsis}
             disabled={saving}
-            readOnly={streaming}
+            readOnly={filling}
             onChange={(e) => {
               editedRef.current = true;
               baseRef.current = e.target.value; // 手动编辑＝新的合成基准

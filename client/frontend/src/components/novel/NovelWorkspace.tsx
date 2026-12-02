@@ -51,6 +51,11 @@ import { toast } from "@/lib/toast";
 import { BRAND } from "@/lib/brand";
 import { isLoggedIn } from "@/lib/auth";
 import { cnNum, isDefaultTitle } from "@/lib/nodeTitle";
+import {
+  createVisibleFieldRegistry,
+  visibleTarget,
+  type VisibleFieldRegistry,
+} from "@/lib/visibleFieldRegistry";
 import { track } from "@/lib/metrics";
 import { getLastWriteSession, type LastWriteSession } from "@/lib/prefs";
 import { revertToChapter } from "@/lib/reconcileApi";
@@ -359,18 +364,17 @@ export default function NovelWorkspace() {
   // 采纳写回后的面板刷新（dirty 守卫在 onEffects 分派侧）；提示条状态给 SettingsView
   const [settingsRefreshSeq, setSettingsRefreshSeq] = useState(0);
   const [settingsRefreshNote, setSettingsRefreshNote] = useState(false);
-  // 简介采纳的流式写回（c-intro-stream-adopt）：SettingsView 在简介面板挂载时注册；
-  // 未注册＝不在设定页/不在简介面板——返回 null，由 dock 回落后台写回+刷新。
-  const settingsStreamRef = useRef<
-    ((text: string, label?: string) => Promise<string>) | null
-  >(null);
+  // 可见写回注册表（c-agent-visible-page-fill）：目标键含 projectId；页面加载完成
+  // 才注册，离开即注销。未注册＝目标不可见/未加载——返回 null，由 dock 回落后台写回。
+  const visibleRegistryRef = useRef<VisibleFieldRegistry>(createVisibleFieldRegistry());
   const streamSettingsField = useCallback(
     async (stype: string, field: string, value: string, label?: string) => {
-      if (stype !== "story" || field !== "synopsis") return null;
-      const fn = settingsStreamRef.current;
-      return fn ? await fn(value, label) : null;
+      const registry = visibleRegistryRef.current;
+      const target = visibleTarget(projectId, "settings", stype, field);
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, value, { label });
     },
-    [],
+    [projectId],
   );
 
   const doProseStart = useCallback(() => {
@@ -1506,7 +1510,7 @@ export default function NovelWorkspace() {
           refreshSeq={settingsRefreshSeq}
           refreshNote={settingsRefreshNote}
           onRefreshNoteSeen={() => setSettingsRefreshNote(false)}
-          streamRef={settingsStreamRef}
+          visibleRegistry={visibleRegistryRef.current}
         />
       )}
       {/* 预览：三栏阅读器（preview-reader，c-preview-reader） */}
