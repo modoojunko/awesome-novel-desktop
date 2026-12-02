@@ -1472,7 +1472,7 @@ const IntroPanel = forwardRef<
     const taRef = useRef<HTMLTextAreaElement>(null);
     // P3-4：用户已手动输入时，晚到的挂载 fetch 不得覆盖输入
     const editedRef = useRef(false);
-    const { snapshotLoaded, markSaved, markDirty } = useDirtyState(synopsis, onDirtyChange);
+    const { snapshotLoaded, markSaved, markDirty, getSnapshot } = useDirtyState(synopsis, onDirtyChange);
     // 改动回执（用户 2026-09-10）：AI 采纳＝一键覆盖整段 → 脚部回执 + 一步撤销
     const { record: recordChange } = useChangeReceipt(onReceiptChange);
     /** 简介的「打开时原值」：自己敲的字 → 失焦后给「恢复到打开时的原文」。 */
@@ -1529,6 +1529,10 @@ const IntroPanel = forwardRef<
       record: (text, revert) => recordChange(text, () => {}, revert),
       resolveElement: () => taRef.current,
       resetKey: projectId,
+      isFieldDirty: () => {
+        const snap = getSnapshot() as { synopsis?: string } | null;
+        return snap ? String(snap.synopsis ?? "") !== synopsisRef.current : false;
+      },
     });
 
     useEffect(() => {

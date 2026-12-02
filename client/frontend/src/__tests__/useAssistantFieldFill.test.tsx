@@ -222,3 +222,42 @@ describe("useAssistantFieldFill · 自动授权写不抢聚焦字段", () => {
     expect(save).toHaveBeenCalledWith({ synopsis: "采纳写" });
   });
 });
+
+describe("useAssistantFieldFill · 自动授权写不抢有未保存编辑的字段", () => {
+  it("source=auto 且字段 dirty：跳过；显式采纳照常", async () => {
+    motion(true);
+    const save = vi.fn().mockResolvedValue(undefined);
+    const form = { current: { synopsis: "作家正在改" } as Record<string, unknown> };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    el.scrollIntoView = vi.fn();
+    const { result } = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { synopsis: { kind: "text" } },
+        read: () => form.current,
+        write: (patch) => {
+          form.current = { ...form.current, ...patch };
+        },
+        saveFields: save,
+        resolveElement: () => el,
+        isFieldDirty: () => true,
+      }),
+    );
+    await expect(
+      result.current.applyPatchVisible(
+        { synopsis: "自动写" },
+        { receipt: "x", source: "auto" },
+      ),
+    ).rejects.toBeInstanceOf(AutoWriteSkippedError);
+    expect(save).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.applyPatchVisible(
+        { synopsis: "采纳写" },
+        { receipt: "已写进。", source: "adopt" },
+      );
+    });
+    expect(form.current.synopsis).toBe("采纳写");
+    expect(save).toHaveBeenCalledWith({ synopsis: "采纳写" });
+  });
+});

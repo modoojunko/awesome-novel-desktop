@@ -323,6 +323,12 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     saveFields: saveFieldPayload,
     record: (text, revert) => record(text, () => {}, revert),
     resetKey: projectId,
+    isFieldDirty: (field) => {
+      const snap = getSnapshot() as WorldData | null;
+      if (!snap) return false;
+      const key = field as keyof WorldData;
+      return JSON.stringify(snap[key]) !== JSON.stringify(dataRef.current[key]);
+    },
     resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
 

@@ -310,7 +310,8 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
       if (err.status === 409 && err.rev !== undefined) {
         revRef.current = err.rev;
         setSaveState("dirty");
-        showToast("\u8fd9\u4e00\u683c\u5df2\u88ab\u5176\u5b83\u6539\u52a8\u66f4\u65b0\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5");
+        showToast("这一格已被其它改动更新——已重新载入最新内容，请再改一次");
+        void loadCard(card.id);
       } else {
         setSaveState("failed");
         showToast("\u81ea\u52a8\u4fdd\u5b58\u5931\u8d25\u2014\u2014\u8bf7\u68c0\u67e5\u7f51\u7edc\u540e\u91cd\u8bd5");
@@ -319,7 +320,7 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
       runningRef.current = false;
       if (queueRef.current.length > 0) void flushQueue();
     }
-  }, [card, projectId, clearDirty, onDirtyChange, showToast, reloadList]);
+  }, [card, projectId, clearDirty, onDirtyChange, showToast, reloadList, loadCard]);
 
   const enqueue = useCallback(
     (path: string, value: unknown) => {

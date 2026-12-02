@@ -550,6 +550,11 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
     saveFields: saveStyleFields,
     record: (text, revert) => record(text, () => {}, revert),
     resetKey: projectId,
+    isFieldDirty: (field) => {
+      const snap = getSnapshot() as Record<string, unknown> | null;
+      if (!snap) return false;
+      return JSON.stringify(snap[field]) !== JSON.stringify(readStyleFlat()[field as never]);
+    },
     resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
   const applyStylePatch = useCallback(

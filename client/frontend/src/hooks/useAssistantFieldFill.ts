@@ -30,6 +30,8 @@ export interface AssistantFieldFillOptions {
   resolveElement?: (field: string) => Element | null;
   /** 切换书/章/卷时 abort 在途动画并作废旧队列（缺省不重置）。 */
   resetKey?: string;
+  /** 自动授权写保护：该字段当前是否有未保存编辑（缺省只判聚焦）。 */
+  isFieldDirty?: (field: string) => boolean;
 }
 
 export interface ApplyMeta {
@@ -69,12 +71,14 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
   const saveRef = useRef(options.saveFields);
   const recordRef = useRef(options.record);
   const resolveRef = useRef(options.resolveElement ?? defaultResolve);
+  const dirtyRef = useRef(options.isFieldDirty);
   specsRef.current = options.specs;
   readRef.current = options.read;
   writeRef.current = options.write;
   saveRef.current = options.saveFields;
   recordRef.current = options.record;
   resolveRef.current = options.resolveElement ?? defaultResolve;
+  dirtyRef.current = options.isFieldDirty;
 
   /** 串行队列：一次只跑一个 apply；后一次排队而不是打断（不丢终值）。 */
   const chainRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -109,8 +113,9 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
         if (!ensureVisible(el)) throw new FieldNotVisibleError(field);
         if (
           meta.source === "auto" &&
-          el &&
-          (el === document.activeElement || el.contains(document.activeElement))
+          ((el &&
+            (el === document.activeElement || el.contains(document.activeElement))) ||
+            dirtyRef.current?.(field))
         ) {
           throw new AutoWriteSkippedError(field);
         }
