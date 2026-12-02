@@ -1378,6 +1378,49 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     );
   });
 
+  it("回放已采纳的简介候选卡：候选仍可选，按钮在（换成这条）并能再采纳", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess(
+        [
+          {
+            id: "m-intro-adopted",
+            seq: 1,
+            role: "assistant",
+            content: "",
+            cardKind: "text",
+            status: "adopted",
+            payload: {
+              card: {
+                stype: "story",
+                field: "synopsis",
+                candidates: [
+                  { label: "甲", synopsis: "第一版简介" },
+                  { label: "乙", synopsis: "第二版简介" },
+                ],
+              },
+              cardId: "c-intro-adopted",
+            },
+          },
+        ],
+        { tier: "allow_all" },
+      ),
+    );
+    render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const btn = await screen.findByTestId("chat-adopt");
+    expect(btn.textContent).toContain("换成这条");
+
+    fireEvent.click(screen.getByTestId("intro-candidate-1"));
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(writeBackState.settings).toHaveBeenCalledWith("p1", {
+        stype: "story",
+        field: "synopsis",
+        value: "第二版简介",
+      }),
+    );
+  });
+
   it("直接写工具成功后先可见重放，onDone 等填入完成再派发 effects", async () => {
     chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
     const deferred: { resolve: ((v: string) => void) | null } = { resolve: null };

@@ -355,6 +355,10 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
     isCharacterDraft ||
     isIntroDraft ||
     isOgFill;
+  // 简介候选卡是多选一：已采纳后仍保留「换成这条」，否则回放旧会话时只剩
+  // 候选与「点下面采纳」的提示、按钮却不见了（2026-12-02 真机实锤）。
+  const canAdopt =
+    status === "draft" || status === "stale" || (status === "adopted" && isIntroDraft);
   // 生成模型选择位（c-prose-plan-model-select）：默认本书模型；失效选择（配置被删
   // /模型不在清单）回退本书模型——请求也不得发旧按次对
   const [proseModelKey, setProseModelKey] = useState("");
@@ -594,7 +598,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
       ) : (
         <CardBody kind={data.kind} payload={payload} />
       )}
-      {(status === "draft" || status === "stale") && (
+      {canAdopt && (
         <div className="cd-card-foot">
           {isProsePlan && (
             <button
@@ -615,7 +619,11 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
               data-testid="chat-adopt"
               onClick={() => void adopt()}
             >
-              {busy ? "写入中…" : "采纳 · 写入"}
+              {busy
+                ? "写入中…"
+                : status === "adopted"
+                  ? "采纳 · 换成这条"
+                  : "采纳 · 写入"}
             </button>
           )}
           {isWorldCard && !worldAdoptable ? (
@@ -625,6 +633,10 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
           ) : status === "stale" ? (
             <span className="cd-dim">
               {isProsePlan ? "已有新方案开生成过——点「开始生成」换成这一版。" : "已有一版采纳过——点采纳就换成这一版。"}
+            </span>
+          ) : status === "adopted" ? (
+            <span className="cd-dim">
+              已采纳——想换一条，就在上面另选一个再点。
             </span>
           ) : (
             <span className="cd-dim">
