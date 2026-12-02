@@ -24,6 +24,7 @@ import {
   type ChangeReceiptState,
 } from "@/components/novel/settings/ChangeReceipt";
 import { useStoryArc, type ArcCtl, type ArcData } from "./useStoryArc";
+import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 
 export type { ArcData } from "./useStoryArc";
 
@@ -43,6 +44,12 @@ export interface ArcFormHandle extends SettingSaveHandle {
   onAskAssistant?: (message: string) => void;
   /** 是否有 AI 结果在展示（供右栏行描述态） */
   hasAiSink: () => boolean;
+  /** 助手可见写回（c-agent-visible-page-fill）：arc 卡对象；未就绪/不可见返回 null。 */
+  applyAssistantField: (
+    field: string,
+    value: unknown,
+    meta?: { label?: string; auto?: boolean },
+  ) => Promise<string | null>;
 }
 
 interface Props {
@@ -76,6 +83,96 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
   const arcRef = useRef(arc);
   arcRef.current = arc;
 
+  const writeFlatFields = useCallback(
+    (fields: Record<string, unknown>) => {
+      const next: Partial<ArcData> = {};
+      if ("fullstory" in fields) next.fullstory = String(fields.fullstory ?? "");
+      const ending = { ...arcRef.current.ending };
+      let endingChanged = false;
+      for (const key of ["scene", "hero", "tone"] as const) {
+        const flat = `ending.${key}`;
+        if (flat in fields) {
+          ending[key] = String(fields[flat] ?? "");
+          endingChanged = true;
+        }
+      }
+      if (endingChanged) next.ending = ending;
+      c.patch(next);
+    },
+    [c],
+  );
+
+  const saveFlatFields = useCallback(
+    async (fields: Record<string, unknown>) => {
+      const next: Partial<ArcData> = {};
+      if ("fullstory" in fields) next.fullstory = String(fields.fullstory ?? "");
+      const ending: Partial<ArcData["ending"]> = {};
+      for (const key of ["scene", "hero", "tone"] as const) {
+        const flat = `ending.${key}`;
+        if (flat in fields) ending[key] = String(fields[flat] ?? "");
+      }
+      if (Object.keys(ending).length > 0) next.ending = ending as ArcData["ending"];
+      await c.saveFields(next);
+    },
+    [c],
+  );
+
+  const { applyPatchVisible } = useAssistantFieldFill({
+    specs: {
+      fullstory: { kind: "text" },
+      "ending.scene": { kind: "text" },
+      "ending.hero": { kind: "text" },
+      "ending.tone": { kind: "text" },
+    },
+    read: () => ({
+      fullstory: arcRef.current.fullstory,
+      "ending.scene": arcRef.current.ending.scene,
+      "ending.hero": arcRef.current.ending.hero,
+      "ending.tone": arcRef.current.ending.tone,
+    }),
+    write: writeFlatFields,
+    saveFields: saveFlatFields,
+    record: (text, revert) => recordChange(text, () => {}, revert),
+    resetKey: projectId,
+    isFieldDirty: (field) => c.isFieldDirty(field),
+    resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
+  });
+
+  const applyAssistantField = useCallback(
+    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
+      if (field !== "arc" || c.loading || c.loadError) return null;
+      const v = (value ?? {}) as Record<string, unknown>;
+      const endingRaw =
+        v.ending && typeof v.ending === "object"
+          ? (v.ending as Record<string, unknown>)
+          : v;
+      const flat: Record<string, unknown> = {};
+      if (typeof v.fullstory === "string") flat.fullstory = v.fullstory;
+      for (const key of ["scene", "hero", "tone"] as const) {
+        const text = String(endingRaw[key] ?? "").trim();
+        if (text) flat[`ending.${key}`] = text;
+      }
+      if (Object.keys(flat).length === 0) return null;
+      try {
+        return await applyPatchVisible(flat, {
+          label: meta?.label,
+          receipt: "已写进主线并保存。",
+          recordText: "已写进主线并保存。",
+          announce: "已写进主线。",
+          source: meta?.auto ? "auto" : "adopt",
+        });
+      } catch (e) {
+        if (e instanceof FieldNotVisibleError) return null;
+        if (e instanceof AutoWriteSkippedError) {
+          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
+          return null;
+        }
+        throw e;
+      }
+    },
+    [applyPatchVisible, c.loading, c.loadError],
+  );
+
   useImperativeHandle(
     ref,
     () => ({
@@ -90,11 +187,13 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
       },
       runAi: (action) => runAi(action),
       hasAiSink: () => Object.keys(cards).length > 0,
+      applyAssistantField,
     }),
-    [c, cards],
+    [c, cards, applyAssistantField],
   );
 
   const patch = (p: Partial<ArcData>) => c.patch(p);
+
 
   /** 采纳快照 + 回执一步撤销（沿 IntroPanel 模式）；确认后关弹窗 */
   const adoptWithReceipt = useCallback(
@@ -312,6 +411,7 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
           placeholder={"顺着写：主角从哪起步 → 谁在拦他 → 最后换来什么。\n\n例：杂役弟子林拾在柳安坊市当值，捡到父亲留下的残页……"}
           value={arc.fullstory}
           disabled={saving}
+          data-ai-field="fullstory"
           data-od-id="arc-fullstory"
           onChange={(e) => patch({ fullstory: e.target.value })}
         />
@@ -333,6 +433,7 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
               placeholder="例：丹阁首座在戒律堂认罪，林拾把父亲的旧物摆回书架，坊市人声如常。"
               value={arc.ending.scene}
               disabled={saving}
+              data-ai-field="ending.scene"
               data-od-id="arc-ending-scene"
               onChange={(e) => patch({ ending: { ...arc.ending, scene: e.target.value } })}
             />
@@ -347,6 +448,7 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
               placeholder="例：从怕事的杂役成为青梧宗执卷人——不再依赖听漏，也听得见人心。"
               value={arc.ending.hero}
               disabled={saving}
+              data-ai-field="ending.hero"
               data-od-id="arc-ending-hero"
               onChange={(e) => patch({ ending: { ...arc.ending, hero: e.target.value } })}
             />
@@ -374,6 +476,7 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
               placeholder="例：先悲后喜 / 苦尽甘来 / 意难平——用自己的话"
               value={arc.ending.tone}
               disabled={saving}
+              data-ai-field="ending.tone"
               data-od-id="arc-ending-tone"
               onChange={(e) => patch({ ending: { ...arc.ending, tone: e.target.value } })}
             />

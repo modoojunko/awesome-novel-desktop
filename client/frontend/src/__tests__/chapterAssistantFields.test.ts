@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vitest";
+import {
+  chapterAssistantFieldsToOgForm,
+  chapterAssistantFieldsToPartial,
+  ogFormToAssistantFlat,
+  ogToForm,
+  ogToPartial,
+} from "@/components/novel/workbench/chapterForm";
+
+describe("chapterAssistantFields*（章纲可见写回）", () => {
+  it("同一族多字段都保留（summary+characters / required_changes+prohibitions）", () => {
+    const form = chapterAssistantFieldsToOgForm({
+      summary: "新概要",
+      characters: ["林野", "阿禾"],
+      required_changes: ["拿到钥匙"],
+      prohibitions: ["不许圣母"],
+    });
+    expect(form.summary).toBe("新概要");
+    expect(form.chars).toBe("林野\n阿禾");
+    expect(form.changes).toBe("拿到钥匙");
+    expect(form.ban).toBe("不许圣母");
+
+    const partial = chapterAssistantFieldsToPartial({
+      summary: "新概要",
+      characters: ["林野", "阿禾"],
+      required_changes: ["拿到钥匙"],
+      prohibitions: ["不许圣母"],
+    });
+    expect(partial.outline).toEqual({ summary: "新概要", characters: ["林野", "阿禾"] });
+    expect(partial.memo).toEqual({
+      required_changes: ["拿到钥匙"],
+      prohibitions: ["不许圣母"],
+    });
+  });
+
+  it("只提交本次字段：未传入的族不出现", () => {
+    const partial = chapterAssistantFieldsToPartial({ challenge: "新挑战" });
+    expect(partial).toEqual({ challenge: "新挑战" });
+  });
+
+  it("word_target / plot_items / mood / stage 映射", () => {
+    const form = chapterAssistantFieldsToOgForm({
+      word_target: 3200,
+      plot_items: ["第一段", "第二段"],
+      primary_mood: "压抑",
+      plot_stage: "冲突初现",
+    });
+    expect(form.wt).toBe("3200");
+    expect(form.plots).toEqual(["第一段", "第二段"]);
+    expect(form.mood).toBe("压抑");
+    expect(form.stage).toBe("冲突初现");
+
+    const partial = chapterAssistantFieldsToPartial({
+      word_target: 3200,
+      plot_items: ["第一段"],
+      primary_mood: "压抑",
+      plot_stage: "冲突初现",
+    });
+    expect(partial.word_target).toBe(3200);
+    expect(partial.plot_items).toEqual(["第一段"]);
+    expect(partial.emotional_design).toEqual({ primary_mood: "压抑" });
+    expect(partial.plot_stage).toBe("冲突初现");
+  });
+});
+
+describe("章纲旧表单覆盖回归（c-agent-visible-page-fill）", () => {
+  it("助手写入后作家编辑其它字段并保存：助手字段保持新值", () => {
+    const existing = { outline: { summary: "旧概要", characters: [] } };
+    const oldForm = ogToForm(existing as never);
+    const afterAssistant = {
+      ...oldForm,
+      ...chapterAssistantFieldsToOgForm({ summary: "助手新概要" }),
+    };
+    // 作家随后编辑另一个字段并触发保存
+    const editing = { ...afterAssistant, challenge: "作家新挑战" };
+    const partial = ogToPartial(editing, existing as never);
+    expect(partial.outline?.summary).toBe("助手新概要");
+    expect(partial.challenge).toBe("作家新挑战");
+  });
+});
+
+describe("ogFormToAssistantFlat（章纲 dirty 判定）", () => {
+  it("表单值扁平化后与后端字段键对齐", () => {
+    const flat = ogFormToAssistantFlat({
+      ...ogToForm({ outline: { summary: "概要", characters: ["甲", "乙"] } } as never),
+      changes: "变化一\n变化二",
+      wt: "3000",
+      plots: ["场景一"],
+    });
+    expect(flat.summary).toBe("概要");
+    expect(flat.characters).toEqual(["甲", "乙"]);
+    expect(flat.required_changes).toEqual(["变化一", "变化二"]);
+    expect(flat.word_target).toBe(3000);
+    expect(flat.plot_items).toEqual(["场景一"]);
+  });
+});

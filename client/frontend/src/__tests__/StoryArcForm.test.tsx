@@ -239,3 +239,40 @@ describe("主线面板 · 加载失败守卫（c-silent-data-guards）", () => {
     );
   });
 });
+
+describe("主线可见写回（c-agent-visible-page-fill）", () => {
+  it("arc 卡：全景+结局三问可见填入并字段级保存", async () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      matches: true,
+      media: q,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    const { ref } = await mount();
+    for (const field of ["fullstory", "ending.scene", "ending.hero", "ending.tone"]) {
+      const el = document.querySelector(`[data-ai-field="${field}"]`) as HTMLElement;
+      Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+      el.scrollIntoView = vi.fn();
+    }
+    let receipt: string | null = null;
+    await actasync(async () => {
+      receipt = await ref.current.applyAssistantField("arc", {
+        fullstory: "新主线",
+        ending: { scene: "最后一幕", hero: "主角终态", tone: "余味" },
+      });
+    });
+    expect(receipt).toBe("已写进主线并保存。");
+    expect(apiState.updateStoryArc).toHaveBeenCalledWith("p1", {
+      fullstory: "新主线",
+      ending: { scene: "最后一幕", hero: "主角终态", tone: "余味" },
+    });
+    expect(
+      (document.querySelector('[data-ai-field="fullstory"]') as HTMLTextAreaElement).value,
+    ).toBe("新主线");
+    vi.unstubAllGlobals();
+  });
+});

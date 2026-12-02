@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>AI 填充过程态 · c-agent-visible-page-fill</title>
+<style>
+  :root {
+    --accent: #1f8a5b;
+    --accent-soft: #e7f4ee;
+    --border: #d8ded9;
+    --fg: #1d2521;
+    --muted: #6b7770;
+    --surface: #fff;
+    --font: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; background: #f6f8f7; color: var(--fg); font: 14px/1.7 var(--font); }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .lead { color: var(--muted); margin: 0 0 24px; }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(220px, 1fr)); gap: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .card h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+  textarea, input[type="text"] { width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font: inherit; color: inherit; background: #fff; resize: vertical; }
+  textarea { min-height: 120px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 32px; }
+  .chip { border: 1px solid var(--border); background: #fff; border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+  .range-row { display: flex; align-items: center; gap: 10px; }
+  input[type="range"] { flex: 1; accent-color: var(--accent); }
+  .num { min-width: 24px; text-align: center; font-weight: 600; }
+  .btn { margin-top: 10px; border: 0; border-radius: 8px; padding: 7px 12px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .hint { margin-top: 8px; color: var(--muted); font-size: 12px; }
+  .ai-fill-flash { animation: ai-fill-flash .9s ease; }
+  @keyframes ai-fill-flash {
+    from { background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); border-color: var(--accent); }
+    to { background: transparent; box-shadow: 0 0 0 0 transparent; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ai-fill-flash { animation: none; background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); }
+  }
+  .note { margin-top: 20px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>AI 填充过程态</h1>
+  <p class="lead">助手往当前可见字段写内容时：文本逐字、列表逐项、数值滑动，变更控件短暂高亮；填完才保存。系统开启 reduced-motion 时直接落终值。</p>
+
+  <div class="grid">
+    <section class="card">
+      <h2>文本 · 逐字填入</h2>
+      <textarea id="ta" aria-live="polite" aria-label="简介示例" placeholder="AI 正在往这里写……"></textarea>
+      <button class="btn" id="btnText" type="button">模拟 AI 写简介</button>
+      <p class="hint">填入期间 readOnly；完成时 aria-live 只播最终值。</p>
+    </section>
+
+    <section class="card">
+      <h2>列表 · 逐项落入</h2>
+      <div class="chips" id="chips"></div>
+      <button class="btn" id="btnChips" type="button">模拟 AI 写禁止项</button>
+      <p class="hint">每项约 100ms；填充容器高亮。</p>
+    </section>
+
+    <section class="card">
+      <h2>数值 · 滑动</h2>
+      <div class="range-row">
+        <input id="range" type="range" min="1" max="10" value="3" aria-label="吃苦指数" />
+        <span class="num" id="num">3</span>
+      </div>
+      <button class="btn" id="btnNum" type="button">模拟 AI 调到 8</button>
+      <p class="hint">约 600ms 从旧值滑到新值。</p>
+    </section>
+  </div>
+
+  <p class="note">对应 spec：openspec/changes/c-agent-visible-page-fill/specs/assistant-visible-write/spec.md；高亮类 `.ai-fill-flash` 只用 accent/accent-soft，不新增颜色与字号。</p>
+
+<script>
+(() => {
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function flash(el) {
+    el.classList.remove('ai-fill-flash');
+    void el.offsetWidth;
+    el.classList.add('ai-fill-flash');
+    setTimeout(() => el.classList.remove('ai-fill-flash'), 950);
+  }
+  function streamInto(el, text, done) {
+    if (reduce) { el.value = text; flash(el); done(); return; }
+    el.readOnly = true;
+    el.value = '';
+    let i = 0;
+    const step = Math.max(1, Math.ceil(text.length / 45));
+    const timer = setInterval(() => {
+      i = Math.min(text.length, i + step);
+      el.value = text.slice(0, i);
+      el.scrollTop = el.scrollHeight;
+      if (i >= text.length) {
+        clearInterval(timer);
+        el.readOnly = false;
+        flash(el);
+        done();
+      }
+    }, 22);
+  }
+  document.getElementById('btnText').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    streamInto(document.getElementById('ta'), '术士的召唤阵还没画完，恶魔先递来一张欠条。他穿进「魔兽无限」这个版本，知道全部机制、剧情和哪个 NPC 是坑货。', () => { btn.disabled = false; });
+  });
+  const chips = document.getElementById('chips');
+  document.getElementById('btnChips').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    chips.innerHTML = '';
+    const items = ['禁止白捡神器', '禁止反派降智', '禁止圣母救世'];
+    let i = 0;
+    const add = () => {
+      if (i >= items.length) { flash(chips); btn.disabled = false; return; }
+      const el = document.createElement('span');
+      el.className = 'chip';
+      el.textContent = items[i++];
+      chips.appendChild(el);
+      setTimeout(add, reduce ? 0 : 100);
+    };
+    add();
+  });
+  const range = document.getElementById('range');
+  const num = document.getElementById('num');
+  document.getElementById('btnNum').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const from = Number(range.value);
+    const to = 8;
+    if (reduce) { range.value = String(to); num.textContent = String(to); flash(range); btn.disabled = false; return; }
+    const started = performance.now();
+    const duration = 600;
+    const tick = (now) => {
+      const p = Math.min(1, (now - started) / duration);
+      const v = Math.round(from + (to - from) * (1 - Math.pow(1 - p, 3)));
+      range.value = String(v);
+      num.textContent = String(v);
+      if (p < 1) requestAnimationFrame(tick);
+      else { flash(range); btn.disabled = false; }
+    };
+    requestAnimationFrame(tick);
+  });
+})();
+</script>
+</body>
+</html>

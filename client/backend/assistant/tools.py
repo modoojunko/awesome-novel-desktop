@@ -705,6 +705,7 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
         name="write_volume_fields",
         kind="write",
         requires_feature="assistant-execute",
+        effect_domain="volumes",
         parameters={
             "type": "object",
             "properties": {

@@ -100,11 +100,14 @@ describe("按题材填文风（c-style-kb-fill）", () => {
     fireEvent.click(screen.getByRole("button", { name: /采纳，填进文风/ }));
     await waitFor(() => expect(screen.queryByTestId("kb-pick-card")).toBeNull());
 
-    expect((screen.getByTestId("input-style-role") as HTMLTextAreaElement).value).toBe(DRAFT.role);
-
-    await act(async () => {
-      await ref.current!.save!();
-    });
+    await waitFor(
+      () =>
+        expect((screen.getByTestId("input-style-role") as HTMLTextAreaElement).value).toBe(
+          DRAFT.role,
+        ),
+      { timeout: 5000 },
+    );
+    await waitFor(() => expect(apiState.put).toHaveBeenCalled(), { timeout: 5000 });
     const body = apiState.put.mock.calls[0][1] as Record<string, unknown>;
     expect(body.rules).toEqual(["规则一", "规则二", "规则三", "规则四", "规则五"]);
     expect(body.craft).toEqual(["手法一", "手法二", "手法三"]);
@@ -114,7 +117,7 @@ describe("按题材填文风（c-style-kb-fill）", () => {
 
     // 回执文案 + 撤销恢复空白三区
     const receipt = receipts.filter(Boolean).at(-1)!;
-    expect(receipt.text).toContain("还没保存");
+    expect(receipt.text).toContain("并保存");
     await act(async () => {
       await receipt.undo!();
     });
@@ -133,7 +136,13 @@ describe("按题材填文风（c-style-kb-fill）", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /采纳，填进文风/ }));
     await waitFor(() => expect(screen.queryByTestId("kb-pick-card")).toBeNull());
-    expect((screen.getByTestId("input-style-role") as HTMLTextAreaElement).value).toBe("我改过的身份");
+    await waitFor(
+      () =>
+        expect((screen.getByTestId("input-style-role") as HTMLTextAreaElement).value).toBe(
+          "我改过的身份",
+        ),
+      { timeout: 5000 },
+    );
   });
 
   it("没定题材：只提示，不开空卡", async () => {
@@ -208,14 +217,12 @@ describe("按题材填文风（c-style-kb-fill）", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /采纳，填进文风/ }));
     await waitFor(() => expect(screen.queryByTestId("kb-pick-card")).toBeNull());
-    await act(async () => {
-      await ref.current!.save!();
-    });
+    await waitFor(() => expect(apiState.put).toHaveBeenCalled(), { timeout: 5000 });
     const body = apiState.put.mock.calls[0][1] as Record<string, unknown>;
     expect((body.craft as string[]).length).toBe(8);
   });
 
-  it("只勾示范段采纳也标脏：切面板会触发未保存确认", async () => {
+  it("只勾示范段采纳也自动保存（不再要求未保存确认）", async () => {
     const samplesOnly: StyleKbDraft = {
       ...DRAFT,
       role: "",
@@ -244,6 +251,8 @@ describe("按题材填文风（c-style-kb-fill）", () => {
     const sampleSection = within(card).getByText("示范段").closest("section")!;
     fireEvent.click(within(sampleSection).getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: /采纳，填进文风/ }));
-    await waitFor(() => expect(dirty).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(apiState.put).toHaveBeenCalled(), { timeout: 5000 });
+    const body = apiState.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(body.style_samples).toEqual(["示范段一"]);
   });
 });

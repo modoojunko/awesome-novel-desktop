@@ -13,6 +13,7 @@ import { beatOf } from "@/lib/volumePacing";
 import { volumePacingApi } from "@/lib/volumePacingApi";
 import {
   toVolumeFormData,
+  volumeFieldsToPayload,
   volumeFormToPayload,
   type VolumeFormData,
 } from "../volume/form";
@@ -20,6 +21,8 @@ import {
   PLOT_STAGES,
   type VolumeDetail,
 } from "../volume/types";
+import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 import { ResplitConfirmModal } from "./modals";
 import { RelationsGraphPane } from "./RelationsGraphPane";
 import { HooksPane } from "./HooksPane";
@@ -55,6 +58,8 @@ interface VolumeWorkspaceProps {
   onSaved?: () => void;
   /** 「拆下一章」手写四段（c-chapter-plan-ai；全档；入口在本卷章节页签） */
   onSplitManual: () => void;
+  /** 可见写回注册表（c-agent-visible-page-fill）：当前卷注册 volume:<ref>:fields */
+  visibleRegistry?: VisibleFieldRegistry;
   /** 右栏「去补卷纲」出口信号（seq 递增＝切回卷纲页签；autoCheckSeq 同款信号模式） */
   outlineSeq?: number;
   /** 拆章弹窗「去节奏页签」信号（seq 递增＝切到节奏页签；c-pacing-effectiveness） */
@@ -85,12 +90,15 @@ export default function VolumeWorkspace({
   backfill,
   onSaved,
   onSplitManual,
+  visibleRegistry,
   outlineSeq,
   pacingJumpSeq,
   pacingRefreshSeq,
 }: VolumeWorkspaceProps) {
   const [detail, setDetail] = useState<VolumeDetail | null>(null);
   const [form, setForm] = useState<VolumeFormData | null>(null);
+  const formLiveRef = useRef<VolumeFormData | null>(form);
+  formLiveRef.current = form;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -331,6 +339,153 @@ export default function VolumeWorkspace({
       setSaving(false);
     }
   };
+
+  /** 助手可见写回（c-agent-visible-page-fill）：只 PUT 本次字段，更新本地详情，
+   *  不关闭编辑器、不整卷重载。 */
+  const saveVolumePatch = useCallback(
+    async (fields: Record<string, unknown>) => {
+      const payload = volumeFieldsToPayload(fields);
+      if (Object.keys(payload).length === 0) throw new Error("没有可写入的卷字段");
+      await api.put(`/novels/${projectId}/volumes/${volumeRef}`, payload);
+      setDetail((prev) => (prev ? ({ ...prev, ...payload } as VolumeDetail) : prev));
+      setForm((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev };
+        if ("title" in payload) next.title = String(payload.title ?? "");
+        if ("summary" in payload) next.summary = String(payload.summary ?? "");
+        if ("core_conflict" in payload) next.core_conflict = String(payload.core_conflict ?? "");
+        if ("ending" in payload) next.ending = String(payload.ending ?? "");
+        if ("antagonist_type" in payload) {
+          next.antagonist_type = String(payload.antagonist_type ?? "");
+        }
+        if ("antagonist_line" in payload) {
+          next.antagonist_line = String(payload.antagonist_line ?? "");
+        }
+        if ("chapter_target" in payload) {
+          next.chapter_target = payload.chapter_target == null ? "" : String(payload.chapter_target);
+        }
+        return next;
+      });
+      onVolumeMutated();
+    },
+    [projectId, volumeRef, onVolumeMutated],
+  );
+
+  // ── 助手可见写回（c-agent-visible-page-fill）────────────────────────────
+  const VOLUME_FIELD_IDS: Record<string, string> = {
+    title: "vol-name",
+    summary: "vol-summary",
+    core_conflict: "vol-conflict",
+    antagonist_type: "vol-ant-type",
+    antagonist_line: "vol-ant-line",
+    ending: "vol-ending",
+    chapter_target: "vol-target",
+  };
+  const readVolumeFlat = useCallback(() => {
+    const f = formLiveRef.current ?? (detail ? toVolumeFormData(detail) : null);
+    if (!f) return {};
+    return {
+      title: f.title,
+      summary: f.summary,
+      core_conflict: f.core_conflict,
+      antagonist_type: f.antagonist_type,
+      antagonist_line: f.antagonist_line,
+      ending: f.ending,
+      chapter_target: Number(f.chapter_target) || 0,
+    };
+  }, [detail]);
+  const writeVolumeFlat = useCallback(
+    (patch: Record<string, unknown>) => {
+      const base = formLiveRef.current ?? (detail ? toVolumeFormData(detail) : null);
+      if (!base) return;
+      const next: VolumeFormData = { ...base };
+      for (const key of Object.keys(patch)) {
+        if (key === "chapter_target") {
+          next.chapter_target = String(patch[key] ?? "");
+        } else if (key in next) {
+          (next as unknown as Record<string, string>)[key] = String(patch[key] ?? "");
+        }
+      }
+      formLiveRef.current = next;
+      setForm(next);
+    },
+    [detail],
+  );
+  const saveVolumeFields = useCallback(
+    async (patch: Record<string, unknown>) => {
+      await saveVolumePatch(patch);
+    },
+    [saveVolumePatch],
+  );
+  const { applyPatchVisible } = useAssistantFieldFill({
+    specs: {
+      title: { kind: "text" },
+      summary: { kind: "text" },
+      core_conflict: { kind: "text" },
+      antagonist_type: { kind: "enum" },
+      antagonist_line: { kind: "text" },
+      ending: { kind: "text" },
+      chapter_target: { kind: "number" },
+    },
+    read: readVolumeFlat,
+    write: writeVolumeFlat,
+    saveFields: saveVolumeFields,
+    resetKey: `${projectId}:${volumeRef}`,
+    resolveElement: (field) => document.getElementById(VOLUME_FIELD_IDS[field] ?? ""),
+    isFieldDirty: (field) => {
+      const base = detail ? toVolumeFormData(detail) : null;
+      const cur = formLiveRef.current;
+      if (!base || !cur) return false;
+      const key = field as keyof VolumeFormData;
+      return JSON.stringify(cur[key]) !== JSON.stringify(base[key]);
+    },
+  });
+  const applyAssistantVolumeFields = useCallback(
+    async (
+      fields: Record<string, unknown>,
+      meta?: { label?: string; auto?: boolean },
+    ): Promise<string | null> => {
+      if (!detail) return null;
+      const alias: Record<string, string> = { name: "title", conflict: "core_conflict" };
+      const flat: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(fields)) {
+        const key = alias[k] ?? k;
+        if (key in VOLUME_FIELD_IDS) flat[key] = v;
+      }
+      if (Object.keys(flat).length === 0) return null;
+      if (!formLiveRef.current) {
+        const initial = toVolumeFormData(detail);
+        formLiveRef.current = initial;
+        setForm(initial);
+        await new Promise((r) => window.setTimeout(r, 0));
+      }
+      try {
+        return await applyPatchVisible(flat, {
+          label: meta?.label,
+          receipt: "已写进卷纲并保存。",
+          recordText: "已写进卷纲并保存。",
+          announce: "已写进卷纲。",
+          source: meta?.auto ? "auto" : "adopt",
+        });
+      } catch (e) {
+        if (e instanceof FieldNotVisibleError) return null;
+        if (e instanceof AutoWriteSkippedError) {
+          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
+          return null;
+        }
+        throw e;
+      }
+    },
+    [applyPatchVisible, detail],
+  );
+  useEffect(() => {
+    if (!visibleRegistry || !detail) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "volume", volumeRef, "fields"),
+      async (value, meta) =>
+        await applyAssistantVolumeFields((value as Record<string, unknown>) ?? {}, meta),
+    );
+  }, [visibleRegistry, projectId, volumeRef, detail, applyAssistantVolumeFields]);
 
   const label = detail ? nodeLabel("卷", detail.volume, detail.title) : "";
   const mainlineCount = detail?.chapters.length ?? 0;

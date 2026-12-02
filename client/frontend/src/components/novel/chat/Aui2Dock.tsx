@@ -22,7 +22,10 @@ import {
 import { useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
 import {
+  WORLD_ENTRY_KEYS,
+  WORLD_TOPIC_TO_KEY,
   worldCardAdoptable,
+  writeBackChapterFields,
   writeBackCharacter,
   writeBackSettingsField,
   writeBackVolume,
@@ -115,6 +118,28 @@ const DockCtx = createContext<{
   markAdopted: (cardId: string) => void;
   /** 采纳写回后的域刷新上抛（宿主走 dirty 守卫再重载面板） */
   refreshDomain?: (domain: "settings" | "chapters") => void;
+  /** 简介采纳的流式写回（c-intro-stream-adopt）：宿主把候选正文交给当前简介面板，
+   *  面板流式填入输入框、填完再保存；返回落库回执。不在简介面板时返回 null
+   *  （卡面回落后台写回+刷新，不阻塞采纳）。 */
+  streamSettingsField?: (
+    stype: string,
+    field: string,
+    value: unknown,
+    label?: string,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  /** 章纲批量可见写回（c-agent-visible-page-fill）：写步成功后重放；不可见返回 null。 */
+  streamChapterFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  /** 卷纲批量可见写回：写步成功后重放；不可见返回 null。 */
+  streamVolumeFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+    auto?: boolean,
+  ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：确认弹窗与开流在宿主；
    *  onStarted 只在真正开流后回调（弹窗取消则永不回调——卡面不得提前翻「已开始」）；
    *  modelSelection＝按次模型对（c-prose-plan-model-select：选了非本书模型才随行） */
@@ -318,6 +343,9 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
     payload.field === "synopsis" &&
     introCandidates.length > 0;
   const [introPick, setIntroPick] = useState(0);
+  // 章纲补全卡（settings_og_fill）：只显示填充项；采纳后写进章纲。
+  const isOgFill =
+    data.kind === "text" && payload.chapter_ref != null && payload.fills != null;
   // 正文方案卡（c-agent-dialog-prose）：不写书——「开始生成」宿主桥开流
   const isProsePlan = data.kind === "prose_plan";
   const adoptable =
@@ -325,7 +353,8 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
     isSettingsField ||
     (isWorldCard && worldAdoptable) ||
     isCharacterDraft ||
-    isIntroDraft;
+    isIntroDraft ||
+    isOgFill;
   // 生成模型选择位（c-prose-plan-model-select）：默认本书模型；失效选择（配置被删
   // /模型不在清单）回退本书模型——请求也不得发旧按次对
   const [proseModelKey, setProseModelKey] = useState("");
@@ -350,25 +379,117 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   const adopt = async () => {
     if (!id || !data.projectId || !ctx) return;
     setBusy(true);
+    // 简介落进当前简介面板（流式填入＋保存）时，面板自己收口——不再走后台
+    // 写回后的域刷新（否则结尾重挂输入框，刚看见的填写过程被闪一下）。
+    let streamedToPanel = false;
     try {
       let receipt: string;
       if (isVolumeDraft) {
-        receipt = await writeBackVolume(data.projectId, payload);
+        const draft = (payload.draft ?? {}) as Record<string, unknown>;
+        const volNo = payload.vol_no;
+        const ref = `vol-${volNo}`;
+        const fields: Record<string, unknown> = {
+          ...draft,
+          title: draft.title ?? draft.name,
+          core_conflict: draft.core_conflict ?? draft.conflict,
+        };
+        delete fields.name;
+        delete fields.conflict;
+        const visible = ctx.streamVolumeFields
+          ? await ctx.streamVolumeFields(ref, fields)
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackVolume(data.projectId, payload);
+        }
       } else if (isSettingsField) {
-        receipt = await writeBackSettingsField(data.projectId, payload);
+        const stype = String(payload.stype ?? "");
+        const field = String(payload.field ?? "");
+        // 可见目标优先：settings 卡（题材五格/简介/主线等）命中注册表时先填入并保存
+        const visible = ctx.streamSettingsField
+          ? await ctx.streamSettingsField(stype, field, payload.value, String(payload.label ?? ""))
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackSettingsField(data.projectId, payload);
+        }
       } else if (isWorldCard) {
-        receipt = await writeBackWorld(data.projectId, payload);
+        const topic = String(payload.topic ?? "");
+        const key = WORLD_TOPIC_TO_KEY[topic] ?? topic;
+        const value = WORLD_ENTRY_KEYS.has(key) ? payload.value : payload.draft;
+        // 世界面板可见时先逐字/逐行填入并保存；不可见回落后台写回+刷新。
+        const visible = ctx.streamSettingsField
+          ? await ctx.streamSettingsField("world", key, value, topic)
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackWorld(data.projectId, payload);
+        }
       } else if (isCharacterDraft) {
-        receipt = await writeBackCharacter(data.projectId, payload);
+        const draft = (payload.character_draft ?? {}) as Record<string, unknown>;
+        const visible = ctx.streamSettingsField
+          ? await ctx.streamSettingsField("chars", "draft", draft, "")
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackCharacter(data.projectId, payload);
+        }
       } else if (isIntroDraft) {
         const picked = introCandidates[introPick] ?? introCandidates[0];
         const synopsis = String(picked?.synopsis ?? "").trim();
         if (!synopsis) throw new Error("这张卡没有可写入的简介候选。");
-        receipt = await writeBackSettingsField(data.projectId, {
-          stype: "story",
-          field: "synopsis",
-          value: synopsis,
-        });
+        // c-intro-stream-adopt：简介面板开着时，流式填进输入框、填完再保存；
+        // 面板没开（别的设定页/别的视图）返回 null，回落后台写回+刷新。
+        const streamed = ctx.streamSettingsField
+          ? await ctx.streamSettingsField(
+              "story",
+              "synopsis",
+              synopsis,
+              String(picked?.label ?? ""),
+            )
+          : null;
+        if (streamed != null) {
+          receipt = streamed;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackSettingsField(data.projectId, {
+            stype: "story",
+            field: "synopsis",
+            value: synopsis,
+          });
+        }
+      } else if (isOgFill) {
+        const ref = String(payload.chapter_ref ?? "");
+        const raw = (payload.fills ?? {}) as Record<string, unknown>;
+        const fields: Record<string, unknown> = { ...raw };
+        if ("changes" in fields) {
+          fields.required_changes = fields.changes;
+          delete fields.changes;
+        }
+        if ("mood" in fields) {
+          fields.primary_mood = fields.mood;
+          delete fields.mood;
+        }
+        if (!ref || Object.keys(fields).length === 0) {
+          throw new Error("这张卡没有可写入的章纲字段。");
+        }
+        const visible = ctx.streamChapterFields
+          ? await ctx.streamChapterFields(ref, fields)
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackChapterFields(data.projectId, ref, fields);
+        }
       } else {
         throw new Error("这张卡没有对应的写入动作——按卡面提示回面板操作。");
       }
@@ -389,8 +510,11 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
         })();
       }
       ctx.up({ id, role: "assistant", content: "", msgStatus: "finished", cards: [{ code: "artifact", data: { ...data, status: "adopted" } }] });
-      // 写回后按域刷新（c-agent-panel-consolidate）：settings 域走宿主 dirty 守卫
-      ctx.refreshDomain?.(isSettingsField || isWorldCard || isIntroDraft ? "settings" : "chapters");
+      // 写回后按域刷新（c-agent-panel-consolidate）：settings 域走宿主 dirty 守卫；
+      // 简介流式写回已由面板自己更新输入框并落库，不再重挂面板。
+      if (!streamedToPanel) {
+        ctx.refreshDomain?.(isSettingsField || isWorldCard || isIntroDraft ? "settings" : "chapters");
+      }
       ctx.up({ id: `rcpt-${id}`, role: "assistant", content: receipt });
     } catch (e) {
       ctx.up({
@@ -491,7 +615,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
               data-testid="chat-adopt"
               onClick={() => void adopt()}
             >
-              采纳 · 写入
+              {busy ? "写入中…" : "采纳 · 写入"}
             </button>
           )}
           {isWorldCard && !worldAdoptable ? (
@@ -1244,6 +1368,9 @@ export function Aui2Dock({
   getPageProse,
   autoAsk,
   onProsePlanStart,
+  streamSettingsField,
+  streamChapterFields,
+  streamVolumeFields,
 }: {
   projectId: string;
   page: string;
@@ -1268,6 +1395,27 @@ export function Aui2Dock({
   /** 面板「让助手办」命令式触发（c-agent-panel-consolidate）：seq 变更即自动
    *  提交 message——与手输同一条 submit 链，键校验/域校验/授权梯度零绕过 */
   autoAsk?: { seq: number; message: string };
+  /** 简介采纳流式写回（c-intro-stream-adopt）：宿主绑定当前简介面板；
+   *  返回 null＝没开简介面板，卡面回落后台写回。 */
+  streamSettingsField?: (
+    stype: string,
+    field: string,
+    value: unknown,
+    label?: string,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  /** 章纲批量可见写回（c-agent-visible-page-fill）：写步成功后重放；不可见返回 null。 */
+  streamChapterFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  /** 卷纲批量可见写回：写步成功后重放；不可见返回 null。 */
+  streamVolumeFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+    auto?: boolean,
+  ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：payload.prompt=卡上
    *  提示词全文、payload.picks=选中写法条目——宿主走归档拦截/确认弹窗/开流；
    *  onStarted 真开流后才回调（取消/拦截不回调，卡面停留草稿态）；
@@ -1377,6 +1525,8 @@ export function Aui2Dock({
   const abortRef = useRef<(() => void) | null>(null);
   /** agent 写操作 effects 缓存（run_end 携带，onDone 时回调宿主） */
   const pendingEffectsRef = useRef<{ action: string; domain: string; target?: string }[]>([]);
+  /** 本 run 的可见写入 Promise：onDone 先等其完成再派发 effects，避免刷新打断动画。 */
+  const pendingVisibleWritesRef = useRef<Promise<string | null>[]>([]);
   /** 停止当前 run（服务端协同取消优先；端点失败回落本地断流） */
   const stopRun = useCallback(() => {
     const localAbort = abortRef.current;
@@ -1464,6 +1614,9 @@ export function Aui2Dock({
       up: threadUp,
       markAdopted,
       refreshDomain,
+      streamSettingsField,
+      streamChapterFields,
+      streamVolumeFields,
       proseStart: onProsePlanStart,
       // 方案卡生成模型候选（c-prose-plan-model-select）：与底栏助手模型同一份状态
       proseModel: {
@@ -1476,6 +1629,9 @@ export function Aui2Dock({
       threadUp,
       markAdopted,
       refreshDomain,
+      streamSettingsField,
+      streamChapterFields,
+      streamVolumeFields,
       onProsePlanStart,
       proseModelOptions,
       modelStatus.aiState,
@@ -2056,6 +2212,47 @@ export function Aui2Dock({
                   ],
                 };
               });
+              // c-agent-visible-page-fill：直接写工具成功后，命中可见页面则重放
+              // （服务端已写，前端再保存一次是幂等）；ok=false 绝不重放。
+              if (e.ok === true) {
+                const args = (e.args && typeof e.args === "object"
+                  ? e.args
+                  : {}) as Record<string, unknown>;
+                const writeLog = (e as Record<string, unknown>).writeLog as
+                  | Record<string, unknown>
+                  | undefined;
+                const entity = String(writeLog?.entity ?? "");
+                let visible: Promise<string | null> | null = null;
+                if (tool === "write_settings_field" && streamSettingsField) {
+                  const stype = String(args.stype ?? "");
+                  const field = String(args.field ?? "");
+                  if (stype && field && (!entity || entity === `settings:${stype}:${field}`)) {
+                    visible = streamSettingsField(stype, field, args.value, "", true);
+                  }
+                } else if (tool === "write_chapter_fields" && streamChapterFields) {
+                  const ref = String(args.chapter_ref ?? "");
+                  if (ref && (!entity || entity === `chapter:${ref}`)) {
+                    visible = streamChapterFields(
+                      ref,
+                      (args.fields as Record<string, unknown>) ?? {},
+                      true,
+                    );
+                  }
+                } else if (tool === "write_volume_fields" && streamVolumeFields) {
+                  // 后端把裸数字 ref 归一成 vol-N（writeLog.entity 同口径）——这里同法，
+                  // 否则 entity 对不上、注册表键也找不到，可见重放会静默跳过。
+                  const raw = String(args.ref ?? "").trim();
+                  const ref = raw && !raw.startsWith("vol-") ? `vol-${raw}` : raw;
+                  if (ref && (!entity || entity === `volume:${ref}`)) {
+                    visible = streamVolumeFields(
+                      ref,
+                      (args.fields as Record<string, unknown>) ?? {},
+                      true,
+                    );
+                  }
+                }
+                if (visible) pendingVisibleWritesRef.current.push(visible);
+              }
               // delta 段按步分段（c-agent-narration-persist）：上一模型的叙述尾巴
               // 不得带进下一步的前缀对账——否则下一步收口整段被误判「非覆盖」，
               // 已流 delta 与整段 narration 双份上屏（回归钉实锤）。
@@ -2259,6 +2456,11 @@ export function Aui2Dock({
               msgStatus: "finished",
               cards: [{ code: "error", data: { message: msg } }],
             });
+            // 断网/停止：结算本 run 的可见写入，清空 effects，避免悬挂/误刷新。
+            const failedWrites = pendingVisibleWritesRef.current;
+            pendingVisibleWritesRef.current = [];
+            pendingEffectsRef.current = [];
+            void Promise.allSettled(failedWrites);
             setStreaming(false);
             onStreamingChange?.(false);
             abortRef.current = null;
@@ -2300,16 +2502,20 @@ export function Aui2Dock({
             setStreaming(false);
             onStreamingChange?.(false);
             abortRef.current = null;
-            // agent 写操作 effects 回调宿主（NovelWorkspace 按域刷新）
-            if (pendingEffectsRef.current.length > 0 && onEffects) {
-              onEffects(pendingEffectsRef.current);
-              pendingEffectsRef.current = [];
-            }
+            // agent 写操作 effects 回调宿主：先等本 run 的可见写入结算，再刷新；
+            // 避免重挂/重拉把刚完成的可见填入打断。
+            const writes = pendingVisibleWritesRef.current;
+            const effects = pendingEffectsRef.current;
+            pendingVisibleWritesRef.current = [];
+            pendingEffectsRef.current = [];
+            void Promise.allSettled(writes).then(() => {
+              if (effects.length > 0 && onEffects) onEffects(effects);
+            });
           },
         },
       );
     },
-    [projectId, page, scope.chapterRef, pageUnsaved, getPageProse, upsertProc, onStreamingChange, onEffects, onEffect],
+    [projectId, page, scope.chapterRef, pageUnsaved, getPageProse, upsertProc, onStreamingChange, onEffects, onEffect, streamSettingsField, streamChapterFields, streamVolumeFields],
   );
 
   // 面板「让助手办」自动提交（c-agent-panel-consolidate）：seq 消费一次即记账

@@ -238,6 +238,35 @@ def test_write_chapter_fields_cap_list_and_stage_gates(monkeypatch):
     assert res["changes"][0]["after"] == ["新变化"]
 
 
+def test_write_chapter_fields_cap_deep_merges_same_family(monkeypatch):
+    """同族双字段（outline/memo）不能浅合并互相覆盖。"""
+    from assistant.caps.chapter import write_chapter_fields_cap
+
+    saved: dict = {}
+    _patch_chapter_store(monkeypatch, _assembled(), saved)
+
+    _run(
+        write_chapter_fields_cap(
+            "n1", "vol-1-ch-2", "u1",
+            {"summary": "新概要", "characters": ["林野", "阿禾"]},
+        )
+    )
+    assert saved["data"]["outline"] == {"summary": "新概要", "characters": ["林野", "阿禾"]}
+
+    saved.clear()
+    _patch_chapter_store(monkeypatch, _assembled(), saved)
+    _run(
+        write_chapter_fields_cap(
+            "n1", "vol-1-ch-2", "u1",
+            {"required_changes": ["新变化"], "prohibitions": ["不许圣母"]},
+        )
+    )
+    assert saved["data"]["memo"] == {
+        "required_changes": ["新变化"],
+        "prohibitions": ["不许圣母"],
+    }
+
+
 def test_write_chapter_fields_cap_rejects_unknown_key(monkeypatch):
     from assistant.caps.chapter import write_chapter_fields_cap
 
@@ -440,6 +469,59 @@ def test_write_settings_field_cap_story_and_world(monkeypatch):
     assert world["power"] == "新力量体系"
     assert world["stage"] == "旧阶段"  # v2 现键带齐——merge 不清他键
     assert res["entity"] == "settings:world:power"
+
+
+def test_write_settings_field_cap_world_entries_and_bool(monkeypatch):
+    """世界条目按结构合并（不落 repr 字符串）；no_power 落布尔。"""
+    from assistant.caps.settings import write_settings_field_cap
+
+    storage = _FakeStorage({
+        "settings/world-setting.yaml": {
+            "no_power": True,
+            "power": "旧力量体系",
+            "factions": [{"name": "旧势力", "note": "旧"}],
+        },
+    })
+    _patch_settings_env(monkeypatch, storage, {}, {})
+
+    res = _run(
+        write_settings_field_cap(
+            "n1", "world", "factions",
+            [{"name": "新势力", "note": "新"}, {"name": "旧势力", "note": "重名不追加"}],
+            "u1",
+        )
+    )
+    world = storage.files["settings/world-setting.yaml"]
+    assert isinstance(world["factions"], list)
+    assert [f["name"] for f in world["factions"]] == ["旧势力", "新势力"]
+    assert world["factions"][1]["note"] == "新"
+    assert world["power"] == "旧力量体系"  # 其他 v2 键不清
+    assert res["after"] == world["factions"]
+
+    res = _run(write_settings_field_cap("n1", "world", "no_power", False, "u1"))
+    world = storage.files["settings/world-setting.yaml"]
+    assert world["no_power"] is False
+    assert res["before"] is True and res["after"] is False
+
+
+def test_write_settings_field_cap_world_invalid_shape_zero_write(monkeypatch):
+    from assistant.caps.settings import write_settings_field_cap
+
+    storage = _FakeStorage({
+        "settings/world-setting.yaml": {"factions": [{"name": "旧势力", "note": "旧"}]},
+    })
+    _patch_settings_env(monkeypatch, storage, {}, {})
+
+    with pytest.raises(Exception) as ei:
+        _run(write_settings_field_cap("n1", "world", "factions", "不是数组", "u1"))
+    assert "条目数组" in str(ei.value)
+
+    with pytest.raises(Exception) as ei:
+        _run(write_settings_field_cap("n1", "world", "factions", [], "u1"))
+    assert "不能为空" in str(ei.value)
+
+    assert storage.written == []
+
 
 
 def test_write_settings_field_cap_rejects_unknown(monkeypatch):

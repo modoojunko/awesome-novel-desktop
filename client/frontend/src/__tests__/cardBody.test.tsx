@@ -74,7 +74,7 @@ describe("CardBody 渲染分支", () => {
     );
     expect(screen.getByText(/半蹲遭遇战/)).toBeTruthy();
     expect(screen.getByText("阶段")).toBeTruthy();
-    expect(screen.getByText(/产物不落库/)).toBeTruthy();
+    expect(screen.getByText(/采纳后写进章纲并保存/)).toBeTruthy();
   });
 
   it("设定字段卡：字符串值直渲染（cd-settings）", () => {

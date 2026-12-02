@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { useDirtyState } from "@/hooks/useDirtyState";
 
@@ -56,3 +56,32 @@ describe("useDirtyState.isDirty", () => {
     act(() => result.current.markDirty());
     expect(result.current.isDirty).toBe(true);
   });
+
+it("markDirty 只保留本地 dirty，不向宿主报「未保存」（采纳写回重载不被挡）", () => {
+  const notify = vi.fn();
+  const { result } = renderHook(() => useDirtyState("", notify));
+  act(() => result.current.snapshotLoaded(""));
+  act(() => result.current.markDirty());
+  // 本地仍是「未确认」脏态（O-4），但内容已落库——不上报未保存，否则宿主
+  // 的 dirty 守卫会拒绝重载，采纳写回的简介显示不出来。
+  expect(result.current.isDirty).toBe(true);
+  expect(notify.mock.calls.some(([d]) => d === true)).toBe(false);
+});
+
+it("markDirty 后真正编辑仍上报未保存；markSaved 清掉强制脏", () => {
+  const notify = vi.fn();
+  const { result, rerender } = renderHook(
+    ({ v }: { v: string }) => useDirtyState(v, notify),
+    { initialProps: { v: "" } },
+  );
+  act(() => result.current.snapshotLoaded(""));
+  act(() => result.current.markDirty());
+  notify.mockClear();
+
+  rerender({ v: "新简介" });
+  expect(notify).toHaveBeenCalledWith(true);
+
+  act(() => result.current.markSaved());
+  expect(result.current.isDirty).toBe(false);
+  expect(notify).toHaveBeenCalledWith(false);
+});

@@ -6,7 +6,7 @@
 // 简写别名对齐后端 _WORLD_TOPIC_ALIASES（assistant/tools.py）——工具描述给模型的
 // 是「力量体系/代价/历史/势力/铁律」，别名不认就会把结构化条目卡误判成描述稿。
 // 英文键保留兼容旧卡/测试。
-const WORLD_TOPIC_TO_KEY: Record<string, string> = {
+export const WORLD_TOPIC_TO_KEY: Record<string, string> = {
   世界舞台: "stage",
   力量体系: "power",
   力量的代价: "cost",
@@ -29,7 +29,7 @@ const WORLD_TOPIC_TO_KEY: Record<string, string> = {
   extra: "extra",
 };
 const WORLD_TEXT_SINKS = new Set(["stage", "power", "cost"]);
-const WORLD_ENTRY_KEYS = new Set(["history", "factions", "constraints", "extra"]);
+export const WORLD_ENTRY_KEYS = new Set(["history", "factions", "constraints", "extra"]);
 
 export function worldTopicWritable(topic: string): boolean {
   return WORLD_TEXT_SINKS.has(WORLD_TOPIC_TO_KEY[topic] ?? topic);
@@ -266,6 +266,20 @@ export async function writeBackWorld(
   data[key] = text;
   await api.put(`/novels/${projectId}/settings/world`, data);
   return "已写进世界设定并保存——切回面板就能看到。";
+}
+
+/** 章纲补全卡（settings_og_fill）的后台兜底：只提交卡上的字段。 */
+export async function writeBackChapterFields(
+  projectId: string,
+  ref: string,
+  fields: Record<string, unknown>,
+): Promise<string> {
+  const { chapterAssistantFieldsToPartial } = await import(
+    "@/components/novel/workbench/chapterForm"
+  );
+  const { api } = await import("@/lib/api");
+  await api.put(`/novels/${projectId}/chapters/${ref}`, chapterAssistantFieldsToPartial(fields));
+  return "已写进章纲并保存。";
 }
 
 export async function writeBackCharacter(

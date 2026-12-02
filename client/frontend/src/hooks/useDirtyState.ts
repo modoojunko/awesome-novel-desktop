@@ -20,36 +20,46 @@ export function useDirtyState(
 ) {
   const [isDirty, setIsDirty] = useState(false);
   const snapshotRef = useRef<string | null>(null);
+  /** O-4 强制脏（save 成功但 confirm 400）：本地保留「未确认」，内容本身已落库。 */
+  const forcedDirtyRef = useRef(false);
   const currentRef = useRef(current);
   currentRef.current = current;
   const notifyRef = useRef(onDirtyChange);
   notifyRef.current = onDirtyChange;
 
-  // 每次渲染对比；快照未就绪（null，仍在加载）不报
+  // 每次渲染对比；快照未就绪（null，仍在加载）不报。
+  // 上行只报「有未保存的改动」——forced dirty 是「未确认」不是「未保存」：报给宿主
+  // 会挡住 agent 采纳写回后的面板重载（真机：简介采纳成功、输入框仍空，随后存草稿
+  // 又把采纳内容覆盖成空）。快照未就绪时的强制脏仍上报（与旧行为一致，防丢编辑）。
   useEffect(() => {
-    if (snapshotRef.current === null) return;
-    const dirty = JSON.stringify(currentRef.current) !== snapshotRef.current;
-    setIsDirty(dirty);
-    notifyRef.current?.(dirty);
+    if (snapshotRef.current === null) {
+      if (forcedDirtyRef.current) notifyRef.current?.(true);
+      return;
+    }
+    const changed = JSON.stringify(currentRef.current) !== snapshotRef.current;
+    setIsDirty(changed || forcedDirtyRef.current);
+    notifyRef.current?.(changed);
   });
 
   const snapshotLoaded = useCallback((value: unknown) => {
+    forcedDirtyRef.current = false;
     snapshotRef.current = JSON.stringify(value);
     setIsDirty(false);
     notifyRef.current?.(false);
   }, []);
 
   const markSaved = useCallback(() => {
+    forcedDirtyRef.current = false;
     snapshotRef.current = JSON.stringify(currentRef.current);
     setIsDirty(false);
     notifyRef.current?.(false);
   }, []);
 
-  /** 强制回到 dirty（O-4：save 成功但 confirm 400 时，不假装已确认）。 */
+  /** 强制回到 dirty（O-4：save 成功但 confirm 400 时，不假装已确认）。
+   *  只翻本地 isDirty，不向宿主报「未保存」——内容已落库，报上去会误挡采纳刷新。 */
   const markDirty = useCallback(() => {
-    snapshotRef.current = "__forced_dirty__";
+    forcedDirtyRef.current = true;
     setIsDirty(true);
-    notifyRef.current?.(true);
   }, []);
 
   /** 读取当前快照（banned-words-into-style：commit 服务端并入禁用词后，调用方

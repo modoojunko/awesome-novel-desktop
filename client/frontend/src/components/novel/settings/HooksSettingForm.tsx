@@ -46,6 +46,7 @@ import {
 } from "@/lib/hooksModel";
 import { aiBlockReason } from "@/lib/ai";
 import { toast } from "@/lib/toast";
+import { flashField } from "@/lib/assistantFill";
 import { nodeLabel } from "@/lib/nodeTitle";
 import { Ico, P } from "@/components/icons";
 import AiCardModal from "./AiCardModal";
@@ -691,6 +692,7 @@ const HooksSettingForm = forwardRef<HooksPanelHandle, Props>(function HooksSetti
       // 200ms 焦点还原抢走聚焦（与报告行跳转出口同法，D6）
       cardSkipRestoreRef.current = true;
       setCardOpen(false);
+      flashField(document.querySelector('[data-ai-field="hooks"]'));
       toast.success(`已加入 ${ids.length} 条——选一下引入章节就算埋好了`);
       } finally {
         adoptingRef.current = false;
@@ -731,6 +733,7 @@ const HooksSettingForm = forwardRef<HooksPanelHandle, Props>(function HooksSetti
       selectedIdRef.current = entry.hookId;
       setSelectedId(entry.hookId);
       setPayoffSink(null);
+      flashField(document.querySelector('[data-ai-field="hooks"]'));
       setAiReceipt({
         kind: "payoff",
         text: `已采纳「拟收束方案」：${entry.code} 移入已收束${
@@ -993,7 +996,7 @@ const HooksSettingForm = forwardRef<HooksPanelHandle, Props>(function HooksSetti
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <div className="hk-list">
+          <div className="hk-list" data-ai-field="hooks">
             {groups.map((g) =>
               g.rows.length === 0 ? null : (
                 <div key={g.status}>
