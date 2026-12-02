@@ -23,7 +23,7 @@
 
 ## 4. P1 设定四页（简介/题材/主线/世界）
 
-- [ ] 4.1 简介：`streamSynopsis` 迁共享 hook，字段级保存 + 回执撤销；面板起草/补缺失/润色采纳改可见填入+自动保存；注册 `settings:<pid>:story:synopsis`；验收＝`introPanel.stream` 与新增单测全绿
+- [x] 4.1 简介：`streamSynopsis` 迁共享 hook，字段级保存 + 回执撤销；面板起草/补缺失/润色采纳改可见填入+自动保存；注册 `settings:<pid>:story:synopsis`；验收＝`introPanel.stream` 与新增单测全绿
 - [ ] 4.2 题材：五字段 spec（promise_note 文本、core_promise+note、forbidden/battlefield 逐项、cost_ratio 滑动、catalog theme/sub_genre 落值高亮）+ `saveField` 读-改-写；面板 AI 采纳改走可见+字段级保存；验收＝单测覆盖五字段/撤销/其它字段保持 dirty
 - [ ] 4.3 主线：`useStoryArc.saveField`（GET+merge+PUT）；起草/校准/基调采纳逐字/落值+高亮+自动保存；注册 `settings:<pid>:story:arc`；验收＝单测覆盖起草/校准/撤销/不洗其它字段
 - [ ] 4.4 世界：文本流、条目逐行（合并/去重/上限）、no_power 高亮；面板 AI 采纳改可见+自动保存；注册 `settings:<pid>:world:*`；验收＝单测覆盖文本/合并/开关/撤销

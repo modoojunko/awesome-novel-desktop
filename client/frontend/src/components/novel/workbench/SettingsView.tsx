@@ -1419,6 +1419,10 @@ const IntroPanel = forwardRef<
       ),
     );
 
+    const streamSynopsisRef = useRef<
+      ((text: string, label?: string, recordText?: string) => Promise<string>) | null
+    >(null);
+
     const { applyPatchVisible } = useAssistantFieldFill({
       specs: { synopsis: { kind: "text", maxLen: INTRO_MAX_LEN } },
       read: () => ({ synopsis: synopsisRef.current }),
@@ -1569,29 +1573,16 @@ const IntroPanel = forwardRef<
           adopt: cands.length
             ? () => {
                 const picked = cands[Math.min(draftPickRef.current, cands.length - 1)] ?? cands[0];
-                const prevValue = synopsisRef.current;
-                const prevBase = baseRef.current;
                 const next = picked.synopsis.slice(0, INTRO_MAX_LEN);
-                editedRef.current = true;
-                recordChange(
-                  `已采纳「AI 起草 · ${picked.label}」，简介 ${synopsisRef.current.length} 字 → ${next.length} 字`,
-                  () => {
-                    /* 值在下面落地 */
-                  },
-                  () => {
-                    setSynopsis(prevValue);
-                    baseRef.current = prevBase;
-                    setTextHint(false);
-                  },
-                );
-                setSynopsis(next);
                 closeCard();
-                toast.success("已填入所选简介，可直接改；不满意「换一个」重出 3 条");
+                void streamSynopsisRef.current?.(next, picked.label).catch((e) => {
+                  toast.error((e as Error)?.message || "简介没保存上——内容还在，重试一次");
+                });
               }
             : undefined,
         },
       }));
-    }, [openDraftForm, recordChange, closeCard]);
+    }, [openDraftForm, closeCard]);
 
     const runRequest = useCallback(
       async (action: IntroAiAction, content: string, answers?: DraftAnswers) => {
@@ -1684,8 +1675,6 @@ const IntroPanel = forwardRef<
                 ),
                 adopt: miss.length
                   ? () => {
-                      const prevValue = synopsisRef.current;
-                      const prevBase = baseRef.current;
                       // 采纳＝**清空原输入、用「手写基准 + 本次候选」整段重写**：
                       // 基准只在手动编辑时更新，故连续采纳不同候选不会层层叠加
                       const base = baseRef.current.trim();
@@ -1694,25 +1683,25 @@ const IntroPanel = forwardRef<
                         .join("")
                         .trim();
                       const next = (base ? `${base}。${add}` : add).slice(0, INTRO_MAX_LEN);
-                      editedRef.current = true;
-                      recordChange(
-                        `已采纳「补全缺失」，简介 ${synopsisRef.current.length} 字 → ${next.length} 字`,
-                        () => {
-                          /* 值在下面落地 */
-                        },
-                        () => {
-                          setSynopsis(prevValue);
-                          baseRef.current = prevBase;
-                          setTextHint(false);
-                        },
-                      );
-                      setSynopsis(next);
                       closeCard();
-                      toast.success(
-                        next.length >= INTRO_MAX_LEN
-                          ? "已采纳（到 500 字上限，尾部截断）"
-                          : "已采纳，整段已替换为「你的原文 + 补全段」，可继续改",
-                      );
+                      void streamSynopsisRef
+                        .current?.(
+                          next,
+                          "补缺失",
+                          `已采纳「补全缺失」，简介 ${synopsisRef.current.length} 字 → ${next.length} 字`,
+                        )
+                        .then(() => {
+                          toast.success(
+                            next.length >= INTRO_MAX_LEN
+                              ? "已写进简介并保存（到 500 字上限，尾部截断）"
+                              : "已写进简介并保存，可继续改",
+                          );
+                        })
+                        .catch((e) => {
+                          toast.error(
+                            (e as Error)?.message || "简介没保存上——内容还在，重试一次",
+                          );
+                        });
                     }
                   : undefined,
               },
@@ -1743,24 +1732,20 @@ const IntroPanel = forwardRef<
                 ),
                 adopt: polished
                   ? () => {
-                      const prevValue = synopsisRef.current;
-                      const prevBase = baseRef.current;
                       const next = polished.slice(0, INTRO_MAX_LEN);
-                      editedRef.current = true;
-                      recordChange(
-                        `已采纳「润色」，简介 ${synopsisRef.current.length} 字 → ${next.length} 字`,
-                        () => {
-                          /* 值在下面落地 */
-                        },
-                        () => {
-                          setSynopsis(prevValue);
-                          baseRef.current = prevBase;
-                          setTextHint(false);
-                        },
-                      );
-                      setSynopsis(next);
                       closeCard();
-                      toast.success("已替换，原句可随时改回");
+                      void streamSynopsisRef
+                        .current?.(
+                          next,
+                          "润色",
+                          `已采纳「润色」，简介 ${synopsisRef.current.length} 字 → ${next.length} 字`,
+                        )
+                        .then(() => toast.success("已写进简介并保存，可随时改"))
+                        .catch((e) => {
+                          toast.error(
+                            (e as Error)?.message || "简介没保存上——内容还在，重试一次",
+                          );
+                        });
                     }
                   : undefined,
               },
@@ -1790,7 +1775,7 @@ const IntroPanel = forwardRef<
           setAiRunning(null);
         }
       },
-      [novelName, projectId, recordChange, closeCard, cards, showDraftResults],
+      [novelName, projectId, closeCard, cards, showDraftResults],
     );
 
     /** 起草请求：三问答案随请求走（runRequest 的 draft 分支渲染三候选卡）。 */
@@ -1834,7 +1819,7 @@ const IntroPanel = forwardRef<
 
     /** 采纳卡写回：共享 hook 逐字填空 → 字段级保存 → 回执撤销。 */
     const streamSynopsis = useCallback(
-      async (text: string, label?: string) => {
+      async (text: string, label?: string, recordText?: string) => {
         const full = String(text ?? "").slice(0, INTRO_MAX_LEN);
         if (!full.trim()) throw new Error("这条候选是空的，没法写进简介");
         const prev = synopsisRef.current;
@@ -1845,7 +1830,9 @@ const IntroPanel = forwardRef<
             {
               label,
               receipt: "已写进简介并保存。",
-              recordText: `已采纳「AI 起草${label ? ` · ${label}` : ""}」，简介 ${prev.length} 字 → ${full.length} 字`,
+              recordText:
+                recordText ??
+                `已采纳「AI 起草${label ? ` · ${label}` : ""}」，简介 ${prev.length} 字 → ${full.length} 字`,
               announce: "已写进简介。",
             },
           );
@@ -1855,6 +1842,9 @@ const IntroPanel = forwardRef<
       },
       [applyPatchVisible],
     );
+    useEffect(() => {
+      streamSynopsisRef.current = streamSynopsis;
+    }, [streamSynopsis]);
 
     useImperativeHandle(
       ref,
