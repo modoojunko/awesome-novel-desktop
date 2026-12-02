@@ -1447,6 +1447,29 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     expect(stream).not.toHaveBeenCalled();
   });
 
+  it("角色草案卡命中可见写回时不再后台建卡", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已建卡「林拾」并写入人设。");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamSettingsField={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    const draft = { name: "林拾", personality: "冷、算账、不救世" };
+    sse.drive({
+      type: "artifact",
+      cardId: "c-char-visible",
+      kind: "text",
+      payload: { character_draft: draft },
+    });
+    await screen.findByTestId("chat-adopt");
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() => expect(stream).toHaveBeenCalledWith("chars", "draft", draft, ""));
+    await screen.findByText("已建卡「林拾」并写入人设。");
+  });
+
   it("卷纲草案卡命中可见写回时不再后台直写", async () => {
     chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
     const stream = vi.fn().mockResolvedValue("已写进卷纲并保存。");

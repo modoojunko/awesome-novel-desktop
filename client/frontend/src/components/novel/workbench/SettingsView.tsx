@@ -256,6 +256,24 @@ export default function SettingsView({
     return () => offs.forEach((off) => off());
   }, [panel, projectId, visibleRegistry]);
 
+  // 角色面板：草案卡（draft_character）注册 target，面板可见时建卡/选中/逐字人设。
+  useEffect(() => {
+    if (!visibleRegistry || panel !== "chars") return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "chars", "draft"),
+      async (value, meta) => {
+        const h = formRef.current as unknown as {
+          applyCharacterDraft?: (
+            draft: Record<string, unknown>,
+            meta?: { label?: string; auto?: boolean },
+          ) => Promise<string | null>;
+        } | null;
+        if (!h?.applyCharacterDraft) return null;
+        return await h.applyCharacterDraft((value as Record<string, unknown>) ?? {}, meta);
+      },
+    );
+  }, [panel, projectId, visibleRegistry]);
+
   // 世界面板：八个字段分别注册；条目合并/上限由面板 applier 负责。
   useEffect(() => {
     if (!visibleRegistry || panel !== "world") return;

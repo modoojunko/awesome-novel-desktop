@@ -432,7 +432,16 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
           receipt = await writeBackWorld(data.projectId, payload);
         }
       } else if (isCharacterDraft) {
-        receipt = await writeBackCharacter(data.projectId, payload);
+        const draft = (payload.character_draft ?? {}) as Record<string, unknown>;
+        const visible = ctx.streamSettingsField
+          ? await ctx.streamSettingsField("chars", "draft", draft, "")
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackCharacter(data.projectId, payload);
+        }
       } else if (isIntroDraft) {
         const picked = introCandidates[introPick] ?? introCandidates[0];
         const synopsis = String(picked?.synopsis ?? "").trim();

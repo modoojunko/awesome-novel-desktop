@@ -5,6 +5,7 @@
 // + 整项确认口径（c-chars-confirm-scope）：门禁缺口经 onGateHintChange 上抛给页脚提示；
 //   卡片级保存态归位卡头（「这张卡…」），与整项口径分开。
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { flashField, streamText } from "@/lib/assistantFill";
 import {
   charactersApi,
   BootstrapDraft,
@@ -71,6 +72,11 @@ export interface CharacterSaveHandle {
   /** 兼容 SettingSaveHandle 可选成员 */
   clearAi?: () => void;
   runAi?: (key: string) => Promise<void>;
+  /** 助手可见写回（c-agent-visible-page-fill）：角色草案卡在面板可见时建卡/选中/逐字人设。 */
+  applyCharacterDraft?: (
+    draft: Record<string, unknown>,
+    meta?: { label?: string; auto?: boolean },
+  ) => Promise<string | null>;
 }
 
 /** 整项确认门禁的缺口摘要（c-chars-confirm-scope）——页脚提示与主按钮同一档位口径：
@@ -346,12 +352,50 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
     [enqueue],
   );
 
+  const setFieldRef = useRef(setField);
+  setFieldRef.current = setField;
+
+  /** 助手可见写回：角色草案卡 → 面板内建卡、选中、persona 逐字（走 setField 自动保存队列）。 */
+  const applyCharacterDraft = useCallback(
+    async (
+      draft: Record<string, unknown>,
+      _meta?: { label?: string; auto?: boolean },
+    ): Promise<string | null> => {
+      const name = String(draft.name ?? "").trim();
+      if (!name) return null;
+      const role = list.length === 0 ? "主角" : "配角";
+      let created: CharacterCard;
+      try {
+        created = await charactersApi.create(projectId, name, { role });
+      } catch (e) {
+        showToast((e as Error).message || "建卡失败，重试一次");
+        return null;
+      }
+      await reloadList();
+      setSelectedId(created.id);
+      await loadCard(created.id);
+      await new Promise((r) => window.setTimeout(r, 0));
+      const personality = String(draft.personality ?? "").trim();
+      if (personality) {
+        await streamText(personality, (partial) => {
+          setCard((c) => (c ? { ...c, persona: partial } : c));
+        });
+        setFieldRef.current("persona", personality);
+        flashField(document.querySelector('[data-ai-field="persona"]'));
+      }
+      flashField(document.querySelector('[data-ai-field="name"]'));
+      return `已建卡「${name}」并写入人设。`;
+    },
+    [projectId, list.length, reloadList, loadCard],
+  );
+
   useImperativeHandle(ref, () => ({
     save: async () => {
       if (timerRef.current) window.clearTimeout(timerRef.current);
       await flushQueue();
       return queueRef.current.length === 0 && saveState !== "failed";
     },
+    applyCharacterDraft,
     clearAi: () => {
       setCheck(null);
       setBootstrapSink(null);
@@ -1093,7 +1137,8 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
                     value={displayName(card.name)}
                     placeholder="姓名 / 称号"
                     aria-label="角色名称"
-                    onChange={(e) => setField("name", e.target.value)}
+                    data-ai-field="name"
+              onChange={(e) => setField("name", e.target.value)}
                   />
                   <span role="group" aria-label="角色类型" style={{ display: "inline-flex", flexWrap: "wrap", gap: 6 }}>
                     {ROLES.map((role) => (
@@ -1211,6 +1256,7 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
               <textarea
                 rows={2}
                 value={card.persona}
+                data-ai-field="persona"
                 placeholder="此人是谁、凭什么是他"
                 aria-label="一句话人设"
                 onChange={(e) => setField("persona", e.target.value)}
