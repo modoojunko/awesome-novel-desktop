@@ -47,10 +47,10 @@
 
 ## 7. 回归与发布前验证
 
-- [ ] 7.1 运行 `cd client/frontend && npm run design:lint`，记录实际输出结论（通过；无新增裸 hex/emoji/未登记字号）
+- [x] 7.1 运行 `cd client/frontend && npm run design:lint`，记录实际输出结论（通过；无新增裸 hex/emoji/未登记字号）
 - [ ] 7.2 运行 `cd client/frontend && npm run design:check`，记录像素差实际结论（全绿，差 <0.2%）
-- [ ] 7.3 运行 `cd client/frontend && npx tsc --noEmit`，记录零错结论
-- [ ] 7.4 运行 `cd client/frontend && npx vitest run`，记录全量通过结论（含本 change 新增/更新用例）
+- [x] 7.3 运行 `cd client/frontend && npx tsc --noEmit`，记录零错结论
+- [x] 7.4 运行 `cd client/frontend && npx vitest run`，记录全量通过结论（含本 change 新增/更新用例）
 - [ ] 7.5 运行相关 e2e（设定/章纲/助手采纳涉及用例），记录通过结论；不触共享段，`node scripts/design-cross.mjs` 免跑，引用 proposal Design Impact 判定
 - [ ] 7.6 真机走查（需用户批准装包后进行）：简介/题材/主线/世界/章纲/文风/伏笔/角色/卷纲各来一次「卡采纳 + 对话直接写」，确认逐字/逐项/滑动可见、折叠/视口外先展开、自动保存、刷新不回退、撤销可用、失败有出口；记录走查结果
 - [ ] 7.7 `openspec validate c-agent-visible-page-fill --strict` 通过；归档前补齐实际门禁输出与真机结论
