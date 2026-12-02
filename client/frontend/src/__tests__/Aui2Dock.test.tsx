@@ -1409,6 +1409,8 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     await screen.findByTestId("aui2-dock");
     const btn = await screen.findByTestId("chat-adopt");
     expect(btn.textContent).toContain("换成这条");
+    // 卡内提示跟着按钮文案走，不再点名页面上不存在的「采纳 · 写入」。
+    expect(screen.getByTestId("intro-candidates").textContent).toContain("采纳 · 换成这条");
 
     fireEvent.click(screen.getByTestId("intro-candidate-1"));
     fireEvent.click(btn);

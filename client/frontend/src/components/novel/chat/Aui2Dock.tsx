@@ -261,10 +261,13 @@ function IntroCandidatesBody({
   candidates,
   picked,
   onPick,
+  adopted = false,
 }: {
   candidates: IntroCandidate[];
   picked: number;
   onPick: (i: number) => void;
+  /** 已采纳卡：按钮文案是「换成这条」，提示跟着改，别点名页面上不存在的按钮。 */
+  adopted?: boolean;
 }) {
   return (
     <div className="cd-intro-candidates" data-testid="intro-candidates">
@@ -309,7 +312,9 @@ function IntroCandidatesBody({
         );
       })}
       <p style={{ margin: "2px 0 0", fontSize: 11.5, color: "var(--muted)" }}>
-        选一条，点下面「采纳 · 写入」；也可以直接说「采纳第 2 条」。
+        {adopted
+          ? "选一条，点下面「采纳 · 换成这条」；也可以直接说「采纳第 2 条」。"
+          : "选一条，点下面「采纳 · 写入」；也可以直接说「采纳第 2 条」。"}
       </p>
     </div>
   );
@@ -594,6 +599,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
           candidates={introCandidates}
           picked={introPick}
           onPick={setIntroPick}
+          adopted={status === "adopted"}
         />
       ) : (
         <CardBody kind={data.kind} payload={payload} />
