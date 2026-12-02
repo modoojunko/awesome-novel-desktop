@@ -121,7 +121,7 @@ const DockCtx = createContext<{
   streamSettingsField?: (
     stype: string,
     field: string,
-    value: string,
+    value: unknown,
     label?: string,
   ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：确认弹窗与开流在宿主；
@@ -367,7 +367,18 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
       if (isVolumeDraft) {
         receipt = await writeBackVolume(data.projectId, payload);
       } else if (isSettingsField) {
-        receipt = await writeBackSettingsField(data.projectId, payload);
+        const stype = String(payload.stype ?? "");
+        const field = String(payload.field ?? "");
+        // 可见目标优先：settings 卡（题材五格/简介/主线等）命中注册表时先填入并保存
+        const visible = ctx.streamSettingsField
+          ? await ctx.streamSettingsField(stype, field, payload.value, String(payload.label ?? ""))
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackSettingsField(data.projectId, payload);
+        }
       } else if (isWorldCard) {
         receipt = await writeBackWorld(data.projectId, payload);
       } else if (isCharacterDraft) {
@@ -1304,7 +1315,7 @@ export function Aui2Dock({
   streamSettingsField?: (
     stype: string,
     field: string,
-    value: string,
+    value: unknown,
     label?: string,
   ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：payload.prompt=卡上

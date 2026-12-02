@@ -230,6 +230,31 @@ export default function SettingsView({
       },
     );
   }, [panel, projectId, visibleRegistry]);
+
+  // 题材面板：七个字段分别注册；applier 内再查面板可达（不可见返回 null 回落后台写）。
+  useEffect(() => {
+    if (!visibleRegistry || panel !== "genre") return;
+    const fields = [
+      "theme",
+      "sub_genre",
+      "core_promise",
+      "promise_note",
+      "forbidden_list",
+      "cost_ratio",
+      "battlefield",
+    ];
+    const offs = fields.map((field) =>
+      visibleRegistry.register(
+        visibleTarget(projectId, "settings", "genre", field),
+        async (value, meta) => {
+          const h = genreRef.current;
+          if (!h) return null;
+          return await h.applyAssistantField(field, value, meta);
+        },
+      ),
+    );
+    return () => offs.forEach((off) => off());
+  }, [panel, projectId, visibleRegistry]);
   /** 世界面板句柄：save 落库；runAi 由右栏 AI 卡/格头快捷钮调用（world-setting-v2）。 */
 // D13：AI 行的门控只读后端 ai_state 一次分派（不再 useFeature + 本地推导两处判）
   const { aiState, aiMessage, refresh: refreshAiState } = useModelStatus(projectId);

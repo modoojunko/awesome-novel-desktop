@@ -1378,6 +1378,40 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     );
   });
 
+  it("题材设定卡命中可见写回时不再后台直写", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进「绝对禁止」并保存。");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamSettingsField={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-genre-field",
+      kind: "text",
+      payload: {
+        stype: "genre",
+        field: "forbidden_list",
+        value: [{ text: "禁止圣母" }],
+      },
+    });
+    await screen.findByTestId("chat-adopt");
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith(
+        "genre",
+        "forbidden_list",
+        [{ text: "禁止圣母" }],
+        "",
+      ),
+    );
+    expect(writeBackState.settings).not.toHaveBeenCalled();
+    await screen.findByText("已写进「绝对禁止」并保存。");
+  });
+
   it("简介面板开着时走流式写回（不后台直写），回执用面板返回值", async () => {
     chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
     const stream = vi.fn().mockResolvedValue("已写进简介并保存。");

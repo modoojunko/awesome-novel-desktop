@@ -368,8 +368,22 @@ export default function NovelWorkspace() {
   // 才注册，离开即注销。未注册＝目标不可见/未加载——返回 null，由 dock 回落后台写回。
   const visibleRegistryRef = useRef<VisibleFieldRegistry>(createVisibleFieldRegistry());
   const streamSettingsField = useCallback(
-    async (stype: string, field: string, value: string, label?: string) => {
+    async (stype: string, field: string, value: unknown, label?: string) => {
       const registry = visibleRegistryRef.current;
+      // 01 题材目录卡＝theme+sub_genre 成对写；任一段不可见则整卡回落后台写回。
+      if (stype === "genre" && field === "catalog") {
+        const one = (value ?? {}) as { theme?: string; sub_genre?: string };
+        const theme = String(one.theme ?? "").trim();
+        const sub = String(one.sub_genre ?? "").trim();
+        const themeTarget = visibleTarget(projectId, "settings", "genre", "theme");
+        if (!theme || !registry.has(themeTarget)) return null;
+        await registry.apply(themeTarget, theme, { label });
+        if (sub) {
+          const subTarget = visibleTarget(projectId, "settings", "genre", "sub_genre");
+          if (registry.has(subTarget)) await registry.apply(subTarget, sub, { label });
+        }
+        return `已写进 01 题材：${theme}${sub ? ` / ${sub}` : ""}。`;
+      }
       const target = visibleTarget(projectId, "settings", stype, field);
       if (!registry.has(target)) return null;
       return await registry.apply(target, value, { label });
