@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   chapterAssistantFieldsToOgForm,
   chapterAssistantFieldsToPartial,
+  ogFormToAssistantFlat,
   ogToForm,
   ogToPartial,
 } from "@/components/novel/workbench/chapterForm";
@@ -75,5 +76,21 @@ describe("章纲旧表单覆盖回归（c-agent-visible-page-fill）", () => {
     const partial = ogToPartial(editing, existing as never);
     expect(partial.outline?.summary).toBe("助手新概要");
     expect(partial.challenge).toBe("作家新挑战");
+  });
+});
+
+describe("ogFormToAssistantFlat（章纲 dirty 判定）", () => {
+  it("表单值扁平化后与后端字段键对齐", () => {
+    const flat = ogFormToAssistantFlat({
+      ...ogToForm({ outline: { summary: "概要", characters: ["甲", "乙"] } } as never),
+      changes: "变化一\n变化二",
+      wt: "3000",
+      plots: ["场景一"],
+    });
+    expect(flat.summary).toBe("概要");
+    expect(flat.characters).toEqual(["甲", "乙"]);
+    expect(flat.required_changes).toEqual(["变化一", "变化二"]);
+    expect(flat.word_target).toBe(3000);
+    expect(flat.plot_items).toEqual(["场景一"]);
   });
 });

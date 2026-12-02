@@ -34,6 +34,8 @@ export interface ArcCtl {
   save: () => Promise<boolean>;
   /** 助手可见写回：GET 当前卡 + 合并本次字段 + PUT；快照只合并本次字段。 */
   saveFields: (fields: Partial<ArcData>) => Promise<void>;
+  /** 自动授权写保护：该字段是否有未保存编辑。 */
+  isFieldDirty: (field: string) => boolean;
   reload: () => void;
 }
 
@@ -50,6 +52,8 @@ export function useStoryArc(
   // P3-4：晚到的挂载 fetch 不得覆盖用户输入
   const editedRef = useRef(false);
   const { snapshotLoaded, markSaved, getSnapshot } = useDirtyState(arc, onDirtyChange);
+  const arcLiveRef = useRef(arc);
+  arcLiveRef.current = arc;
 
   useEffect(() => {
     if (!enabled) return;
@@ -142,5 +146,17 @@ export function useStoryArc(
     }
   }, [projectId, arc, saving, loadError, markSaved]);
 
-  return { projectId, arc, loading, loadError, saving, patch, save, saveFields, reload };
+  const isFieldDirty = useCallback((field: string) => {
+    const snap = getSnapshot() as ArcData | null;
+    if (!snap) return false;
+    const cur = arcLiveRef.current;
+    if (field === "fullstory") return snap.fullstory !== cur.fullstory;
+    if (field.startsWith("ending.")) {
+      const key = field.slice(7) as keyof ArcData["ending"];
+      return snap.ending[key] !== cur.ending[key];
+    }
+    return false;
+  }, [getSnapshot]);
+
+  return { projectId, arc, loading, loadError, saving, patch, save, saveFields, isFieldDirty, reload };
 }

@@ -134,6 +134,7 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
     saveFields: saveFlatFields,
     record: (text, revert) => recordChange(text, () => {}, revert),
     resetKey: projectId,
+    isFieldDirty: (field) => c.isFieldDirty(field),
     resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
 

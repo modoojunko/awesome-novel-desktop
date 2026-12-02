@@ -222,6 +222,22 @@ export function chapterAssistantFieldsToPartial(
   return out as Partial<ChapterData>;
 }
 
+/** 助手字段扁平化（OgForm → 后端字段键）：供 dirty 判定与只读对比。 */
+export function ogFormToAssistantFlat(form: OgForm): Record<string, unknown> {
+  return {
+    summary: form.summary,
+    characters: lines(form.chars),
+    challenge: form.challenge,
+    plot_stage: form.stage,
+    ladder_exit: form.ladder,
+    plot_items: form.plots,
+    required_changes: lines(form.changes),
+    prohibitions: lines(form.ban),
+    primary_mood: form.mood,
+    word_target: Number(form.wt) || 0,
+  };
+}
+
 /** 保留 existing 中未知扩展键（后端 forward-compat），只覆写表单覆盖的字段 */
 export function ogToPartial(
   form: OgForm,

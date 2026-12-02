@@ -432,6 +432,13 @@ export default function VolumeWorkspace({
     saveFields: saveVolumeFields,
     resetKey: `${projectId}:${volumeRef}`,
     resolveElement: (field) => document.getElementById(VOLUME_FIELD_IDS[field] ?? ""),
+    isFieldDirty: (field) => {
+      const base = detail ? toVolumeFormData(detail) : null;
+      const cur = formLiveRef.current;
+      if (!base || !cur) return false;
+      const key = field as keyof VolumeFormData;
+      return JSON.stringify(cur[key]) !== JSON.stringify(base[key]);
+    },
   });
   const applyAssistantVolumeFields = useCallback(
     async (

@@ -56,6 +56,7 @@ import {
   ogGaps,
   chapterAssistantFieldsToOgForm,
   chapterAssistantFieldsToPartial,
+  ogFormToAssistantFlat,
   ogPatchFromFills,
   ogToForm,
   ogToPartial,
