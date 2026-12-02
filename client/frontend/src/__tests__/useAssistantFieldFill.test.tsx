@@ -342,3 +342,49 @@ describe("useAssistantFieldFill · 自动授权写不抢有未保存编辑的字
     expect(save).toHaveBeenCalledWith({ synopsis: "采纳写" });
   });
 });
+
+describe("useAssistantFieldFill · 自动写按字段让位（同批不整批放弃）", () => {
+  it("一脏一净：净字段照常落入并保存，脏字段不动，回执点名", async () => {
+    motion(true);
+    const save = vi.fn().mockResolvedValue(undefined);
+    const record = vi.fn();
+    const form = {
+      current: { summary: "作家在改", challenge: "旧挑战" } as Record<string, unknown>,
+    };
+    const mk = () => {
+      const el = document.createElement("div");
+      Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+      el.scrollIntoView = vi.fn();
+      return el;
+    };
+    const els: Record<string, HTMLElement> = { summary: mk(), challenge: mk() };
+    const { result } = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { summary: { kind: "text" }, challenge: { kind: "text" } },
+        read: () => form.current,
+        write: (patch) => {
+          form.current = { ...form.current, ...patch };
+        },
+        saveFields: save,
+        record,
+        resolveElement: (field) => els[field] ?? null,
+        isFieldDirty: (field) => field === "summary",
+      }),
+    );
+
+    let receipt = "";
+    await act(async () => {
+      receipt = await result.current.applyPatchVisible(
+        { summary: "AI 概要", challenge: "AI 挑战" },
+        { receipt: "已写进章纲并保存。", source: "auto" },
+      );
+    });
+
+    expect(form.current.summary).toBe("作家在改");
+    expect(form.current.challenge).toBe("AI 挑战");
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith({ challenge: "AI 挑战" });
+    expect(receipt).toContain("另有 1 格你正在改");
+    expect(record).toHaveBeenCalledWith(receipt, expect.any(Function));
+  });
+});

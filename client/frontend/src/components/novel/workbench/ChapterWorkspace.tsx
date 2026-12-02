@@ -337,8 +337,6 @@ export default function ChapterWorkspace({
   const [showHistory, setShowHistory] = useState(false);
   // 章纲查看/编辑两态（对齐卷纲）：默认查看态，切章回落查看
   const [ogEditing, setOgEditing] = useState(false);
-  const ogEditingRef = useRef(ogEditing);
-  ogEditingRef.current = ogEditing;
   // 正文查看/编辑两态（c-prose-edit-gate）：默认只读阅读，切章回落查看
   // 本章写法块（c-kb-write-block）：ProsePane SSE 事件上抛，经 onRailData 透传右栏
   const [writeBlock, setWriteBlock] = useState<WriteBlockPayload | null>(null);
@@ -760,7 +758,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;
         if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；这个字段你正在改，没有自动填——保存后切回来看。");
+          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
           return null;
         }
         throw e;

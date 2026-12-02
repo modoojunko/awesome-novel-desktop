@@ -511,7 +511,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;
         if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；这个字段你正在改，没有自动填——保存后切回来看。");
+          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
           return null;
         }
         throw e;

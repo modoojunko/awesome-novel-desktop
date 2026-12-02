@@ -114,22 +114,34 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
       if (fields.length === 0) {
         throw new Error("没有可写入的字段");
       }
-      // 可见性：折叠先展开、视口外先滚入；仍不可见按不可见回退（调用方 catch）
+      // 自动授权写按字段让位：聚焦/有未保存编辑的字段跳过，其余照常可见落入并保存。
+      // 整批放弃会让同批其它字段的落库结果被作家下一次保存静默改回去。
+      const skipped: string[] = [];
+      const fillFields: string[] = [];
       for (const field of fields) {
         const el = resolveRef.current(field);
-        if (!ensureVisible(el)) throw new FieldNotVisibleError(field);
         if (
           meta.source === "auto" &&
           ((el &&
             (el === document.activeElement || el.contains(document.activeElement))) ||
             dirtyRef.current?.(field))
         ) {
-          throw new AutoWriteSkippedError(field);
+          skipped.push(field);
+          continue;
         }
+        // 可见性：折叠先展开、视口外先滚入；仍不可见按不可见回退（调用方 catch）
+        if (!ensureVisible(el)) throw new FieldNotVisibleError(field);
+        fillFields.push(field);
       }
+      if (fillFields.length === 0) {
+        throw new AutoWriteSkippedError(skipped[0] ?? "");
+      }
+      const effectivePatch = Object.fromEntries(
+        fillFields.map((field) => [field, patch[field]]),
+      ) as Record<string, unknown>;
       // 填入期间锁成 readOnly（不是 disabled）：期间作家敲的字不会被最后一帧吞掉。
       const locks: Array<{ el: HTMLInputElement | HTMLTextAreaElement; readOnly: boolean }> = [];
-      for (const field of fields) {
+      for (const field of fillFields) {
         const root = resolveRef.current(field);
         if (!root) continue;
         const controls: Array<HTMLInputElement | HTMLTextAreaElement> = [];
@@ -151,16 +163,21 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
         for (const { el, readOnly } of locks) el.readOnly = readOnly;
       };
       const before: Record<string, unknown> = {};
-      for (const field of fields) before[field] = readRef.current()[field];
+      for (const field of fillFields) before[field] = readRef.current()[field];
 
       const generation = generationAtStart;
       const controller = new AbortController();
       abortRef.current?.abort();
       abortRef.current = controller;
       const signal = controller.signal;
+      const skipNote = skipped.length
+        ? `（另有 ${skipped.length} 格你正在改，这次没覆盖——按你的版本保留。）`
+        : "";
+      const recordText = `${meta.recordText ?? meta.receipt}${skipNote}`;
+      const receiptText = `${meta.receipt}${skipNote}`;
 
       try {
-        for (const field of fields) {
+        for (const field of fillFields) {
           if (!mountedRef.current) throw new FillAbortedError();
           const spec = specs[field];
           const value = patch[field];
@@ -183,16 +200,17 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
         if (!mountedRef.current || generation !== generationRef.current) {
           throw new FillAbortedError();
         }
-        // 动画后写最终值（逐项/逐字最后一步可能不是精确终态）
-        writeRef.current(patch);
-        await saveRef.current(patch);
-        const finalBefore = Object.fromEntries(fields.map((f) => [f, before[f]]));
-        recordRef.current?.(meta.recordText ?? meta.receipt, async () => {
+        // 动画后写最终值（逐项/逐字最后一步可能不是精确终态）；只提交本次实际
+        // 填入的字段——跳过的字段不能带进保存，否则会覆盖作家正在改的内容。
+        writeRef.current(effectivePatch);
+        await saveRef.current(effectivePatch);
+        const finalBefore = Object.fromEntries(fillFields.map((f) => [f, before[f]]));
+        recordRef.current?.(recordText, async () => {
           writeRef.current(finalBefore);
           await saveRef.current(finalBefore);
         });
-        announce(meta.announce ?? meta.receipt);
-        return meta.receipt;
+        announce(meta.announce ?? recordText);
+        return receiptText;
       } finally {
         unlock();
       }
