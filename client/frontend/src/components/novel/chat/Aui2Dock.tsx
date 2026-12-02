@@ -115,6 +115,15 @@ const DockCtx = createContext<{
   markAdopted: (cardId: string) => void;
   /** 采纳写回后的域刷新上抛（宿主走 dirty 守卫再重载面板） */
   refreshDomain?: (domain: "settings" | "chapters") => void;
+  /** 简介采纳的流式写回（c-intro-stream-adopt）：宿主把候选正文交给当前简介面板，
+   *  面板流式填入输入框、填完再保存；返回落库回执。不在简介面板时返回 null
+   *  （卡面回落后台写回+刷新，不阻塞采纳）。 */
+  streamSettingsField?: (
+    stype: string,
+    field: string,
+    value: string,
+    label?: string,
+  ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：确认弹窗与开流在宿主；
    *  onStarted 只在真正开流后回调（弹窗取消则永不回调——卡面不得提前翻「已开始」）；
    *  modelSelection＝按次模型对（c-prose-plan-model-select：选了非本书模型才随行） */
@@ -350,6 +359,9 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   const adopt = async () => {
     if (!id || !data.projectId || !ctx) return;
     setBusy(true);
+    // 简介落进当前简介面板（流式填入＋保存）时，面板自己收口——不再走后台
+    // 写回后的域刷新（否则结尾重挂输入框，刚看见的填写过程被闪一下）。
+    let streamedToPanel = false;
     try {
       let receipt: string;
       if (isVolumeDraft) {
@@ -364,11 +376,26 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
         const picked = introCandidates[introPick] ?? introCandidates[0];
         const synopsis = String(picked?.synopsis ?? "").trim();
         if (!synopsis) throw new Error("这张卡没有可写入的简介候选。");
-        receipt = await writeBackSettingsField(data.projectId, {
-          stype: "story",
-          field: "synopsis",
-          value: synopsis,
-        });
+        // c-intro-stream-adopt：简介面板开着时，流式填进输入框、填完再保存；
+        // 面板没开（别的设定页/别的视图）返回 null，回落后台写回+刷新。
+        const streamed = ctx.streamSettingsField
+          ? await ctx.streamSettingsField(
+              "story",
+              "synopsis",
+              synopsis,
+              String(picked?.label ?? ""),
+            )
+          : null;
+        if (streamed != null) {
+          receipt = streamed;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackSettingsField(data.projectId, {
+            stype: "story",
+            field: "synopsis",
+            value: synopsis,
+          });
+        }
       } else {
         throw new Error("这张卡没有对应的写入动作——按卡面提示回面板操作。");
       }
@@ -389,8 +416,11 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
         })();
       }
       ctx.up({ id, role: "assistant", content: "", msgStatus: "finished", cards: [{ code: "artifact", data: { ...data, status: "adopted" } }] });
-      // 写回后按域刷新（c-agent-panel-consolidate）：settings 域走宿主 dirty 守卫
-      ctx.refreshDomain?.(isSettingsField || isWorldCard || isIntroDraft ? "settings" : "chapters");
+      // 写回后按域刷新（c-agent-panel-consolidate）：settings 域走宿主 dirty 守卫；
+      // 简介流式写回已由面板自己更新输入框并落库，不再重挂面板。
+      if (!streamedToPanel) {
+        ctx.refreshDomain?.(isSettingsField || isWorldCard || isIntroDraft ? "settings" : "chapters");
+      }
       ctx.up({ id: `rcpt-${id}`, role: "assistant", content: receipt });
     } catch (e) {
       ctx.up({
@@ -491,7 +521,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
               data-testid="chat-adopt"
               onClick={() => void adopt()}
             >
-              采纳 · 写入
+              {busy ? "写入中…" : "采纳 · 写入"}
             </button>
           )}
           {isWorldCard && !worldAdoptable ? (
@@ -1244,6 +1274,7 @@ export function Aui2Dock({
   getPageProse,
   autoAsk,
   onProsePlanStart,
+  streamSettingsField,
 }: {
   projectId: string;
   page: string;
@@ -1268,6 +1299,14 @@ export function Aui2Dock({
   /** 面板「让助手办」命令式触发（c-agent-panel-consolidate）：seq 变更即自动
    *  提交 message——与手输同一条 submit 链，键校验/域校验/授权梯度零绕过 */
   autoAsk?: { seq: number; message: string };
+  /** 简介采纳流式写回（c-intro-stream-adopt）：宿主绑定当前简介面板；
+   *  返回 null＝没开简介面板，卡面回落后台写回。 */
+  streamSettingsField?: (
+    stype: string,
+    field: string,
+    value: string,
+    label?: string,
+  ) => Promise<string | null>;
   /** 正文方案卡「开始生成」宿主桥（c-agent-dialog-prose）：payload.prompt=卡上
    *  提示词全文、payload.picks=选中写法条目——宿主走归档拦截/确认弹窗/开流；
    *  onStarted 真开流后才回调（取消/拦截不回调，卡面停留草稿态）；
@@ -1464,6 +1503,7 @@ export function Aui2Dock({
       up: threadUp,
       markAdopted,
       refreshDomain,
+      streamSettingsField,
       proseStart: onProsePlanStart,
       // 方案卡生成模型候选（c-prose-plan-model-select）：与底栏助手模型同一份状态
       proseModel: {
@@ -1476,6 +1516,7 @@ export function Aui2Dock({
       threadUp,
       markAdopted,
       refreshDomain,
+      streamSettingsField,
       onProsePlanStart,
       proseModelOptions,
       modelStatus.aiState,

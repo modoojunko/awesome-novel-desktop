@@ -124,6 +124,11 @@ export interface SettingsViewProps {
   refreshSeq?: number;
   refreshNote?: boolean;
   onRefreshNoteSeen?: () => void;
+  /** 简介采纳流式写回（c-intro-stream-adopt）：当前是简介面板时注册「流式填入＋保存」；
+   *  其余面板/未挂载为 null——dock 采纳卡回落后台写回。 */
+  streamRef?: React.MutableRefObject<
+    ((text: string, label?: string) => Promise<string>) | null
+  >;
 }
 
 /** 旧面板键 → 新面板键（外部 jump 载荷兼容）；默认＝设定首项「题材」（c-genre-first-order） */
@@ -139,7 +144,7 @@ function normalizePanel(v: string | undefined): string {
 export default function SettingsView({
   projectId, initialPanel, homeSeq, settingsStatus, confirmedStatus, charStale, confirmSetting,
   onRefreshConfirmState, onDirtyChange, onGoWrite, novelName, onPanelChange,
-  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen,
+  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, streamRef,
 }: SettingsViewProps) {
   const [panel, setPanel] = useState(() => normalizePanel(initialPanel));
   useEffect(() => {
@@ -159,7 +164,9 @@ export default function SettingsView({
   // 这里把「没帮你刷新」如实说一句（一次性，看过即清）
   useEffect(() => {
     if (refreshNote) {
-      toast.info("采纳已写进书里——这页有没保存的修改，先保存再切走就能对上。");
+      toast.info(
+        "采纳已写进书里——这页有没保存的修改，没有自动刷新。想看到采纳内容，就切走再切回来（未保存的修改会丢）。",
+      );
       onRefreshNoteSeen?.();
     }
   }, [refreshNote, onRefreshNoteSeen]);
@@ -206,6 +213,22 @@ export default function SettingsView({
   const arcFormRef = useRef<ArcFormHandle>(null);
   const genreRef = useRef<GenreHandle>(null);
   const introRef = useRef<IntroHandle>(null);
+  // 简介采纳的流式写回（c-intro-stream-adopt）：只在简介面板挂载时暴露给宿主；
+  // 其余面板置 null，dock 采纳卡自动回落后台写回+域刷新。
+  useEffect(() => {
+    if (!streamRef) return;
+    streamRef.current =
+      panel === "intro"
+        ? (text: string, label?: string) => {
+            const h = introRef.current;
+            if (!h) return Promise.reject(new Error("简介面板还没挂好——稍后再点一次采纳"));
+            return h.streamSynopsis(text, label);
+          }
+        : null;
+    return () => {
+      streamRef.current = null;
+    };
+  }, [panel, streamRef]);
   /** 世界面板句柄：save 落库；runAi 由右栏 AI 卡/格头快捷钮调用（world-setting-v2）。 */
 // D13：AI 行的门控只读后端 ai_state 一次分派（不再 useFeature + 本地推导两处判）
   const { aiState, aiMessage, refresh: refreshAiState } = useModelStatus(projectId);
@@ -1333,6 +1356,9 @@ export interface IntroHandle extends SettingSaveHandle {
   runAi: (action: IntroAiAction) => Promise<void>;
   /** 是否已体检（补缺失的前置守卫，D14/O-3）。 */
   hasIntrospected: () => boolean;
+  /** 采纳卡流式写回（c-intro-stream-adopt）：正文逐字填进输入框，填完调保存接口；
+   *  resolve＝落库回执，reject＝保存失败（内容已填在框里）。 */
+  streamSynopsis: (text: string, label?: string) => Promise<string>;
 }
 
 /** 标题对照三态的展示文案（只提示，不代改书名）。 */
@@ -1353,6 +1379,8 @@ const IntroPanel = forwardRef<
 >(function IntroPanel({ projectId, novelName, onDirtyChange, onReceiptChange }, ref) {
     const [synopsis, setSynopsis] = useState("");
     const [saving, setSaving] = useState(false);
+    /** AI 采纳正在往框里流式填字：只读防手输被逐帧覆盖。 */
+    const [streaming, setStreaming] = useState(false);
     const taRef = useRef<HTMLTextAreaElement>(null);
     // P3-4：用户已手动输入时，晚到的挂载 fetch 不得覆盖输入
     const editedRef = useRef(false);
@@ -1367,6 +1395,10 @@ const IntroPanel = forwardRef<
     useLayoutEffect(() => {
       synopsisRef.current = synopsis;
     });
+    // 简介采纳流式写回（c-intro-stream-adopt）：token 防并发替换，RAF 句柄供打断
+    const streamTokenRef = useRef(0);
+    const streamRafRef = useRef<number | null>(null);
+    const streamAbortRef = useRef<((err: Error) => void) | null>(null);
     // 前置守卫（O-3）：补缺失必须先体检拿到缺失段
     const introspectedRef = useRef(false);
 
@@ -1766,6 +1798,96 @@ const IntroPanel = forwardRef<
       [synopsis, cards, openCached, runRequest, openDraftForm, showDraftResults],
     );
 
+    /** 采纳卡写回（c-intro-stream-adopt）：先把候选正文流式填进输入框（用户看得见），
+     *  填完再调保存接口；成功后挂回执（可一步撤销）。重复采纳会打断上一轮动画并
+     *  reject 上一轮的 Promise（旧卡不会一直停在「写入中…」）。 */
+    const streamSynopsis = useCallback(
+      (text: string, label?: string) =>
+        new Promise<string>((resolve, reject) => {
+          const full = String(text ?? "").slice(0, INTRO_MAX_LEN);
+          if (!full.trim()) {
+            reject(new Error("这条候选是空的，没法写进简介"));
+            return;
+          }
+          // 新一轮接管：停旧动画，并让旧 Promise 落地（对应卡片走失败回执）
+          streamAbortRef.current?.(new Error("已被新一次采纳替换"));
+          const token = ++streamTokenRef.current;
+          if (streamRafRef.current != null) {
+            cancelAnimationFrame(streamRafRef.current);
+            streamRafRef.current = null;
+          }
+          streamAbortRef.current = reject;
+          const prev = synopsisRef.current;
+          editedRef.current = true;
+          setStreaming(true);
+          const stopStreaming = () => {
+            if (streamTokenRef.current === token) setStreaming(false);
+          };
+          const settle = (fn: () => void) => {
+            if (streamAbortRef.current === reject) streamAbortRef.current = null;
+            fn();
+          };
+          const finish = async () => {
+            if (streamTokenRef.current !== token) return;
+            setSynopsis(full);
+            baseTextRef.current = full;
+            setTextHint(false);
+            try {
+              // 填完才保存：输入框里看到的就是要写进书里的那一版
+              await api.updateStory(projectId, full);
+            } catch {
+              stopStreaming();
+              settle(() =>
+                reject(new Error("简介没保存上——内容已填在框里，点「保存修改」再试一次")),
+              );
+              return;
+            }
+            if (streamTokenRef.current !== token) return;
+            stopStreaming();
+            snapshotLoaded(full);
+            recordChange(
+              `已采纳「AI 起草${label ? ` · ${label}` : ""}」，简介 ${prev.length} 字 → ${full.length} 字`,
+              () => {
+                /* 正文已在 finish 里落地 */
+              },
+              async () => {
+                await api.updateStory(projectId, prev);
+                editedRef.current = true;
+                setSynopsis(prev);
+                baseTextRef.current = prev;
+                snapshotLoaded(prev);
+              },
+            );
+            settle(() => resolve("已写进简介并保存。"));
+          };
+          const reduced =
+            typeof window !== "undefined" &&
+            (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false);
+          if (reduced || full.length <= 12) {
+            void finish();
+            return;
+          }
+          const startedAt = performance.now();
+          const duration = Math.min(1600, Math.max(500, full.length * 3.5));
+          const tick = (now: number) => {
+            if (streamTokenRef.current !== token) return;
+            const p = Math.min(1, (now - startedAt) / duration);
+            // easeOutCubic：开头快、收尾轻，像「写出来」而不是进度条
+            const eased = 1 - Math.pow(1 - p, 3);
+            setSynopsis(full.slice(0, Math.max(1, Math.floor(full.length * eased))));
+            if (taRef.current) taRef.current.scrollTop = taRef.current.scrollHeight;
+            if (p < 1) {
+              streamRafRef.current = requestAnimationFrame(tick);
+            } else {
+              streamRafRef.current = null;
+              void finish();
+            }
+          };
+          streamRafRef.current = requestAnimationFrame(tick);
+        }),
+      [projectId, recordChange, snapshotLoaded],
+    );
+
     useImperativeHandle(
       ref,
       () => ({
@@ -1774,6 +1896,7 @@ const IntroPanel = forwardRef<
         focus: () => taRef.current?.focus(),
         runAi,
         markDirty,
+        streamSynopsis,
         clearAi: () => {
           setCards({});
           setVersions({});
@@ -1783,7 +1906,7 @@ const IntroPanel = forwardRef<
         },
         hasIntrospected: () => introspectedRef.current,
       }),
-      [save, synopsis, runAi, markDirty],
+      [save, synopsis, runAi, markDirty, streamSynopsis],
     );
 
     return (
@@ -1804,6 +1927,7 @@ const IntroPanel = forwardRef<
             placeholder="用几句话讲讲这个故事是关于什么的（主角、世界、核心冲突）"
             value={synopsis}
             disabled={saving}
+            readOnly={streaming}
             onChange={(e) => {
               editedRef.current = true;
               baseRef.current = e.target.value; // 手动编辑＝新的合成基准

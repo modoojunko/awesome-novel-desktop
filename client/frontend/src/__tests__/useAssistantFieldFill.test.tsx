@@ -1,0 +1,138 @@
+// useAssistantFieldFill：字段级保存、回执撤销、不可见回退、串行队列。
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import {
+  FieldNotVisibleError,
+  useAssistantFieldFill,
+} from "@/hooks/useAssistantFieldFill";
+
+function motion(reduced: boolean) {
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: reduced && q.includes("prefers-reduced-motion"),
+    media: q,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }));
+}
+
+beforeEach(() => motion(true));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  document.body.innerHTML = "";
+});
+
+describe("useAssistantFieldFill", () => {
+  it("填入最终值→字段级保存→回执撤销再保存", async () => {
+    const form = { current: { synopsis: "旧简介" } as Record<string, unknown> };
+    const save = vi.fn().mockResolvedValue(undefined);
+    const record = vi.fn();
+    const el = document.createElement("div");
+    Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    el.scrollIntoView = vi.fn();
+
+    const { result } = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { synopsis: { kind: "text" } },
+        read: () => form.current,
+        write: (patch) => {
+          form.current = { ...form.current, ...patch };
+        },
+        saveFields: save,
+        record,
+        resolveElement: () => el,
+      }),
+    );
+
+    let receipt = "";
+    await act(async () => {
+      receipt = await result.current.applyPatchVisible(
+        { synopsis: "新简介" },
+        { receipt: "已写进简介并保存。" },
+      );
+    });
+    expect(receipt).toBe("已写进简介并保存。");
+    expect(form.current.synopsis).toBe("新简介");
+    expect(save).toHaveBeenCalledWith({ synopsis: "新简介" });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record.mock.calls[0][0]).toBe("已写进简介并保存。");
+
+    await act(async () => {
+      await record.mock.calls[0][1]();
+    });
+    expect(form.current.synopsis).toBe("旧简介");
+    expect(save).toHaveBeenLastCalledWith({ synopsis: "旧简介" });
+  });
+
+  it("目标不可见：抛 FieldNotVisibleError，不保存", async () => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { synopsis: { kind: "text" } },
+        read: () => ({ synopsis: "旧" }),
+        write: () => {},
+        saveFields: save,
+        resolveElement: () => null,
+      }),
+    );
+    await expect(
+      result.current.applyPatchVisible({ synopsis: "新" }, { receipt: "x" }),
+    ).rejects.toBeInstanceOf(FieldNotVisibleError);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("连续两次 apply 串行（后一次等待前一次保存完成）", async () => {
+    const order: string[] = [];
+    let release: (() => void) | null = null;
+    const save = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = () => {
+              order.push("save-1");
+              resolve();
+            };
+          }),
+      )
+      .mockImplementationOnce(async () => {
+        order.push("save-2");
+      });
+    const el = document.createElement("div");
+    Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    el.scrollIntoView = vi.fn();
+    const form = { current: { synopsis: "" } as Record<string, unknown> };
+    const { result } = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { synopsis: { kind: "text" } },
+        read: () => form.current,
+        write: (patch) => {
+          form.current = { ...form.current, ...patch };
+        },
+        saveFields: save,
+        resolveElement: () => el,
+      }),
+    );
+
+    let first: Promise<string>;
+    let second: Promise<string>;
+    act(() => {
+      first = result.current.applyPatchVisible({ synopsis: "第一版" }, { receipt: "1" });
+      second = result.current.applyPatchVisible({ synopsis: "第二版" }, { receipt: "2" });
+    });
+    await vi.waitFor(() => expect(release).not.toBeNull());
+    await act(async () => {
+      release?.();
+      await first!;
+    });
+    await act(async () => {
+      await second!;
+    });
+    expect(order).toEqual(["save-1", "save-2"]);
+    expect(form.current.synopsis).toBe("第二版");
+  });
+});

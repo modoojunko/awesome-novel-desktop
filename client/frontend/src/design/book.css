@@ -2404,3 +2404,14 @@ button.dep-row:hover{background:var(--hl)}
 .write-block-panel .wb-mark { flex: none; display: inline-flex; gap: 6px; }
 .write-block-panel .wb-mark button { border: 1px solid var(--line, var(--border, #e5e1d8)); background: transparent; border-radius: 999px; padding: 1px 10px; font-size: 12px; cursor: pointer; color: var(--muted); }
 .write-block-panel .wb-mark button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+/* c-agent-visible-page-fill：AI 可见写入的控件高亮——只改颜色/阴影，不改尺寸与布局；
+   逐字/逐项/滑动是交互过程，token 只用 accent/accent-soft。 */
+.ai-fill-flash { animation: ai-fill-flash 0.9s ease; }
+@keyframes ai-fill-flash {
+  from { background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); }
+  to { background: transparent; box-shadow: 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-fill-flash { animation: none; background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); }
+}

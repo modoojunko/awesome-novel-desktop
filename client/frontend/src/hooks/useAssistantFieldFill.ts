@@ -1,0 +1,142 @@
+// useAssistantFieldFill——助手可见写入的字段级应用 hook（c-agent-visible-page-fill）。
+// 页面只提供 read/write/saveFields 三个适配器与字段 spec；本 hook 负责
+// ensureVisible → 逐字/逐项/滑动 → 写最终值 → 字段级保存 → 回执撤销。
+// 并发：同一 hook 的 apply 串行（后一次排队），避免旧请求覆盖新值；unmount 取消。
+
+import { useCallback, useEffect, useRef } from "react";
+import {
+  FieldFillSpec,
+  FillAbortedError,
+  animateNumber,
+  announce,
+  ensureVisible,
+  flashField,
+  prefersReducedMotion,
+  revealList,
+  streamText,
+} from "@/lib/assistantFill";
+
+export interface AssistantFieldFillOptions {
+  specs: Record<string, FieldFillSpec>;
+  /** 读当前表单值（必须走 ref，避免闭包旧值）。 */
+  read: () => Record<string, unknown>;
+  /** 写单个/多个字段到表单 state + ref（同步）。 */
+  write: (patch: Record<string, unknown>) => void;
+  /** 字段级保存：只合并传入字段，串行 latest-wins，失败必须 throw。 */
+  saveFields: (fields: Record<string, unknown>) => Promise<void>;
+  /** 回执（撤销＝恢复 before 再 saveFields）。 */
+  record?: (text: string, revert: () => void | Promise<void>) => void;
+  /** 目标控件定位；默认 [data-ai-field="<field>"]。 */
+  resolveElement?: (field: string) => Element | null;
+}
+
+export interface ApplyMeta {
+  label?: string;
+  receipt: string;
+  announce?: string;
+}
+
+export class FieldNotVisibleError extends Error {
+  constructor(field: string) {
+    super(`field not visible: ${field}`);
+    this.name = "FieldNotVisibleError";
+  }
+}
+
+function defaultResolve(field: string): Element | null {
+  if (typeof document === "undefined") return null;
+  return document.querySelector(`[data-ai-field="${field}"]`);
+}
+
+export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
+  const specsRef = useRef(options.specs);
+  const readRef = useRef(options.read);
+  const writeRef = useRef(options.write);
+  const saveRef = useRef(options.saveFields);
+  const recordRef = useRef(options.record);
+  const resolveRef = useRef(options.resolveElement ?? defaultResolve);
+  specsRef.current = options.specs;
+  readRef.current = options.read;
+  writeRef.current = options.write;
+  saveRef.current = options.saveFields;
+  recordRef.current = options.record;
+  resolveRef.current = options.resolveElement ?? defaultResolve;
+
+  /** 串行队列：一次只跑一个 apply；后一次排队而不是打断（不丢终值）。 */
+  const chainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const runApply = useCallback(
+    async (patch: Record<string, unknown>, meta: ApplyMeta): Promise<string> => {
+      const specs = specsRef.current;
+      const fields = Object.keys(patch).filter((field) => specs[field]);
+      if (fields.length === 0) {
+        throw new Error("没有可写入的字段");
+      }
+      // 可见性：折叠先展开、视口外先滚入；仍不可见按不可见回退（调用方 catch）
+      for (const field of fields) {
+        const el = resolveRef.current(field);
+        if (!ensureVisible(el)) throw new FieldNotVisibleError(field);
+      }
+      const before: Record<string, unknown> = {};
+      for (const field of fields) before[field] = readRef.current()[field];
+
+      const controller = new AbortController();
+      abortRef.current?.abort();
+      abortRef.current = controller;
+      const signal = controller.signal;
+
+      for (const field of fields) {
+        if (!mountedRef.current) throw new FillAbortedError();
+        const spec = specs[field];
+        const value = patch[field];
+        if (spec.kind === "text") {
+          const text = String(value ?? "").slice(0, spec.maxLen ?? Number.MAX_SAFE_INTEGER);
+          await streamText(text, (partial) => writeRef.current({ [field]: partial }), { signal });
+        } else if (spec.kind === "list" || spec.kind === "rows") {
+          const list = Array.isArray(value) ? value : [];
+          await revealList(list, (partial) => writeRef.current({ [field]: partial }), { signal });
+        } else if (spec.kind === "number") {
+          const from = Number(before[field] ?? 0);
+          const to = Number(value ?? 0);
+          await animateNumber(from, to, (n) => writeRef.current({ [field]: n }), { signal });
+        } else {
+          writeRef.current({ [field]: value });
+        }
+        flashField(resolveRef.current(field));
+      }
+
+      // 动画后写最终值（逐项/逐字最后一步可能不是精确终态）
+      writeRef.current(patch);
+      await saveRef.current(patch);
+      const finalBefore = Object.fromEntries(fields.map((f) => [f, before[f]]));
+      recordRef.current?.(meta.receipt, async () => {
+        writeRef.current(finalBefore);
+        await saveRef.current(finalBefore);
+      });
+      announce(meta.announce ?? meta.receipt);
+      return meta.receipt;
+    },
+    [],
+  );
+
+  const applyPatchVisible = useCallback(
+    (patch: Record<string, unknown>, meta: ApplyMeta): Promise<string> => {
+      const run = chainRef.current.then(() => runApply(patch, meta));
+      chainRef.current = run.catch(() => undefined);
+      return run;
+    },
+    [runApply],
+  );
+
+  return { applyPatchVisible, reducedMotion: prefersReducedMotion() };
+}

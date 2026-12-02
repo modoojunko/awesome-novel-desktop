@@ -1377,6 +1377,48 @@ describe("Aui2Dock 简介候选卡采纳", () => {
       }),
     );
   });
+
+  it("简介面板开着时走流式写回（不后台直写），回执用面板返回值", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进简介并保存。");
+    // 宿主在简介面板挂载时才会注入 streamSettingsField；这里直接给上，
+    // 验证卡片分派走「面板流式填＋保存」而不是后台直写。
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 卷纲"
+        scope={SCOPE}
+        streamSettingsField={stream}
+      />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-intro-stream",
+      kind: "text",
+      payload: {
+        stype: "story",
+        field: "synopsis",
+        candidates: [
+          { label: "甲", synopsis: "第一版简介" },
+          { label: "乙", synopsis: "第二版简介" },
+        ],
+      },
+    });
+
+    await screen.findByTestId("intro-candidate-0");
+    fireEvent.click(screen.getByTestId("intro-candidate-1"));
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith("story", "synopsis", "第二版简介", "乙"),
+    );
+    // 面板自己填＋保存：不能再走后台直写（否则重复写 / 结尾重挂闪一下）
+    expect(writeBackState.settings).not.toHaveBeenCalled();
+    await screen.findByText("已写进简介并保存。");
+  });
 });
 
 // 显式 shape=text 的势力/铁律卡是描述稿：写回层没目标，卡面不能出采纳按钮。

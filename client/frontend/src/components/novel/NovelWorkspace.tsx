@@ -359,6 +359,19 @@ export default function NovelWorkspace() {
   // 采纳写回后的面板刷新（dirty 守卫在 onEffects 分派侧）；提示条状态给 SettingsView
   const [settingsRefreshSeq, setSettingsRefreshSeq] = useState(0);
   const [settingsRefreshNote, setSettingsRefreshNote] = useState(false);
+  // 简介采纳的流式写回（c-intro-stream-adopt）：SettingsView 在简介面板挂载时注册；
+  // 未注册＝不在设定页/不在简介面板——返回 null，由 dock 回落后台写回+刷新。
+  const settingsStreamRef = useRef<
+    ((text: string, label?: string) => Promise<string>) | null
+  >(null);
+  const streamSettingsField = useCallback(
+    async (stype: string, field: string, value: string, label?: string) => {
+      if (stype !== "story" || field !== "synopsis") return null;
+      const fn = settingsStreamRef.current;
+      return fn ? await fn(value, label) : null;
+    },
+    [],
+  );
 
   const doProseStart = useCallback(() => {
     const pending = pendingStartRef.current;
@@ -1493,6 +1506,7 @@ export default function NovelWorkspace() {
           refreshSeq={settingsRefreshSeq}
           refreshNote={settingsRefreshNote}
           onRefreshNoteSeen={() => setSettingsRefreshNote(false)}
+          streamRef={settingsStreamRef}
         />
       )}
       {/* 预览：三栏阅读器（preview-reader，c-preview-reader） */}
@@ -1546,6 +1560,7 @@ export default function NovelWorkspace() {
               if (action === "seam") proseRef.current?.openSeamWizard?.();
             }}
             onProsePlanStart={handleProsePlanStart}
+            streamSettingsField={streamSettingsField}
             onStreamingChange={(v) => {
               // 流式存活上抛（树锁定守卫；Aui2 契约与 ChatDock 同款）
               chatStreamingRef.current = v;
