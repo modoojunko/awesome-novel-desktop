@@ -49,9 +49,11 @@
 
 - [x] 7.1 运行 `cd client/frontend && npm run design:lint`，记录实际输出结论（通过；无新增裸 hex/emoji/未登记字号）
 - [ ] 7.2 运行 `cd client/frontend && npm run design:check`，记录像素差实际结论（全绿，差 <0.2%）
+  - 实测（2026-12-02）：`design:lint` 通过；`design:check` 7/8 通过；`preview · 三栏阅读器` 像素差 4.5962%（dev server 与生产构建结果一致）。该屏本 change 只改了一行注释、未动布局，判为存量视觉漂移，另案处理
 - [x] 7.3 运行 `cd client/frontend && npx tsc --noEmit`，记录零错结论
 - [x] 7.4 运行 `cd client/frontend && npx vitest run`，记录全量通过结论（含本 change 新增/更新用例）
 - [ ] 7.5 运行相关 e2e（设定/章纲/助手采纳涉及用例），记录通过结论；不触共享段，`node scripts/design-cross.mjs` 免跑，引用 proposal Design Impact 判定
 - [ ] 7.6 真机走查（需用户批准装包后进行）：简介/题材/主线/世界/章纲/文风/伏笔/角色/卷纲各来一次「卡采纳 + 对话直接写」，确认逐字/逐项/滑动可见、折叠/视口外先展开、自动保存、刷新不回退、撤销可用、失败有出口；记录走查结果
 - [ ] 7.7 `openspec validate c-agent-visible-page-fill --strict` 通过；归档前补齐实际门禁输出与真机结论
+  - 已通过：`openspec validate c-agent-visible-page-fill --strict` → valid；真机结论待装包
 - [ ] 7.8 发版说明与回滚：release note 写明「AI 采纳会直接在页面上写入并自动保存，可一步撤销」；按 P0/P1/P2/P3 批次可独立回滚；验收＝说明与批次边界一致
