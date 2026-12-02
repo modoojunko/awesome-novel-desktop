@@ -154,7 +154,12 @@ def _merge_world_entries(field: str, current: list, incoming: list) -> list:
     与前端 writeBackWorld 同语义：只追加新行，不整格替换、不覆盖同键旧行；
     空数组拒写（避免误清空作家已有条目）。
     """
-    from settings.world_model import CONSTRAINTS_MAX, EXTRA_MAX, FACTIONS_MAX, HISTORY_MAX
+    from settings.world_model import (
+        CONSTRAINTS_MAX,
+        EXTRA_MAX,
+        FACTIONS_MAX,
+        HISTORY_MAX,
+    )
 
     if not incoming:
         raise CapabilityError("条目写入不能为空——要清空请回世界面板手动删")
