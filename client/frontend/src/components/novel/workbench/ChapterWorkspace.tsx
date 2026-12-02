@@ -695,6 +695,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     read: readOgFlat,
     write: writeOgFlat,
     saveFields: saveOgFlat,
+    resetKey: `${projectId}:${chapterRef}`,
     resolveElement: (field) => document.getElementById(OG_FIELD_IDS[field] ?? `wf-${field}`),
   });
   const applyAssistantChapterFields = useCallback(
@@ -796,14 +797,29 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     setGapsLoading(true);
     try {
       const fills = await fillOutlineGaps(projectId, chapterRef, missing);
-      const patch = ogPatchFromFills(fills);
-      const n = Object.keys(patch).length;
+      // 后端 fills 键 → 章纲可见写回的后端字段键
+      const fields: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(fills)) {
+        if (k === "changes") fields.required_changes = v;
+        else if (k === "mood") fields.primary_mood = v;
+        else if (k === "summary" || k === "characters" || k === "prohibitions") fields[k] = v;
+      }
+      const n = Object.keys(fields).length;
       if (n === 0) {
         toast.info("没补出可用的字段，可重试");
         return;
       }
+      // 章纲页可见：逐字/逐项落入并立即保存；否则回填表单走既有自动保存。
+      if (chTab === "og" && !archived) {
+        const receipt = await applyAssistantChapterFields(fields, { label: "补缺失" });
+        if (receipt) {
+          toast.success(`已补 ${n} 项并保存`);
+          return;
+        }
+      }
+      const patch = ogPatchFromFills(fills);
       setOgForm((f) => ({ ...f, ...patch }));
-      setOgEditing(true); // 补全产物要在表单里过目——直接落到编辑态
+      setOgEditing(true);
       toast.success(`已补 ${n} 项，检查后保存`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "补全失败，请重试");
@@ -811,7 +827,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
       setGapsLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, chapterRef, ogForm]);
+  }, [projectId, chapterRef, ogForm, chTab, archived, applyAssistantChapterFields]);
 
   // ── 章内剧情（c-plot-split）：门槛拦截 → 三版抽卡 → 采纳/撤销 → 提示词软提示 ──
   const plotDraw = usePlotDraw(projectId, chapterRef);

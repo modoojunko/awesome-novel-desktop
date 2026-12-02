@@ -28,6 +28,8 @@ export interface AssistantFieldFillOptions {
   record?: (text: string, revert: () => void | Promise<void>) => void;
   /** 目标控件定位；默认 [data-ai-field="<field>"]。 */
   resolveElement?: (field: string) => Element | null;
+  /** 切换书/章/卷时 abort 在途动画并作废旧队列（缺省不重置）。 */
+  resetKey?: string;
 }
 
 export interface ApplyMeta {
@@ -68,6 +70,7 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
   const chainRef = useRef<Promise<unknown>>(Promise.resolve());
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const generationRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -76,6 +79,12 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
       abortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    generationRef.current += 1;
+    abortRef.current?.abort();
+    chainRef.current = Promise.resolve();
+  }, [options.resetKey]);
 
   const runApply = useCallback(
     async (patch: Record<string, unknown>, meta: ApplyMeta): Promise<string> => {
@@ -92,6 +101,7 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
       const before: Record<string, unknown> = {};
       for (const field of fields) before[field] = readRef.current()[field];
 
+      const generation = generationRef.current;
       const controller = new AbortController();
       abortRef.current?.abort();
       abortRef.current = controller;
@@ -117,6 +127,9 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
         flashField(resolveRef.current(field));
       }
 
+      if (!mountedRef.current || generation !== generationRef.current) {
+        throw new FillAbortedError();
+      }
       // 动画后写最终值（逐项/逐字最后一步可能不是精确终态）
       writeRef.current(patch);
       await saveRef.current(patch);

@@ -136,3 +136,44 @@ describe("useAssistantFieldFill", () => {
     expect(form.current.synopsis).toBe("第二版");
   });
 });
+
+describe("useAssistantFieldFill · 切书/切章取消", () => {
+  it("resetKey 变化：中止动画、Promise 落地、不再保存", async () => {
+    motion(false);
+    const rafCbs: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafCbs.push(cb);
+      return rafCbs.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const save = vi.fn().mockResolvedValue(undefined);
+    const form = { current: { synopsis: "旧" } as Record<string, unknown> };
+    const el = document.createElement("div");
+    Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    el.scrollIntoView = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ resetKey }: { resetKey: string }) =>
+        useAssistantFieldFill({
+          specs: { synopsis: { kind: "text" } },
+          read: () => form.current,
+          write: (patch) => {
+            form.current = { ...form.current, ...patch };
+          },
+          saveFields: save,
+          resetKey,
+          resolveElement: () => el,
+        }),
+      { initialProps: { resetKey: "p1" } },
+    );
+
+    let pending: Promise<string> | null = null;
+    act(() => {
+      pending = result.current.applyPatchVisible({ synopsis: "新简介" }, { receipt: "x" });
+    });
+    await vi.waitFor(() => expect(rafCbs.length).toBeGreaterThan(0));
+    rerender({ resetKey: "p2" });
+    await expect(pending).rejects.toBeInstanceOf(Error);
+    expect(save).not.toHaveBeenCalled();
+  });
+});

@@ -1499,6 +1499,7 @@ const IntroPanel = forwardRef<
       saveFields: saveSynopsis,
       record: (text, revert) => recordChange(text, () => {}, revert),
       resolveElement: () => taRef.current,
+      resetKey: projectId,
     });
 
     useEffect(() => {

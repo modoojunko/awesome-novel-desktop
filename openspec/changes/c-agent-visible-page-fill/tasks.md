@@ -35,7 +35,7 @@
 
 - [x] 5.1 `chapterForm.ts` 增加后端 10 字段 ↔ OgForm 映射与 partial 构造；验收＝单测逐字段对拍、未知字段拒绝
 - [x] 5.2 `ChapterWorkspace` 增加 `applyAssistantChapterFields`：可见填入、进入编辑态、`saveChapterPatch` 只提交本次字段、ogForm/ogSnapRef 只合并本次键；注册 `chapter:<pid>:<ref>:*`（章纲页签+当前章+非归档+已加载）；验收＝单测覆盖概要与目标字数、其它字段不变
-- [ ] 5.3 `write_chapter_fields` step_end 重放接入；「补缺失」改可见填入+自动保存；验收＝单测当前章写入后 3s 自动保存不回退、写别的章/归档回退后台
+- [x] 5.3 `write_chapter_fields` step_end 重放接入；「补缺失」改可见填入+自动保存；验收＝单测当前章写入后 3s 自动保存不回退、写别的章/归档回退后台
 - [x] 5.4 回归钉：助手写入后作家编辑其它字段并触发自动保存，助手字段保持新值；同族双字段都显示；验收＝新增回归单测明确断言旧快照不覆盖
 
 ## 6. P3 其余页面（文风/伏笔/角色/卷纲）

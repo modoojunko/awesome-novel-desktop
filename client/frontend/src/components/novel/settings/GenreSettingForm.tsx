@@ -479,6 +479,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
     write: writeFields,
     saveFields: saveFieldPayload,
     record: (text, revert) => recordChange(text, () => {}, revert),
+    resetKey: projectId,
     resolveElement: (field) => {
       const key = field === "sub_genre" || field === "core_promise" ? "theme" : field;
       if (field === "core_promise") {

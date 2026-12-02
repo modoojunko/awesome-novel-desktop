@@ -322,6 +322,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     write: writeFields,
     saveFields: saveFieldPayload,
     record: (text, revert) => record(text, () => {}, revert),
+    resetKey: projectId,
     resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
 
