@@ -313,3 +313,56 @@ def test_supports_latest_reminder_matrix():
         api_key="k", base_url="https://x/anthropic", model="m",
         api_format="anthropic", vendor="deepseek",
     ).supports_latest_reminder() is False
+
+
+class _StatusError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        self.status_code = status
+        super().__init__(message)
+
+
+def test_tools_rejection_raises_signal_and_remembers_base(monkeypatch):
+    """端点拒 tools：抛 ToolsUnsupportedError，并记住该 base 走文本兜底。"""
+    import ai_client as mod
+
+    base = "https://reject-tools.example/v1"
+    mod._NATIVE_TOOLS_UNSUPPORTED_BASES.discard(base)
+
+    class _Completions:
+        async def create(self, **kwargs):
+            raise _StatusError(400, "tools are not supported by this model")
+
+    class _Reject:
+        def __init__(self, **kwargs) -> None:
+            self.chat = type("Chat", (), {"completions": _Completions()})()
+
+    monkeypatch.setattr(mod, "AsyncOpenAI", lambda **kw: _Reject())
+    c = mod.AIClient(api_key="k", base_url=base, model="m", vendor="glm")
+
+    async def _run():
+        try:
+            async for _ev in c.chat_stream(
+                model="m", system="", messages=[{"role": "user", "content": "x"}],
+                tools=TOOL_SPEC,
+            ):
+                pass
+        except mod.ToolsUnsupportedError:
+            return True
+        return False
+
+    assert _run_async(_run()) is True
+    assert c.supports_native_tools() is False
+    assert c.capabilities().native_tools is False
+    mod._NATIVE_TOOLS_UNSUPPORTED_BASES.discard(base)
+
+
+def test_forget_native_tools_unsupported_cache():
+    """配置变更重置：按 base 清或全清，允许重新尝试 native tools。"""
+    import ai_client as mod
+
+    mod._NATIVE_TOOLS_UNSUPPORTED_BASES.update({"https://a/v1", "https://b/v1"})
+    mod.forget_native_tools_unsupported("https://a/v1")
+    assert "https://a/v1" not in mod._NATIVE_TOOLS_UNSUPPORTED_BASES
+    assert "https://b/v1" in mod._NATIVE_TOOLS_UNSUPPORTED_BASES
+    mod.forget_native_tools_unsupported()
+    assert mod._NATIVE_TOOLS_UNSUPPORTED_BASES == set()

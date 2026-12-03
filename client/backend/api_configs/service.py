@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 from datetime import UTC, datetime
@@ -25,7 +26,19 @@ from .crypto import decrypt_api_key, encrypt_api_key
 from .schemas import mask_api_key
 from .vendor import detect_vendor, resolve_vendor
 
+logger = logging.getLogger(__name__)
+
 # ── ApiConfig CRUD ─────────────────────────────────────────────────────────
+
+
+def _reset_native_tools_cache() -> None:
+    """配置变更后清掉运行时 tools 拒绝记忆（允许重新尝试 native tools）。"""
+    try:
+        from ai_client import forget_native_tools_unsupported
+
+        forget_native_tools_unsupported()
+    except Exception:  # noqa: BLE001
+        logger.debug("native tools capability cache reset skipped", exc_info=True)
 
 
 def _first_model(models_json: str | None) -> str | None:
@@ -281,6 +294,7 @@ async def create_api_config(
     db.add(config)
     await db.commit()
     await db.refresh(config)
+    _reset_native_tools_cache()
     return {**_config_to_dict(config), "probe": _probe_payload(outcome)}
 
 
@@ -712,6 +726,7 @@ async def update_api_config(
 
     await db.commit()
     await db.refresh(config)
+    _reset_native_tools_cache()
     result = _config_to_dict(config)
     if outcome is not None:
         result["probe"] = _probe_payload(outcome)
@@ -752,6 +767,7 @@ async def delete_api_config(
 
     config.status = "deleted"
     await db.commit()
+    _reset_native_tools_cache()
 
     return {
         "ok": True,
@@ -779,6 +795,7 @@ async def restore_api_config(
     config.status = "active"
     await db.commit()
     await db.refresh(config)
+    _reset_native_tools_cache()
     return _config_to_dict(config)
 
 

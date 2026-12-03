@@ -531,3 +531,97 @@ async def test_update_plan_native_emits_plan_event(monkeypatch):
     assert run_end["planIncomplete"] == 2
     # 收口安全网：active 降为 pending
     assert [i["status"] for i in run_end["plan"]["items"]] == ["pending", "pending"]
+
+
+@pytest.mark.asyncio
+async def test_native_text_tool_call_is_salvaged(monkeypatch):
+    """native 端点把调用写成文本：salvage 成结构化调用执行，正文无标记。"""
+    _fake_tool(monkeypatch)
+    client = FakeNativeClient(
+        [
+            ('<tool_call>{"name":"read_progress","arguments":{}}</tool_call>', []),
+            ("看完了。", []),
+        ]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看进度")]
+    narr = "".join(
+        e.get("text", "") for e in events if e["type"] in ("narration", "narration_delta")
+    )
+    assert "tool_call" not in narr
+    assert any(e["type"] == "step_start" for e in events)
+    assert loop.result.final_reply == "看完了。"
+
+
+@pytest.mark.asyncio
+async def test_native_unparsed_tool_call_is_retriable_error(monkeypatch):
+    """未能抢救的文本调用：可重试错误，不假完成、不入历史。"""
+    _fake_tool(monkeypatch)
+    client = FakeNativeClient(
+        [('<tool_call>{"name":"nope","arguments":{}}</tool_call>', [])]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    err = next(e for e in events if e["type"] == "error")
+    assert err.get("errorType") == "UnparsedToolCall"
+    assert loop.result.final_reply == ""
+    assistant_rows = [m.get("content") or "" for m in loop.transcript if m.get("role") == "assistant"]
+    assert all("tool_call" not in c for c in assistant_rows)
+
+
+@pytest.mark.asyncio
+async def test_native_fenced_tool_syntax_is_explanation():
+    """代码围栏里的工具语法是讲解，按正常回答收口。"""
+    client = FakeNativeClient(
+        [("Qwen 写法：\n```\n<tool_call><function=x></function></tool_call>\n```\n就这样。", [])]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("讲讲 qwen 的写法")]
+    assert not any(e["type"] == "error" for e in events)
+    assert "Qwen" in loop.result.final_reply
+
+
+class _UnsupportedThenText:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def supports_native_tools(self) -> bool:
+        return True
+
+    async def chat_stream(self, **kwargs):
+        from ai_client import StreamEvent, ToolsUnsupportedError
+
+        self.calls += 1
+        if self.calls == 1:
+            raise ToolsUnsupportedError("tools not supported")
+        yield StreamEvent(
+            text='{"action":"final","reply":"好。"}', is_done=True, tokens=1, tokens_in=1
+        )
+
+    async def chat(self, **kwargs):
+        return "压缩摘要"
+
+
+@pytest.mark.asyncio
+async def test_tools_unsupported_switches_to_text_fallback():
+    """端点拒 tools：loop 切线到文本提示词重试本轮，不把 400 抛给作家。"""
+    client = _UnsupportedThenText()
+    loop = AgentLoop(
+        client=client,
+        system="native-prompt",
+        fallback_system="text-prompt",
+        transcript=[],
+        tool_ctx=None,
+        config=LoopConfig(),
+    )
+    events = [e async for e in loop.run("看看")]
+    assert loop.harness == "text"
+    assert loop.system == "text-prompt"
+    assert not any(e["type"] == "error" for e in events)
+    assert loop.result.final_reply == "好。"

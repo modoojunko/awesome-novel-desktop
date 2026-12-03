@@ -645,6 +645,13 @@ async def test_latest_reminder_inserted_before_current_user():
 # ── 协议硬化（c-agent-action-contract）─────────────────────────────
 
 
+def test_retry_nudge_has_example_and_dsml_ban():
+    """纠错重试要带可照抄的形状与禁原生标记——只骂「格式不对」模型还会再犯。"""
+    assert "===ACT===" in loop_mod._RETRY_NUDGE
+    assert "read_progress" in loop_mod._RETRY_NUDGE
+    assert "DSML" in loop_mod._RETRY_NUDGE
+
+
 @pytest.mark.asyncio
 async def test_protocol_error_retries_once_then_final():
     """无哨兵裸片段 → protocol_error 重试一次；坏原文不入转写。"""
@@ -818,3 +825,66 @@ def test_finalize_plan_error_marks_active_failed():
     assert out["items"][0]["status"] == "failed"
     assert out["items"][1]["status"] == "done"
     assert loop_mod._finalize_plan(None, failed=True) is None
+
+
+# ── DSML 原生调用（DeepSeek v4.1 文本协议回退）────────────────────
+
+
+@pytest.mark.asyncio
+async def test_dsml_tool_call_executes_and_never_leaks_markup(monkeypatch):
+    """真机 2026-12-03：deepseek-flash 不走 ===ACT===，吐 DSML 原生标记——
+    抢救成工具动作执行；原文不得上屏、不得进转写（下一轮会被当范本）。"""
+
+    async def fake_run_tool(ctx, name, args):
+        assert name == "read_page_fields"
+        return ToolResult(ok=True, summary="当前设定页：世界（已保存值）")
+
+    fake = Tool(
+        name="read_page_fields", kind="read", args_hint="{}", description="读字段",
+        fn=fake_run_tool,
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "read_page_fields" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    dsml = (
+        "先看这页现值。\n\n"
+        "<｜｜DSML｜｜ calls>\n"
+        '<｜｜DSML｜｜ invoke name="read_page_fields">\n\n'
+        "</｜｜DSML｜｜ invoke>\n"
+        "</｜｜DSML｜｜ calls>"
+    )
+    client = FakeClient([dsml, _final("铁律格空着，我起一稿。")])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("世界的铁律呢")]
+    texts = [
+        e.get("text", "")
+        for e in events
+        if e["type"] in ("narration", "narration_delta")
+    ]
+    assert all("DSML" not in t for t in texts), texts
+    assert any(e["type"] == "step_start" for e in events)
+    assert loop.result.final_reply == "铁律格空着，我起一稿。"
+    assistant_rows = [m["content"] for m in loop.transcript if m["role"] == "assistant"]
+    assert all("DSML" not in (c or "") for c in assistant_rows), assistant_rows
+    # 历史规范成文本协议形态（模型下一轮看到的仍是 ===ACT=== 契约）
+    assert any("===ACT===" in (c or "") for c in assistant_rows)
+
+
+@pytest.mark.asyncio
+async def test_dsml_without_invoke_retries_then_final_never_leaks():
+    bad = "我先看看。\n<｜｜DSML｜｜ calls>\n</｜｜DSML｜｜ calls>"
+    client = FakeClient([bad, _final("看完了。")])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看设定")]
+    assert len(client.calls) == 2
+    narrations = "".join(e["text"] for e in events if e["type"] == "narration")
+    assert "DSML" not in narrations
+    assert loop.result.final_reply == "看完了。"
+    assistant_rows = [m["content"] for m in loop.transcript if m["role"] == "assistant"]
+    assert all("DSML" not in (c or "") for c in assistant_rows), assistant_rows

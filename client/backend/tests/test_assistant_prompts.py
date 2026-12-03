@@ -19,6 +19,15 @@ def test_fallback_act_protocol_contains_real_tool_names():
     assert "<function" not in prompts.ACT_PROTOCOL
 
 
+def test_fallback_act_protocol_has_examples_and_dsml_ban():
+    """2026-12-03 真机：只有抽象说明时 deepseek 回退到自家 DSML 标记——
+    兜底稿必须带完整输出示例，并明确禁掉原生工具标记。"""
+    assert "只学形状" in prompts.ACT_PROTOCOL
+    assert '"action": "tool"' in prompts.ACT_PROTOCOL
+    assert '"action": "final"' in prompts.ACT_PROTOCOL
+    assert "DSML" in prompts.ACT_PROTOCOL
+
+
 def test_build_system_prompt_fallback_path_has_tools(monkeypatch):
     monkeypatch.setattr(prompts, "_layer_or_none", lambda *a, **k: None)
     system = prompts.build_system_prompt("", "书名：测试")
@@ -49,3 +58,19 @@ def test_load_identity_does_not_read_prompt_pack(monkeypatch):
 
     monkeypatch.setattr(prompt_pack, "load_layers", _forbidden)
     assert asyncio.run(identity.load_identity()) == identity.DEFAULT_IDENTITY
+
+
+def test_build_system_prompt_native_has_no_text_protocol():
+    """native harness：系统前缀不得注入 ===ACT===/文本工具目录。"""
+    system = prompts.build_system_prompt("", "书名：测试", native=True)
+    assert "动作协议" not in system
+    assert "工具清单（封闭集" not in system
+    assert "read_progress" not in system  # 文本工具目录不注入
+    assert "tool_calls" in system
+    assert "tools" in system
+
+
+def test_build_system_prompt_text_keeps_protocol_and_catalog():
+    system = prompts.build_system_prompt("", "书名：测试", native=False)
+    assert "===ACT===" in system
+    assert "read_progress" in system
