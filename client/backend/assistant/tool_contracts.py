@@ -32,7 +32,7 @@ class ToolContract:
 
 
 _FIELD_EXAMPLES: dict[str, str] = {
-    "chapter_ref": "第1章",
+    "chapter_ref": "vol-1-ch-7",
     "ref": "vol-1",
     "scope": "volume",
     "query": "关键词",
@@ -283,7 +283,7 @@ def format_arg_error(tool: Tool, violations: list[str]) -> str:
     )
     lines = ["工具参数不符合声明，未执行："]
     lines.extend(f"- {v}" for v in violations)
-    lines.append(f"入参示例：{example}")
+    lines.append(f"入参示例（只示意字段形状，内容按当前书和作家要求填）：{example}")
     lines.append("请按声明修正后重发。")
     return "\n".join(lines)
 

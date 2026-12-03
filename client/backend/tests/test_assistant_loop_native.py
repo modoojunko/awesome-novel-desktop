@@ -151,6 +151,30 @@ async def test_native_multi_call_batch(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_native_text_protocol_leak_is_error_not_final(monkeypatch):
+    """native 模型回退到 ===ACT=== 文本协议：不得当 final 上屏/入历史。"""
+    _fake_tool(monkeypatch)
+    leak = (
+        "我先看进度。\n===ACT===\n"
+        '{"action": "tool", "tool": "read_settings", "args": {"area": "premise"}}'
+    )
+    client = FakeNativeClient([(leak, []), ("不该到这里。", [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and "===ACT===" in e.get("text", "")
+        for e in events
+    )
+    assert all("===ACT===" not in m.get("content", "") for m in loop.transcript)
+
+
+@pytest.mark.asyncio
 async def test_native_unknown_tool_feed_back(monkeypatch):
     """未知工具：tool 结果行回喂错误→模型自纠收口（native 协议语义；文本协议
     的「按 final 降级」口径不适用）。"""

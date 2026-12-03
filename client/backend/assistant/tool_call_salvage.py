@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from assistant.actions import dsml_shape_at, parse_dsml_action
+from assistant.actions import ACT_SENTINEL, dsml_shape_at, parse_dsml_action
 from assistant.text_fences import strip_fenced
 
 KnownNames = set[str] | Callable[[str], bool] | None
@@ -263,12 +263,21 @@ def salvage_tool_calls(text: str, known: KnownNames = None) -> SalvageResult:
     return SalvageResult(prefix=raw.strip())
 
 
-def looks_like_unparsed_tool_call(text: str) -> bool:
-    """剥掉代码围栏后，文本是否仍带工具调用标记（泄漏判据）。"""
+def looks_like_unparsed_tool_call(
+    text: str, *, include_text_protocol: bool = False
+) -> bool:
+    """剥掉代码围栏后，文本是否仍带工具调用标记（泄漏判据）。
+
+    native 路径额外把 ===ACT=== 文本协议算作泄漏：native 模型应只返回
+    结构化 tool_calls，看到文本协议说明它没服从，不能当 final 正文交付。
+    文本协议路径不能开这个开关——合法的 ===ACT=== 由 parse_action 先消费。
+    """
     clean = strip_fenced(text or "")
     if not clean.strip():
         return False
     if dsml_shape_at(clean) >= 0:
+        return True
+    if include_text_protocol and ACT_SENTINEL in clean:
         return True
     low = clean.lower()
     return any(marker in low for marker in _LEAK_MARKERS)

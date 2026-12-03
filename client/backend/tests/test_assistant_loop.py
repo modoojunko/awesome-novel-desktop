@@ -646,10 +646,19 @@ async def test_latest_reminder_inserted_before_current_user():
 
 
 def test_retry_nudge_has_example_and_dsml_ban():
-    """纠错重试要带可照抄的形状与禁原生标记——只骂「格式不对」模型还会再犯。"""
-    assert "===ACT===" in loop_mod._RETRY_NUDGE
-    assert "read_progress" in loop_mod._RETRY_NUDGE
-    assert "DSML" in loop_mod._RETRY_NUDGE
+    """纠错重试要带可照抄的 JSON 形状与禁原生标记——散文缩写不算示例。"""
+    import json
+
+    nudge = loop_mod._RETRY_NUDGE
+    tool_obj = '{"action": "tool", "tool": "read_settings", "args": {"area": "premise"}}'
+    final_obj = '{"action": "final", "tool": "", "args": {}}'
+    assert "===ACT===" in nudge
+    assert "read_settings" in nudge
+    assert "DSML" in nudge
+    assert tool_obj in nudge
+    assert final_obj in nudge
+    assert json.loads(tool_obj)["action"] == "tool"
+    assert json.loads(final_obj)["action"] == "final"
 
 
 @pytest.mark.asyncio

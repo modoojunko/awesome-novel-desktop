@@ -66,6 +66,8 @@ def test_build_system_prompt_native_has_no_text_protocol():
     assert "动作协议" not in system
     assert "工具清单（封闭集" not in system
     assert "read_progress" not in system  # 文本工具目录不注入
+    assert "===ACT===" not in system  # 连禁词都不出现，避免负向提示
+    assert "DSML" not in system
     assert "tool_calls" in system
     assert "tools" in system
 

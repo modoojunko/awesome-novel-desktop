@@ -75,6 +75,20 @@ def test_fenced_explanation_is_not_leak():
     assert res.calls == []
 
 
+def test_text_protocol_is_native_leak_only_when_requested():
+    """native 路径看到 ===ACT=== 就是没服从；文本路径由 parse_action 先消费。"""
+    text = (
+        "我先看进度。\n===ACT===\n"
+        '{"action": "tool", "tool": "read_settings", "args": {"area": "premise"}}'
+    )
+    assert looks_like_unparsed_tool_call(text) is False
+    assert looks_like_unparsed_tool_call(text, include_text_protocol=True) is True
+    fenced = '示例：\n```\n===ACT===\n{"action": "final"}\n```'
+    assert (
+        looks_like_unparsed_tool_call(fenced, include_text_protocol=True) is False
+    )
+
+
 def test_multiple_tool_call_blocks():
     text = (
         '<tool_call>{"name":"read_settings","arguments":{"area":"premise"}}</tool_call>'

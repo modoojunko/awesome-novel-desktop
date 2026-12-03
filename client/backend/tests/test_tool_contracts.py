@@ -53,6 +53,7 @@ def test_format_arg_error_contains_example_and_reason():
     msg = format_arg_error(tool, ["缺少必填字段：area"])
     assert "缺少必填字段：area" in msg
     assert "入参示例" in msg
+    assert "只示意" in msg
 
 
 def test_validate_result_envelope():
@@ -71,3 +72,13 @@ def test_high_traffic_examples_are_semantic_overrides():
         {"stype": "world", "field": "constraints", "value": "死了不能复活"},
     )
     assert CONTRACTS["draft_arc"].input_examples[0]["action"] == "draft"
+
+
+def test_chapter_ref_examples_use_resolvable_refs():
+    """章 ref 示例必须能被 load_chapter 命中；标题不是 ref。"""
+    assert CONTRACTS["read_chapter"].input_examples == (
+        {"chapter_ref": "vol-1-ch-7"},
+    )
+    assert CONTRACTS["write_chapter_fields"].input_examples[0]["chapter_ref"] == (
+        "vol-1-ch-7"
+    )

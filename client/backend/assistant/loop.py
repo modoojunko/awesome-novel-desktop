@@ -91,9 +91,10 @@ STEP_MAX_TOKENS = _env_int("ASSISTANT_STEP_MAX_TOKENS", 4096)
 
 _RETRY_NUDGE = (
     "刚才那步的格式坏了，重来一次。只写两段：一小段给作家看的话（可以为空），"
-    "然后单独一行 ===ACT===，再跟一个动作对象——读进度就写 action=tool、"
-    "tool=read_progress、args 空对象；收口就写 action=final、tool 留空。"
-    "别用 DSML 或其它原生调用标记。"
+    "然后单独一行 ===ACT===，再跟一个 JSON 动作对象。"
+    '要读设定就写 {"action": "tool", "tool": "read_settings", "args": {"area": "premise"}}；'
+    '要收口就写 {"action": "final", "tool": "", "args": {}}。'
+    "工具名按你原本要做的事选，别改成读设定；别用 DSML 或其它原生调用标记。"
 )
 
 _PROTOCOL_FAIL_REPLY = "（刚才那一步没走通，我先停住。你再说一句，我重来。）"
@@ -1097,7 +1098,9 @@ class AgentLoop:
                         run_id,
                         [c.name for c in salvaged.calls],
                     )
-                elif looks_like_unparsed_tool_call(full_text):
+                elif looks_like_unparsed_tool_call(
+                    full_text, include_text_protocol=True
+                ):
                     # 半截标记不落历史；错误卡可重试，不把泄漏当回答
                     self.result.degraded = True
                     self.transcript.append(
@@ -1115,7 +1118,9 @@ class AgentLoop:
 
             # 即使本轮有合法结构化 tool_calls，正文里混入的工具标记也不能上屏/
             # 入历史：只保留标记前叙述；救不出可读前缀时整段丢弃。
-            if native_calls and full_text and looks_like_unparsed_tool_call(full_text):
+            if native_calls and full_text and looks_like_unparsed_tool_call(
+                full_text, include_text_protocol=True
+            ):
                 cleaned = salvage_tool_calls(full_text, known)
                 logger.warning(
                     "native_text_leak_with_tool_calls run=%s tools=%s",

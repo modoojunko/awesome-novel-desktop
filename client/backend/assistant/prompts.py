@@ -38,7 +38,7 @@ ACT_PROTOCOL = f"""每一步分两段输出。第一段：用普通文字直接�
 action=tool：哨兵前的话是你调工具前想对作家说的话（可为空），调一次工具，结果会作为下一条消息给你。
 action=final：哨兵前的话就是给作家的完整回答。
 
-工具调用只走上面这种 JSON；不要用供应商原生的工具标记（例如 <｜｜DSML｜｜...>、<||DSML||...>、<tool_calls>、<invoke>），也不要写 XML/HTML 标签调工具。
+工具调用只走下面示例这种 JSON；不要用供应商原生的工具标记（例如 <｜｜DSML｜｜...>、<||DSML||...>、<tool_calls>、<invoke>），也不要写 XML/HTML 标签调工具。
 
 工具清单（封闭集，禁止编造清单外的工具）：
 {tool_catalog_text()}
@@ -61,7 +61,7 @@ action=final：哨兵前的话就是给作家的完整回答。
 # native function calling 提示词（缺包兜底）：工具 schema 随请求下发，模型返回
 # 结构化 tool_calls。不得再出现文本动作协议——两者同时存在会互相打架。
 NATIVE_TOOLS_PROMPT = """工具调用已随本次请求以 tools 形式下发。按工具描述与入参 schema 直接调用；工具结果会作为 tool 消息返回，需要时继续调用，不需要就直接用普通文字回答作家。
-不要输出 ===ACT===、JSON 动作对象、DSML、XML 或任何文本形式的工具调用标记——工具调用只走结构化 tool_calls。"""
+工具调用只走结构化 tool_calls；不要用普通文字模拟工具调用，也不要输出任何文本形式的工具调用标记。"""
 
 
 def _layer_or_none(name: str, **values: str) -> str | None:
