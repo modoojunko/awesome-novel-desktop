@@ -102,7 +102,7 @@ OpenWorker 的通用做法（`/Users/modoojunko/Desktop/coding/openworker`）：
 
 启动校验：注册表与契约双向对拍，每个工具必须有契约；缺契约/孤儿直接 fail loud。
 
-执行前 gate（native 与文本同构）：模型给的 args 不符合 schema → **不执行、不弹授权卡**；把「缺什么/类型错/未知参数」＋该工具合法示例作为 tool result 回喂；同一工具最多 2 次（`ARG_RETRY_LIMIT`），成功执行即清账；超限发 `InvalidToolArgs` 可重试错误，不进入无限循环。执行后校验 `ToolResult` envelope（ok/summary/card/meta），坏形状收口为工具错误并记日志。
+执行前 gate（native 与文本同构）：模型给的 args 不符合 schema → **不执行、不弹授权卡**；把「缺什么/类型错/未知参数」＋该工具合法示例作为 tool result 回喂；同一工具最多 2 次（`ARG_RETRY_LIMIT`），另设单 run 参数错误总预算 6 次（`ARG_ERROR_BUDGET`，env 可覆盖），成功执行即清账；任一上限触发即发 `InvalidToolArgs` 可重试错误，不进入无限循环。高频工具（read_page_fields/read_settings/read_progress/draft_arc/write_settings_field）用语义化示例 override，schema 派生是底线。执行后校验 `ToolResult` envelope（ok/summary/card/meta），坏形状收口为工具错误并记日志。
 
 **为什么示例不进提示词**：61 个工具的示例全量注入会撑前缀、诱导模型背示例；契约存在代码里，只在**校验失败时**回喂当前工具那一份，既满足“每个工具有输入输出形状”，又不占常驻 token。
 

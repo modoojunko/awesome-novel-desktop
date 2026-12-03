@@ -53,7 +53,7 @@ harness 判定 SHALL 单一来源（显式 env 优先，否则按 provider 能�
 
 native 与文本兜底两条路径在执行任何工具前 SHALL 按该工具的输入契约校验模型给的参数。参数不符合 required/type/enum/未知键约束时，SHALL NOT 执行工具、SHALL NOT 弹写类授权卡；SHALL 把具体违规与该工具的合法输入示例作为 tool 结果回喂给模型，允许其修正后重试。
 
-同一工具连续参数错误的容忍次数 SHALL 有上限（默认 2 次，成功执行即清零）；超过上限 SHALL 以可辨识的可重试错误（如 `InvalidToolArgs`）收口，SHALL NOT 无限循环或假完成。工具执行后 SHALL 校验 `ToolResult` envelope（ok/summary/card/meta）；坏形状 SHALL 收口为工具错误并留日志，SHALL NOT 把坏结果喂给模型。
+同一工具连续参数错误的容忍次数 SHALL 有上限（默认 2 次，成功执行即清零），并 SHALL 另设单 run 参数错误总预算（默认 6 次），防止模型换工具继续试；任一上限触发 SHALL 以可辨识的可重试错误（如 `InvalidToolArgs`）收口，SHALL NOT 无限循环或假完成。工具执行后 SHALL 校验 `ToolResult` envelope（ok/summary/card/meta）；坏形状 SHALL 收口为工具错误并留日志，SHALL NOT 把坏结果喂给模型。
 
 参数示例 SHALL 只在校验失败时回喂，SHALL NOT 进入系统前缀。自由散文的最终回答没有 JSON Schema，本要求 SHALL NOT 假装校验其语义格式；泄漏检测仍按既有“无协议/无 DSML/无工具 JSON”口径执行。
 

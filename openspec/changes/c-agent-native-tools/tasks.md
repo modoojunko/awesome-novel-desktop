@@ -45,7 +45,7 @@
 
 - [x] 6.5.1 新增 `ToolContract`：输入 schema（复用 `Tool.parameters`）＋schema 派生合法形状示例＋输出形状/envelope 示例；验证：每个注册工具契约覆盖，`tests/test_tool_contracts.py::test_generated_examples_are_schema_valid` 通过。
 - [x] 6.5.2 启动双向校验：缺契约/孤儿 fail loud；验证：`validate_tool_contracts()==[]`、覆盖测试通过。
-- [x] 6.5.3 native/文本执行前 args 校验：不合声明不执行、不弹授权卡，回喂具体错误＋合法示例；同一工具 2 次上限，成功即清账，超限 `InvalidToolArgs`；验证：native/文本坏参数重试与超限测试通过。
+- [x] 6.5.3 native/文本执行前 args 校验：不合声明不执行、不弹授权卡，回喂具体错误＋合法示例；同一工具 2 次上限＋单 run 总预算 6 次，成功即清账，超限 `InvalidToolArgs`；验证：native/文本坏参数重试与超限测试通过。
 - [x] 6.5.4 工具结果 envelope 校验：坏 `ToolResult` 收口为工具错误并留日志；验证：`test_bad_tool_result_envelope_coerced_to_tool_error` 通过。
 - [x] 6.5.5 黄金集 stub 改用契约示例，避免用坏 args 测路由；验证：`tests/test_assistant_golden.py` 26 passed。
 

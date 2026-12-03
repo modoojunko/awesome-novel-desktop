@@ -712,3 +712,28 @@ async def test_native_valid_call_with_leaked_text_is_sanitized(monkeypatch):
     ]
     assert all("tool_call" not in c for c in assistant_rows)
     assert loop.result.final_reply == "看完了。"
+
+
+@pytest.mark.asyncio
+async def test_arg_error_budget_stops_cross_tool_loop(monkeypatch):
+    """全局参数错误预算：未到单工具上限也会被总闸拦（防止换工具继续烧）。"""
+    async def fake_run_tool(ctx, name, args):
+        raise AssertionError("不应执行")
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    monkeypatch.setattr(loop_mod, "ARG_ERROR_BUDGET", 1)
+
+    bad = ("", [_tc(0, "read_progress", {"bogus": 1})])
+    client = FakeNativeClient([bad, bad])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    err = next(e for e in events if e["type"] == "error")
+    assert err.get("errorType") == "InvalidToolArgs"
+    assert loop.result.final_reply == ""

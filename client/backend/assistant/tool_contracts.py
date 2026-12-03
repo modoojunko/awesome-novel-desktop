@@ -31,11 +31,63 @@ class ToolContract:
     output_example: str
 
 
-def _example_string(spec: dict[str, Any]) -> str:
-    """字符串示例：枚举取首值；描述里「如 xxx」取 xxx；否则占位文本。"""
+_FIELD_EXAMPLES: dict[str, str] = {
+    "chapter_ref": "第1章",
+    "ref": "vol-1",
+    "scope": "volume",
+    "query": "关键词",
+    "title": "标题示例",
+    "name": "角色名",
+    "content": "内容示例",
+    "material": "故事素材",
+    "constraints": "写法约束",
+    "value": "字段值",
+    "action": "draft",
+    "topic": "世界铁律",
+    "shape": "text",
+    "chapter": "第1章",
+}
+
+# 高频工具的语义化示例 override（schema 派生是底线，这些让错误回喂更像人话）
+_CONTRACT_OVERRIDES: dict[str, dict[str, Any]] = {
+    "read_page_fields": {
+        "input_examples": ({},),
+        "output_shape": "当前页字段名＋已保存值（文本；未保存项有标记）",
+    },
+    "read_settings": {
+        "input_examples": ({"area": "premise"},),
+        "output_shape": "按分区返回文本（含哪些没填）",
+    },
+    "read_progress": {
+        "input_examples": ({},),
+        "output_shape": "各章归档/正文进度（含 frontier 章）",
+    },
+    "draft_arc": {
+        "input_examples": (
+            {
+                "action": "draft",
+                "material": "主角穿越到魔兽世界，靠术士契约变强",
+                "constraints": "冷硬、节奏快",
+            },
+        ),
+        "output_shape": "候选摘要（summary）＋主线产物卡（card）",
+    },
+    "write_settings_field": {
+        "input_examples": (
+            {"stype": "world", "field": "constraints", "value": "死了不能复活"},
+        ),
+        "output_shape": "写入回执（summary）",
+    },
+}
+
+
+def _example_string(spec: dict[str, Any], key: str = "") -> str:
+    """字符串示例：枚举取首值；字段名映射优先；描述里「如 xxx」取 xxx。"""
     enum = spec.get("enum")
     if enum:
         return str(enum[0])
+    if key in _FIELD_EXAMPLES:
+        return _FIELD_EXAMPLES[key]
     desc = str(spec.get("description") or "")
     m = re.search(r"(?:如|例如)[：:\s]*([A-Za-z0-9._\-/]+)", desc)
     if m:
@@ -46,7 +98,7 @@ def _example_string(spec: dict[str, Any]) -> str:
     return "示例"
 
 
-def _example_value(spec: dict[str, Any]) -> Any:
+def _example_value(spec: dict[str, Any], key: str = "") -> Any:
     typ = spec.get("type")
     if typ == "object":
         return _example_from_schema(spec)
@@ -59,7 +111,7 @@ def _example_value(spec: dict[str, Any]) -> Any:
         return minimum if isinstance(minimum, (int, float)) else 0
     if typ == "null":
         return None
-    return _example_string(spec)
+    return _example_string(spec, key)
 
 
 def _example_from_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
@@ -68,7 +120,7 @@ def _example_from_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
         return {}
     props = schema.get("properties") or {}
     return {
-        key: _example_value(spec if isinstance(spec, dict) else {})
+        key: _example_value(spec if isinstance(spec, dict) else {}, key)
         for key, spec in props.items()
     }
 
@@ -104,13 +156,16 @@ def _output_example(tool: Tool) -> str:
 def _build() -> dict[str, ToolContract]:
     out: dict[str, ToolContract] = {}
     for tool in TOOL_REGISTRY:
+        override = _CONTRACT_OVERRIDES.get(tool.name, {})
         out[tool.name] = ToolContract(
             name=tool.name,
             input_schema=tool.parameters or {"type": "object", "properties": {}},
-            input_examples=_example_from_hint(tool),
+            input_examples=override.get("input_examples")
+            or _example_from_hint(tool),
             input_hint=tool.args_hint or "{}",
-            output_shape=_output_shape(tool),
-            output_example=_output_example(tool),
+            output_shape=override.get("output_shape") or _output_shape(tool),
+            output_example=override.get("output_example")
+            or _output_example(tool),
         )
     return out
 

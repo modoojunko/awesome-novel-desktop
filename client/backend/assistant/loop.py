@@ -62,6 +62,8 @@ logger = logging.getLogger(__name__)
 
 # 同一工具连续坏参数的最大容忍次数（含首次）；超过即错误收口，不无限循环。
 ARG_RETRY_LIMIT = 2
+# 单 run 参数错误总预算：模型换工具继续试也会被总闸拦住（防止 2×N 工具循环）。
+ARG_ERROR_BUDGET = int(os.environ.get("ASSISTANT_ARG_ERROR_BUDGET") or 6)
 
 
 # env fail-soft（write/router.py:43-53 同款）
@@ -283,6 +285,7 @@ class AgentLoop:
         self.result = LoopResult()
         # 工具参数格式重试账（per run，按工具名计数；成功执行/换工具不受影响）
         self._arg_retries: dict[str, int] = {}
+        self._arg_errors = 0
         self.transcript.append({"role": "user", "content": user_input})
         yield {"type": "run_start", "runId": run_id}
         started = time.monotonic()
@@ -843,6 +846,7 @@ class AgentLoop:
                 self._arg_retries[action.tool] = (
                     self._arg_retries.get(action.tool, 0) + 1
                 )
+                self._arg_errors += 1
                 self.transcript.append(
                     {
                         "role": "user",
@@ -853,11 +857,14 @@ class AgentLoop:
                     run_id, step_no, action.tool, action.args
                 ):
                     yield ev
-                if self._arg_retries[action.tool] > ARG_RETRY_LIMIT:
+                if (
+                    self._arg_retries[action.tool] > ARG_RETRY_LIMIT
+                    or self._arg_errors > ARG_ERROR_BUDGET
+                ):
                     self.result.degraded = True
                     yield {
                         "type": "error",
-                        "message": "模型连续几次给的工具参数都不符合格式，这一步先停下。重试一次，或换一个更稳的模型。",
+                        "message": "模型的工具参数多次不符合格式，这一步先停下。重试一次，或换一个更稳的模型。",
                         "errorType": "InvalidToolArgs",
                     }
                     break
@@ -1202,6 +1209,7 @@ class AgentLoop:
                 )
                 if violations:
                     self._arg_retries[name] = self._arg_retries.get(name, 0) + 1
+                    self._arg_errors += 1
                     self.transcript.append(
                         {
                             "role": "tool",
@@ -1211,7 +1219,10 @@ class AgentLoop:
                     )
                     for ev in self._arg_error_events(run_id, step_no, name, args):
                         yield ev
-                    if self._arg_retries[name] > ARG_RETRY_LIMIT:
+                    if (
+                        self._arg_retries[name] > ARG_RETRY_LIMIT
+                        or self._arg_errors > ARG_ERROR_BUDGET
+                    ):
                         for j in range(idx + 1, len(native_calls)):
                             self.transcript.append(
                                 {
@@ -1223,7 +1234,7 @@ class AgentLoop:
                         self.result.degraded = True
                         yield {
                             "type": "error",
-                            "message": "模型连续几次给的工具参数都不符合格式，这一步先停下。重试一次，或换一个更稳的模型。",
+                            "message": "模型的工具参数多次不符合格式，这一步先停下。重试一次，或换一个更稳的模型。",
                             "errorType": "InvalidToolArgs",
                         }
                         return

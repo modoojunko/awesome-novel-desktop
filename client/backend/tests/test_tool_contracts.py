@@ -62,3 +62,12 @@ def test_validate_result_envelope():
     bad.ok = "yes"  # type: ignore[assignment]
     assert any("ok" in e for e in validate_result(bad))
     assert validate_result(object()) != []
+
+
+def test_high_traffic_examples_are_semantic_overrides():
+    assert CONTRACTS["read_settings"].input_examples == ({"area": "premise"},)
+    assert "已保存值" in CONTRACTS["read_page_fields"].output_shape
+    assert CONTRACTS["write_settings_field"].input_examples == (
+        {"stype": "world", "field": "constraints", "value": "死了不能复活"},
+    )
+    assert CONTRACTS["draft_arc"].input_examples[0]["action"] == "draft"

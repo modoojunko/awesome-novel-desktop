@@ -13,7 +13,7 @@ OpenWorker（`/Users/modoojunko/Desktop/coding/openworker`）的通用做法已�
 - **native 提示词去 DSL**：native 系统提示词不再包含 `===ACT===`、JSON 动作示例或文本工具目录；只保留身份、书情与「工具随请求下发，按描述调用」的简短说明。新增 native 模板；文本兜底模板保留。
 - **文本协议只做兜底**：不支持原生 tools 的端点继续走 `===ACT===`，但在其出口补通用文本工具调用 salvage：DSML、`<tool_call>` JSON、Qwen/Hermes `<function=…>` XML、截断 XML、嵌入 `{name,arguments}`、裸 `toolname {args}`；只认本次允许的工具名。
 - **泄漏失败必须可重试收口**：文本里仍有工具调用标记、salvage 也救不回时，本轮以可辨识的可重试错误结束（对齐 OpenWorker `UnparsedToolCall` 语义），SHALL NOT 按正常完成或 final 叙述交付；代码围栏里的“讲解型”语法不判泄漏；半截标记不落历史。
-- **工具契约层（随执行校验，不占系统前缀）**：每个工具配 `ToolContract`——输入 schema（复用 `Tool.parameters`）＋由 schema 派生的形状示例＋输出形状/示例；native/文本执行前校验模型给的 args，不合声明不执行、不弹授权卡，回喂具体错误＋该工具合法示例，同一工具最多 2 次；工具返回后校验 `ToolResult` envelope。示例只在失败时回喂，不把 61 个工具的案例塞进提示词。
+- **工具契约层（随执行校验，不占系统前缀）**：每个工具配 `ToolContract`——输入 schema（复用 `Tool.parameters`）＋由 schema 派生的形状示例＋输出形状/示例；native/文本执行前校验模型给的 args，不合声明不执行、不弹授权卡，回喂具体错误＋该工具合法示例，同一工具最多 2 次，另有单 run 参数错误总预算 6 次；工具返回后校验 `ToolResult` envelope。示例只在失败时回喂，不把 61 个工具的案例塞进提示词。
 - **不做工具 schema 懒加载／`tool_spec` 元工具**：工具 schema 随 native 请求下发；契约层只做校验与错误回喂，不引入“先查规格”门禁。若未来出现长指令型 skill，再按 OpenWorker 的目录＋`load_skill` 模式单独做。
 - **提示词包**：新增 native 助手模板；文本兜底模板保留并沿用现有示例/禁标记 hygiene；C 端缺包兜底同源。
 
