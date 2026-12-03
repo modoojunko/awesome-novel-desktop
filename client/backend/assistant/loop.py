@@ -306,6 +306,7 @@ class AgentLoop:
                 async for ev in inner:
                     yield ev
             except ToolsUnsupportedError:
+                logger.warning("native_tools_unsupported_fallback run=%s", run_id)
                 # 端点拒绝 tools：切文本兜底提示词，重试本轮（native 失败步未发
                 # step_start，回退步数计数保持步号一致）。
                 await inner.aclose()
@@ -467,7 +468,7 @@ class AgentLoop:
         }
 
     def _arg_error_events(
-        self, run_id: str, step_no: int, tool_name: str, args: dict[str, Any]
+        self, run_id: str, step_no: int | str, tool_name: str, args: dict[str, Any]
     ) -> list[dict[str, Any]]:
         """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。"""
         from assistant.scopes import domain_of_thread
@@ -498,7 +499,7 @@ class AgentLoop:
     async def _emit_step(
         self,
         run_id: str,
-        step_no: int,
+        step_no: int | str,
         tool_name: str,
         label: str,
         args: dict[str, Any],
@@ -688,6 +689,7 @@ class AgentLoop:
                     salvaged = salvage_tool_calls(full_text, known)
                     if salvaged.calls:
                         first = salvaged.calls[0]
+                        logger.info("text_salvage tool=%s", first.name)
                         action = Action(
                             kind="tool",
                             tool=first.name,
@@ -847,6 +849,12 @@ class AgentLoop:
                     self._arg_retries.get(action.tool, 0) + 1
                 )
                 self._arg_errors += 1
+                logger.warning(
+                    "tool_args_invalid tool=%s errors=%s total=%s",
+                    action.tool,
+                    self._arg_retries[action.tool],
+                    self._arg_errors,
+                )
                 self.transcript.append(
                     {
                         "role": "user",
@@ -1084,6 +1092,11 @@ class AgentLoop:
                         for i, c in enumerate(salvaged.calls)
                     ]
                     full_text = salvaged.prefix
+                    logger.info(
+                        "native_salvage run=%s tools=%s",
+                        run_id,
+                        [c.name for c in salvaged.calls],
+                    )
                 elif looks_like_unparsed_tool_call(full_text):
                     # 半截标记不落历史；错误卡可重试，不把泄漏当回答
                     self.result.degraded = True
@@ -1175,6 +1188,9 @@ class AgentLoop:
                     yield {"type": "narration", "text": _CANCEL_NOTICE}
                     return
                 call_id = call_rows[idx]["id"]
+                call_step: int | str = (
+                    step_no if len(native_calls) == 1 else f"{step_no}-{idx + 1}"
+                )
                 name = tc.get("name") or ""
                 raw_args = tc.get("arguments")
                 args = raw_args if isinstance(raw_args, dict) else {}
@@ -1210,6 +1226,12 @@ class AgentLoop:
                 if violations:
                     self._arg_retries[name] = self._arg_retries.get(name, 0) + 1
                     self._arg_errors += 1
+                    logger.warning(
+                        "tool_args_invalid tool=%s errors=%s total=%s",
+                        name,
+                        self._arg_retries[name],
+                        self._arg_errors,
+                    )
                     self.transcript.append(
                         {
                             "role": "tool",
@@ -1217,7 +1239,7 @@ class AgentLoop:
                             "content": format_arg_error(tool, violations),
                         }
                     )
-                    for ev in self._arg_error_events(run_id, step_no, name, args):
+                    for ev in self._arg_error_events(run_id, call_step, name, args):
                         yield ev
                     if (
                         self._arg_retries[name] > ARG_RETRY_LIMIT
@@ -1254,7 +1276,7 @@ class AgentLoop:
                 denied_refusal = None
                 step_result = None
                 async for kind, payload in self._emit_step(
-                    run_id, step_no, name, "", args
+                    run_id, call_step, name, "", args
                 ):
                     if kind == "event":
                         yield payload

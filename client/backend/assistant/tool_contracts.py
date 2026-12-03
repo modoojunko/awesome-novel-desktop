@@ -174,7 +174,10 @@ CONTRACTS: dict[str, ToolContract] = _build()
 
 
 def validate_tool_contracts() -> list[str]:
-    """启动校验：注册表与契约双向对拍；缺契约/孤儿/空字段都算错。"""
+    """启动校验：注册表与契约双向对拍；缺契约/孤儿/空字段都算错。
+
+    由 app lifespan 显式调用（不在 import 时抛，避免把校验变成导入副作用）。
+    """
     names = {t.name for t in TOOL_REGISTRY}
     errs: list[str] = []
     missing = sorted(names - set(CONTRACTS))
@@ -190,11 +193,6 @@ def validate_tool_contracts() -> list[str]:
         if not c.output_shape or not c.output_example:
             errs.append(f"{name}: output 契约为空")
     return errs
-
-
-_ERRS = validate_tool_contracts()
-if _ERRS:  # pragma: no cover - 启动即失败
-    raise RuntimeError("工具契约校验失败：" + "；".join(_ERRS))
 
 
 def _type_name(v: Any) -> str:

@@ -139,6 +139,11 @@ async def test_native_multi_call_batch(monkeypatch):
     events = [e async for e in loop.run("hi")]
     assert loop.result.tool_calls == 2
     assert [e["type"] for e in events].count("step_end") == 2
+    starts = [e for e in events if e["type"] == "step_start"]
+    ends = [e for e in events if e["type"] == "step_end"]
+    # 同轮多调用必须各有独立 stepId，否则前端第二张卡会永远挂运行中
+    assert len({e["stepId"] for e in starts}) == 2
+    assert {e["stepId"] for e in starts} == {e["stepId"] for e in ends}
     tool_rows = [m for m in loop.transcript if m.get("role") == "tool"]
     assert len(tool_rows) == 2
     ids = [m["tool_call_id"] for m in tool_rows]
