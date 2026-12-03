@@ -888,3 +888,63 @@ async def test_dsml_without_invoke_retries_then_final_never_leaks():
     assert loop.result.final_reply == "看完了。"
     assistant_rows = [m["content"] for m in loop.transcript if m["role"] == "assistant"]
     assert all("DSML" not in (c or "") for c in assistant_rows), assistant_rows
+
+
+@pytest.mark.asyncio
+async def test_text_invalid_args_not_executed_then_retry_succeeds(monkeypatch):
+    """文本协议同样走工具契约：坏参数不执行、发失败步、回喂示例后重试。"""
+    executed = {"n": 0}
+
+    async def fake_run_tool(ctx, name, args):
+        executed["n"] += 1
+        return ToolResult(ok=True, summary="ok")
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    client = FakeClient(
+        [
+            _tool("read_progress", {"bogus": 1}),
+            _tool("read_progress", {}),
+            _final("看完了。"),
+        ]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    assert executed["n"] == 1  # 坏参数那次没有执行
+    failed = [e for e in events if e["type"] == "step_end" and e.get("ok") is False]
+    assert failed and "参数不符合格式" in failed[0]["resultNote"]
+    tool_rows = [m for m in loop.transcript if m.get("role") == "user" and "[tool result]" in (m.get("content") or "")]
+    assert any("未知参数" in (m.get("content") or "") for m in tool_rows)
+    assert loop.result.final_reply == "看完了。"
+
+
+@pytest.mark.asyncio
+async def test_bad_tool_result_envelope_coerced_to_tool_error(monkeypatch):
+    """工具实现返回坏 ToolResult：harness 收口为工具错误，不把坏形状喂给模型。"""
+    async def fake_run_tool(ctx, name, args):
+        bad = ToolResult(ok=True, summary="ok")
+        bad.ok = "yes"  # type: ignore[assignment]
+        return bad
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    client = FakeClient([_tool("read_progress", {}), _final("看完了。")])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    step_end = next(e for e in events if e["type"] == "step_end")
+    assert step_end["ok"] is False
+    assert "格式异常" in step_end["resultNote"]

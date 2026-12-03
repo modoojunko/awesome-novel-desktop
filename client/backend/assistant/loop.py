@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import os
 import time
 import uuid
@@ -42,19 +43,25 @@ from assistant.actions import (
     protocol_shape_at,
     stream_slice,
 )
-from assistant.tool_call_salvage import (
-    looks_like_unparsed_tool_call,
-    salvage_tool_calls,
-)
-
-# 停止/打断的收口话术（openworker 同款语义：已产出保留，随时可以继续）
-_CANCEL_NOTICE = "好，先停在这里。已产出的内容都保留着，想继续随时说。"
 from assistant.context import build_outbound_window
 from assistant.scopes import (
     out_of_scope_guidance,
     tools_for_thread,
 )
-from assistant.tools import TOOL_REGISTRY, ToolContext, get_tool, run_tool
+from assistant.tool_call_salvage import (
+    looks_like_unparsed_tool_call,
+    salvage_tool_calls,
+)
+from assistant.tool_contracts import format_arg_error, validate_args, validate_result
+from assistant.tools import TOOL_REGISTRY, ToolContext, ToolResult, get_tool, run_tool
+
+# 停止/打断的收口话术（openworker 同款语义：已产出保留，随时可以继续）
+_CANCEL_NOTICE = "好，先停在这里。已产出的内容都保留着，想继续随时说。"
+
+logger = logging.getLogger(__name__)
+
+# 同一工具连续坏参数的最大容忍次数（含首次）；超过即错误收口，不无限循环。
+ARG_RETRY_LIMIT = 2
 
 
 # env fail-soft（write/router.py:43-53 同款）
@@ -274,6 +281,8 @@ class AgentLoop:
         固定话术被模型猜中。None＝纯 agentic（自由输入）。"""
         run_id = uuid.uuid4().hex[:12]
         self.result = LoopResult()
+        # 工具参数格式重试账（per run，按工具名计数；成功执行/换工具不受影响）
+        self._arg_retries: dict[str, int] = {}
         self.transcript.append({"role": "user", "content": user_input})
         yield {"type": "run_start", "runId": run_id}
         started = time.monotonic()
@@ -454,6 +463,35 @@ class AgentLoop:
             "text": "这一轮跑得太久了，我先停在这里——已经产出的内容都在上面。",
         }
 
+    def _arg_error_events(
+        self, run_id: str, step_no: int, tool_name: str, args: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。"""
+        from assistant.scopes import domain_of_thread
+
+        step_id = f"{run_id}-{step_no}"
+        domain = domain_of_thread(str(getattr(self.tool_ctx, "thread", "") or ""))
+        start: dict[str, Any] = {
+            "type": "step_start",
+            "runId": run_id,
+            "stepId": step_id,
+            "tool": tool_name,
+            "label": "参数不符合格式",
+        }
+        end: dict[str, Any] = {
+            "type": "step_end",
+            "runId": run_id,
+            "stepId": step_id,
+            "tool": tool_name,
+            "resultNote": "参数不符合格式，未执行",
+            "ok": False,
+            "args": args,
+        }
+        if domain:
+            start["domain"] = domain
+            end["domain"] = domain
+        return [start, end]
+
     async def _emit_step(
         self,
         run_id: str,
@@ -510,6 +548,15 @@ class AgentLoop:
         # ——coding agent 口径，boss 拍板 2026-11-15）
         api_calls_begin()
         result = await run_tool(self.tool_ctx, tool_name, args)
+        result_errs = validate_result(result)
+        if result_errs:
+            logger.warning(
+                "tool_result_invalid tool=%s errs=%s", tool_name, result_errs
+            )
+            result = ToolResult(
+                ok=False,
+                summary=f"工具返回格式异常（{tool_name}），这一步没有产出可用结果。",
+            )
         api_calls = api_calls_drain()
         note = _step_note(result.summary)
         step_end: dict[str, Any] = {
@@ -788,6 +835,35 @@ class AgentLoop:
                 self.result.final_reply = guidance
                 yield {"type": "narration", "text": guidance}
                 break
+
+            # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体错误＋
+            # 该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
+            violations = validate_args(tool, action.args)
+            if violations:
+                self._arg_retries[action.tool] = (
+                    self._arg_retries.get(action.tool, 0) + 1
+                )
+                self.transcript.append(
+                    {
+                        "role": "user",
+                        "content": f"[tool result] {format_arg_error(tool, violations)}",
+                    }
+                )
+                for ev in self._arg_error_events(
+                    run_id, step_no, action.tool, action.args
+                ):
+                    yield ev
+                if self._arg_retries[action.tool] > ARG_RETRY_LIMIT:
+                    self.result.degraded = True
+                    yield {
+                        "type": "error",
+                        "message": "模型连续几次给的工具参数都不符合格式，这一步先停下。重试一次，或换一个更稳的模型。",
+                        "errorType": "InvalidToolArgs",
+                    }
+                    break
+                continue
+
+            self._arg_retries.pop(action.tool, None)
 
             # 连续同工具同参数＝模型原地重跑（抽卡连抽类）——劝退回喂不执行
             if self._duplicate_call(action.tool, action.args):
@@ -1082,20 +1158,8 @@ class AgentLoop:
                     return
                 call_id = call_rows[idx]["id"]
                 name = tc.get("name") or ""
-                args = tc.get("arguments")
-                if not isinstance(args, dict):
-                    # 坏 JSON 抢救失败按空参执行（宁空勿假——文本协议同口径）
-                    args = {}
-
-                if self._duplicate_call(name, args):
-                    self.transcript.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "content": "这一步和上一步完全相同（同工具同参数），产物已经交付——直接收口，或换一个做法。",
-                        }
-                    )
-                    continue
+                raw_args = tc.get("arguments")
+                args = raw_args if isinstance(raw_args, dict) else {}
 
                 tool = get_tool(name)
                 if tool is None or (allowed is not None and name not in allowed):
@@ -1118,6 +1182,53 @@ class AgentLoop:
                     )
                     continue
 
+                # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体
+                # 错误＋该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
+                violations = (
+                    validate_args(tool, raw_args)
+                    if isinstance(raw_args, dict)
+                    else ["arguments 不是 JSON 对象"]
+                )
+                if violations:
+                    self._arg_retries[name] = self._arg_retries.get(name, 0) + 1
+                    self.transcript.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": format_arg_error(tool, violations),
+                        }
+                    )
+                    for ev in self._arg_error_events(run_id, step_no, name, args):
+                        yield ev
+                    if self._arg_retries[name] > ARG_RETRY_LIMIT:
+                        for j in range(idx + 1, len(native_calls)):
+                            self.transcript.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": call_rows[j]["id"],
+                                    "content": "已停止——参数格式连续错误。",
+                                }
+                            )
+                        self.result.degraded = True
+                        yield {
+                            "type": "error",
+                            "message": "模型连续几次给的工具参数都不符合格式，这一步先停下。重试一次，或换一个更稳的模型。",
+                            "errorType": "InvalidToolArgs",
+                        }
+                        return
+                    continue
+
+                if self._duplicate_call(name, args):
+                    self.transcript.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": "这一步和上一步完全相同（同工具同参数），产物已经交付——直接收口，或换一个做法。",
+                        }
+                    )
+                    continue
+
+                self._arg_retries.pop(name, None)
                 denied_refusal = None
                 step_result = None
                 async for kind, payload in self._emit_step(

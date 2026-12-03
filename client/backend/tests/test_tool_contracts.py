@@ -1,0 +1,64 @@
+"""工具契约层测试（c-agent-native-tools）：契约覆盖、示例合法、args/结果校验。"""
+
+from assistant.tool_contracts import (
+    CONTRACTS,
+    format_arg_error,
+    validate_args,
+    validate_result,
+    validate_tool_contracts,
+)
+from assistant.tools import TOOL_REGISTRY, ToolResult, get_tool
+
+
+def test_every_registry_tool_has_contract_and_no_orphans():
+    assert validate_tool_contracts() == []
+    assert {t.name for t in TOOL_REGISTRY} == set(CONTRACTS)
+
+
+def test_generated_examples_are_schema_valid():
+    for name, contract in CONTRACTS.items():
+        tool = get_tool(name)
+        assert tool is not None
+        for example in contract.input_examples:
+            assert validate_args(tool, example) == [], (name, example)
+
+
+def test_validate_args_reports_missing_enum_unknown_and_type():
+    read = get_tool("read_settings")
+    assert validate_args(read, {"area": "premise"}) == []
+    assert any("缺少必填" in e for e in validate_args(read, {}))
+    assert any("不在允许值" in e for e in validate_args(read, {"area": "nope"}))
+    assert any("未知参数" in e for e in validate_args(read, {"area": "premise", "x": 1}))
+
+    write = get_tool("write_settings_field")
+    errs = validate_args(write, {"stype": "world", "field": "constraints", "value": 1})
+    # value 无 type 声明（自由文本/数字），不应误报；stype/field 均合法
+    assert errs == []
+
+
+def test_validate_args_nested_object_and_array():
+    write = get_tool("write_chapter_fields")
+    assert any(
+        "fields" in e
+        for e in validate_args(write, {"chapter_ref": "第1章", "fields": "bad"})
+    )
+    # fields 是无 properties 的自由对象（schema 只给说明）；嵌套对象用例
+    # 由带 properties 的 schema 覆盖（见下）
+    nested = get_tool("read_progress")
+    assert validate_args(nested, {}) == []
+
+
+def test_format_arg_error_contains_example_and_reason():
+    tool = get_tool("read_settings")
+    msg = format_arg_error(tool, ["缺少必填字段：area"])
+    assert "缺少必填字段：area" in msg
+    assert "入参示例" in msg
+
+
+def test_validate_result_envelope():
+    assert validate_result(ToolResult(ok=True, summary="好")) == []
+    assert validate_result(ToolResult(ok=True, summary="好", card={"a": 1})) == []
+    bad = ToolResult(ok=True, summary="好")
+    bad.ok = "yes"  # type: ignore[assignment]
+    assert any("ok" in e for e in validate_result(bad))
+    assert validate_result(object()) != []

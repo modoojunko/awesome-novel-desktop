@@ -625,3 +625,61 @@ async def test_tools_unsupported_switches_to_text_fallback():
     assert loop.system == "text-prompt"
     assert not any(e["type"] == "error" for e in events)
     assert loop.result.final_reply == "好。"
+
+
+@pytest.mark.asyncio
+async def test_native_invalid_args_not_executed_then_retry_succeeds(monkeypatch):
+    """工具参数不合 schema：不执行、发失败步、回喂示例；模型改对后再执行。"""
+    executed = {"n": 0}
+
+    async def fake_run_tool(ctx, name, args):
+        executed["n"] += 1
+        return ToolResult(ok=True, summary="ok")
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    client = FakeNativeClient(
+        [
+            ("", [_tc(0, "read_progress", {"bogus": 1})]),
+            ("", [_tc(1, "read_progress", {})]),
+            ("看完了。", []),
+        ]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    assert executed["n"] == 1  # 坏参数那次没有执行
+    failed = [e for e in events if e["type"] == "step_end" and e.get("ok") is False]
+    assert failed and "参数不符合格式" in failed[0]["resultNote"]
+    tool_rows = [m for m in loop.transcript if m.get("role") == "tool"]
+    assert any("未知参数" in (m.get("content") or "") for m in tool_rows)
+    assert loop.result.final_reply == "看完了。"
+
+
+@pytest.mark.asyncio
+async def test_native_invalid_args_limit_turns_error(monkeypatch):
+    async def fake_run_tool(ctx, name, args):
+        raise AssertionError("不应执行")
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    bad = ("", [_tc(0, "read_progress", {"bogus": 1})])
+    client = FakeNativeClient([bad, bad, bad])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    err = next(e for e in events if e["type"] == "error")
+    assert err.get("errorType") == "InvalidToolArgs"
+    assert loop.result.final_reply == ""

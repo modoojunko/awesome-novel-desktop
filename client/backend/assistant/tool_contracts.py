@@ -1,0 +1,251 @@
+"""工具契约层（c-agent-native-tools）：每个工具的输入/输出契约＋执行前校验。
+
+分层边界：
+
+- 输入契约：`Tool.parameters`（JSON Schema，单一源）＋ `input_examples`（由
+  `args_hint` 派生的形状示例）。
+- 输出契约：`ToolResult` envelope（ok/summary/card/meta）＋ kind 对应的返回形状。
+- 校验在 harness 执行前/结果后调用；模型参数不合声明时不执行工具，回喂具体
+  错误＋该工具示例，由调用方做有限重试。
+
+示例只在**校验失败时**回喂，不进系统前缀——61 个工具的案例不占常驻 token。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from assistant.tools import TOOL_REGISTRY, Tool, ToolResult
+
+
+@dataclass(frozen=True)
+class ToolContract:
+    name: str
+    input_schema: dict[str, Any]
+    input_examples: tuple[dict[str, Any], ...]
+    input_hint: str
+    output_shape: str
+    output_example: str
+
+
+def _example_string(spec: dict[str, Any]) -> str:
+    """字符串示例：枚举取首值；描述里「如 xxx」取 xxx；否则占位文本。"""
+    enum = spec.get("enum")
+    if enum:
+        return str(enum[0])
+    desc = str(spec.get("description") or "")
+    m = re.search(r"(?:如|例如)[：:\s]*([A-Za-z0-9._\-/]+)", desc)
+    if m:
+        return m.group(1)
+    m = re.match(r"([A-Za-z0-9._\-]+)", desc.strip())
+    if m:
+        return m.group(1)
+    return "示例"
+
+
+def _example_value(spec: dict[str, Any]) -> Any:
+    typ = spec.get("type")
+    if typ == "object":
+        return _example_from_schema(spec)
+    if typ == "array":
+        return []
+    if typ == "boolean":
+        return True
+    if typ in ("integer", "number"):
+        minimum = spec.get("minimum")
+        return minimum if isinstance(minimum, (int, float)) else 0
+    if typ == "null":
+        return None
+    return _example_string(spec)
+
+
+def _example_from_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
+    """按 schema 生成一个**合法的具体形状示例**（枚举取首值、数字取 minimum）。"""
+    if not schema:
+        return {}
+    props = schema.get("properties") or {}
+    return {
+        key: _example_value(spec if isinstance(spec, dict) else {})
+        for key, spec in props.items()
+    }
+
+
+def _example_from_hint(tool: Tool) -> tuple[dict[str, Any], ...]:
+    """优先用 schema 生成合法示例；无 schema 时退回空对象。"""
+    example = _example_from_schema(tool.parameters)
+    if example:
+        return (example,)
+    try:
+        parsed = json.loads(tool.args_hint or "{}")
+        if isinstance(parsed, dict):
+            return (parsed,)
+    except (TypeError, ValueError):
+        pass
+    return ({},)
+
+
+def _output_shape(tool: Tool) -> str:
+    if tool.kind == "read":
+        return "文本摘要（ToolResult.summary）"
+    if tool.kind == "card":
+        return "候选摘要（summary）＋产物卡（card）"
+    return "写入回执（summary）"
+
+
+def _output_example(tool: Tool) -> str:
+    if tool.kind == "card":
+        return '{"ok": true, "summary": "……（候选摘要）", "card": {"...": "..."}}'
+    return '{"ok": true, "summary": "……（该工具返回的可读摘要）"}'
+
+
+def _build() -> dict[str, ToolContract]:
+    out: dict[str, ToolContract] = {}
+    for tool in TOOL_REGISTRY:
+        out[tool.name] = ToolContract(
+            name=tool.name,
+            input_schema=tool.parameters or {"type": "object", "properties": {}},
+            input_examples=_example_from_hint(tool),
+            input_hint=tool.args_hint or "{}",
+            output_shape=_output_shape(tool),
+            output_example=_output_example(tool),
+        )
+    return out
+
+
+CONTRACTS: dict[str, ToolContract] = _build()
+
+
+def validate_tool_contracts() -> list[str]:
+    """启动校验：注册表与契约双向对拍；缺契约/孤儿/空字段都算错。"""
+    names = {t.name for t in TOOL_REGISTRY}
+    errs: list[str] = []
+    missing = sorted(names - set(CONTRACTS))
+    orphan = sorted(set(CONTRACTS) - names)
+    if missing:
+        errs.append(f"缺工具契约：{missing}")
+    if orphan:
+        errs.append(f"孤儿工具契约：{orphan}")
+    for name in sorted(names & set(CONTRACTS)):
+        c = CONTRACTS[name]
+        if not c.input_examples:
+            errs.append(f"{name}: input_examples 为空")
+        if not c.output_shape or not c.output_example:
+            errs.append(f"{name}: output 契约为空")
+    return errs
+
+
+_ERRS = validate_tool_contracts()
+if _ERRS:  # pragma: no cover - 启动即失败
+    raise RuntimeError("工具契约校验失败：" + "；".join(_ERRS))
+
+
+def _type_name(v: Any) -> str:
+    if isinstance(v, bool):
+        return "boolean"
+    if isinstance(v, int):
+        return "integer"
+    if isinstance(v, float):
+        return "number"
+    if isinstance(v, str):
+        return "string"
+    if isinstance(v, list):
+        return "array"
+    if isinstance(v, dict):
+        return "object"
+    if v is None:
+        return "null"
+    return type(v).__name__
+
+
+def _check_type(spec: dict[str, Any], value: Any, path: str, errs: list[str]) -> None:
+    expected = spec.get("type")
+    if not expected:
+        return
+    actual = _type_name(value)
+    ok = (
+        expected == actual
+        or (expected == "number" and actual == "integer")
+        or (expected == "object" and actual == "object")
+    )
+    if not ok:
+        errs.append(f"{path} 类型应为 {expected}，实际为 {actual}")
+
+
+def _validate(spec: dict[str, Any], value: Any, path: str, errs: list[str]) -> None:
+    if not isinstance(spec, dict):
+        return
+    _check_type(spec, value, path, errs)
+    enum = spec.get("enum")
+    if enum is not None and value not in enum:
+        errs.append(f"{path} 不在允许值：{'|'.join(str(v) for v in enum)}")
+    typ = spec.get("type")
+    if typ == "object" and isinstance(value, dict):
+        props = spec.get("properties") or {}
+        required = spec.get("required") or []
+        for key in required:
+            if key not in value:
+                errs.append(f"缺少必填字段：{path + '.' if path else ''}{key}")
+        for key, sub in props.items():
+            if key in value and isinstance(sub, dict):
+                sub_path = f"{path}.{key}" if path else key
+                _validate(sub, value[key], sub_path, errs)
+        # 工具函数按 **kwargs 接收参数；schema 未声明的键会让调用失败，直接拒绝。
+        # properties 显式为空（零参工具）同样拒绝多余参数；无 properties 键才放行。
+        if "properties" in spec:
+            for key in value:
+                if key not in props:
+                    errs.append(f"{path + '.' if path else ''}{key} 是未知参数")
+    elif typ == "array" and isinstance(value, list):
+        items = spec.get("items")
+        if isinstance(items, dict):
+            for i, item in enumerate(value):
+                _validate(items, item, f"{path}[{i}]", errs)
+
+
+def validate_args(tool: Tool, args: Any) -> list[str]:
+    """校验模型给的工具参数；返回人类可读的违规列表（空＝通过）。
+
+    `parameters=None` 的工具（历史零参工具/测试桩）没有声明面，跳过形状校验；
+    有 schema 的工具按 schema 严格校验。
+    """
+    if not isinstance(args, dict):
+        return ["arguments 不是 JSON 对象"]
+    if tool.parameters is None:
+        return []
+    errs: list[str] = []
+    _validate(tool.parameters, args, "", errs)
+    return errs
+
+
+def format_arg_error(tool: Tool, violations: list[str]) -> str:
+    """回喂给模型的参数错误：具体违规＋该工具的合法形状示例，只说人话。"""
+    contract = CONTRACTS.get(tool.name)
+    example = (
+        json.dumps(contract.input_examples[0], ensure_ascii=False)
+        if contract and contract.input_examples
+        else "{}"
+    )
+    lines = ["工具参数不符合声明，未执行："]
+    lines.extend(f"- {v}" for v in violations)
+    lines.append(f"入参示例：{example}")
+    lines.append("请按声明修正后重发。")
+    return "\n".join(lines)
+
+
+def validate_result(result: Any) -> list[str]:
+    """工具结果 envelope 校验；工具实现返回坏形状时由 harness 收口为工具错误。"""
+    errs: list[str] = []
+    if not isinstance(result, ToolResult):
+        return [f"工具结果类型应为 ToolResult，实际为 {_type_name(result)}"]
+    if not isinstance(result.ok, bool):
+        errs.append("ToolResult.ok 必须是布尔")
+    if not isinstance(result.summary, str):
+        errs.append("ToolResult.summary 必须是字符串")
+    if result.card is not None and not isinstance(result.card, dict):
+        errs.append("ToolResult.card 必须是对象或 None")
+    if not isinstance(result.meta, dict):
+        errs.append("ToolResult.meta 必须是对象")
+    return errs
