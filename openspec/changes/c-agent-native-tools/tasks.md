@@ -5,6 +5,8 @@
 - [ ] 1.3 router 按能力位装配 native 与文本两套 system prompt（native 时不注入 `===ACT===`/工具目录；文本时保留），并把两套都交给 loop 以支持运行时降级；验证：两套 prompt 的内容断言，切换后提示词一致。
 - [ ] 1.4 通用能力契约测试：假 provider 覆盖 native 结构化调用、文本协议、tools 被拒降级、native 文本泄漏 salvage/错误四态；验证：四种场景全绿，且新增 provider 不需要改 harness。
 
+- [x] 1.5 transport 类与流式原语文件级拆分：`ai_providers/chat.py`＋`types/errors/streaming/timeouts`；AIClient 只做门面；验证：全量 3713 passed（拆分后复跑）。
+
 ## 2. 运行时 tools 拒绝降级
 
 - [ ] 2.1 客户端识别端点拒绝 `tools`（400/405/明确 unsupported），按 base_url/config 记住 `native_tools=false`，抛可辨识的 `ToolsUnsupported` 信号；验证：模拟拒绝的假客户端触发信号与缓存。

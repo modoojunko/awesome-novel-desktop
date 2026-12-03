@@ -41,7 +41,7 @@ OpenWorker 的通用做法（`/Users/modoojunko/Desktop/coding/openworker`）：
 - `deferred_tools: bool`：是否支持 deferred/tool_search（Chat Completion 为 false）。
 - 可选：`parallel_tool_calls`、`strict_schema`。
 
-`AgentLoop` 只读这些能力位选择策略：
+transport 差异收在 `ai_providers/chat.py`（OpenAI/Anthropic），`StreamEvent`/错误/内联 think/超时原语各自独立在 `ai_providers/{types,errors,streaming,timeouts}.py`；`AIClient` 只做门面与共享件，`AgentLoop` 只读能力位选择策略：
 
 - `native_tools=true` → 通用 native 循环：下发 tools schema，解析结构化 tool_calls，执行并回喂；
 - `native_tools=false` → 通用文本兜底：`===ACT===`＋工具目录＋salvage/错误收口。

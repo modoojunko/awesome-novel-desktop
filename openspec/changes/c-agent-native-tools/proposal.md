@@ -31,7 +31,7 @@ OpenWorker（`/Users/modoojunko/Desktop/coding/openworker`）的通用做法已�
 
 ## Impact
 
-- 代码：`client/backend/ai_client.py`（native 能力矩阵、工具 schema 下发、文本 salvage 接口）、`assistant/loop.py`（native 分支去文本协议、文本兜底 salvage/错误收口、执行前 args 校验/重试/结果 envelope）、`assistant/tool_contracts.py`（工具契约库＋校验）、`assistant/prompts.py`（native/text 模板选择）、`assistant/router.py`（harness 判定与提示词装配）、新增通用 salvage 模块。
+- 代码：`client/backend/ai_client.py`（门面＋共享件）、`ai_providers/`（能力描述、OpenAI/Anthropic transport、StreamEvent/错误/内联 think/超时原语）、`assistant/loop.py`（native 分支去文本协议、文本兜底 salvage/错误收口、执行前 args 校验/重试/结果 envelope）、`assistant/tool_contracts.py`（工具契约库＋校验）、`assistant/prompts.py`（native/text 模板选择）、`assistant/router.py`（harness 判定与提示词装配）、新增通用 salvage 模块。
 - 提示词：`awesome-novel-prompts` 仓新增 native 助手模板、更新文本兜底模板；发新提示词包后对已装客户端生效。
 - 事件/UI：native 路径不再产生 `===ACT===` 或工具 JSON 正文；参数校验失败显示失败工具步（不弹授权卡）；文本兜底泄漏失败使用现有错误卡收尾（不新增组件）。
 - 测试：provider 能力契约测试（假 provider 覆盖 native/text/拒绝 tools 三态）、GLM/OpenAI/DeepSeek native 回归、文本 salvage 各格式、fenced-code 豁免、泄漏可重试错误、工具契约覆盖/示例合法/args 校验/坏结果 envelope/有限重试、native 提示词不含文本协议、全量后端与提示词仓测试。
