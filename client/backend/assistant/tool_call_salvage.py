@@ -43,6 +43,9 @@ _LEAK_MARKERS = (
     "<invoke ",
     "</invoke>",
 )
+_BARE_TOOL_AT = re.compile(
+    r"\b[A-Za-z_][A-Za-z0-9_]{2,}\s*(?:[:=]\s*)?"
+)
 
 
 @dataclass
@@ -291,3 +294,31 @@ def looks_like_unparsed_tool_call(
         return True
     low = clean.lower()
     return any(marker in low for marker in _LEAK_MARKERS)
+
+
+def looks_like_text_tool_syntax(text: str) -> bool:
+    """不认工具名的文本调用形态检测（native 泄漏用，不执行）。
+
+    覆盖未知工具名的 `{"name":...,"arguments":...}` 和正文里任意位置的
+    `toolname {args}`；代码围栏里的讲解先剥除。只用于判泄漏/可重试错误，
+    真正的执行仍走 strict salvage 的白名单。
+    """
+    clean = strip_fenced(text or "")
+    if not clean.strip():
+        return False
+    for _start, sub in _iter_top_objects(clean):
+        obj = _loads(sub)
+        if (
+            isinstance(obj, dict)
+            and isinstance(obj.get("name"), str)
+            and ("arguments" in obj or "parameters" in obj)
+        ):
+            return True
+    for m in _BARE_TOOL_AT.finditer(clean):
+        j = m.end()
+        if j >= len(clean) or clean[j] not in "{[":
+            continue
+        sub = _extract_balanced(clean, j)
+        if sub and isinstance(_loads(sub), dict):
+            return True
+    return False

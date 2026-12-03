@@ -78,6 +78,52 @@ _CONTRACT_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "output_shape": "写入回执（summary）",
     },
+    # required 的自由对象/数组没有子 required，生成器会产空容器；这些工具
+    # 明确拒绝空 fields/payload/updates/items，错误回喂必须给非空安全形状。
+    "write_volume_fields": {
+        "input_examples": (
+            {"ref": "vol-1", "fields": {"summary": "（按当前卷填写）"}},
+        ),
+    },
+    "write_chapter_fields": {
+        "input_examples": (
+            {
+                "chapter_ref": "vol-1-ch-7",
+                "fields": {"summary": "（本章概要）"},
+            },
+        ),
+    },
+    "kb_create_entry": {
+        "input_examples": (
+            {
+                "genre": "都市",
+                "concept": "手法",
+                "title": "（条目标题）",
+                "payload": {
+                    "instruction": "（条目内容）",
+                    "scene": "日常",
+                },
+            },
+        ),
+    },
+    "kb_update_entry": {
+        "input_examples": (
+            {
+                "entry_id": "（从 kb_search 结果取 entry_id）",
+                "fields": {"title": "（新标题）"},
+            },
+        ),
+    },
+    "profile_update": {
+        "input_examples": (
+            {"updates": {"pet_peeves": ["（雷点）"]}},
+        ),
+    },
+    "update_plan": {
+        "input_examples": (
+            {"items": [{"title": "（第一件事）"}]},
+        ),
+    },
 }
 
 

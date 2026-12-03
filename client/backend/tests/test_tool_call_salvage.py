@@ -1,6 +1,7 @@
 """通用文本工具调用 salvage 测试（c-agent-native-tools）。"""
 
 from assistant.tool_call_salvage import (
+    looks_like_text_tool_syntax,
     looks_like_unparsed_tool_call,
     salvage_tool_calls,
 )
@@ -87,6 +88,25 @@ def test_text_protocol_is_native_leak_only_when_requested():
     assert (
         looks_like_unparsed_tool_call(fenced, include_text_protocol=True) is False
     )
+
+
+def test_unknown_text_tool_syntax_detected_without_known_names():
+    """未知工具名也要能判泄漏，不依赖白名单/执行。"""
+    assert looks_like_text_tool_syntax(
+        '{"name":"nuke","arguments":{}}'
+    ) is True
+    assert looks_like_text_tool_syntax('nuke {"x": 1}') is True
+    assert looks_like_text_tool_syntax(
+        '你可以用 nuke {"x": 1} 来看。'
+    ) is True
+    assert looks_like_text_tool_syntax('nuke: {"x": 1}') is True
+    assert looks_like_text_tool_syntax(
+        '你可以用 nuke={"x": 1} 来看。'
+    ) is True
+    assert looks_like_text_tool_syntax(
+        '示例：\n```\n{"name":"nuke","arguments":{}}\n```'
+    ) is False
+    assert looks_like_text_tool_syntax("这里的力量体系只有系统一个来源。") is False
 
 
 def test_multiple_tool_call_blocks():

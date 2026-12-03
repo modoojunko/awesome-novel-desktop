@@ -207,8 +207,8 @@ async def test_native_final_streams_narration_delta(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_native_plain_tool_json_is_not_executed(monkeypatch):
-    """native 正常回答里的裸工具 JSON 不得被 salvage 成真实调用。"""
+async def test_native_plain_tool_json_is_rejected_not_executed(monkeypatch):
+    """native 正常回答里的裸工具 JSON 不得执行，也不得原样当 final 上屏。"""
     executed = []
 
     async def fake_run_tool(ctx, name, args):
@@ -233,8 +233,89 @@ async def test_native_plain_tool_json_is_not_executed(monkeypatch):
     )
     events = [e async for e in loop.run("hi")]
     assert executed == []
-    assert loop.result.final_reply == text
-    assert any(e["type"] == "narration" and e.get("text") == text for e in events)
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_embedded_tool_json_is_rejected_not_executed(monkeypatch):
+    """native 的 {"name","arguments"} 文本形态也要当泄漏错误，不能当正文。"""
+    executed = []
+
+    async def fake_run_tool(ctx, name, args):
+        executed.append((name, args))
+        return ToolResult(ok=True, summary="ok")
+
+    fake = Tool(
+        name="read_progress",
+        kind="read",
+        description="读进度",
+        fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    text = '{"name":"read_progress","arguments":{}}'
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert executed == []
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_unknown_embedded_tool_json_is_rejected(monkeypatch):
+    """未知工具名的嵌入式 JSON 也不能原样当 final。"""
+    text = '{"name":"nuke","arguments":{}}'
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_unknown_bare_tool_after_prose_is_rejected(monkeypatch):
+    """正文前缀后的未知裸工具调用也不能上屏。"""
+    text = '你可以用 nuke {"x": 1} 来看。'
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
 
 
 @pytest.mark.asyncio

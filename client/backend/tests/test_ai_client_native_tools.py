@@ -360,13 +360,52 @@ def test_tools_rejection_raises_signal_and_remembers_base(monkeypatch):
 
 
 def test_tools_rejection_requires_unsupported_wording():
-    """坏 tool_calls 历史的 400 不能误判成端点不支持 tools。"""
+    """坏 tool_calls 历史/schema 级 400 不能误判成端点不支持 tools。"""
     assert AIClient._is_tools_rejection(
         _StatusError(400, "Invalid parameter: tool_calls[0].function.arguments")
     ) is False
     assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool parameter is not allowed")
+    ) is False
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool_calls is not allowed")
+    ) is False
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tools[0].function.name is not allowed")
+    ) is False
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "function_call is not allowed")
+    ) is False
+    assert AIClient._is_tools_rejection(
         _StatusError(400, "tools are not supported by this model")
     ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "function calling is not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "this model does not support tools")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool calling is not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "does not support function calling")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "functions are not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "function call is not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool calls are not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "does not support tool calls")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool_calls is not allowed")
+    ) is False
 
 
 def test_tools_rejection_after_thinking_retry_switches(monkeypatch):

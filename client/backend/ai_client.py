@@ -9,6 +9,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -73,6 +74,32 @@ _THINKING_FORCED_BASES: set[str] = set()
 # 端点明确拒绝 tools 的 base（c-agent-native-tools 运行时降级）：进程内记住，
 # 后续 AIClient 同 base 直接按 native_tools=false 走文本兜底；不依赖模型配置。
 _NATIVE_TOOLS_UNSUPPORTED_KEYS: set[str] = set()
+
+
+# 端点明确拒绝 tools 的句式（能力级，不是参数级）。`tools[0]...` 这类 schema
+# 校验错误不匹配；`tool_calls...` 也不匹配。
+_TOOLS_REJECTION_RE = re.compile(
+    r"\btools?\b(?:\s+(?:is|are|was|were))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\bfunctions?\b(?:\s+(?:is|are|was|were))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\btool[\s_-]+(?:calling|use|choice)\b(?:\s+(?:is|are))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\btool\s+calls?\b(?:\s+(?:is|are))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\bfunction[\s_-]+calling\b(?:\s+(?:is|are))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\bfunction\s+calls?\b(?:\s+(?:is|are))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|(?:does\s+not|doesn't|not)\s+support\s+(?:native\s+)?"
+    r"(?:tools?|tool\s+calls?|tool[\s_-]+(?:calling|use|choice)|functions?|"
+    r"function[\s_-]+calling|function\s+calls?)\b",
+    re.IGNORECASE,
+)
+_TOOLS_REJECTION_ZH_RE = re.compile(
+    r"(?:不支持|无法支持|不允许)[^。\n]{0,20}?(?:工具调用|函数调用)"
+    r"|(?:工具调用|函数调用)[^。\n]{0,20}?(?:不支持|无法支持|不允许)"
+)
 
 
 def _native_tools_key(base_url: str, model: str) -> str:
@@ -573,31 +600,19 @@ class AIClient:
     def _is_tools_rejection(exc: Exception) -> bool:
         """端点是否明确拒绝 tools（原生 function calling 不支持）。
 
-        只在 400/404/405/422 上认，且报错文本须同时出现「不支持」语义与
-        tool/function 主体；不能只看到 ``tool`` 就判——坏 tool_calls 历史的
-        400（如 Invalid parameter: tool_calls[0]...）会把正常端点永久降级。
+        只在 400/404/405/422 上认，且必须是能力级句式（如 tools are not
+        supported / tool calling is not supported / does not support tools）。
+        `tools[0]...` schema 校验错误和 `tool_calls...` 历史错误都不算——
+        它们会把正常端点永久降级。
         """
         status = getattr(exc, "status_code", None)
         if status not in (400, 404, 405, 422):
             return False
-        low = str(exc).lower()
-        unsupported = any(
-            hint in low
-            for hint in (
-                "not support",
-                "doesn't support",
-                "does not support",
-                "unsupported",
-                "not allowed",
-                "不支持",
-                "无法支持",
-                "不允许",
-            )
+        raw = str(exc)
+        return bool(
+            _TOOLS_REJECTION_RE.search(raw)
+            or _TOOLS_REJECTION_ZH_RE.search(raw)
         )
-        subject = any(
-            word in low for word in ("tool", "function", "工具", "函数")
-        )
-        return unsupported and subject
 
     def _remember_tools_rejection(self) -> None:
         """记住该 base 不支持 native tools：本进程后续请求直接走文本兜底。"""

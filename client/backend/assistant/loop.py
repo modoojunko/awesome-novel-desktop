@@ -50,6 +50,7 @@ from assistant.scopes import (
     tools_for_thread,
 )
 from assistant.tool_call_salvage import (
+    looks_like_text_tool_syntax,
     looks_like_unparsed_tool_call,
     salvage_tool_calls,
 )
@@ -1194,10 +1195,15 @@ class AgentLoop:
                         run_id,
                         [c.name for c in salvaged.calls],
                     )
-                elif looks_like_unparsed_tool_call(
-                    full_text, include_text_protocol=True
+                elif (
+                    salvage_tool_calls(full_text, known).calls
+                    or looks_like_unparsed_tool_call(
+                        full_text, include_text_protocol=True
+                    )
+                    or looks_like_text_tool_syntax(full_text)
                 ):
-                    # 半截标记不落历史；错误卡可重试，不把泄漏当回答
+                    # 半截标记/嵌入式/裸工具调用都不落历史；错误卡可重试，
+                    # 不执行也不把原文当回答。
                     self.result.degraded = True
                     self.transcript.append(
                         {

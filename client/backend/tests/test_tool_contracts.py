@@ -91,3 +91,14 @@ def test_contract_examples_only_required_fields():
     vol_plan = CONTRACTS["draft_volume_plan"].input_examples[0]
     assert "line" in vol_plan
     assert "vol_no" not in vol_plan
+
+
+def test_required_container_examples_are_non_empty():
+    """required 自由对象/数组不能被工具自身以“空”拒绝。"""
+    assert CONTRACTS["write_volume_fields"].input_examples[0]["fields"]
+    assert CONTRACTS["write_chapter_fields"].input_examples[0]["fields"]
+    assert CONTRACTS["kb_create_entry"].input_examples[0]["payload"]
+    assert "scene" in CONTRACTS["kb_create_entry"].input_examples[0]["payload"]
+    assert CONTRACTS["kb_update_entry"].input_examples[0]["fields"]
+    assert CONTRACTS["profile_update"].input_examples[0]["updates"]
+    assert CONTRACTS["update_plan"].input_examples[0]["items"]
