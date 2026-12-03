@@ -72,19 +72,27 @@ _THINKING_FORCED_BASES: set[str] = set()
 
 # 端点明确拒绝 tools 的 base（c-agent-native-tools 运行时降级）：进程内记住，
 # 后续 AIClient 同 base 直接按 native_tools=false 走文本兜底；不依赖模型配置。
-_NATIVE_TOOLS_UNSUPPORTED_BASES: set[str] = set()
+_NATIVE_TOOLS_UNSUPPORTED_KEYS: set[str] = set()
+
+
+def _native_tools_key(base_url: str, model: str) -> str:
+    """能力降级记忆键：base_url＋model（同网关不同模型互不连坐）。"""
+    return f"{base_url or ''}|{model or ''}"
 
 
 def forget_native_tools_unsupported(base_url: str | None = None) -> None:
     """清运行时 tools 拒绝记忆（配置变更/显式重置时调用）。
 
-    base_url=None 清全部；给定时只清该 base。配置改了 key/model/格式后允许重新
-    尝试 native tools，不必重启进程。
+    base_url=None 清全部；给定时只清该 base 下所有模型（配置改了 key/model/格式后
+    允许重新尝试 native tools，不必重启进程）。
     """
     if base_url:
-        _NATIVE_TOOLS_UNSUPPORTED_BASES.discard(base_url)
+        prefix = f"{base_url}|"
+        _NATIVE_TOOLS_UNSUPPORTED_KEYS.difference_update(
+            {k for k in _NATIVE_TOOLS_UNSUPPORTED_KEYS if k.startswith(prefix)}
+        )
     else:
-        _NATIVE_TOOLS_UNSUPPORTED_BASES.clear()
+        _NATIVE_TOOLS_UNSUPPORTED_KEYS.clear()
 _THINKING_DISABLED = {"type": "disabled"}
 
 # 超时纪律（ai-client-timeout-and-usage-accounting D1）：不依赖 SDK 默认
@@ -577,8 +585,9 @@ class AIClient:
     def _remember_tools_rejection(self) -> None:
         """记住该 base 不支持 native tools：本进程后续请求直接走文本兜底。"""
         base = getattr(self, "_base_url", "") or ""
+        model = getattr(self, "_model", "") or ""
         if base:
-            _NATIVE_TOOLS_UNSUPPORTED_BASES.add(base)
+            _NATIVE_TOOLS_UNSUPPORTED_KEYS.add(_native_tools_key(base, model))
 
     def _anthropic_kwargs(self, kwargs: dict) -> dict:
         """把 Anthropic 侧不支持的入参落到 extra_body（跨 SDK 版本兼容）。"""
@@ -624,7 +633,11 @@ class AIClient:
             self._caps = caps
         # 运行时降级记忆（端点拒绝过 tools）：即使 profile 声明 native，也按
         # 文本兜底对外表达；新 run/新客户端同 base 直接受益。
-        if (getattr(self, "_base_url", "") or "") in _NATIVE_TOOLS_UNSUPPORTED_BASES:
+        key = _native_tools_key(
+            getattr(self, "_base_url", "") or "",
+            getattr(self, "_model", "") or "",
+        )
+        if key in _NATIVE_TOOLS_UNSUPPORTED_KEYS:
             caps = replace(caps, native_tools=False)
         return caps
 

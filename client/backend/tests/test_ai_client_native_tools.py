@@ -326,7 +326,7 @@ def test_tools_rejection_raises_signal_and_remembers_base(monkeypatch):
     import ai_client as mod
 
     base = "https://reject-tools.example/v1"
-    mod._NATIVE_TOOLS_UNSUPPORTED_BASES.discard(base)
+    mod.forget_native_tools_unsupported(base)
 
     class _Completions:
         async def create(self, **kwargs):
@@ -353,16 +353,22 @@ def test_tools_rejection_raises_signal_and_remembers_base(monkeypatch):
     assert _run_async(_run()) is True
     assert c.supports_native_tools() is False
     assert c.capabilities().native_tools is False
-    mod._NATIVE_TOOLS_UNSUPPORTED_BASES.discard(base)
+    # 同 base 另一个模型不连坐：拒绝记忆按 base+model
+    c_model2 = mod.AIClient(api_key="k", base_url=base, model="m2", vendor="glm")
+    assert c_model2.supports_native_tools() is True
+    mod.forget_native_tools_unsupported(base)
 
 
 def test_forget_native_tools_unsupported_cache():
-    """配置变更重置：按 base 清或全清，允许重新尝试 native tools。"""
+    """配置变更重置：按 base 清该 base 所有模型或全清。"""
     import ai_client as mod
 
-    mod._NATIVE_TOOLS_UNSUPPORTED_BASES.update({"https://a/v1", "https://b/v1"})
+    mod._NATIVE_TOOLS_UNSUPPORTED_KEYS.update(
+        {"https://a/v1|m1", "https://a/v1|m2", "https://b/v1|m1"}
+    )
     mod.forget_native_tools_unsupported("https://a/v1")
-    assert "https://a/v1" not in mod._NATIVE_TOOLS_UNSUPPORTED_BASES
-    assert "https://b/v1" in mod._NATIVE_TOOLS_UNSUPPORTED_BASES
+    assert "https://a/v1|m1" not in mod._NATIVE_TOOLS_UNSUPPORTED_KEYS
+    assert "https://a/v1|m2" not in mod._NATIVE_TOOLS_UNSUPPORTED_KEYS
+    assert "https://b/v1|m1" in mod._NATIVE_TOOLS_UNSUPPORTED_KEYS
     mod.forget_native_tools_unsupported()
-    assert mod._NATIVE_TOOLS_UNSUPPORTED_BASES == set()
+    assert mod._NATIVE_TOOLS_UNSUPPORTED_KEYS == set()

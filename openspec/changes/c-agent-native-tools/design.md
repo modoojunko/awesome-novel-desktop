@@ -55,7 +55,7 @@ transport 差异收在 `ai_providers/chat.py`（OpenAI/Anthropic），`StreamEve
 **选择**：
 
 - 已登记的 OpenAI 兼容 vendor（glm/openai/deepseek）`native_tools` 默认 true；未知 openai-compat 仍 false（2026-11-16 桩模型判例，fail-safe），按需一行加入；Anthropic 格式的 native tool_use 尚未实现，能力位暂时 false，继续文本兜底。
-- 端点拒绝 `tools`（400/405/明确 unsupported）时，客户端把该 provider/base_url 的 `native_tools` 记为 false（进程内/配置级缓存，类似现有思考参数被拒的 `_THINKING_UNSUPPORTED_BASES`），并抛一个可辨识的 `ToolsUnsupported` 信号；harness 捕获后切换到文本兜底提示词重试本轮一次（因此 native 运行时需要同时拿到 native 与文本两套 system prompt；两套都由 router 按能力位预先装配，切换不重建会话）。
+- 端点拒绝 `tools`（400/405/明确 unsupported）时，客户端把该 base_url＋model 的 `native_tools` 记为 false（进程内/配置级缓存，键为 base+model，同网关不同模型不连坐；类似现有思考参数被拒的 `_THINKING_UNSUPPORTED_BASES`），并抛一个可辨识的 `ToolsUnsupported` 信号；harness 捕获后切换到文本兜底提示词重试本轮一次（因此 native 运行时需要同时拿到 native 与文本两套 system prompt；两套都由 router 按能力位预先装配，切换不重建会话）。
 - 可选：扩展模型配置探测（现有 probe）在保存配置时做一次极小 tools 请求，把能力写进配置；这是通用产品能力，不是某个 vendor 的 spike。
 - OpenAI 兼容 provider 返回无结构化 tool_calls、文本又像工具调用时，走 salvage；仍失败走可重试错误；连续失败可在该 run 内切文本兜底。
 

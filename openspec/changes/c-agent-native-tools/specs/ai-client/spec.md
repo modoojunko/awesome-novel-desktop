@@ -6,7 +6,7 @@ AI 客户端 SHALL 以 provider 能力描述（而非 vendor 分支）驱动工�
 
 harness SHALL 只按能力位选择：`native_tools=true` 走结构化 tools/tool_calls 循环；`false` 走文本协议兜底。工具循环、salvage、错误收口 SHALL NOT 在 harness 内按 vendor 名分支。
 
-已登记的 OpenAI 兼容 vendor（glm/openai/deepseek）SHALL 默认 `native_tools=true`；未知 openai-compat SHALL 保持 false（fail-safe，按需登记）；端点拒绝 `tools`（400/405/明确 unsupported）时，客户端 SHALL 记住该 base_url/config 的 `native_tools=false`，并由 harness 切换到文本兜底提示词重试本轮一次；后续请求直接走文本兜底。Anthropic 等非 OpenAI tool 格式的 provider 在适配完成前 SHALL 声明 `native_tools=false`，继续文本兜底。
+已登记的 OpenAI 兼容 vendor（glm/openai/deepseek）SHALL 默认 `native_tools=true`；未知 openai-compat SHALL 保持 false（fail-safe，按需登记）；端点拒绝 `tools`（400/405/明确 unsupported）时，客户端 SHALL 记住该 base_url＋model 的 `native_tools=false`（同网关不同模型不得连坐），并由 harness 切换到文本兜底提示词重试本轮一次；后续请求直接走文本兜底。Anthropic 等非 OpenAI tool 格式的 provider 在适配完成前 SHALL 声明 `native_tools=false`，继续文本兜底。
 
 #### Scenario: native 能力位驱动循环
 
