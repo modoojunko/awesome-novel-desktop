@@ -14,7 +14,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from assistant.actions import ACT_SENTINEL, dsml_shape_at, parse_dsml_action
+from assistant.actions import (
+    ACT_SENTINEL,
+    dsml_shape_at,
+    parse_dsml_action,
+    protocol_shape_at,
+)
 from assistant.text_fences import strip_fenced
 
 KnownNames = set[str] | Callable[[str], bool] | None
@@ -44,7 +49,7 @@ _LEAK_MARKERS = (
     "</invoke>",
 )
 _BARE_TOOL_AT = re.compile(
-    r"\b[A-Za-z_][A-Za-z0-9_]{2,}\s*(?:[:=]\s*)?"
+    r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]{2,}\s*(?:[:=]\s*)?"
 )
 
 
@@ -306,6 +311,9 @@ def looks_like_text_tool_syntax(text: str) -> bool:
     clean = strip_fenced(text or "")
     if not clean.strip():
         return False
+    # 文本动作 JSON（无 ===ACT=== 哨兵）：{"action":"tool","tool":...,"args":...}
+    if protocol_shape_at(clean) >= 0:
+        return True
     for _start, sub in _iter_top_objects(clean):
         obj = _loads(sub)
         if (

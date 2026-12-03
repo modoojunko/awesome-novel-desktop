@@ -95,6 +95,9 @@ def test_unknown_text_tool_syntax_detected_without_known_names():
     assert looks_like_text_tool_syntax(
         '{"name":"nuke","arguments":{}}'
     ) is True
+    assert looks_like_text_tool_syntax(
+        '{"action":"tool","tool":"read_settings","args":{}}'
+    ) is True
     assert looks_like_text_tool_syntax('nuke {"x": 1}') is True
     assert looks_like_text_tool_syntax(
         '你可以用 nuke {"x": 1} 来看。'
@@ -103,8 +106,12 @@ def test_unknown_text_tool_syntax_detected_without_known_names():
     assert looks_like_text_tool_syntax(
         '你可以用 nuke={"x": 1} 来看。'
     ) is True
+    assert looks_like_text_tool_syntax('用nuke {"x": 1}') is True
     assert looks_like_text_tool_syntax(
         '示例：\n```\n{"name":"nuke","arguments":{}}\n```'
+    ) is False
+    assert looks_like_text_tool_syntax(
+        '```\n{"action":"tool","tool":"read_settings","args":{}}\n```'
     ) is False
     assert looks_like_text_tool_syntax("这里的力量体系只有系统一个来源。") is False
 

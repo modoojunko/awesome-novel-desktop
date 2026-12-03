@@ -319,6 +319,25 @@ async def test_native_unknown_bare_tool_after_prose_is_rejected(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_native_text_action_json_is_rejected(monkeypatch):
+    """无哨兵的文本动作 JSON 也不能当 final。"""
+    text = '{"action":"tool","tool":"read_settings","args":{}}'
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
 async def test_native_cancel_while_waiting_keeps_partial(monkeypatch):
     """取消发生在等下一个 chunk 时，partial 正文保留且 interrupted 置位。"""
     class SlowClient:
