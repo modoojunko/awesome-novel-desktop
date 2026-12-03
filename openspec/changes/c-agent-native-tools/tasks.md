@@ -51,6 +51,10 @@
 - [x] 6.5.4 工具结果 envelope 校验：坏 `ToolResult` 收口为工具错误并留日志；验证：`test_bad_tool_result_envelope_coerced_to_tool_error` 通过。
 - [x] 6.5.5 黄金集 stub 改用契约示例，避免用坏 args 测路由；验证：`tests/test_assistant_golden.py` 26 passed。
 
+## 6.6 思考卡显示净化
+
+- [x] 6.6.1 前端 `stripToolMarkup`：渲染前移除 `<tool_call>`/DSML/Qwen XML 块与残留标签；工具步卡不改；验证：`stripToolMarkup.test.ts` 6 passed、`Aui2Dock.test.tsx` 57 passed、`tsc --noEmit` 通过。
+
 ## 7. 测试与回归
 
 - [ ] 7.1 更新既有助手测试夹具与 golden：native 提示词断言、文本协议行为、错误收口；验证：`pytest client/backend/tests/test_assistant_*.py tests/test_page_scopes.py -q` 全绿。

@@ -15,6 +15,7 @@ OpenWorker（`/Users/modoojunko/Desktop/coding/openworker`）的通用做法已�
 - **泄漏失败必须可重试收口**：文本里仍有工具调用标记、salvage 也救不回时，本轮以可辨识的可重试错误结束（对齐 OpenWorker `UnparsedToolCall` 语义），SHALL NOT 按正常完成或 final 叙述交付；代码围栏里的“讲解型”语法不判泄漏；半截标记不落历史。
 - **工具契约层（随执行校验，不占系统前缀）**：每个工具配 `ToolContract`——输入 schema（复用 `Tool.parameters`）＋由 schema 派生的形状示例＋输出形状/示例；native/文本执行前校验模型给的 args，不合声明不执行、不弹授权卡，回喂具体错误＋该工具合法示例，同一工具最多 2 次，另有单 run 参数错误总预算 6 次；工具返回后校验 `ToolResult` envelope。示例只在失败时回喂，不把 61 个工具的案例塞进提示词。
 - **不做工具 schema 懒加载／`tool_spec` 元工具**：工具 schema 随 native 请求下发；契约层只做校验与错误回喂，不引入“先查规格”门禁。若未来出现长指令型 skill，再按 OpenWorker 的目录＋`load_skill` 模式单独做。
+- **思考卡显示净化**：思考过程展示前去掉 DSML/`<tool_call>`/Qwen XML 标记（仅显示层）；模型原始思考、工具步卡参数与会话存档不改。
 - **提示词包**：新增 native 助手模板；文本兜底模板保留并沿用现有示例/禁标记 hygiene；C 端缺包兜底同源。
 
 ## Capabilities
@@ -40,7 +41,7 @@ OpenWorker（`/Users/modoojunko/Desktop/coding/openworker`）的通用做法已�
 ## Design Impact
 
 - 受影响端：C端（桌面客户端）。
-- 受影响屏/弹层：无新屏、无新组件；native 下助手正文不再出现文本动作协议；文本兜底泄漏时复用现有错误卡。
+- 受影响屏/弹层：无新屏、无新组件；native 下助手正文不再出现文本动作协议；文本兜底泄漏时复用现有错误卡；思考卡仅在显示层净化工具标记（布局/交互不变）。
 - 对象状态：沿用助手消息的生成中/完成/错误三态与错误卡；无新增状态语言、无新语气词。
 - 两端共享段：不触碰 `base.css`、基础组件类或语气词表；不涉及 S端。
 - 原型先行：无新视觉形态，不需要改 `docs/design-c/prototypes/*.html`；实现侧自查即可。
