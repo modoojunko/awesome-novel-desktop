@@ -683,3 +683,32 @@ async def test_native_invalid_args_limit_turns_error(monkeypatch):
     err = next(e for e in events if e["type"] == "error")
     assert err.get("errorType") == "InvalidToolArgs"
     assert loop.result.final_reply == ""
+
+
+@pytest.mark.asyncio
+async def test_native_valid_call_with_leaked_text_is_sanitized(monkeypatch):
+    """合法 tool_calls 与正文工具标记同时出现：正文只留标记前叙述，标记不上屏/入历史。"""
+    _fake_tool(monkeypatch)
+    client = FakeNativeClient(
+        [
+            (
+                '先看一眼。\n<tool_call>{"name":"read_progress","arguments":{}}</tool_call>',
+                [_tc(0, "read_progress", {})],
+            ),
+            ("看完了。", []),
+        ]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    narr = "".join(
+        e.get("text", "") for e in events if e["type"] in ("narration", "narration_delta")
+    )
+    assert "tool_call" not in narr
+    assert "先看一眼。" in narr
+    assistant_rows = [
+        m.get("content") or "" for m in loop.transcript if m.get("role") == "assistant"
+    ]
+    assert all("tool_call" not in c for c in assistant_rows)
+    assert loop.result.final_reply == "看完了。"

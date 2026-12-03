@@ -1059,12 +1059,12 @@ class AgentLoop:
 
             # native 端点把工具调用写成文本时：先 salvage（只认本线程允许的工具），
             # 成功则转结构化调用；失败且仍像工具调用 → 可重试错误，不假完成。
+            known = {
+                t.name
+                for t in TOOL_REGISTRY
+                if allowed is None or t.name in allowed
+            }
             if not native_calls and full_text:
-                known = {
-                    t.name
-                    for t in TOOL_REGISTRY
-                    if allowed is None or t.name in allowed
-                }
                 salvaged = salvage_tool_calls(full_text, known)
                 if salvaged.calls:
                     native_calls = [
@@ -1092,6 +1092,17 @@ class AgentLoop:
                         "errorType": "UnparsedToolCall",
                     }
                     break
+
+            # 即使本轮有合法结构化 tool_calls，正文里混入的工具标记也不能上屏/
+            # 入历史：只保留标记前叙述；救不出可读前缀时整段丢弃。
+            if native_calls and full_text and looks_like_unparsed_tool_call(full_text):
+                cleaned = salvage_tool_calls(full_text, known)
+                logger.warning(
+                    "native_text_leak_with_tool_calls run=%s tools=%s",
+                    run_id,
+                    [c.get("name") for c in native_calls],
+                )
+                full_text = cleaned.prefix if cleaned.calls else ""
 
             if not native_calls:
                 # 无工具调用＝模型自然收口（openai 协议 stop 语义）
