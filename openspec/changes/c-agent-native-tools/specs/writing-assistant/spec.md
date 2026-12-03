@@ -48,3 +48,31 @@ harness 判定 SHALL 单一来源（显式 env 优先，否则按 provider 能�
 
 - **WHEN** 模型在代码围栏里举例说明某种工具调用语法（正文并非真实调用）
 - **THEN** 不判为泄漏、不报错，按普通回答正常收口
+
+### Requirement: 工具参数校验与有限重试
+
+native 与文本兜底两条路径在执行任何工具前 SHALL 按该工具的输入契约校验模型给的参数。参数不符合 required/type/enum/未知键约束时，SHALL NOT 执行工具、SHALL NOT 弹写类授权卡；SHALL 把具体违规与该工具的合法输入示例作为 tool 结果回喂给模型，允许其修正后重试。
+
+同一工具连续参数错误的容忍次数 SHALL 有上限（默认 2 次，成功执行即清零）；超过上限 SHALL 以可辨识的可重试错误（如 `InvalidToolArgs`）收口，SHALL NOT 无限循环或假完成。工具执行后 SHALL 校验 `ToolResult` envelope（ok/summary/card/meta）；坏形状 SHALL 收口为工具错误并留日志，SHALL NOT 把坏结果喂给模型。
+
+参数示例 SHALL 只在校验失败时回喂，SHALL NOT 进入系统前缀。自由散文的最终回答没有 JSON Schema，本要求 SHALL NOT 假装校验其语义格式；泄漏检测仍按既有“无协议/无 DSML/无工具 JSON”口径执行。
+
+#### Scenario: 坏参数不执行
+
+- **WHEN** 模型调用 `read_settings` 但缺少必填 `area`
+- **THEN** 工具不执行、不弹授权卡；本步返回失败工具步与「缺少必填字段：area＋合法示例」，模型可修正重试
+
+#### Scenario: 修正后执行
+
+- **WHEN** 模型按回喂示例补齐 `area` 后重发
+- **THEN** 校验通过、工具正常执行；该工具的错误计数清零
+
+#### Scenario: 连续坏参数收口
+
+- **WHEN** 同一工具连续 3 次给出不符合 schema 的参数
+- **THEN** 本轮以 `InvalidToolArgs` 可重试错误收口，不继续执行、不无限循环
+
+#### Scenario: 坏工具结果被收口
+
+- **WHEN** 某工具返回的 `ToolResult` envelope 不合法（如 ok 非布尔）
+- **THEN** harness 把它收口为工具错误并留日志，不把坏形状写入模型观察

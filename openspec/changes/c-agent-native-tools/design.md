@@ -89,7 +89,24 @@ OpenWorker 的通用做法（`/Users/modoojunko/Desktop/coding/openworker`）：
 
 ### D6：文本兜底保留，不再叠自定义层
 
-**选择**：不支持 native 的 provider 继续 `===ACT===`；保留目录与协议；本 change 只补 salvage/围栏/错误收口，不新增 `tool_spec`/规格门禁/案例库。
+**选择**：不支持 native 的 provider 继续 `===ACT===`；保留目录与协议；本 change 只补 salvage/围栏/错误收口，不新增 `tool_spec`/规格门禁；工具契约的示例只在参数校验失败时回喂（见 D6.5）。
+
+### D6.5：工具契约层（执行前校验＋有限重试）
+
+**选择**：新增 `ToolContract`（每个注册工具一份）：
+
+- `input_schema`：复用 `Tool.parameters`（单一源）。
+- `input_examples`：按 schema 生成的**合法具体形状**（枚举取首值、数字取 minimum、对象递归；无 schema 时 `{}`）。
+- `output_shape`：按 kind——read=文本摘要、card=候选摘要＋产物卡、write=写入回执。
+- `output_example`：`ToolResult` envelope 的形状示例（明确是形状，不是真实内容）。
+
+启动校验：注册表与契约双向对拍，每个工具必须有契约；缺契约/孤儿直接 fail loud。
+
+执行前 gate（native 与文本同构）：模型给的 args 不符合 schema → **不执行、不弹授权卡**；把「缺什么/类型错/未知参数」＋该工具合法示例作为 tool result 回喂；同一工具最多 2 次（`ARG_RETRY_LIMIT`），成功执行即清账；超限发 `InvalidToolArgs` 可重试错误，不进入无限循环。执行后校验 `ToolResult` envelope（ok/summary/card/meta），坏形状收口为工具错误并记日志。
+
+**为什么示例不进提示词**：61 个工具的示例全量注入会撑前缀、诱导模型背示例；契约存在代码里，只在**校验失败时**回喂当前工具那一份，既满足“每个工具有输入输出形状”，又不占常驻 token。
+
+**限制**：schema 派生示例是形状，不是语义最佳值；工具实现若需要更贴业务的示例，可在契约里覆盖。自由散文的最终回答没有 JSON Schema，仍只做“无协议/无 DSML/无工具 JSON”交付校验，不假装能校验其语义格式。
 
 ### D7：能力契约测试（替代 spike）
 
