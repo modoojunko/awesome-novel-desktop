@@ -156,8 +156,15 @@ def _call_from(name: str, args: dict[str, Any], start: int) -> SalvagedCall:
     )
 
 
-def salvage_tool_calls(text: str, known: KnownNames = None) -> SalvageResult:
-    """从文本抢救工具调用；只认 known 里的名字，返回 calls＋第一个标记前的叙述。"""
+def salvage_tool_calls(
+    text: str, known: KnownNames = None, *, strict: bool = False
+) -> SalvageResult:
+    """从文本抢救工具调用；只认 known 里的名字，返回 calls＋第一个标记前的叙述。
+
+    strict=True（native 分支）：只认显式标记（DSML/`<tool_call>`/Qwen XML/
+    截断 XML），不扫嵌入对象和裸 toolname——native 正常回答里的工具 JSON 不能
+    被执行。文本协议路径保持默认 False（兼容旧裸片段）。
+    """
     raw = text or ""
     clean = strip_fenced(raw)
     if not clean.strip():
@@ -225,6 +232,9 @@ def salvage_tool_calls(text: str, known: KnownNames = None) -> SalvageResult:
                 calls=[_call_from(name, args, tm.start())],
                 prefix=clean[: tm.start()].strip(),
             )
+
+    if strict:
+        return SalvageResult(prefix=raw.strip())
 
     # 4) 正文里嵌入的 {"name","arguments"} 对象
     calls = []

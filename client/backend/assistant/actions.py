@@ -411,8 +411,14 @@ def _action_from_parsed(
     )
 
 
-def stream_slice(buf: str, emitted: int, frozen: bool) -> tuple[int, bool]:
+def stream_slice(
+    buf: str, emitted: int, frozen: bool, *, freeze_on_angle: bool = False
+) -> tuple[int, bool]:
     """哨兵分节流式的纯函数视图：给定当前累计文本，返回 (新的已发位置, 是否冻结)。
+
+    freeze_on_angle：native 分支用（无文本协议但可能漏工具标记）——遇到 ``<``
+    即冻结，避免 ``<tool_call>``/DSML 在完整标记被识别前逐字上屏；文本协议路径
+    保持默认 False（正常叙述里的 ``<`` 不影响流式）。
 
     规则（裸 JSON/DSML 永不外漏——deepseek 回归钉）：
     - 首字符是 ``{`` 或 `` ` ``（旧版纯 JSON/代码围栏嫌疑）→ 冻结＝整段静默
@@ -424,6 +430,7 @@ def stream_slice(buf: str, emitted: int, frozen: bool) -> tuple[int, bool]:
       （2026-11-21 真机：模型漏哨兵直吐键值对，不能逐字流给作家）
     - 未流式区出现 DSML 原生标记（`<｜｜DSML｜｜…`）→ 从标记处冻结（2026-12-03
       真机：deepseek 不走文本协议，标记曾原样上屏）
+    - native 的 freeze_on_angle：任何 ``<`` 都可能开工具标记，先冻结
     - 无任何危险信号 → 发到 len-扣尾（哨兵/DSML 标记可能跨 chunk，扣最长标记
       -1 字符）
     冻结后调用方不再调用；返回位置只前进不回退。
@@ -440,6 +447,7 @@ def stream_slice(buf: str, emitted: int, frozen: bool) -> tuple[int, bool]:
             buf.find("```", emitted),
             protocol_shape_at(buf, emitted),
             dsml_shape_at(buf, emitted),
+            buf.find("<", emitted) if freeze_on_angle else -1,
         )
         if i >= 0
     ]

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import os
 import time
@@ -122,6 +123,54 @@ def _step_note(summary: str, budget: int = 220) -> str:
     if len(note) <= budget:
         return note
     return note[: budget - 1].rstrip() + "…"
+
+
+def _text_fallback_transcript(
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """native 转写→文本协议形态（端点拒 tools 切兜底时用）。
+
+    `build_outbound_window(native=False)` 只保留 user/assistant，role=tool 会被
+    丢掉；prime 步或已执行工具步的结果必须转成文本协议熟悉的 `_tool` 元数据＋
+    `[tool result]` 观察行，否则模型看不到结果、还可能重复调用。
+    """
+    results = {
+        str(m.get("tool_call_id") or ""): str(m.get("content") or "")
+        for m in rows
+        if m.get("role") == "tool"
+    }
+    out: list[dict[str, Any]] = []
+    for m in rows:
+        role = m.get("role")
+        if role == "tool":
+            continue
+        if role == "assistant" and m.get("tool_calls"):
+            content = str(m.get("content") or "")
+            for idx, tc in enumerate(m.get("tool_calls") or []):
+                fn = tc.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except (TypeError, ValueError):
+                    args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                result = results.get(str(tc.get("id") or ""), "")
+                out.append(
+                    {
+                        "role": "assistant",
+                        "content": content if idx == 0 else "",
+                        "_tool": {
+                            "name": str(fn.get("name") or ""),
+                            "args": args,
+                            "result": _step_note(result),
+                        },
+                    }
+                )
+                out.append({"role": "user", "content": f"[tool result] {result}"})
+            continue
+        clean = {k: v for k, v in m.items() if k != "reasoning_content"}
+        out.append(clean)
+    return out
 
 
 def _finalize_plan(plan: dict | None, failed: bool) -> dict | None:
@@ -315,6 +364,9 @@ class AgentLoop:
                     raise
                 if self.result.steps > 0:
                     self.result.steps -= 1
+                # native 行（prime/已执行工具步）先归一成文本协议形态，否则
+                # build_outbound_window(native=False) 会丢 tool 结果。
+                self.transcript[:] = _text_fallback_transcript(self.transcript)
                 self.harness = "text"
                 self.system = self.fallback_system
                 inner = self._run_text(run_id, started)
@@ -378,10 +430,22 @@ class AgentLoop:
             self.transcript.append({"role": "user", "content": f"[system] {guidance}"})
             yield {"type": "narration", "text": guidance}
             return
-        if get_tool(tool_name) is None:
+        tool = get_tool(tool_name)
+        if tool is None:
             unavailable = f"工具 {tool_name} 不可用。"
             self.transcript.append({"role": "user", "content": f"[system] {unavailable}"})
             yield {"type": "narration", "text": unavailable}
+            return
+        violations = validate_args(tool, args)
+        if violations:
+            self.transcript.append(
+                {
+                    "role": "user",
+                    "content": f"[tool result] {format_arg_error(tool, violations)}",
+                }
+            )
+            for ev in self._arg_error_events(run_id, 1, tool_name, args):
+                yield ev
             return
 
         denied_refusal = None
@@ -406,7 +470,10 @@ class AgentLoop:
                         {
                             "id": f"{run_id}-prime",
                             "type": "function",
-                            "function": {"name": tool_name, "arguments": "{}"},
+                            "function": {
+                                "name": tool_name,
+                                "arguments": json.dumps(args, ensure_ascii=False),
+                            },
                         }
                     ],
                 }
@@ -1028,6 +1095,10 @@ class AgentLoop:
             native_calls: list[dict] = []
             stream_error = ""
             cancelled_hit = False
+            streamed_upto = 0
+            frozen = False
+            stream_done = False
+            step_finish = ""
             try:
                 async for ev in self._interruptible(
                     self.client.chat_stream(
@@ -1052,9 +1123,24 @@ class AgentLoop:
                         yield {"type": "thinking", "text": ev.thinking}
                     if ev.text:
                         full_text += ev.text
+                        if not frozen:
+                            old_upto = streamed_upto
+                            streamed_upto, frozen = stream_slice(
+                                full_text,
+                                streamed_upto,
+                                frozen,
+                                freeze_on_angle=True,
+                            )
+                            if streamed_upto > old_upto:
+                                yield {
+                                    "type": "narration_delta",
+                                    "text": full_text[old_upto:streamed_upto],
+                                }
                     if ev.tool_calls:
                         native_calls = ev.tool_calls
                     if ev.is_done:
+                        stream_done = True
+                        step_finish = ev.finish_reason
                         self.result.tokens_in += ev.tokens_in
                         self.result.tokens_out += ev.tokens
                         if self.on_usage is not None:
@@ -1066,10 +1152,20 @@ class AgentLoop:
                 raise
             except Exception as e:  # noqa: BLE001——同 text 分支口径
                 stream_error = f"模型调用失败：{e}"
+            if self._cancelled() and not stream_done:
+                # _interruptible 在等 chunk 时收到取消会直接返回，不会进事件循环；
+                # 这里补一次检查，否则 partial 会被当自然收口。
+                cancelled_hit = True
             if stream_error:
                 yield {"type": "error", "message": stream_error}
                 break
             if cancelled_hit:
+                # 已流出的 delta 保留；未流出的 partial 在取消时补发（不得当完整回答）。
+                partial = full_text.strip()
+                if partial and not looks_like_unparsed_tool_call(
+                    full_text, include_text_protocol=True
+                ):
+                    yield {"type": "narration", "text": partial}
                 yield self._cancel_notice_event()
                 break
 
@@ -1081,7 +1177,7 @@ class AgentLoop:
                 if allowed is None or t.name in allowed
             }
             if not native_calls and full_text:
-                salvaged = salvage_tool_calls(full_text, known)
+                salvaged = salvage_tool_calls(full_text, known, strict=True)
                 if salvaged.calls:
                     native_calls = [
                         {
@@ -1130,13 +1226,33 @@ class AgentLoop:
                 full_text = cleaned.prefix if cleaned.calls else ""
 
             if not native_calls:
+                if not full_text.strip():
+                    self.result.degraded = True
+                    self.transcript.append(
+                        {
+                            "role": "assistant",
+                            "content": "（模型这一步没有产出可读内容。）",
+                        }
+                    )
+                    detail = (
+                        "输出撞到长度上限，这一步没有产出可读内容"
+                        if step_finish == "length"
+                        else "模型这一步没有返回可读内容"
+                    )
+                    yield {
+                        "type": "error",
+                        "message": f"{detail}。重试一次，或换一个更稳的模型。",
+                        "errorType": "EmptyModelOutput",
+                    }
+                    break
                 # 无工具调用＝模型自然收口（openai 协议 stop 语义）
                 final_row: dict[str, Any] = {"role": "assistant", "content": full_text}
                 if self._reasoning_echo and step_reasoning:
                     final_row["reasoning_content"] = step_reasoning
                 self.transcript.append(final_row)
                 self.result.final_reply = full_text
-                self.result.degraded = False
+                # 长度截断仍是部分回答：交付但标 degraded，供前端/遥测提示。
+                self.result.degraded = step_finish == "length"
                 if full_text:
                     yield {"type": "narration", "text": full_text}
                 break

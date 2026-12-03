@@ -82,3 +82,12 @@ def test_chapter_ref_examples_use_resolvable_refs():
     assert CONTRACTS["write_chapter_fields"].input_examples[0]["chapter_ref"] == (
         "vol-1-ch-7"
     )
+
+
+def test_contract_examples_only_required_fields():
+    """可选控制位/数字不得自动填：skipped=True、vol_no=0 会改变工具行为。"""
+    assert CONTRACTS["settings_intro"].input_examples == ({"action": "draft"},)
+    assert CONTRACTS["read_story_state"].input_examples == ({},)
+    vol_plan = CONTRACTS["draft_volume_plan"].input_examples[0]
+    assert "line" in vol_plan
+    assert "vol_no" not in vol_plan

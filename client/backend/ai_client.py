@@ -573,14 +573,31 @@ class AIClient:
     def _is_tools_rejection(exc: Exception) -> bool:
         """端点是否明确拒绝 tools（原生 function calling 不支持）。
 
-        只在 400/404/405/422 上认，且报错文本须同时提到 tool/function；避免把
-        普通参数错误误判成“不支持 tools”而永久降级。
+        只在 400/404/405/422 上认，且报错文本须同时出现「不支持」语义与
+        tool/function 主体；不能只看到 ``tool`` 就判——坏 tool_calls 历史的
+        400（如 Invalid parameter: tool_calls[0]...）会把正常端点永久降级。
         """
         status = getattr(exc, "status_code", None)
         if status not in (400, 404, 405, 422):
             return False
         low = str(exc).lower()
-        return "tool" in low or "function calling" in low or "函数调用" in str(exc)
+        unsupported = any(
+            hint in low
+            for hint in (
+                "not support",
+                "doesn't support",
+                "does not support",
+                "unsupported",
+                "not allowed",
+                "不支持",
+                "无法支持",
+                "不允许",
+            )
+        )
+        subject = any(
+            word in low for word in ("tool", "function", "工具", "函数")
+        )
+        return unsupported and subject
 
     def _remember_tools_rejection(self) -> None:
         """记住该 base 不支持 native tools：本进程后续请求直接走文本兜底。"""

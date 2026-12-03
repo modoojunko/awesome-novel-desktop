@@ -220,16 +220,24 @@ class OpenAIChatProvider(_ChatProviderBase):
                 self._remember_thinking_rejection(extra.get("thinking"))
                 self._log_call(operation, model, start, error=e)  # 被拒的首次请求留痕（评审 P2）
                 self._strip_thinking_from(extra)
-                stream = await self._client.chat.completions.create(
-                    model=model,
-                    messages=openai_messages,
-                    max_tokens=max_tokens,
-                    stream=True,
-                    extra_body=extra,
-                    timeout=_to_sdk_timeout("openai", _stream_timeout()),
-                    tools=tools,
-                    **kwargs,
-                )
+                try:
+                    stream = await self._client.chat.completions.create(
+                        model=model,
+                        messages=openai_messages,
+                        max_tokens=max_tokens,
+                        stream=True,
+                        extra_body=extra,
+                        timeout=_to_sdk_timeout("openai", _stream_timeout()),
+                        tools=tools,
+                        **kwargs,
+                    )
+                except Exception as e2:  # noqa: BLE001 — 去思考后仍可能拒 tools
+                    if tools and self._is_tools_rejection(e2):
+                        self._remember_tools_rejection()
+                        raise ToolsUnsupportedError(
+                            "模型端点不支持原生工具调用（tools 被拒绝），已切换文本协议。"
+                        ) from e2
+                    raise
             done_out, done_in = 0, 0
             done_fr = ""  # 终止原因（c-shortfall-refill 遥测）
             # 缓存命中统计（c-agent-prompt-cache）：DeepSeek usage 顶层的

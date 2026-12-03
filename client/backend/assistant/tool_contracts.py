@@ -105,7 +105,9 @@ def _example_value(spec: dict[str, Any], key: str = "") -> Any:
     if typ == "array":
         return []
     if typ == "boolean":
-        return True
+        # 可选布尔多半是控制位（如 settings_intro.skipped）；默认 True 会改变
+        # 工具行为，形状示例必须用安全值。
+        return False
     if typ in ("integer", "number"):
         minimum = spec.get("minimum")
         return minimum if isinstance(minimum, (int, float)) else 0
@@ -115,21 +117,27 @@ def _example_value(spec: dict[str, Any], key: str = "") -> Any:
 
 
 def _example_from_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
-    """按 schema 生成一个**合法的具体形状示例**（枚举取首值、数字取 minimum）。"""
+    """按 schema 生成**只含必填字段**的合法形状示例。
+
+    可选字段不自动补：可选布尔/数字常是控制位（skipped、vol_no 等），随手填
+    True/0 会让模型照抄后改变工具行为；可选 ref/ID 也没有通用合法值。工具目录
+    已带参数说明，错误回喂只需要一个能通过 schema 的最小形状。
+    """
     if not schema:
         return {}
     props = schema.get("properties") or {}
+    required = set(schema.get("required") or [])
     return {
         key: _example_value(spec if isinstance(spec, dict) else {}, key)
         for key, spec in props.items()
+        if key in required
     }
 
 
 def _example_from_hint(tool: Tool) -> tuple[dict[str, Any], ...]:
-    """优先用 schema 生成合法示例；无 schema 时退回空对象。"""
-    example = _example_from_schema(tool.parameters)
-    if example:
-        return (example,)
+    """有 schema 就用 schema 生成（即使必填为空也返回 {}）；无 schema 才退回 args_hint。"""
+    if tool.parameters is not None:
+        return (_example_from_schema(tool.parameters),)
     try:
         parsed = json.loads(tool.args_hint or "{}")
         if isinstance(parsed, dict):

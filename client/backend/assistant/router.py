@@ -558,11 +558,15 @@ async def _stream_chat(
     if latest_reminder:
         # 静态纪律行（不含动态日期，前缀稳定）：告诉模型 latest_reminder 是可信
         # 当前日期来源——否则长人设下模型会按训练记忆/「没有日历」拒答。
-        system += (
+        time_note = (
             "\n\n── 当前时间 ──\n"
             "当前日期/星期由 latest_reminder 消息提供（格式：YYYY-MM-DD,星期X,...）；"
             "问到或用到「今天」时以它为准，不要凭训练记忆猜。"
         )
+        system += time_note
+        if fallback_system:
+            # 端点拒 tools 切文本兜底时同样需要这段纪律，提示词不能只跟 native 走。
+            fallback_system += time_note
     compaction_state = await session_store.load_compaction_state(session)
     # 跨轮重映射（compact.py remap_boundary）：持久化边界是轮内转写的裸索引，下一轮
     # 转写由落库投影重建、构成不同——先映射回本列表再进循环（映射不上则作废重建）

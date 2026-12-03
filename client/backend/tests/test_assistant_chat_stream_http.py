@@ -660,6 +660,11 @@ class _ReminderClient(_FakeClient):
         return True
 
 
+class _NativeReminderClient(_ReminderClient):
+    def supports_native_tools(self) -> bool:
+        return True
+
+
 def test_router_sets_latest_reminder_for_deepseek(monkeypatch):
     """c-agent-latest-reminder：能力位为真时 router 生成当前日期提醒并进 LoopConfig。"""
     import re
@@ -692,6 +697,36 @@ def test_router_sets_latest_reminder_for_deepseek(monkeypatch):
     assert re.match(
         r"^\d{4}-\d{2}-\d{2},星期[一二三四五六日],,App,中文$", reminder
     ), reminder
+
+
+def test_router_native_fallback_keeps_latest_reminder_note(monkeypatch):
+    """native 端点拒 tools 切文本时，fallback_system 也要带当前时间纪律。"""
+    import assistant.router as router_mod
+
+    bid = _mk_book()
+    _patch_loop(
+        monkeypatch,
+        [
+            {"type": "run_start", "runId": "lr2"},
+            {"type": "narration", "text": "好。"},
+            {"type": "run_end", "runId": "lr2", "steps": 0, "toolCalls": 0,
+             "degraded": False, "error": ""},
+        ],
+        client_factory=_NativeReminderClient,
+    )
+    captured: dict = {}
+    orig_init = router_mod.AgentLoop.__init__
+
+    def _capture_init(self, **kwargs):
+        captured.update(kwargs)
+        orig_init(self, **kwargs)
+
+    monkeypatch.setattr(router_mod.AgentLoop, "__init__", _capture_init)
+    _read_sse(bid, "看看主线")
+
+    assert "当前日期/星期由 latest_reminder" in str(
+        captured.get("fallback_system") or ""
+    )
 
 
 def test_plan_events_persist_and_latest_wins(monkeypatch):
