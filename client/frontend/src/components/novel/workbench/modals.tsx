@@ -15,10 +15,8 @@ import { Ico, P } from "@/components/icons";
 import { api } from "@/lib/api";
 import { cnNum } from "@/lib/nodeTitle";
 import { toast } from "@/lib/toast";
-import { useModelStatus } from "@/hooks/useModelStatus";
 import { htmlZoom, placePanel, type PanelPlacement } from "@/lib/panelAnchor";
 import { useEnsureModelsFresh, useModelCatalog } from "@/lib/modelCatalog";
-import type { ModelSelection } from "@/types/api-config";
 
 const fmt = (n: number) => n.toLocaleString("zh-CN");
 
@@ -765,43 +763,6 @@ export function ModelPicker({
           </div>,
           document.body,
         )}
-    </div>
-  );
-}
-
-/** 「生成模型」字段（挂载即取数——只在弹窗打开时挂载，不占章工作台常驻请求预算）：
- *  `ai_state !== ready` 或可选项 < 2 时整行不渲染（单模型用户零变化）。 */
-function ModelField({
-  projectId,
-  modelSel,
-  onChange,
-}: {
-  projectId: string;
-  modelSel: ModelSelection | null;
-  onChange: (sel: ModelSelection | null) => void;
-}) {
-  const { modelOptions, currentConfigId, currentModel, aiState } = useModelStatus(projectId);
-
-  const bookKey =
-    currentConfigId && currentModel ? `${currentConfigId}::${currentModel}` : "";
-  const key = modelSel ? `${modelSel.api_config_id}::${modelSel.model}` : bookKey;
-  if (aiState !== "ready" || modelOptions.length < 2) return null;
-  return (
-    <div className="field">
-      <label>
-        生成模型{" "}
-        <span className="opt">仅本次生成生效，不改本书模型</span>
-      </label>
-      <ModelPicker
-        options={modelOptions}
-        value={key}
-        bookValue={bookKey}
-        onPick={(k) => {
-          const o = modelOptions.find((m) => `${m.api_config_id}::${m.model}` === k);
-          if (!o) return;
-          onChange(k === bookKey ? null : { api_config_id: o.api_config_id, model: o.model });
-        }}
-      />
     </div>
   );
 }
