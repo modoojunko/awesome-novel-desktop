@@ -33,6 +33,14 @@
 - **WHEN** agent 调 write_volume_fields 写 `summary`
 - **THEN** 授权卡显示「本卷主旨：旧值 → 新值」；未知字段/闭集外值（如 antagonist_type）SHALL NOT 弹卡
 
+#### Scenario: 口述转写主要看什么
+- **WHEN** 作家说「把我刚说的这段写进主要看什么」，授权卡批复
+- **THEN** write_settings_field 写 genre.promise_note 成功落库（超长/非法值被人话报错拦下）；授权卡 preview 显示「主要看什么：写入前 → 写入后」
+
+#### Scenario: 题材不走字段级写
+- **WHEN** agent 被要求写 01 题材
+- **THEN** write_settings_field 拒绝 theme/sub_genre（白名单外）；题材经题材目录采纳卡成对写入
+
 ## ADDED Requirements
 
 ### Requirement: 页面字段说明书（read_page_schema）
