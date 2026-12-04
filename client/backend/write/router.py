@@ -11,6 +11,7 @@ from auth_local.deps import (
     ai_feature,
     require_ai_access,
     require_novel_model,
+    require_tier_access,
 )
 from auth_local.middleware import get_current_user
 from db import get_db

@@ -1326,7 +1326,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
         castCount: castLines.length,
         missingLabels: ogGaps(ogForm).map((g) => g.label),
       },
-          onSimulate: () => setShowSim(true),
+      onSimulate: () => setShowSim(true),
       onPlotDraw: () => void handlePlotDraw(),
       onCastReview: () => openCastReview(),
       castEmpty,
