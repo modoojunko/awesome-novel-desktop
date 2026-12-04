@@ -1918,7 +1918,6 @@ async def _preview_write_settings_field(args: dict, project):
     """
     from assistant.caps.settings import (
         CapabilityError,
-        _core_promise_fields,
         format_world_field_value,
         read_settings_field,
         settings_field_overlong,
