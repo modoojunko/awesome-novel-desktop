@@ -258,6 +258,15 @@ def _chapter_data_for(key: str, value) -> dict:
     raise CapabilityError(f"不支持的章纲字段：{key}")
 
 
+def _merge_patch(dst: dict, patch: dict) -> None:
+    """一层深合并：outline/memo/emotional_design 等同族键不被后写字段整体覆盖。"""
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(dst.get(key), dict):
+            dst[key] = {**dst[key], **value}
+        else:
+            dst[key] = value
+
+
 def _chapter_after_value(data: dict, key: str):
     if key == "summary":
         return (data.get("outline") or {}).get("summary", "")
@@ -323,7 +332,7 @@ async def write_chapter_fields_cap(
             validate_chapter_fields(body_probe)
         except HTTPException as e:  # 422 归一为人话（CapabilityError）
             raise _cap_error_from_http(e) from e
-        data.update(body_probe)
+        _merge_patch(data, body_probe)
         changes.append(
             {
                 "field": key,

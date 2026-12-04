@@ -978,7 +978,7 @@ export default function OgPane({
         </details>
 
         {/* 章内剧情（c-plot-split）：条目=场景描述非正文；一条一段、≤200 字、≤12 条；不填也能写 */}
-        <section className="plot-sec" data-od-id="plot-section">
+        <section className="plot-sec" data-od-id="plot-section" id="wf-plots">
           <div className="plot-sec-head">
             <h3>剧情</h3>
             <span className="hint-inline">一条一段 · 每条 200 字以内 · 不填也能写</span>

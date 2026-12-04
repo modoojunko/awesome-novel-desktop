@@ -118,8 +118,57 @@ _log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/novels/{project_id}/assistant", tags=["assistant"])
 
 
+def _is_max_member() -> bool:
+    """当前用户是否有效 MAX（allow_book 自动执行仅有效 MAX）。
+
+    只看 tier 标签会把已过期/注销中的 MAX 仍判成 MAX——check_permission 对这些
+    状态保留原 tier 但 is_member=False；自动执行授权必须同时要求有效会员。
+    """
+    from auth_local.service import check_permission
+
+    perm = check_permission()
+    return bool(perm.get("is_member")) and str(perm.get("tier") or "") in ("max", "lifetime")
+
+
 def _sse(event: dict[str, Any]) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+def execute_gate_event(tool: Any) -> dict[str, Any] | None:
+    """执行门（c-writing-agent-tier）：写类工具按声明要求 assistant-execute（标准起）。
+
+    读类/产卡类不在此门管辖（产卡类走各自 feature_key 档位闸）。
+    返回 None＝放行到后续授权梯度；返回 gate 事件＝无权（调用方 yield 后 return，
+    不 403、不停车、不弹授权卡）。
+    """
+    feature = getattr(tool, "requires_feature", "")
+    if not feature:
+        return None
+    if ai_access_granted(feature):
+        return None
+    return {
+        "type": "gate",
+        "feature": feature,
+        "tier_required": _execute_tier_required(feature),
+        "approved": False,
+        "refusal": "动手的活要 PRO 档起我才能接。升级后我就能替你改设定、建章纲、收知识库。",
+    }
+
+
+def _execute_tier_required(feature: str) -> str:
+    """执行键 → 最低档；assistant-execute 三档起已收归 PRO。
+
+    兜底表 standard 行是存量 legacy（仍含 assistant-execute），不能按
+    「首个含键的档」回推新售档位，否则 gate 事件会把 PRO 说成 standard。
+    """
+    if feature == "assistant-execute":
+        return "pro"
+    from auth_local.service import STANDARD_FALLBACK
+
+    for tier in ("standard", "pro", "max"):
+        if feature in STANDARD_FALLBACK.get(tier, {}).get("features", []):
+            return tier
+    return "standard"
 
 
 async def _build_gate_preview(tool: Any, args: dict[str, Any], project: Any, fallback: dict) -> dict:
@@ -373,13 +422,61 @@ async def _stream_chat(
     from assistant.scopes import discipline_of_thread
 
     thread = session_store.sanitize_thread_key(thread)
-    system = build_system_prompt(
+    try:
+        from ai_client import get_ai_client_for_novel
+
+        # 按次模型覆盖对（c-agent-thinking-bubbles）：与正文生成弹窗同源机制——
+        # 仅本轮生效、不改本书绑定；校验失败在流内给可读出口。
+        if api_config_id or model:
+            client = await get_ai_client_for_novel(
+                project.id,
+                api_config_id=api_config_id or None,
+                model=model or None,
+            )
+        else:
+            client = await get_ai_client_for_novel(project.id)
+    except ValueError as e:
+        msg = (
+            f"你选的助手模型用不了：{e}"
+            if (api_config_id or model)
+            else f"模型的钥匙配了但用不了：{e}"
+        )
+        yield _sse({"type": "gate", "reason": "client_error", "message": msg})
+        await session_store.append_message(
+            session,
+            role="assistant",
+            content=msg,
+            page=page,
+            payload={"gate": "client_error"},
+            card_kind="gate",
+        )
+        return
+
+    # 工具 harness 与提示词同源：native 走原生 tools（不注入文本动作协议），
+    # 文本兜底保留 ===ACT===；两套都装配好，端点拒绝 tools 时 loop 可切线重试。
+    _supports = getattr(client, "supports_native_tools", None)
+    native_tools = bool(_supports()) if callable(_supports) else False
+    system_text = build_system_prompt(
         identity_mod.identity_system_section(identity),
         stable_brief,
         thread=thread,
         domain_discipline=discipline_of_thread(thread),
         memory_section="",
+        native=False,
     )
+    if native_tools:
+        system = build_system_prompt(
+            identity_mod.identity_system_section(identity),
+            stable_brief,
+            thread=thread,
+            domain_discipline=discipline_of_thread(thread),
+            memory_section="",
+            native=True,
+        )
+        fallback_system = system_text
+    else:
+        system = system_text
+        fallback_system = ""
     rows = await session_store.load_messages(session)
     transcript = _history_transcript(rows, exclude_message_id=user_message_id)
     # 聚焦对象（作家说「这章/这一卷」的锚）：前端随消息带 focus={ref}
@@ -436,36 +533,6 @@ async def _stream_chat(
     tool_hint = nav_prime_hint(thread, message, tool_hint)
     tool_hint = genre_prime_hint(thread, message, tool_hint)
 
-    try:
-        from ai_client import get_ai_client_for_novel
-
-        # 按次模型覆盖对（c-agent-thinking-bubbles）：与正文生成弹窗同源机制——
-        # 仅本轮生效、不改本书绑定；校验失败在流内给可读出口。
-        if api_config_id or model:
-            client = await get_ai_client_for_novel(
-                project.id,
-                api_config_id=api_config_id or None,
-                model=model or None,
-            )
-        else:
-            client = await get_ai_client_for_novel(project.id)
-    except ValueError as e:
-        msg = (
-            f"你选的助手模型用不了：{e}"
-            if (api_config_id or model)
-            else f"模型的钥匙配了但用不了：{e}"
-        )
-        yield _sse({"type": "gate", "reason": "client_error", "message": msg})
-        await session_store.append_message(
-            session,
-            role="assistant",
-            content=msg,
-            page=page,
-            payload={"gate": "client_error"},
-            card_kind="gate",
-        )
-        return
-
     prior_plan = session_store.latest_plan(rows)
     tool_ctx = ToolContext(
         novel_id=project.id,
@@ -491,11 +558,15 @@ async def _stream_chat(
     if latest_reminder:
         # 静态纪律行（不含动态日期，前缀稳定）：告诉模型 latest_reminder 是可信
         # 当前日期来源——否则长人设下模型会按训练记忆/「没有日历」拒答。
-        system += (
+        time_note = (
             "\n\n── 当前时间 ──\n"
             "当前日期/星期由 latest_reminder 消息提供（格式：YYYY-MM-DD,星期X,...）；"
             "问到或用到「今天」时以它为准，不要凭训练记忆猜。"
         )
+        system += time_note
+        if fallback_system:
+            # 端点拒 tools 切文本兜底时同样需要这段纪律，提示词不能只跟 native 走。
+            fallback_system += time_note
     compaction_state = await session_store.load_compaction_state(session)
     # 跨轮重映射（compact.py remap_boundary）：持久化边界是轮内转写的裸索引，下一轮
     # 转写由落库投影重建、构成不同——先映射回本列表再进循环（映射不上则作废重建）
@@ -541,24 +612,43 @@ async def _stream_chat(
         if tool is None or tool.kind == "read":
             return
 
-        # 档位闸（产卡/写类都有 feature_key；发散=max，干活=pro 系）
-        tier_required = {"ai-plan": "pro", "settings-ai-fields": "standard"}.get(
-            tool.feature_key, "pro"
-        )
+        # 执行门（c-writing-agent-tier）：写类先过 assistant-execute（标准起）。
+        # 无权 → 升级引导事件后收口；不走后续 feature_key 闸与授权停车。
+        gate_event = execute_gate_event(tool)
+        if gate_event is not None:
+            yield gate_event
+            return
+
+        # 档位闸（三档：标准免费只读；PRO=AI 写手；MAX=写作秘书）
+        _MAX_ONLY = {
+            "human-taste", "image-generate", "assistant-diverge",
+            "ai-plot", "style-quant", "deconstruct-import",
+        }
+        tier_required = "max" if tool.feature_key in _MAX_ONLY else "pro"
         if tool.feature_key and not ai_access_granted(tool.feature_key):
             upgrade_copy = {
                 "assistant-diverge": (
                     "发散造人是 MAX 档的能力。升级后告诉我大概剧情，"
                     "我就能自己添人添事给你出草案。"
                 ),
+                "human-taste": (
+                    "人味检测和逐行改法是 MAX 档的能力。升级后我就能替你查人味、给改法。"
+                ),
+                "kb-official": (
+                    "官方写作知识库是 PRO 档的能力。升级后我就能用 331 本书的写法帮你。"
+                ),
+                "ai-generate": (
+                    "写正文是 PRO 档的能力。升级后我就能在对话里出正文方案、整章生成。"
+                ),
             }.get(
                 tool.feature_key,
-                "这个要 PRO 档才能让我动手。升级后我就能自己干活了。",
+                "这个要 MAX 档才能让我接。" if tier_required == "max"
+                else "这个要 PRO 档才能让我接。",
             )
             yield {
                 "type": "gate",
                 "feature": tool.feature_key,
-                "tier_required": "max" if tool.feature_key == "assistant-diverge" else tier_required,
+                "tier_required": tier_required,
                 "approved": False,
                 "refusal": upgrade_copy,
             }
@@ -567,7 +657,11 @@ async def _stream_chat(
         if tool.kind != "write":
             return
 
-        decision = write_gate.evaluate(tool_name, args, tier=tier)
+        # allow_book 自动执行仅 MAX；非 MAX 即使存量 grants 为自动档也回退每写必确认
+        effective_tier = tier
+        if effective_tier in (write_gate.TIER_ALLOW_BOOK, write_gate.TIER_ALLOW_ALL) and not _is_max_member():
+            effective_tier = write_gate.TIER_CONFIRM_EACH
+        decision = write_gate.evaluate(tool_name, args, tier=effective_tier)
         if decision.allowed:
             return
         if not decision.needs_user:
@@ -659,6 +753,7 @@ async def _stream_chat(
     loop = AgentLoop(
         client=client,
         system=system,
+        fallback_system=fallback_system,
         transcript=transcript,
         tool_ctx=tool_ctx,
         compaction_state=compaction_state,
@@ -1352,6 +1447,16 @@ async def set_permission_tier(
     tier = str(body.get("tier") or "")
     if tier not in KNOWN_TIERS:
         raise HTTPException(422, f"tier 必须是 {list(KNOWN_TIERS)} 之一")
+    if tier in ("allow_book", "allow_all") and not _is_max_member():
+        raise HTTPException(
+            403,
+            detail={
+                "reason": "feature_required",
+                "feature": "assistant-execute",
+                "tier_required": "max",
+                "message": "自动执行是 MAX 专属；升级后我就能在本书内放手干活。",
+            },
+        )
     # 授权档位书级语义（boss 拍板：切页签/线程不重置授权）——更新本书全部会话文件
     metas = [
         m

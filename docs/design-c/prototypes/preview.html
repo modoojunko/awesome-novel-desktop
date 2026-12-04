@@ -176,7 +176,7 @@
   .pv-theme-sepia { --pv-bg: oklch(0.955 0.014 80); --pv-fg: oklch(0.335 0.022 70); --pv-muted: oklch(0.55 0.02 70); }
   .pv-theme-night { --pv-bg: oklch(0.19 0.012 245); --pv-fg: oklch(0.875 0.012 245); --pv-muted: oklch(0.6 0.012 245); }
   /* 护眼/夜间不上纸：整面填色＋块流恢复原状，纸面退化为透传（无底/无影/无纸边距）。
-     ⚠ 新增阅读主题档必须在此同步回退，否则默认档的桌面/纸面样式会外溢。 */
+    注意：新增阅读主题档必须在此同步回退，否则默认档的桌面/纸面样式会外溢。 */
   .pv-theme-sepia .pv-prose-wrap, .pv-theme-night .pv-prose-wrap { display: block; background: var(--pv-bg); padding: 36px 48px 96px; }
   .pv-theme-sepia .pv-paper, .pv-theme-night .pv-paper { background: none; box-shadow: none; width: auto; margin: 0; padding: 0; }
   .pv-chapter { max-width: 66ch; margin: 0 auto; padding-bottom: 20px; margin-bottom: 28px; border-bottom: 1px solid var(--border); }

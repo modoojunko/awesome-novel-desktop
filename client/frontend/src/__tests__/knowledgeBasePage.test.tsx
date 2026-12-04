@@ -50,6 +50,7 @@ vi.mock("@/lib/kbApi", async (orig) => {
 });
 
 import KnowledgeBasePage, { fieldsOf, payloadRows } from "@/pages/KnowledgeBasePage";
+import { resetLicenseCache, setVerifyCache } from "@/lib/licenseCache";
 import type { KbEntry } from "@/lib/kbApi";
 
 // c-charlib-into-kb：页组件引入 useSearchParams/useCharacterLibrary 后，
@@ -99,6 +100,13 @@ const ENTRY: KbEntry = {
 };
 
 beforeEach(() => {
+  // 官方库 PRO 起；页面测试统一给 PRO 快照。
+  resetLicenseCache();
+  setVerifyCache({
+    tier: "pro",
+    is_member: true,
+    entitlement: { v: 4, features: ["kb-official"], limits: { max_projects: null } },
+  });
   libApi.listLibrary.mockResolvedValue({ count: 0, items: [] });
   api.entries.mockResolvedValue({ entries: [ENTRY], next_cursor: "" });
   api.libraries.mockResolvedValue([]);
@@ -175,13 +183,13 @@ describe("KnowledgeBasePage 详情抽屉", () => {
     expect(screen.queryByText("blank_arr")).toBeNull();
     expect(screen.getByText("custom_note")).toBeTruthy();
     expect(screen.getByText("字段字典未收录的键")).toBeTruthy();
-    // 其余四段照旧；证据＝章锚、小说名住「源自小说」专行
+    // 其余四段照旧；证据＝章锚、小说名住「案例书」专行
     expect(screen.getByText("知识定义")).toBeTruthy();
     expect(screen.getByText(/分类：类别/)).toBeTruthy();
     expect(screen.getAllByText(/实例/).length).toBeGreaterThan(0);
     expect(screen.getByText("证据")).toBeTruthy();
     expect(screen.getByText("第9章")).toBeTruthy();
-    expect(screen.getByText("源自小说")).toBeTruthy();
+    expect(screen.getByText("案例书")).toBeTruthy();
     expect(screen.getByText("怪字书")).toBeTruthy();
   });
 

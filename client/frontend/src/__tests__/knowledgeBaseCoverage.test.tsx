@@ -63,6 +63,7 @@ vi.mock("force-graph", () => ({
 }));
 
 import KnowledgeBasePage, { fieldsOf, prettyFieldValue } from "@/pages/KnowledgeBasePage";
+import { resetLicenseCache, setVerifyCache } from "@/lib/licenseCache";
 import type { KbInstanceFlatRow } from "@/lib/kbApi";
 
 // c-charlib-into-kb：页组件引入 useSearchParams/useCharacterLibrary 后，
@@ -111,6 +112,13 @@ const SEVEN_GENRES = [
 ];
 
 beforeEach(() => {
+  // 官方库 PRO 起；页面测试统一给 PRO 快照。
+  resetLicenseCache();
+  setVerifyCache({
+    tier: "pro",
+    is_member: true,
+    entitlement: { v: 4, features: ["kb-official"], limits: { max_projects: null } },
+  });
   libApi.listLibrary.mockResolvedValue({ count: 0, items: [] });
   api.genres.mockResolvedValue(SEVEN_GENRES);
   api.libraries.mockResolvedValue([
@@ -375,7 +383,7 @@ describe("KnowledgeBasePage 手录表单", () => {
     expect(screen.getByText("市井司机卷入冤魂案")).toBeTruthy();
     expect(screen.getByText(/身份反差：/)).toBeTruthy();
     expect(screen.getByText(/嘴贫胆小却重情义/)).toBeTruthy();
-    expect(screen.getByText(/源自小说：13路末班车/)).toBeTruthy();
+    expect(screen.getAllByText(/案例书：13路末班车/).length).toBeGreaterThan(0);
   });
 
   it("schema 为空不渲染字段段（c-kb-summarize）", async () => {
@@ -542,20 +550,20 @@ describe("实例行列表（c-kb-instance-list）", () => {
     expect(segs).toHaveLength(2);
     expect(segs[0].textContent).toBe("场面手法");
     expect(segs[1].textContent).toBe("开篇钩子");
-    // 实例内容一句话＋摘句、出处行、收录日期＋来源标
+    // 实例内容一句话＋摘句、出处行（标签＝案例书）、收录日期＋来源标
     expect(row.textContent).toContain("先写结果，再倒回去拆折。");
     expect(row.textContent).toContain("——留半拍空白让台词自己落地");
-    expect(row.textContent).toContain("源自：13路末班车 · 第3章");
+    expect(row.textContent).toContain("案例书：13路末班车 · 第3章");
     expect(row.textContent).toContain("2026-11-07 收录");
     expect(row.textContent).toContain("拆书");
     // 素材行：待归属标；无出处（空片段不渲染）；链区无知识级
     const mat = screen.getAllByTestId("kb-material-row")[0];
     expect(screen.getAllByTestId("kb-row-material-badge").length).toBe(2);
-    expect(mat.textContent).not.toContain("源自：");
+    expect(mat.textContent).not.toContain("案例书：");
     expect(mat.querySelectorAll("[data-testid='kb-chain-seg']")).toHaveLength(0);
     // 出处行变体：有书名无章号（空片段不渲染）＋空日期收录
     const mat2 = screen.getAllByTestId("kb-material-row")[1]; // inst-mat2（有书名无章号变体）
-    expect(mat2.textContent).toContain("源自：旧城书");
+    expect(mat2.textContent).toContain("案例书：旧城书");
     expect(mat2.textContent).not.toContain(" · ");
     expect(mat2.textContent).toContain("收录");
     expect(container).toBeTruthy();
@@ -633,12 +641,12 @@ describe("实例行列表（c-kb-instance-list）", () => {
     fireEvent.change(screen.getByPlaceholderText("搜名字、内容、来源书名"), { target: { value: "裸行" } });
     await waitFor(() => expect(api.instancesFlat.mock.calls.at(-1)![0].q).toBe("裸行"));
     await waitFor(() => expect(screen.getAllByTestId("kb-inst-row")).toHaveLength(3));
-    expect(screen.getAllByTestId("kb-inst-row")[0].textContent).not.toContain("源自：");
-    // 只有书名无章号：出处段渲染、无「 · 」
+    expect(screen.getAllByTestId("kb-inst-row")[0].textContent).not.toContain("案例书：");
+    // 只有书名无章号：出处段渲染（标签＝案例书）、无「 · 」
     fireEvent.click(screen.getAllByTestId("kb-inst-row")[1]);
     await screen.findByTestId("kb-inst-drawer-close");
-    expect(screen.getAllByText(/源自：旧城书/).length).toBeGreaterThan(0);
-    expect(screen.queryByText(/源自：旧城书 · /)).toBeNull(); // 无章号不拼「 · 」
+    expect(screen.getAllByText(/案例书：旧城书/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/案例书：旧城书 · /)).toBeNull(); // 无章号不拼「 · 」
     fireEvent.click(screen.getByTestId("kb-inst-drawer-close"));
     // 跨题材通用行（genre=''）：抽屉头行显示「跨题材通用」
     fireEvent.click(screen.getAllByTestId("kb-inst-row")[2]);
@@ -764,5 +772,22 @@ describe("实例行列表（c-kb-instance-list）", () => {
     expect(instRows[0].textContent).toContain("传功口诀实例");
     expect(instRows[instRows.length - 1].textContent).toContain("先写结果，再倒回去拆折。");
     expect(screen.getByTestId("kb-material-row").textContent).toContain("未定题材素材");
+  });
+
+  it("标准（免费）官方来源锁定；点开通弹 PRO 升级窗，关闭复位", async () => {
+    resetLicenseCache();
+    setVerifyCache({
+      tier: "free",
+      is_member: false,
+      entitlement: { v: 4, features: [], limits: { max_projects: 1 } },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("kb-src-官方"));
+    expect(await screen.findByTestId("kb-official-locked")).toBeTruthy();
+    expect(api.entries.mock.calls.some((c) => c[0]?.src === "官方精选")).toBe(false);
+    fireEvent.click(screen.getByTestId("kb-official-upgrade"));
+    expect(await screen.findByText("升级 PRO · AI 写手")).toBeTruthy();
+    fireEvent.click(screen.getByText("暂不"));
+    await waitFor(() => expect(screen.queryByText("升级 PRO · AI 写手")).toBeNull());
   });
 });

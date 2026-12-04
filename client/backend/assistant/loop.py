@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
+import logging
 import os
 import time
 import uuid
@@ -29,25 +31,41 @@ from typing import Any
 from ai_client import (
     AIThinkingTimeoutError,
     AITimeoutError,
+    ToolsUnsupportedError,
     api_calls_begin,
     api_calls_drain,
 )
 from assistant import compact as compact_mod
 from assistant.actions import (
     ACT_SENTINEL,
+    Action,
+    dsml_history_text,
     parse_action,
     protocol_shape_at,
     stream_slice,
 )
-
-# 停止/打断的收口话术（openworker 同款语义：已产出保留，随时可以继续）
-_CANCEL_NOTICE = "好，先停在这里。已产出的内容都保留着，想继续随时说。"
 from assistant.context import build_outbound_window
 from assistant.scopes import (
     out_of_scope_guidance,
     tools_for_thread,
 )
-from assistant.tools import ToolContext, get_tool, run_tool
+from assistant.tool_call_salvage import (
+    looks_like_text_tool_syntax,
+    looks_like_unparsed_tool_call,
+    salvage_tool_calls,
+)
+from assistant.tool_contracts import format_arg_error, validate_args, validate_result
+from assistant.tools import TOOL_REGISTRY, ToolContext, ToolResult, get_tool, run_tool
+
+# 停止/打断的收口话术（openworker 同款语义：已产出保留，随时可以继续）
+_CANCEL_NOTICE = "好，先停在这里。已产出的内容都保留着，想继续随时说。"
+
+logger = logging.getLogger(__name__)
+
+# 同一工具连续坏参数的最大容忍次数（含首次）；超过即错误收口，不无限循环。
+ARG_RETRY_LIMIT = 2
+# 单 run 参数错误总预算：模型换工具继续试也会被总闸拦住（防止 2×N 工具循环）。
+ARG_ERROR_BUDGET = int(os.environ.get("ASSISTANT_ARG_ERROR_BUDGET") or 6)
 
 
 # env fail-soft（write/router.py:43-53 同款）
@@ -74,12 +92,86 @@ STEP_FIRST_CONTENT_TIMEOUT = _env_float("ASSISTANT_STEP_FIRST_CONTENT_TIMEOUT", 
 STEP_MAX_TOKENS = _env_int("ASSISTANT_STEP_MAX_TOKENS", 4096)
 
 _RETRY_NUDGE = (
-    "你上一步的输出格式不对。按这个格式重来：先用普通文字说给作家看（可以为空），"
-    "然后单独一行输出 ===ACT===，紧跟一个 JSON 对象："
-    '{"action": "tool"或"final", "tool": "工具名", "args": {}}。不要输出任何其他东西。'
+    "刚才那步的格式坏了，重来一次。只写两段：一小段给作家看的话（可以为空），"
+    "然后单独一行 ===ACT===，再跟一个 JSON 动作对象。"
+    '要读设定就写 {"action": "tool", "tool": "read_settings", "args": {"area": "premise"}}；'
+    '要收口就写 {"action": "final", "tool": "", "args": {}}。'
+    "工具名按你原本要做的事选，别改成读设定；别用 DSML 或其它原生调用标记。"
 )
 
 _PROTOCOL_FAIL_REPLY = "（刚才那一步没走通，我先停住。你再说一句，我重来。）"
+
+
+def _step_note(summary: str, budget: int = 220) -> str:
+    """工具步折叠行：摘要首行（标题/计数行）＋首个条目作区分位，放不下再按 220 裁。
+
+    c-card-digest（2026-11-25）：摘要已改多行（候选逐条），折叠行不再硬切正文——
+    硬切会把「候选二」切半，界面和会话存档都像是坏了。
+    区分位（评审 P3）：多行摘要只留标题时，两次不同产出的 note 完全相同，前端
+    回放去重会把它们并成「同样步骤 ×N」——带上一行开头即可区分。
+    """
+    lines = [ln.strip() for ln in str(summary or "").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    note = " ".join(lines[0].split())
+    if len(lines) > 1:
+        first_item = " ".join(lines[1].split())
+        if len(first_item) > 60:
+            first_item = first_item[:59].rstrip() + "…"
+        # 首行不以句读结尾就补空格：否则「正常 2 条」和「1. …」会粘成「2 条1.」
+        sep = "" if note.endswith(("：", ":", "。", "！", "？", "；", "…")) else " "
+        note = f"{note}{sep}{first_item}"
+    if len(note) <= budget:
+        return note
+    return note[: budget - 1].rstrip() + "…"
+
+
+def _text_fallback_transcript(
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """native 转写→文本协议形态（端点拒 tools 切兜底时用）。
+
+    `build_outbound_window(native=False)` 只保留 user/assistant，role=tool 会被
+    丢掉；prime 步或已执行工具步的结果必须转成文本协议熟悉的 `_tool` 元数据＋
+    `[tool result]` 观察行，否则模型看不到结果、还可能重复调用。
+    """
+    results = {
+        str(m.get("tool_call_id") or ""): str(m.get("content") or "")
+        for m in rows
+        if m.get("role") == "tool"
+    }
+    out: list[dict[str, Any]] = []
+    for m in rows:
+        role = m.get("role")
+        if role == "tool":
+            continue
+        if role == "assistant" and m.get("tool_calls"):
+            content = str(m.get("content") or "")
+            for idx, tc in enumerate(m.get("tool_calls") or []):
+                fn = tc.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except (TypeError, ValueError):
+                    args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                result = results.get(str(tc.get("id") or ""), "")
+                out.append(
+                    {
+                        "role": "assistant",
+                        "content": content if idx == 0 else "",
+                        "_tool": {
+                            "name": str(fn.get("name") or ""),
+                            "args": args,
+                            "result": _step_note(result),
+                        },
+                    }
+                )
+                out.append({"role": "user", "content": f"[tool result] {result}"})
+            continue
+        clean = {k: v for k, v in m.items() if k != "reasoning_content"}
+        out.append(clean)
+    return out
 
 
 def _finalize_plan(plan: dict | None, failed: bool) -> dict | None:
@@ -139,6 +231,7 @@ class AgentLoop:
         *,
         client: Any,
         system: str,
+        fallback_system: str = "",
         transcript: list[dict[str, str]],
         tool_ctx: ToolContext,
         compaction_state: Any = None,
@@ -167,11 +260,21 @@ class AgentLoop:
         harness: str = "",
     ) -> None:
         self.client = client
-        # native 工具历史回传能力（c-agent-native-tool-history）：DeepSeek 带 tools
-        # 时历史 reasoning_content 必须完整回传；其它 vendor 不附加未知字段
-        _echo = getattr(client, "requires_reasoning_echo", None)
-        self._reasoning_echo = bool(_echo()) if callable(_echo) else False
+        # provider 能力描述（c-agent-native-tools）：harness 只读能力位，不认 vendor。
+        # 假客户端可能没有 capabilities()——回落旧能力方法保持测试兼容。
+        _caps = getattr(client, "capabilities", None)
+        self._caps = _caps() if callable(_caps) else None
+        # native 工具历史回传能力（c-agent-native-tool-history）：能力位为真时
+        # assistant 行的 reasoning_content 必须完整回传；否则不附加未知字段。
+        if self._caps is not None:
+            self._reasoning_echo = bool(self._caps.reasoning_echo)
+        else:
+            _echo = getattr(client, "requires_reasoning_echo", None)
+            self._reasoning_echo = bool(_echo()) if callable(_echo) else False
         self.system = system
+        # 端点拒绝 native tools 时切文本兜底用的 system prompt（router 预装配；
+        # 空＝不提供切换，保持旧行为）。
+        self.fallback_system = fallback_system
         self.transcript = transcript
         self.tool_ctx = tool_ctx
         self.compaction_state = compaction_state
@@ -181,13 +284,15 @@ class AgentLoop:
         self.on_compaction = on_compaction
         self.on_usage = on_usage
         self.context_window = context_window
-        # 显式参数 > env 强制 > 能力矩阵自动（env 判定在 loop 层做一份——
-        # 假客户端没有 supports_native_tools 也要能被 env 抬进 native 测试）
+        # 显式参数 > env 强制 > provider 能力位自动（env 判定在 loop 层做一份——
+        # 假客户端没有 capabilities/supports_native_tools 也要能被 env 抬进 native 测试）
         env = (os.environ.get("ASSISTANT_HARNESS") or "").strip().lower()
         if harness:
             self.harness = harness
         elif env in ("native", "text"):
             self.harness = env
+        elif self._caps is not None:
+            self.harness = "native" if self._caps.native_tools else "text"
         else:
             supports = getattr(client, "supports_native_tools", None)
             self.harness = "native" if (supports and supports()) else "text"
@@ -229,6 +334,9 @@ class AgentLoop:
         固定话术被模型猜中。None＝纯 agentic（自由输入）。"""
         run_id = uuid.uuid4().hex[:12]
         self.result = LoopResult()
+        # 工具参数格式重试账（per run，按工具名计数；成功执行/换工具不受影响）
+        self._arg_retries: dict[str, int] = {}
+        self._arg_errors = 0
         self.transcript.append({"role": "user", "content": user_input})
         yield {"type": "run_start", "runId": run_id}
         started = time.monotonic()
@@ -245,8 +353,26 @@ class AgentLoop:
 
         inner = self._run_native(run_id, started) if self.harness == "native" else self._run_text(run_id, started)
         try:
-            async for ev in inner:
-                yield ev
+            try:
+                async for ev in inner:
+                    yield ev
+            except ToolsUnsupportedError:
+                logger.warning("native_tools_unsupported_fallback run=%s", run_id)
+                # 端点拒绝 tools：切文本兜底提示词，重试本轮（native 失败步未发
+                # step_start，回退步数计数保持步号一致）。
+                await inner.aclose()
+                if not self.fallback_system:
+                    raise
+                if self.result.steps > 0:
+                    self.result.steps -= 1
+                # native 行（prime/已执行工具步）先归一成文本协议形态，否则
+                # build_outbound_window(native=False) 会丢 tool 结果。
+                self.transcript[:] = _text_fallback_transcript(self.transcript)
+                self.harness = "text"
+                self.system = self.fallback_system
+                inner = self._run_text(run_id, started)
+                async for ev in inner:
+                    yield ev
         except (GeneratorExit, asyncio.CancelledError):
             # 消费端关闭/任务取消同口径：关闭态不发 run_end（finally-yield 撞取消
             # 会把生成器挂进「ignored GeneratorExit」险境）；落库由调用方收尾
@@ -305,10 +431,22 @@ class AgentLoop:
             self.transcript.append({"role": "user", "content": f"[system] {guidance}"})
             yield {"type": "narration", "text": guidance}
             return
-        if get_tool(tool_name) is None:
+        tool = get_tool(tool_name)
+        if tool is None:
             unavailable = f"工具 {tool_name} 不可用。"
             self.transcript.append({"role": "user", "content": f"[system] {unavailable}"})
             yield {"type": "narration", "text": unavailable}
+            return
+        violations = validate_args(tool, args)
+        if violations:
+            self.transcript.append(
+                {
+                    "role": "user",
+                    "content": f"[tool result] {format_arg_error(tool, violations)}",
+                }
+            )
+            for ev in self._arg_error_events(run_id, 1, tool_name, args):
+                yield ev
             return
 
         denied_refusal = None
@@ -333,7 +471,10 @@ class AgentLoop:
                         {
                             "id": f"{run_id}-prime",
                             "type": "function",
-                            "function": {"name": tool_name, "arguments": "{}"},
+                            "function": {
+                                "name": tool_name,
+                                "arguments": json.dumps(args, ensure_ascii=False),
+                            },
                         }
                     ],
                 }
@@ -395,10 +536,39 @@ class AgentLoop:
             "text": "这一轮跑得太久了，我先停在这里——已经产出的内容都在上面。",
         }
 
+    def _arg_error_events(
+        self, run_id: str, step_no: int | str, tool_name: str, args: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。"""
+        from assistant.scopes import domain_of_thread
+
+        step_id = f"{run_id}-{step_no}"
+        domain = domain_of_thread(str(getattr(self.tool_ctx, "thread", "") or ""))
+        start: dict[str, Any] = {
+            "type": "step_start",
+            "runId": run_id,
+            "stepId": step_id,
+            "tool": tool_name,
+            "label": "参数不符合格式",
+        }
+        end: dict[str, Any] = {
+            "type": "step_end",
+            "runId": run_id,
+            "stepId": step_id,
+            "tool": tool_name,
+            "resultNote": "参数不符合格式，未执行",
+            "ok": False,
+            "args": args,
+        }
+        if domain:
+            start["domain"] = domain
+            end["domain"] = domain
+        return [start, end]
+
     async def _emit_step(
         self,
         run_id: str,
-        step_no: int,
+        step_no: int | str,
         tool_name: str,
         label: str,
         args: dict[str, Any],
@@ -451,8 +621,17 @@ class AgentLoop:
         # ——coding agent 口径，boss 拍板 2026-11-15）
         api_calls_begin()
         result = await run_tool(self.tool_ctx, tool_name, args)
+        result_errs = validate_result(result)
+        if result_errs:
+            logger.warning(
+                "tool_result_invalid tool=%s errs=%s", tool_name, result_errs
+            )
+            result = ToolResult(
+                ok=False,
+                summary=f"工具返回格式异常（{tool_name}），这一步没有产出可用结果。",
+            )
         api_calls = api_calls_drain()
-        note = " ".join(result.summary.split())[:220]
+        note = _step_note(result.summary)
         step_end: dict[str, Any] = {
             "type": "step_end",
             "runId": run_id,
@@ -567,6 +746,26 @@ class AgentLoop:
                 action = parse_action(
                     full_text, tool_exists=lambda n: get_tool(n) is not None
                 )
+                # 文本兜底：非 ===ACT=== 的文本工具调用（<tool_call>/Qwen XML/
+                # 嵌入对象）先抢救；只认本线程允许的工具，未知名不执行。
+                if action.kind in ("degraded", "protocol_error") and full_text:
+                    allowed_now = self._allowed_tools()
+                    known = {
+                        t.name
+                        for t in TOOL_REGISTRY
+                        if allowed_now is None or t.name in allowed_now
+                    }
+                    salvaged = salvage_tool_calls(full_text, known)
+                    if salvaged.calls:
+                        first = salvaged.calls[0]
+                        logger.info("text_salvage tool=%s", first.name)
+                        action = Action(
+                            kind="tool",
+                            tool=first.name,
+                            args=first.arguments,
+                            reply=salvaged.prefix,
+                            raw=full_text,
+                        )
                 if action.kind in ("degraded", "protocol_error") and attempt < retry_left:
                     # 纠错重试一次（协议服从度兜底）：回喂清理后的文本，
                     # SHALL NOT 回声坏片段（2026-11-21 真机：坏片段写回历史后
@@ -598,12 +797,32 @@ class AgentLoop:
             if action is None:  # 理论不可达（parse 恒返回 Action）
                 break
 
+            # 文本里仍带工具调用标记、又没抢救成动作：可重试错误，不假完成/不落原文
+            if action.kind != "tool" and looks_like_unparsed_tool_call(full_text):
+                self.transcript.append(
+                    {
+                        "role": "assistant",
+                        "content": "（工具调用格式没解析出来，这一步没有执行。）",
+                    }
+                )
+                self.result.degraded = True
+                yield {
+                    "type": "error",
+                    "message": "模型把工具调用写坏了，这一步没有执行。重试一次，或换一个更稳的模型。",
+                    "errorType": "UnparsedToolCall",
+                }
+                break
+
             # 坏协议原文不入转写：protocol_error 与无哨兵裸片段都只留清理后的人话
             if action.kind == "protocol_error" or (
                 ACT_SENTINEL not in full_text
                 and protocol_shape_at(full_text) >= 0
             ):
                 stored_text = action.reply.strip()
+            elif action.kind == "tool" and looks_like_unparsed_tool_call(full_text):
+                # 文本工具标记不入历史：工具动作规范成 ===ACT=== 动作 JSON，
+                # 其余按清理后的人话落——原始标记永不进下一轮上下文。
+                stored_text = dsml_history_text(action)
             else:
                 stored_text = full_text
             self.transcript.append(
@@ -691,6 +910,45 @@ class AgentLoop:
                 yield {"type": "narration", "text": guidance}
                 break
 
+            # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体错误＋
+            # 该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
+            violations = validate_args(tool, action.args)
+            if violations:
+                self._arg_retries[action.tool] = (
+                    self._arg_retries.get(action.tool, 0) + 1
+                )
+                self._arg_errors += 1
+                logger.warning(
+                    "tool_args_invalid tool=%s errors=%s total=%s",
+                    action.tool,
+                    self._arg_retries[action.tool],
+                    self._arg_errors,
+                )
+                self.transcript.append(
+                    {
+                        "role": "user",
+                        "content": f"[tool result] {format_arg_error(tool, violations)}",
+                    }
+                )
+                for ev in self._arg_error_events(
+                    run_id, step_no, action.tool, action.args
+                ):
+                    yield ev
+                if (
+                    self._arg_retries[action.tool] > ARG_RETRY_LIMIT
+                    or self._arg_errors > ARG_ERROR_BUDGET
+                ):
+                    self.result.degraded = True
+                    yield {
+                        "type": "error",
+                        "message": "模型的工具参数多次不符合格式，这一步先停下。重试一次，或换一个更稳的模型。",
+                        "errorType": "InvalidToolArgs",
+                    }
+                    break
+                continue
+
+            self._arg_retries.pop(action.tool, None)
+
             # 连续同工具同参数＝模型原地重跑（抽卡连抽类）——劝退回喂不执行
             if self._duplicate_call(action.tool, action.args):
                 notice = "这一步和上一步完全相同（同工具同参数），产物已经交付——直接收口，或换一个做法。"
@@ -728,7 +986,7 @@ class AgentLoop:
             # tool 结果作为 user 观察行进窗口（文本协议的 ReAct 惯例）。
             # apiCalls 只进 step_end 事件（前端轨迹卡）——SHALL NOT 回填模型
             # 历史（openwriter _display 侧车同款：反馈流元数据 agent 不可见）
-            note = " ".join((step_result.summary if step_result else "").split())[:220]
+            note = _step_note(step_result.summary if step_result else "")
             self.transcript[-1]["_tool"] = {
                 "name": action.tool,
                 "args": action.args,
@@ -838,6 +1096,10 @@ class AgentLoop:
             native_calls: list[dict] = []
             stream_error = ""
             cancelled_hit = False
+            streamed_upto = 0
+            frozen = False
+            stream_done = False
+            step_finish = ""
             try:
                 async for ev in self._interruptible(
                     self.client.chat_stream(
@@ -862,32 +1124,141 @@ class AgentLoop:
                         yield {"type": "thinking", "text": ev.thinking}
                     if ev.text:
                         full_text += ev.text
+                        if not frozen:
+                            old_upto = streamed_upto
+                            streamed_upto, frozen = stream_slice(
+                                full_text,
+                                streamed_upto,
+                                frozen,
+                                freeze_on_angle=True,
+                            )
+                            if streamed_upto > old_upto:
+                                yield {
+                                    "type": "narration_delta",
+                                    "text": full_text[old_upto:streamed_upto],
+                                }
                     if ev.tool_calls:
                         native_calls = ev.tool_calls
                     if ev.is_done:
+                        stream_done = True
+                        step_finish = ev.finish_reason
                         self.result.tokens_in += ev.tokens_in
                         self.result.tokens_out += ev.tokens
                         if self.on_usage is not None:
                             await self.on_usage(ev.tokens_in, ev.tokens)
             except (AITimeoutError, AIThinkingTimeoutError) as e:
                 stream_error = f"这一步想得太久（{e}）"
+            except ToolsUnsupportedError:
+                # 交给 run() 切文本兜底重试本轮（不在这里当普通模型失败收口）
+                raise
             except Exception as e:  # noqa: BLE001——同 text 分支口径
                 stream_error = f"模型调用失败：{e}"
+            if self._cancelled() and not stream_done:
+                # _interruptible 在等 chunk 时收到取消会直接返回，不会进事件循环；
+                # 这里补一次检查，否则 partial 会被当自然收口。
+                cancelled_hit = True
             if stream_error:
                 yield {"type": "error", "message": stream_error}
                 break
             if cancelled_hit:
+                # 已流出的 delta 保留；未流出的 partial 在取消时补发（不得当完整回答）。
+                partial = full_text.strip()
+                if partial and not looks_like_unparsed_tool_call(
+                    full_text, include_text_protocol=True
+                ):
+                    yield {"type": "narration", "text": partial}
                 yield self._cancel_notice_event()
                 break
 
+            # native 端点把工具调用写成文本时：先 salvage（只认本线程允许的工具），
+            # 成功则转结构化调用；失败且仍像工具调用 → 可重试错误，不假完成。
+            known = {
+                t.name
+                for t in TOOL_REGISTRY
+                if allowed is None or t.name in allowed
+            }
+            if not native_calls and full_text:
+                salvaged = salvage_tool_calls(full_text, known, strict=True)
+                if salvaged.calls:
+                    native_calls = [
+                        {
+                            "id": f"{run_id}-sv{i}",
+                            "name": c.name,
+                            "arguments": c.arguments,
+                            "args_raw": c.args_raw,
+                        }
+                        for i, c in enumerate(salvaged.calls)
+                    ]
+                    full_text = salvaged.prefix
+                    logger.info(
+                        "native_salvage run=%s tools=%s",
+                        run_id,
+                        [c.name for c in salvaged.calls],
+                    )
+                elif (
+                    salvage_tool_calls(full_text, known).calls
+                    or looks_like_unparsed_tool_call(
+                        full_text, include_text_protocol=True
+                    )
+                    or looks_like_text_tool_syntax(full_text)
+                ):
+                    # 半截标记/嵌入式/裸工具调用都不落历史；错误卡可重试，
+                    # 不执行也不把原文当回答。
+                    self.result.degraded = True
+                    self.transcript.append(
+                        {
+                            "role": "assistant",
+                            "content": "（工具调用格式没解析出来，这一步没有执行。）",
+                        }
+                    )
+                    yield {
+                        "type": "error",
+                        "message": "模型把工具调用写坏了，这一步没有执行。重试一次，或换一个更稳的模型。",
+                        "errorType": "UnparsedToolCall",
+                    }
+                    break
+
+            # 即使本轮有合法结构化 tool_calls，正文里混入的工具标记也不能上屏/
+            # 入历史：只保留标记前叙述；救不出可读前缀时整段丢弃。
+            if native_calls and full_text and looks_like_unparsed_tool_call(
+                full_text, include_text_protocol=True
+            ):
+                cleaned = salvage_tool_calls(full_text, known)
+                logger.warning(
+                    "native_text_leak_with_tool_calls run=%s tools=%s",
+                    run_id,
+                    [c.get("name") for c in native_calls],
+                )
+                full_text = cleaned.prefix if cleaned.calls else ""
+
             if not native_calls:
+                if not full_text.strip():
+                    self.result.degraded = True
+                    self.transcript.append(
+                        {
+                            "role": "assistant",
+                            "content": "（模型这一步没有产出可读内容。）",
+                        }
+                    )
+                    detail = (
+                        "输出撞到长度上限，这一步没有产出可读内容"
+                        if step_finish == "length"
+                        else "模型这一步没有返回可读内容"
+                    )
+                    yield {
+                        "type": "error",
+                        "message": f"{detail}。重试一次，或换一个更稳的模型。",
+                        "errorType": "EmptyModelOutput",
+                    }
+                    break
                 # 无工具调用＝模型自然收口（openai 协议 stop 语义）
                 final_row: dict[str, Any] = {"role": "assistant", "content": full_text}
                 if self._reasoning_echo and step_reasoning:
                     final_row["reasoning_content"] = step_reasoning
                 self.transcript.append(final_row)
                 self.result.final_reply = full_text
-                self.result.degraded = False
+                # 长度截断仍是部分回答：交付但标 degraded，供前端/遥测提示。
+                self.result.degraded = step_finish == "length"
                 if full_text:
                     yield {"type": "narration", "text": full_text}
                 break
@@ -944,21 +1315,12 @@ class AgentLoop:
                     yield {"type": "narration", "text": _CANCEL_NOTICE}
                     return
                 call_id = call_rows[idx]["id"]
+                call_step: int | str = (
+                    step_no if len(native_calls) == 1 else f"{step_no}-{idx + 1}"
+                )
                 name = tc.get("name") or ""
-                args = tc.get("arguments")
-                if not isinstance(args, dict):
-                    # 坏 JSON 抢救失败按空参执行（宁空勿假——文本协议同口径）
-                    args = {}
-
-                if self._duplicate_call(name, args):
-                    self.transcript.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "content": "这一步和上一步完全相同（同工具同参数），产物已经交付——直接收口，或换一个做法。",
-                        }
-                    )
-                    continue
+                raw_args = tc.get("arguments")
+                args = raw_args if isinstance(raw_args, dict) else {}
 
                 tool = get_tool(name)
                 if tool is None or (allowed is not None and name not in allowed):
@@ -981,10 +1343,67 @@ class AgentLoop:
                     )
                     continue
 
+                # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体
+                # 错误＋该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
+                violations = (
+                    validate_args(tool, raw_args)
+                    if isinstance(raw_args, dict)
+                    else ["arguments 不是 JSON 对象"]
+                )
+                if violations:
+                    self._arg_retries[name] = self._arg_retries.get(name, 0) + 1
+                    self._arg_errors += 1
+                    logger.warning(
+                        "tool_args_invalid tool=%s errors=%s total=%s",
+                        name,
+                        self._arg_retries[name],
+                        self._arg_errors,
+                    )
+                    self.transcript.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": format_arg_error(tool, violations),
+                        }
+                    )
+                    for ev in self._arg_error_events(run_id, call_step, name, args):
+                        yield ev
+                    if (
+                        self._arg_retries[name] > ARG_RETRY_LIMIT
+                        or self._arg_errors > ARG_ERROR_BUDGET
+                    ):
+                        for j in range(idx + 1, len(native_calls)):
+                            self.transcript.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": call_rows[j]["id"],
+                                    "content": "已停止——参数格式连续错误。",
+                                }
+                            )
+                        self.result.degraded = True
+                        yield {
+                            "type": "error",
+                            "message": "模型的工具参数多次不符合格式，这一步先停下。重试一次，或换一个更稳的模型。",
+                            "errorType": "InvalidToolArgs",
+                        }
+                        return
+                    continue
+
+                if self._duplicate_call(name, args):
+                    self.transcript.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": "这一步和上一步完全相同（同工具同参数），产物已经交付——直接收口，或换一个做法。",
+                        }
+                    )
+                    continue
+
+                self._arg_retries.pop(name, None)
                 denied_refusal = None
                 step_result = None
                 async for kind, payload in self._emit_step(
-                    run_id, step_no, name, "", args
+                    run_id, call_step, name, "", args
                 ):
                     if kind == "event":
                         yield payload

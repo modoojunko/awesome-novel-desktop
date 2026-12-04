@@ -7,7 +7,7 @@
 // 文案与结构与原型 modalDelete/modalArchive/modalHistory/modalAi 逐字对齐
 // （modalUnlock 随「解除只读」解锁链退役，c-archived-readonly）；
 // 产品化差异（升级跳 S端 等）见 docs/design-c/prototypes/ADJUSTMENTS.md。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Modal from "@/components/design/Modal";
 import VersionDiff from "@/components/novel/VersionDiff";
@@ -17,6 +17,7 @@ import { cnNum } from "@/lib/nodeTitle";
 import { toast } from "@/lib/toast";
 import { useModelStatus } from "@/hooks/useModelStatus";
 import { htmlZoom, placePanel, type PanelPlacement } from "@/lib/panelAnchor";
+import { useEnsureModelsFresh, useModelCatalog } from "@/lib/modelCatalog";
 import type { ModelSelection } from "@/types/api-config";
 
 const fmt = (n: number) => n.toLocaleString("zh-CN");
@@ -483,6 +484,22 @@ export function ModelPicker({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  // 同页可并存多个选择位（工作台底栏「助手模型」＋正文方案卡「生成模型」，
+  // c-prose-plan-model-select）：弹层/选项 id 按实例派生，aria-controls 不串实例
+  const panelId = useId();
+
+  // 清单保鲜（c-model-list-auto-refresh）：打开弹层时兜底触发一次（服务端 TTL 内
+  // 不出网），并订阅全局保鲜态显示「正在更新/可能不是最新」轻提示。
+  useEnsureModelsFresh(open);
+  const catalog = useModelCatalog();
+  const configIds = useMemo(
+    () => [...new Set(options.map((o) => o.api_config_id))],
+    [options],
+  );
+  const catalogStale =
+    !!catalog.ensureError || configIds.some((cid) => !!catalog.lastErrors[cid]);
+  const staleSelection =
+    !!value && !options.some((o) => `${o.api_config_id}::${o.model}` === value);
 
   // 分组：以配置为组（组头＝配置名 + 供应商）——跨供应商可辨（沿 ModelSettingForm 分组语义）。
   // 搜索过滤（c-prose-model-search）：模型 id 或配置名命中，大小写不敏感；空组整组隐藏
@@ -636,8 +653,8 @@ export function ModelPicker({
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls="ai-model-panel"
-        aria-activedescendant={open && flat[cursor] ? `ai-model-opt-${cursor}` : undefined}
+        aria-controls={panelId}
+        aria-activedescendant={open && flat[cursor] ? `${panelId}-opt-${cursor}` : undefined}
         aria-label={label}
         title={triggerTitle}
         data-testid="ai-model-select"
@@ -654,7 +671,7 @@ export function ModelPicker({
         createPortal(
           <div
             className="mp-panel"
-            id="ai-model-panel"
+            id={panelId}
             role="listbox"
             aria-label={label}
             data-testid="ai-model-panel"
@@ -679,8 +696,8 @@ export function ModelPicker({
                 ref={searchRef}
                 type="text"
                 aria-label="搜索模型"
-                aria-controls="ai-model-panel"
-                aria-activedescendant={flat[cursor] ? `ai-model-opt-${cursor}` : undefined}
+                aria-controls={panelId}
+                aria-activedescendant={flat[cursor] ? `${panelId}-opt-${cursor}` : undefined}
                 placeholder="搜索模型或配置名"
                 autoComplete="off"
                 spellCheck={false}
@@ -693,6 +710,15 @@ export function ModelPicker({
                 data-testid="ai-model-search"
               />
             </div>
+            {(catalog.refreshing || catalogStale || staleSelection) && (
+              <div className="mp-note" data-testid="ai-model-catalog-note">
+                {catalog.refreshing
+                  ? "正在更新清单…"
+                  : staleSelection
+                    ? "当前选择已不在最新清单"
+                    : "清单可能不是最新"}
+              </div>
+            )}
             {flat.length === 0 ? (
               <div className="mp-empty">没有匹配的模型，换个词试试</div>
             ) : (
@@ -711,7 +737,7 @@ export function ModelPicker({
                           <button
                             type="button"
                             role="option"
-                            id={`ai-model-opt-${i}`}
+                            id={`${panelId}-opt-${i}`}
                             aria-selected={on}
                             tabIndex={-1}
                             className={
@@ -755,6 +781,7 @@ function ModelField({
   onChange: (sel: ModelSelection | null) => void;
 }) {
   const { modelOptions, currentConfigId, currentModel, aiState } = useModelStatus(projectId);
+
   const bookKey =
     currentConfigId && currentModel ? `${currentConfigId}::${currentModel}` : "";
   const key = modelSel ? `${modelSel.api_config_id}::${modelSel.model}` : bookKey;

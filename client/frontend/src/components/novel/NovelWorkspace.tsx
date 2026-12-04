@@ -26,6 +26,7 @@ import { useVolumePlan } from "@/hooks/useVolumePlan";
 import type { VolumeExpandDraft } from "@/lib/volumePlanApi";
 import { RegenConfirmModal } from "@/components/novel/workbench/modals";
 import type { ProseWriteExtras } from "@/lib/ai";
+import type { ModelSelection } from "@/types/api-config";
 import { isForeignProsePlan } from "@/lib/prosePlan";
 import UpgradeModal from "@/components/novel/UpgradeModal";
 import { runZhuqueCheck } from "@/hooks/useZhuqueCheck";
@@ -50,6 +51,11 @@ import { toast } from "@/lib/toast";
 import { BRAND } from "@/lib/brand";
 import { isLoggedIn } from "@/lib/auth";
 import { cnNum, isDefaultTitle } from "@/lib/nodeTitle";
+import {
+  createVisibleFieldRegistry,
+  visibleTarget,
+  type VisibleFieldRegistry,
+} from "@/lib/visibleFieldRegistry";
 import { track } from "@/lib/metrics";
 import { getLastWriteSession, type LastWriteSession } from "@/lib/prefs";
 import { revertToChapter } from "@/lib/reconcileApi";
@@ -338,6 +344,8 @@ export default function NovelWorkspace() {
   const pendingStartRef = useRef<{
     prompt?: string;
     extras?: ProseWriteExtras;
+    /** 按次模型对（c-prose-plan-model-select）：方案卡上选了非本书模型才带 */
+    modelSelection?: ModelSelection;
     onStarted?: () => void;
     chapterRef?: string | null;
   } | null>(null);
@@ -356,6 +364,50 @@ export default function NovelWorkspace() {
   // 采纳写回后的面板刷新（dirty 守卫在 onEffects 分派侧）；提示条状态给 SettingsView
   const [settingsRefreshSeq, setSettingsRefreshSeq] = useState(0);
   const [settingsRefreshNote, setSettingsRefreshNote] = useState(false);
+  // 可见写回注册表（c-agent-visible-page-fill）：目标键含 projectId；页面加载完成
+  // 才注册，离开即注销。未注册＝目标不可见/未加载——返回 null，由 dock 回落后台写回。
+  const visibleRegistryRef = useRef<VisibleFieldRegistry>(createVisibleFieldRegistry());
+  const streamChapterFields = useCallback(
+    async (ref: string, fields: Record<string, unknown>, auto?: boolean) => {
+      const registry = visibleRegistryRef.current;
+      const target = visibleTarget(projectId, "chapter", ref, "fields");
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, fields, { auto });
+    },
+    [projectId],
+  );
+  const streamVolumeFields = useCallback(
+    async (ref: string, fields: Record<string, unknown>, auto?: boolean) => {
+      const registry = visibleRegistryRef.current;
+      const target = visibleTarget(projectId, "volume", ref, "fields");
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, fields, { auto });
+    },
+    [projectId],
+  );
+  const streamSettingsField = useCallback(
+    async (stype: string, field: string, value: unknown, label?: string, auto?: boolean) => {
+      const registry = visibleRegistryRef.current;
+      // 01 题材目录卡＝theme+sub_genre 成对写；任一段不可见则整卡回落后台写回。
+      if (stype === "genre" && field === "catalog") {
+        const one = (value ?? {}) as { theme?: string; sub_genre?: string };
+        const theme = String(one.theme ?? "").trim();
+        const sub = String(one.sub_genre ?? "").trim();
+        const themeTarget = visibleTarget(projectId, "settings", "genre", "theme");
+        if (!theme || !registry.has(themeTarget)) return null;
+        await registry.apply(themeTarget, theme, { label, auto });
+        if (sub) {
+          const subTarget = visibleTarget(projectId, "settings", "genre", "sub_genre");
+          if (registry.has(subTarget)) await registry.apply(subTarget, sub, { label, auto });
+        }
+        return `已写进 01 题材：${theme}${sub ? ` / ${sub}` : ""}。`;
+      }
+      const target = visibleTarget(projectId, "settings", stype, field);
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, value, { label, auto });
+    },
+    [projectId],
+  );
 
   const doProseStart = useCallback(() => {
     const pending = pendingStartRef.current;
@@ -367,14 +419,23 @@ export default function NovelWorkspace() {
       return;
     }
     setAiWriteSignal((n) => n + 1);
-    proseRef.current?.startWriting(pending.prompt || undefined, undefined, pending.extras);
+    proseRef.current?.startWriting(
+      pending.prompt || undefined,
+      pending.modelSelection,
+      pending.extras,
+    );
     pending.onStarted?.();
   }, [chapterRef]);
 
   /** 启动闸：已有正文先进确认弹窗（取消＝零副作用），确认后按待启动参数开流。 */
   const beginProseWrite = useCallback(
-    (prompt?: string, extras?: ProseWriteExtras, onStarted?: () => void) => {
-      pendingStartRef.current = { prompt, extras, onStarted, chapterRef };
+    (
+      prompt?: string,
+      extras?: ProseWriteExtras,
+      modelSelection?: ModelSelection,
+      onStarted?: () => void,
+    ) => {
+      pendingStartRef.current = { prompt, extras, modelSelection, onStarted, chapterRef };
       if ((railData?.wordCount ?? 0) > 0) {
         setShowRegenConfirm(true);
         return;
@@ -407,9 +468,14 @@ export default function NovelWorkspace() {
   );
 
   // 方案卡「开始生成」宿主桥（c-agent-dialog-prose）：卡上提示词全文＝发给正文
-  // 模型的 user 素材（所见即所发）；picks 随 body.kb_picks 下发（键存在＝agent 模式）
+  // 模型的 user 素材（所见即所发）；picks 随 body.kb_picks 下发（键存在＝agent
+  // 模式）；modelSelection＝卡上「生成模型」所选的按次模型对（c-prose-plan-model-select）
   const handleProsePlanStart = useCallback(
-    (payload: Record<string, unknown>, onStarted?: () => void) => {
+    (
+      payload: Record<string, unknown>,
+      onStarted?: () => void,
+      modelSelection?: ModelSelection,
+    ) => {
       if (railData?.archived) {
         toast.info("本章已归档 · 恢复编辑后可用");
         return;
@@ -431,7 +497,16 @@ export default function NovelWorkspace() {
           entry_id: p.entry_id as string,
           ...(typeof p.reason === "string" && p.reason ? { reason: p.reason } : {}),
         }));
-      beginProseWrite(prompt || undefined, { kbPicks }, onStarted);
+      // 形状兜底：半对/空串不随行（后端仍会整对校验）
+      const modelSel =
+        modelSelection &&
+        typeof modelSelection.api_config_id === "string" &&
+        modelSelection.api_config_id &&
+        typeof modelSelection.model === "string" &&
+        modelSelection.model
+          ? modelSelection
+          : undefined;
+      beginProseWrite(prompt || undefined, { kbPicks }, modelSel, onStarted);
     },
     [railData?.archived, chapterRef, beginProseWrite],
   );
@@ -699,7 +774,7 @@ export default function NovelWorkspace() {
     "vol-1";
   const [planVolRef, setPlanVolRef] = useState<string | null>(null);
   const planTargetVolRef = planVolRef ?? activeVolRef;
-  // 自检归 chapter-review（标准档起，c-tier-gating-completion）：免费点「AI 看一眼」
+  // 自检归 chapter-review（PRO 起，c-tier-gating-completion）：免费点「AI 看一眼」
   // 不发请求，走全局升级引导（member-block → UpgradeModal）
   const hasChapterReview = useFeature("chapter-review");
   const chapterPlan = useChapterPlan(
@@ -710,7 +785,7 @@ export default function NovelWorkspace() {
       hasChapterReview,
       onUpgrade: () =>
         window.dispatchEvent(
-          new CustomEvent("member-block", { detail: { message: "章纲自检需开通（标准档起）——开通后 AI 帮你看这一章" } }),
+          new CustomEvent("member-block", { detail: { message: "章纲自检需开通 PRO——开通后 AI 帮你看这一章" } }),
         ),
     },
   );
@@ -1294,12 +1369,14 @@ export default function NovelWorkspace() {
               aiWriteSignal={aiWriteSignal}
               chatNavSeq={chatNav.seq}
               chatNavTab={chatNav.tab}
+              visibleRegistry={visibleRegistryRef.current}
             />
           ) : volumeSelId ? (
             <VolumeWorkspace
               projectId={projectId}
               volumeRef={volumeSelId}
               wb={wb}
+              visibleRegistry={visibleRegistryRef.current}
               onGoChapter={handleChapterJump}
               onVolumeMutated={() => void refresh()}
               onDirtyChange={handleVolumeDirty}
@@ -1467,6 +1544,7 @@ export default function NovelWorkspace() {
           refreshSeq={settingsRefreshSeq}
           refreshNote={settingsRefreshNote}
           onRefreshNoteSeen={() => setSettingsRefreshNote(false)}
+          visibleRegistry={visibleRegistryRef.current}
         />
       )}
       {/* 预览：三栏阅读器（preview-reader，c-preview-reader） */}
@@ -1520,6 +1598,9 @@ export default function NovelWorkspace() {
               if (action === "seam") proseRef.current?.openSeamWizard?.();
             }}
             onProsePlanStart={handleProsePlanStart}
+            streamSettingsField={streamSettingsField}
+            streamChapterFields={streamChapterFields}
+            streamVolumeFields={streamVolumeFields}
             onStreamingChange={(v) => {
               // 流式存活上抛（树锁定守卫；Aui2 契约与 ChatDock 同款）
               chatStreamingRef.current = v;

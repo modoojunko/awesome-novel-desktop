@@ -23,6 +23,18 @@ const modelState = vi.hoisted(() => ({
   currentModel: "deepseek-flash" as string | null,
 }));
 
+const writeBackState = vi.hoisted(() => ({
+  settings: vi.fn(),
+}));
+
+vi.mock("@/lib/dockWriteBack", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    writeBackSettingsField: writeBackState.settings,
+  };
+});
+
 vi.mock("@/hooks/useModelStatus", () => ({
   useModelStatus: () => ({
     modelOptions: modelState.options,
@@ -85,6 +97,8 @@ beforeEach(() => {
   chatApiState.loadAssistantSession.mockResolvedValue(sess());
   chatApiState.setPermissionTier.mockResolvedValue(undefined);
   chatApiState.approveGate.mockResolvedValue({ ok: true });
+  writeBackState.settings.mockReset();
+  writeBackState.settings.mockResolvedValue("已写进设定并保存");
 });
 
 describe("Aui2Dock 授权模式选择器（两层；输入框底栏 pill）", () => {
@@ -1287,5 +1301,439 @@ describe("Aui2Dock 过程进度行与工具参数（c-agent-process-progress）"
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// 快捷 chips 切页不残留（11-27 用户截图：写作助手 chips 堆成一面墙）。
+// 世界五格 chips 共用工具 key draft_worldbuilding（点击要拿它做 tool_hint），
+// 曾直接拿 c.key 当 React key——重复 key 让协调器在切页时卸不干净旧 chips：
+// 世界页每切出一次就残留 4 枚（末枚钉铁律被吃掉），越切越多，直到撑满右栏。
+describe("Aui2Dock 快捷 chips 切页（React key 唯一性）", () => {
+  it("世界页 5 枚唯一渲染；切到卷纲后旧 chips 全卸、只剩卷纲 3 枚", async () => {
+    const world: ChatPageScope = {
+      view: "advanced-settings",
+      chapterRef: null,
+      volumeSelId: null,
+      emptyBook: false,
+      settingPanel: "world",
+    };
+    const volume: ChatPageScope = {
+      view: "workbench",
+      chapterRef: null,
+      volumeSelId: null,
+      emptyBook: false,
+    };
+    const { container, rerender } = render(
+      <Aui2Dock projectId="p1" page="设定 · 世界" scope={world} />,
+    );
+    await waitFor(() =>
+      expect(container.querySelectorAll(".chatchip").length).toBe(5),
+    );
+    rerender(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={volume} />);
+    await waitFor(() => {
+      const labels = Array.from(container.querySelectorAll(".chatchip")).map(
+        (el) => el.textContent,
+      );
+      expect(labels).toEqual(["铺这一卷", "拆下一章", "卷纲体检"]);
+    });
+  });
+});
+
+// 简介三候选卡（c-agent-intro-card-adopt）：卡上要有选择 + 采纳按钮，
+// 点采纳按选中的那条写回 story.synopsis——不能只把候选当只读文本展示。
+describe("Aui2Dock 简介候选卡采纳", () => {
+  it("选中第 2 条后点采纳，按选中的梗概写回 synopsis", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-intro",
+      kind: "text",
+      payload: {
+        stype: "story",
+        field: "synopsis",
+        candidates: [
+          { label: "甲", synopsis: "第一版简介" },
+          { label: "乙", synopsis: "第二版简介" },
+        ],
+      },
+    });
+
+    const candidates = await screen.findAllByTestId(/^intro-candidate-/);
+    expect(candidates).toHaveLength(2);
+    expect(screen.getByTestId("chat-adopt")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("intro-candidate-1"));
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(writeBackState.settings).toHaveBeenCalledWith("p1", {
+        stype: "story",
+        field: "synopsis",
+        value: "第二版简介",
+      }),
+    );
+  });
+
+  it("回放已采纳的简介候选卡：候选仍可选，按钮在（换成这条）并能再采纳", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess(
+        [
+          {
+            id: "m-intro-adopted",
+            seq: 1,
+            role: "assistant",
+            content: "",
+            cardKind: "text",
+            status: "adopted",
+            payload: {
+              card: {
+                stype: "story",
+                field: "synopsis",
+                candidates: [
+                  { label: "甲", synopsis: "第一版简介" },
+                  { label: "乙", synopsis: "第二版简介" },
+                ],
+              },
+              cardId: "c-intro-adopted",
+            },
+          },
+        ],
+        { tier: "allow_all" },
+      ),
+    );
+    render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const btn = await screen.findByTestId("chat-adopt");
+    expect(btn.textContent).toContain("换成这条");
+    // 卡内提示跟着按钮文案走，不再点名页面上不存在的「采纳 · 写入」。
+    expect(screen.getByTestId("intro-candidates").textContent).toContain("采纳 · 换成这条");
+
+    fireEvent.click(screen.getByTestId("intro-candidate-1"));
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(writeBackState.settings).toHaveBeenCalledWith("p1", {
+        stype: "story",
+        field: "synopsis",
+        value: "第二版简介",
+      }),
+    );
+  });
+
+  it("直接写工具成功后先可见重放，onDone 等填入完成再派发 effects", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const deferred: { resolve: ((v: string) => void) | null } = { resolve: null };
+    const stream = vi.fn().mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    const onEffects = vi.fn();
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 卷纲"
+        scope={SCOPE}
+        streamSettingsField={stream}
+        onEffects={onEffects}
+      />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "step_end",
+      stepId: "s1",
+      tool: "write_settings_field",
+      ok: true,
+      args: { stype: "story", field: "synopsis", value: "新简介" },
+      writeLog: { entity: "settings:story:synopsis" },
+    });
+    sse.drive({
+      type: "run_end",
+      effects: [{ action: "refresh", domain: "settings" }],
+    });
+    sse.done();
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith("story", "synopsis", "新简介", "", true),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onEffects).not.toHaveBeenCalled();
+    deferred.resolve?.("已写进简介并保存。");
+    await waitFor(() => expect(onEffects).toHaveBeenCalledTimes(1));
+  });
+
+  it("卷纲工具裸数字 ref 归一后重放（entity/入参都是 vol-N）", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进卷纲并保存。");
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 卷纲"
+        scope={SCOPE}
+        streamVolumeFields={stream}
+      />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "step_end",
+      stepId: "s1",
+      tool: "write_volume_fields",
+      ok: true,
+      args: { ref: "1", fields: { summary: "新卷纲" } },
+      writeLog: { entity: "volume:vol-1" },
+    });
+    sse.drive({ type: "run_end" });
+    sse.done();
+    await waitFor(() => expect(stream).toHaveBeenCalledWith("vol-1", { summary: "新卷纲" }, true));
+  });
+
+  it("直接写工具 ok=false 不重放", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("不该调用");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamSettingsField={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "step_end",
+      stepId: "s1",
+      tool: "write_settings_field",
+      ok: false,
+      args: { stype: "story", field: "synopsis", value: "新简介" },
+      writeLog: { entity: "settings:story:synopsis" },
+    });
+    sse.drive({ type: "run_end" });
+    sse.done();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stream).not.toHaveBeenCalled();
+  });
+
+  it("角色草案卡命中可见写回时不再后台建卡", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已建卡「林拾」并写入人设。");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamSettingsField={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    const draft = { name: "林拾", personality: "冷、算账、不救世" };
+    sse.drive({
+      type: "artifact",
+      cardId: "c-char-visible",
+      kind: "text",
+      payload: { character_draft: draft },
+    });
+    await screen.findByTestId("chat-adopt");
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() => expect(stream).toHaveBeenCalledWith("chars", "draft", draft, ""));
+    await screen.findByText("已建卡「林拾」并写入人设。");
+  });
+
+  it("卷纲草案卡命中可见写回时不再后台直写", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进卷纲并保存。");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamVolumeFields={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-volume-visible",
+      kind: "text",
+      payload: {
+        vol_no: 1,
+        draft: {
+          name: "卷一",
+          summary: "新概要",
+          conflict: "新冲突",
+          ending: "新结局",
+          chapter_target: 20,
+          antagonist_type: "人物",
+          antagonist_line: "执法官",
+        },
+      },
+    });
+    await screen.findByTestId("chat-adopt");
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith("vol-1", {
+        title: "卷一",
+        summary: "新概要",
+        core_conflict: "新冲突",
+        ending: "新结局",
+        chapter_target: 20,
+        antagonist_type: "人物",
+        antagonist_line: "执法官",
+      }),
+    );
+    await screen.findByText("已写进卷纲并保存。");
+  });
+
+  it("章纲补全卡命中可见写回：changes/mood 归一后批量填入", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进章纲并保存。");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamChapterFields={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-og-fill",
+      kind: "text",
+      payload: {
+        chapter_ref: "vol-1-ch-2",
+        fills: { summary: "新概要", changes: "新变化", mood: "压抑" },
+      },
+    });
+    await screen.findByTestId("chat-adopt");
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith("vol-1-ch-2", {
+        summary: "新概要",
+        required_changes: "新变化",
+        primary_mood: "压抑",
+      }),
+    );
+    await screen.findByText("已写进章纲并保存。");
+  });
+
+  it("世界文本卡命中可见写回时不再后台直写", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进「力量体系」并保存。");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamSettingsField={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-world-visible",
+      kind: "text",
+      payload: { topic: "力量体系", draft: "新力量体系" },
+    });
+    await screen.findByTestId("chat-adopt");
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith("world", "power", "新力量体系", "力量体系"),
+    );
+    await screen.findByText("已写进「力量体系」并保存。");
+  });
+
+  it("题材设定卡命中可见写回时不再后台直写", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进「绝对禁止」并保存。");
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} streamSettingsField={stream} />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-genre-field",
+      kind: "text",
+      payload: {
+        stype: "genre",
+        field: "forbidden_list",
+        value: [{ text: "禁止圣母" }],
+      },
+    });
+    await screen.findByTestId("chat-adopt");
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith(
+        "genre",
+        "forbidden_list",
+        [{ text: "禁止圣母" }],
+        "",
+      ),
+    );
+    expect(writeBackState.settings).not.toHaveBeenCalled();
+    await screen.findByText("已写进「绝对禁止」并保存。");
+  });
+
+  it("简介面板开着时走流式写回（不后台直写），回执用面板返回值", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const stream = vi.fn().mockResolvedValue("已写进简介并保存。");
+    // 宿主在简介面板挂载时才会注入 streamSettingsField；这里直接给上，
+    // 验证卡片分派走「面板流式填＋保存」而不是后台直写。
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 卷纲"
+        scope={SCOPE}
+        streamSettingsField={stream}
+      />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-intro-stream",
+      kind: "text",
+      payload: {
+        stype: "story",
+        field: "synopsis",
+        candidates: [
+          { label: "甲", synopsis: "第一版简介" },
+          { label: "乙", synopsis: "第二版简介" },
+        ],
+      },
+    });
+
+    await screen.findByTestId("intro-candidate-0");
+    fireEvent.click(screen.getByTestId("intro-candidate-1"));
+    fireEvent.click(screen.getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(stream).toHaveBeenCalledWith("story", "synopsis", "第二版简介", "乙"),
+    );
+    // 面板自己填＋保存：不能再走后台直写（否则重复写 / 结尾重挂闪一下）
+    expect(writeBackState.settings).not.toHaveBeenCalled();
+    await screen.findByText("已写进简介并保存。");
+  });
+});
+
+// 显式 shape=text 的势力/铁律卡是描述稿：写回层没目标，卡面不能出采纳按钮。
+describe("Aui2Dock 世界描述稿卡", () => {
+  it("势力 text 卡不出采纳，提示去世界面板贴条目", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-world-text",
+      kind: "text",
+      payload: { topic: "势力", draft: "教会负责掌圣徽与审判", shape: "text", value: "一段描述" },
+    });
+    await screen.findByText("这张是描述稿——去世界面板手动贴成条目。");
+    expect(screen.queryByTestId("chat-adopt")).toBeNull();
   });
 });

@@ -187,16 +187,25 @@ async def maybe_summarize(
         f"- [{e.kind}] {e.payload_json[:180]}" for e in events
     )
     sections = await load_sections(db, user_id)
-    system = (
-        "你在维护一位网文作家的画像（让 AI 搭档越用越懂作家）。"
-        "根据下面的行为记录，输出要合并进画像的增量要点 JSON："
-        '{"naming": str|dict, "pet_peeves": [str], "pacing": str, "style": str, '
-        '"freeform": str}。只输出 JSON。没有把握的分区输出空串/空表。'
+    sections_text = json.dumps(sections, ensure_ascii=False)
+    from assistant.prompt_text import layers
+
+    pack = layers(
+        "assistant_profile_summary", sections=sections_text, events=digest
     )
-    user_text = (
-        f"当前画像：{json.dumps(sections, ensure_ascii=False)}\n\n"
-        f"近期行为记录：\n{digest}"
-    )
+    if pack:
+        system, user_text = pack
+    else:
+        system = (
+            "你在维护一位网文作家的画像（让 AI 搭档越用越懂作家）。"
+            "根据下面的行为记录，输出要合并进画像的增量要点 JSON："
+            '{"naming": str|dict, "pet_peeves": [str], "pacing": str, "style": str, '
+            '"freeform": str}。只输出 JSON。没有把握的分区输出空串/空表。'
+        )
+        user_text = (
+            f"当前画像：{sections_text}\n\n"
+            f"近期行为记录：\n{digest}"
+        )
     try:
         raw = await complete_fn(system, user_text)
         parsed = json.loads(raw) if raw else None

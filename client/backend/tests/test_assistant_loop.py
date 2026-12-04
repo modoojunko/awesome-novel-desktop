@@ -645,6 +645,22 @@ async def test_latest_reminder_inserted_before_current_user():
 # ── 协议硬化（c-agent-action-contract）─────────────────────────────
 
 
+def test_retry_nudge_has_example_and_dsml_ban():
+    """纠错重试要带可照抄的 JSON 形状与禁原生标记——散文缩写不算示例。"""
+    import json
+
+    nudge = loop_mod._RETRY_NUDGE
+    tool_obj = '{"action": "tool", "tool": "read_settings", "args": {"area": "premise"}}'
+    final_obj = '{"action": "final", "tool": "", "args": {}}'
+    assert "===ACT===" in nudge
+    assert "read_settings" in nudge
+    assert "DSML" in nudge
+    assert tool_obj in nudge
+    assert final_obj in nudge
+    assert json.loads(tool_obj)["action"] == "tool"
+    assert json.loads(final_obj)["action"] == "final"
+
+
 @pytest.mark.asyncio
 async def test_protocol_error_retries_once_then_final():
     """无哨兵裸片段 → protocol_error 重试一次；坏原文不入转写。"""
@@ -818,3 +834,126 @@ def test_finalize_plan_error_marks_active_failed():
     assert out["items"][0]["status"] == "failed"
     assert out["items"][1]["status"] == "done"
     assert loop_mod._finalize_plan(None, failed=True) is None
+
+
+# ── DSML 原生调用（DeepSeek v4.1 文本协议回退）────────────────────
+
+
+@pytest.mark.asyncio
+async def test_dsml_tool_call_executes_and_never_leaks_markup(monkeypatch):
+    """真机 2026-12-03：deepseek-flash 不走 ===ACT===，吐 DSML 原生标记——
+    抢救成工具动作执行；原文不得上屏、不得进转写（下一轮会被当范本）。"""
+
+    async def fake_run_tool(ctx, name, args):
+        assert name == "read_page_fields"
+        return ToolResult(ok=True, summary="当前设定页：世界（已保存值）")
+
+    fake = Tool(
+        name="read_page_fields", kind="read", args_hint="{}", description="读字段",
+        fn=fake_run_tool,
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "read_page_fields" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    dsml = (
+        "先看这页现值。\n\n"
+        "<｜｜DSML｜｜ calls>\n"
+        '<｜｜DSML｜｜ invoke name="read_page_fields">\n\n'
+        "</｜｜DSML｜｜ invoke>\n"
+        "</｜｜DSML｜｜ calls>"
+    )
+    client = FakeClient([dsml, _final("铁律格空着，我起一稿。")])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("世界的铁律呢")]
+    texts = [
+        e.get("text", "")
+        for e in events
+        if e["type"] in ("narration", "narration_delta")
+    ]
+    assert all("DSML" not in t for t in texts), texts
+    assert any(e["type"] == "step_start" for e in events)
+    assert loop.result.final_reply == "铁律格空着，我起一稿。"
+    assistant_rows = [m["content"] for m in loop.transcript if m["role"] == "assistant"]
+    assert all("DSML" not in (c or "") for c in assistant_rows), assistant_rows
+    # 历史规范成文本协议形态（模型下一轮看到的仍是 ===ACT=== 契约）
+    assert any("===ACT===" in (c or "") for c in assistant_rows)
+
+
+@pytest.mark.asyncio
+async def test_dsml_without_invoke_retries_then_final_never_leaks():
+    bad = "我先看看。\n<｜｜DSML｜｜ calls>\n</｜｜DSML｜｜ calls>"
+    client = FakeClient([bad, _final("看完了。")])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看设定")]
+    assert len(client.calls) == 2
+    narrations = "".join(e["text"] for e in events if e["type"] == "narration")
+    assert "DSML" not in narrations
+    assert loop.result.final_reply == "看完了。"
+    assistant_rows = [m["content"] for m in loop.transcript if m["role"] == "assistant"]
+    assert all("DSML" not in (c or "") for c in assistant_rows), assistant_rows
+
+
+@pytest.mark.asyncio
+async def test_text_invalid_args_not_executed_then_retry_succeeds(monkeypatch):
+    """文本协议同样走工具契约：坏参数不执行、发失败步、回喂示例后重试。"""
+    executed = {"n": 0}
+
+    async def fake_run_tool(ctx, name, args):
+        executed["n"] += 1
+        return ToolResult(ok=True, summary="ok")
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    client = FakeClient(
+        [
+            _tool("read_progress", {"bogus": 1}),
+            _tool("read_progress", {}),
+            _final("看完了。"),
+        ]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    assert executed["n"] == 1  # 坏参数那次没有执行
+    failed = [e for e in events if e["type"] == "step_end" and e.get("ok") is False]
+    assert failed and "参数不符合格式" in failed[0]["resultNote"]
+    tool_rows = [m for m in loop.transcript if m.get("role") == "user" and "[tool result]" in (m.get("content") or "")]
+    assert any("未知参数" in (m.get("content") or "") for m in tool_rows)
+    assert loop.result.final_reply == "看完了。"
+
+
+@pytest.mark.asyncio
+async def test_bad_tool_result_envelope_coerced_to_tool_error(monkeypatch):
+    """工具实现返回坏 ToolResult：harness 收口为工具错误，不把坏形状喂给模型。"""
+    async def fake_run_tool(ctx, name, args):
+        bad = ToolResult(ok=True, summary="ok")
+        bad.ok = "yes"  # type: ignore[assignment]
+        return bad
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    client = FakeClient([_tool("read_progress", {}), _final("看完了。")])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    step_end = next(e for e in events if e["type"] == "step_end")
+    assert step_end["ok"] is False
+    assert "格式异常" in step_end["resultNote"]

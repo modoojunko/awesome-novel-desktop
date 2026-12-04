@@ -75,8 +75,14 @@ async function writeOAuthSession(t: string, u: string, tier = "trial") {
   cfg.tier = tier;
   cfg.entitlement = entitlementFor(tier); // 快照单源（tier-features 6.2）
   // docker config.json 可能残留已过去的会员到期日（auth middleware 见 expires_at
-  // 过期即 401「登录已过期」），注入会话必须清掉，否则全部用例秒挂
+  // 过期即 401「登录已过期」），注入会话必须清掉，否则全部用例秒挂。
+  // trial 必须补一个未来到期日：check_permission 对「trial 但无 expires_at」
+  // 走 trial_no_expiry 收紧（expired=true、剩余 0 天、快照 features 不下发），
+  // AI 行会被门控隐藏。补 7 天与真实试用同构。
   delete cfg.expires_at;
+  if (tier === "trial") {
+    cfg.expires_at = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+  }
   cfg.last_login_at = new Date().toISOString();
   // 关键：随机 pc_hash 使 S端 check-auth 无该设备 grant（返回 code 1），useAuthHeal 不覆盖
   // config.json，注入 token 保持有效。保留真实 pc_hash 会命中 modoojunko 已授权设备 → 401。
@@ -262,7 +268,7 @@ test("题材：五格面板（口味起点 → 自定义禁区 → 吃苦指数 
     await expect(page.locator('[data-od-id="theme-note"]')).toHaveCount(0);
     await trigger.click();
     const themeRow = page.locator('[data-od-id="theme-row"]');
-    await expect(themeRow.locator(".sel-item")).toHaveCount(21);
+    await expect(themeRow.locator(".sel-item")).toHaveCount(36);
     // 搜索按解读/案例也能命中（81 个子类，只按名字搜不够）
     await page.locator('[data-od-id="theme-search"]').fill("凡人");
     await expect(page.locator('[data-od-id="theme-results"]')).toContainText("仙侠/修真");
@@ -393,8 +399,9 @@ test("题材：长回执单行截断，确认完成点得到", async ({ page }) 
       ),
     ).toBe("确认完成");
 
-    // 中栏没有被回执撑宽：右栏 AI 仍在屏幕内（撑宽时 AI 栏被挤出右侧约 58px）
-    const ai = (await page.locator(".settings-v .col-ai").boundingBox())!;
+    // 中栏没有被回执撑宽：右栏 AI 仍在屏幕内（撑宽时 AI 栏被挤出右侧约 58px）。
+    // 右栏 dock 已提到壳层常驻（book.css：aside.col-ai），不再挂在 .settings-v 里。
+    const ai = (await page.locator("aside.col-ai").boundingBox())!;
     expect(ai.x + ai.width).toBeLessThanOrEqual((await page.viewportSize())!.width);
   } finally {
     await restore();

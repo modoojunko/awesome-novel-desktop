@@ -116,6 +116,10 @@ export interface UseOutlineReturn {
   allConfirmed: boolean;
   loadChapterData(ref: string): Promise<ChapterData>;
   saveChapter(ref: string, data: Partial<ChapterData>): Promise<{ warnings?: string[] }>;
+  saveChapterPatch(
+    ref: string,
+    patch: Partial<ChapterData>,
+  ): Promise<{ warnings?: string[] }>;
   confirmChapter(ref: string): Promise<void>;
   unconfirmChapter(ref: string): Promise<void>;
   transitionToPrompt(): Promise<void>;
@@ -286,6 +290,62 @@ export function useOutline(projectId: string): UseOutlineReturn {
     [projectId, volumes],
   );
 
+  // c-agent-visible-page-fill：只提交本次字段（presence-gated），不把旧
+  // chaptersMap 整表合并进去——避免助手写入被旧快照覆盖。
+  const saveChapterPatch = useCallback(
+    async (ref: string, patch: Partial<ChapterData>) => {
+      const res = (await api.put(`/novels/${projectId}/chapters/${ref}`, patch)) as {
+        warnings?: string[];
+      };
+      // 同族键（outline/memo/emotional_design）一层深合并：只写 characters 时
+      // 不能把缓存里的 outline.summary 顶掉（否则章状态被判回 unfilled）。
+      const base = { ...(chaptersMapRef.current.get(ref) ?? ({} as ChapterData)) } as Record<
+        string,
+        unknown
+      >;
+      const merged: Record<string, unknown> = { ...base };
+      for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
+        const prev = base[key];
+        if (
+          (key === "outline" || key === "memo" || key === "emotional_design") &&
+          value &&
+          typeof value === "object" &&
+          !Array.isArray(value) &&
+          prev &&
+          typeof prev === "object" &&
+          !Array.isArray(prev)
+        ) {
+          merged[key] = {
+            ...(prev as Record<string, unknown>),
+            ...(value as Record<string, unknown>),
+          };
+        } else {
+          merged[key] = value;
+        }
+      }
+      const mergedChapter = merged as ChapterData;
+      setChaptersMap((prev) => {
+        const next = new Map(prev);
+        next.set(ref, mergedChapter);
+        return next;
+      });
+      setChapterStatuses((prev) => {
+        const next = new Map(prev);
+        for (const vol of volumes) {
+          for (const ch of vol.chapters) {
+            if (ch.ref === ref) {
+              next.set(ref, deriveOutlineStatus(ch, mergedChapter));
+              break;
+            }
+          }
+        }
+        return next;
+      });
+      return { warnings: res?.warnings };
+    },
+    [projectId, volumes],
+  );
+
   // -----------------------------------------------------------------------
   // Confirm a single chapter
   // -----------------------------------------------------------------------
@@ -402,6 +462,7 @@ export function useOutline(projectId: string): UseOutlineReturn {
     ...computed,
     loadChapterData,
     saveChapter,
+    saveChapterPatch,
     confirmChapter,
     unconfirmChapter,
     transitionToPrompt,

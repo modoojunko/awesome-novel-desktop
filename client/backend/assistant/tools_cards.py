@@ -12,9 +12,19 @@ volume_options_core / volume_expand_core / volume_check_core / run_arc_ai），
 
 from __future__ import annotations
 
+import json
+
 from fastapi import HTTPException
 
 from assistant.actions import _extract_json
+from assistant.card_digest import (
+    digest_candidates,
+    digest_report,
+    digest_text,
+    flatten_fields,
+    one_line,
+)
+from assistant.prompt_text import layers
 from assistant.tools import Tool, ToolContext, ToolResult, _clip
 
 # 发散单次候选上限（评估纪要：发散频控，防刷屏）
@@ -234,6 +244,47 @@ def _constraint_lines(raw: str) -> list[str]:
     return lines or [str(raw).strip()]
 
 
+_ARC_ENDING_LABELS = {"scene": "结局画面", "hero": "主角终态", "tone": "结局基调"}
+
+
+def _arc_digest(action: str, value) -> str:
+    """主线四能力的人话摘要（c-card-digest）：体检给问题条目，其余给正文要点。"""
+    if action == "check":
+        checks = [
+            c for c in (value.get("checks") if isinstance(value, dict) else None) or []
+            if isinstance(c, dict)
+        ]
+        return digest_report(
+            "主线体检完成",
+            checks,
+            status_of=lambda c: str(c.get("status") or ""),
+            render=lambda c: f"{c.get('name') or '检查项'}：{c.get('note') or '需要处理'}",
+        )
+    if not isinstance(value, dict):
+        return digest_text("主线 AI 已出稿", value, tail="（已出卡，还没写进书里；作家在卡上过目后填回主线面板）")
+    if action == "tone":
+        tone = str(value.get("tone") or value.get("value") or "").strip()
+        return digest_text(
+            "基调建议已出", tone, tail="（已出卡，还没写进书里；作家在卡上过目后填回）"
+        )
+    ending = value.get("ending") if isinstance(value.get("ending"), dict) else {}
+    lines: list[str] = []
+    fullstory = str(value.get("fullstory") or "").strip()
+    if fullstory:
+        lines.append(f"全书走向：{one_line(fullstory)}")
+    for key, label in _ARC_ENDING_LABELS.items():
+        source = ending or value
+        text = str(source.get(key) or "").strip()
+        if text:
+            lines.append(f"{label}：{one_line(text)}")
+    warnings = value.get("name_warnings")
+    if isinstance(warnings, list) and warnings:
+        lines.append("名册外专名：" + "、".join(str(x) for x in warnings[:8]))
+    head = "主线草稿已出" if action == "draft" else "主线校准建议已出"
+    body = "\n".join(lines) or flatten_fields(value)
+    return digest_text(head, body, tail="（已出卡，还没写进书里；作家在卡上过目后填回主线面板）")
+
+
 async def _draft_arc(
     ctx: ToolContext,
     action: str = "draft",
@@ -272,13 +323,33 @@ async def _draft_arc(
         value = dict(result["value"])
         value["constraints_used"] = _constraint_lines(constraints_text)
         result = {**result, "value": value}
+    if action in ("draft", "calibrate") and isinstance(result.get("value"), dict):
+        # 主线草稿/校准卡可采纳（c-agent-settings-card-writeback）：payload 顶层带
+        # story.arc 写回位置与动作；前端据此 merge 结局三问/全景（校准不能覆盖全景）。
+        result = {**result, "stype": "story", "field": "arc", "arc_action": action}
     kind = "report" if action == "check" else "text"
-    summary = {
-        "check": "主线体检结果已出（只读，没动书里的内容）。",
-        "calibrate": "主线校准建议已出（还没写进书里；到主线面板核对后填写）。",
-        "tone": "基调建议已出（还没写进书里；到主线面板核对后填写）。",
-    }.get(action, "主线草稿已出（还没写进书里；到主线面板核对后填写）。")
-    return _tool_result_from_card(kind, result, summary)
+    return _tool_result_from_card(kind, result, _arc_digest(action, result.get("value")))
+
+
+def _volume_check_rows(result: dict) -> list[dict[str, str]]:
+    """卷级体检归一：分组名并进判据名，问题条目逐条给模型（c-card-digest）。"""
+    rows: list[dict[str, str]] = []
+    for group in result.get("report") or []:
+        if not isinstance(group, dict):
+            continue
+        group_name = str(group.get("name") or "").strip()
+        for item in group.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()
+            rows.append(
+                {
+                    "status": str(item.get("status") or ""),
+                    "name": f"{group_name}·{text}" if group_name and text else text or group_name,
+                    "evidence": str(item.get("evidence") or "").strip(),
+                }
+            )
+    return rows
 
 
 async def _check_consistency(ctx: ToolContext, ref: str = "") -> ToolResult:
@@ -308,7 +379,26 @@ async def _check_consistency(ctx: ToolContext, ref: str = "") -> ToolResult:
             )
         except HTTPException as e:
             return ToolResult(ok=False, summary=str(e.detail))
-    return _tool_result_from_card("report", result, f"「{ref}」体检完成（只读报告）。")
+    return _tool_result_from_card("report", result, _volume_check_digest(ref, result))
+
+
+def _volume_check_digest(ref: str, result: dict) -> str:
+    """卷级体检摘要：问题条目逐条（分组名并入判据名），达标只计数；降级给纯文本。"""
+    if str(result.get("text") or "").strip() and not result.get("report"):
+        # 结构化失败降级纯文本（volumes/ai_plan 的 degraded 出口）——照样给模型看
+        return digest_text(
+            f"「{ref}」体检完成",
+            result.get("text"),
+            tail="（只读体检，没动书里的内容；完整报告在卡上）",
+        )
+    return digest_report(
+        f"「{ref}」体检完成",
+        _volume_check_rows(result),
+        status_of=lambda it: it["status"],
+        render=lambda it: (
+            f"{it['name']}（依据：{it['evidence']}）" if it["evidence"] else it["name"]
+        ),
+    )
 
 
 async def _ai_json(client, system: str, user_text: str, *, max_tokens: int = 2048) -> dict | None:
@@ -332,17 +422,26 @@ async def _diverge_character_group(
 
     cast = await _read_settings(ctx, area="cast")
     premise_line = _clip(premise, 600)
-    system = (
-        "你是网文写作搭档。任务：从作家给的大概剧情派生新角色（可添人——这是发散任务），"
-        "每个角色必须给 origin_note（派生锚点：依据主线哪条冲突/哪个设定空缺），无锚点不造。\n"
-        f"{_NAMING_TABOO}\n{_DATA_NOT_COMMANDS}\n"
-        "只输出一个 JSON 对象："
-        '{"characters": [{"name": str, "role": "主角|配角|反派|路人", "persona": str, '
-        '"origin_note": str, "traits": [str]}]}'
+    pack = layers(
+        "assistant_diverge_cast",
+        naming_taboo=_NAMING_TABOO,
+        premise=premise_line,
+        cast_brief=cast.summary,
     )
-    user_text = (
-        f"大概剧情：{premise_line}\n\n现有名册（新角色不得撞名）：\n{cast.summary}"
-    )
+    if pack:
+        system, user_text = pack
+    else:
+        system = (
+            "你是网文写作搭档。任务：从作家给的大概剧情派生新角色（可添人——这是发散任务），"
+            "每个角色必须给 origin_note（派生锚点：依据主线哪条冲突/哪个设定空缺），无锚点不造。\n"
+            f"{_NAMING_TABOO}\n{_DATA_NOT_COMMANDS}\n"
+            "只输出一个 JSON 对象："
+            '{"characters": [{"name": str, "role": "主角|配角|反派|路人", "persona": str, '
+            '"origin_note": str, "traits": [str]}]}'
+        )
+        user_text = (
+            f"大概剧情：{premise_line}\n\n现有名册（新角色不得撞名）：\n{cast.summary}"
+        )
     _project, client = await _project_and_client(ctx)
     parsed = await _ai_json(client, system, user_text)
     characters = (parsed or {}).get("characters") or []
@@ -353,7 +452,18 @@ async def _diverge_character_group(
         ch["origin"] = "divergent"  # 发散标记（前端出「草案·发散」徽标）
     payload = {"characters": characters, "divergent": True, "premise": premise_line}
     return _tool_result_from_card(
-        "struct", payload, f"派生了 {len(characters)} 个新角色草案（发散·过目采纳才建卡）。"
+        "struct",
+        payload,
+        digest_candidates(
+            "派生角色草案",
+            characters,
+            lambda c: (
+                f"{c.get('name') or '新角色'}（{c.get('role') or '配角'}）："
+                f"{c.get('persona') or ''}"
+                + (f"｜锚点：{c.get('origin_note')}" if c.get("origin_note") else "")
+            ),
+            tail="（发散草案，作家在卡上过目后才建卡）",
+        ),
     )
 
 
@@ -363,14 +473,23 @@ async def _diverge_plot_branches(
     """发散：从当前走向派生 K 条候选支线（text 卡；可添事，带锚点；MAX）。"""
     count = max(1, min(int(count or 3), DIVERGE_MAX_CANDIDATES))
     current_direction = str(current_direction or "").strip()
-    system = (
-        "你是网文写作搭档。任务：基于当前走向派生候选支线/事件提案（可添事——发散任务），"
-        "每条必须给 origin_note（依据主线哪条冲突或哪个设定空缺），无锚点不造。\n"
-        f"{_NAMING_TABOO}\n{_DATA_NOT_COMMANDS}\n"
-        "只输出一个 JSON 对象："
-        '{"branches": [{"title": str, "line": str, "origin_note": str}]}'
+    direction_text = _clip(current_direction, 500) or "（作家没说，按设定推）"
+    pack = layers(
+        "assistant_diverge_volume",
+        naming_taboo=_NAMING_TABOO,
+        current_direction=direction_text,
     )
-    user_text = f"当前走向：{_clip(current_direction, 500) or '（作家没说，按设定推）'}"
+    if pack:
+        system, user_text = pack
+    else:
+        system = (
+            "你是网文写作搭档。任务：基于当前走向派生候选支线/事件提案（可添事——发散任务），"
+            "每条必须给 origin_note（依据主线哪条冲突或哪个设定空缺），无锚点不造。\n"
+            f"{_NAMING_TABOO}\n{_DATA_NOT_COMMANDS}\n"
+            "只输出一个 JSON 对象："
+            '{"branches": [{"title": str, "line": str, "origin_note": str}]}'
+        )
+        user_text = f"当前走向：{direction_text}"
     _project, client = await _project_and_client(ctx)
     parsed = await _ai_json(client, system, user_text)
     branches = (parsed or {}).get("branches") or []
@@ -379,7 +498,17 @@ async def _diverge_plot_branches(
         return ToolResult(ok=False, summary="发散没出结果——换个说法再试一次。")
     payload = {"branches": branches, "divergent": True}
     return _tool_result_from_card(
-        "text", payload, f"派生了 {len(branches)} 条支线候选（发散·过目采纳才落）。"
+        "text",
+        payload,
+        digest_candidates(
+            "支线候选已出",
+            [b for b in branches if isinstance(b, dict)],
+            lambda b: (
+                f"{b.get('title') or '支线'}：{b.get('line') or ''}"
+                + (f"｜锚点：{b.get('origin_note')}" if b.get("origin_note") else "")
+            ),
+            tail="（发散候选，作家在卡上过目后才落）",
+        ),
     )
 
 
@@ -387,13 +516,22 @@ async def _draft_names(ctx: ToolContext, kind: str = "主角", context: str = ""
     """命名候选（pick 卡；三选一；纯发散无连续性风险）。"""
     kind = str(kind or "主角").strip()
     context = _clip(str(context or "").strip(), 400)
-    system = (
-        "你是网文写作搭档。任务：给一个小说角色起 3 个候选名。\n"
-        f"{_NAMING_TABOO}\n"
-        "只输出一个 JSON 对象："
-        '{"candidates": [{"name": str, "rationale": str（一句话）}]}'
+    pack = layers(
+        "assistant_names",
+        naming_taboo=_NAMING_TABOO,
+        kind=kind,
+        context=context or "（无）",
     )
-    user_text = f"角色定位：{kind}。语境：{context or '（无）'}"
+    if pack:
+        system, user_text = pack
+    else:
+        system = (
+            "你是网文写作搭档。任务：给一个小说角色起 3 个候选名。\n"
+            f"{_NAMING_TABOO}\n"
+            "只输出一个 JSON 对象："
+            '{"candidates": [{"name": str, "rationale": str（一句话）}]}'
+        )
+        user_text = f"角色定位：{kind}。语境：{context or '（无）'}"
     _project, client = await _project_and_client(ctx)
     parsed = await _ai_json(client, system, user_text, max_tokens=1024)
     candidates = (parsed or {}).get("candidates") or []
@@ -403,7 +541,12 @@ async def _draft_names(ctx: ToolContext, kind: str = "主角", context: str = ""
     return _tool_result_from_card(
         "pick",
         {"candidates": candidates, "kind": kind},
-        f"出了 {len(candidates)} 个命名候选（选中的才采纳）。"
+        digest_candidates(
+            f"{kind}命名候选",
+            [c for c in candidates if isinstance(c, dict)],
+            lambda c: f"{c.get('name') or '候选'}——{c.get('rationale') or ''}",
+            tail="（已出卡，选中哪个才采纳）",
+        ),
     )
 
 
@@ -417,17 +560,57 @@ async def _draft_names(ctx: ToolContext, kind: str = "主角", context: str = ""
 # 超限＝基底被塞爆，回话精简。读侧 read_write_prompt 上限 24000 恒高于本值）
 _PROSE_PROMPT_MAX_CHARS = 20000
 
+# picks 形态归一上限（c-agent-prose-kb-picks）：模型可能把数组序列化成 JSON
+# 字符串传进来；超过此长度视为异常输入（正常 picks ≤10 条、每条一句理由）。
+_PICKS_MAX_CHARS = 8000
+
+
+def _normalize_picks(picks: object) -> tuple[list | None, str]:
+    """picks 形态归一：数组原样；JSON 字符串剥壳；其他形态报错（不静默清空）。
+
+    返回 (picks, error)。error 非空＝入参非法，调用方须回 ok=False，SHALL NOT
+    降级成空数组——本轮实锤「agent 传了有效 id、被 isinstance 静默吞掉」。
+    """
+    if picks is None:
+        return [], ""
+    if isinstance(picks, str):
+        raw = picks.strip()
+        if not raw:
+            return [], ""
+        if len(raw) > _PICKS_MAX_CHARS:
+            return None, (
+                f"picks 过长（{len(raw)} 字，上限 {_PICKS_MAX_CHARS}）"
+                "——只放 entry_id 与一句理由。"
+            )
+        try:
+            picks = json.loads(raw)
+        except ValueError:
+            return None, (
+                "picks 不是合法 JSON——期望数组 "
+                "[{\"entry_id\": \"…\", \"reason\": \"…\"}]。"
+            )
+    if not isinstance(picks, list):
+        return None, (
+            "picks 必须是数组 [{\"entry_id\": \"…\", \"reason\": \"…\"}]"
+            "（或同形状 JSON 字符串）。"
+        )
+    return picks, ""
+
 
 async def _draft_prose_plan(
-    ctx: ToolContext, chapter_ref: str, prompt: str, picks: list[dict] | None = None
+    ctx: ToolContext, chapter_ref: str, prompt: str, picks: object = None
 ) -> ToolResult:
     """出「正文方案」结论卡：选中文笔/写法条目＋用户提示词全文（不生成正文）。
 
     生成由作家点卡上「开始生成」触发（宿主桥到写作链，上下文独立）——本工具
     只出卡。条目经 resolve_pick_entries 三域解析（与 write 链同源——卡上展示
-    与实际注入永不漂移）；无效 id 如实回话不静默丢弃。"""
+    与实际注入永不漂移）；无效 id 如实回话不静默丢弃。
+
+    picks 接受数组或 JSON 字符串形态（c-agent-prose-kb-picks）；非法形态回
+    ok=False，SHALL NOT 静默当空数组。"""
     from sqlalchemy import select
 
+    from assistant.style_gap import style_three_zones_empty
     from chapters.store import load_chapter
     from db import async_session
     from models.chapter import Chapter
@@ -436,7 +619,6 @@ async def _draft_prose_plan(
 
     chapter_ref = str(chapter_ref or "").strip()
     prompt = str(prompt or "").strip()
-    picks = picks if isinstance(picks, list) else []
     if not chapter_ref:
         return ToolResult(ok=False, summary="缺 chapter_ref——先确认要生成哪一章。")
     if not prompt:
@@ -449,9 +631,12 @@ async def _draft_prose_plan(
             ok=False,
             summary=f"提示词超长（{len(prompt)} 字，上限 {_PROSE_PROMPT_MAX_CHARS}）——精简后再出卡。",
         )
+    picks_norm, picks_err = _normalize_picks(picks)
+    if picks_err:
+        return ToolResult(ok=False, summary=picks_err)
     norm: list[tuple[str, str]] = []
     seen: set[str] = set()
-    for p in picks[:10]:
+    for p in picks_norm[:10]:
         if not isinstance(p, dict):
             continue
         eid = str(p.get("entry_id") or p.get("id") or "").strip()
@@ -479,6 +664,7 @@ async def _draft_prose_plan(
             return ToolResult(
                 ok=False, summary="这一章已归档（完结）——解档后再生成。"
             )
+        style_gap = await style_three_zones_empty(db, project.root_path)
         resolved, invalid = await resolve_pick_entries(
             db, novel_id=ctx.novel_id, user_id=ctx.user_id, picks=norm
         )
@@ -504,14 +690,26 @@ async def _draft_prose_plan(
     title = str(ch.title or "") or chapter_ref
     head = f"正文方案已出（{title}）"
     note = ""
+    # 三区提示前置：回执按 400 字截尾，放最后会被 invalid/条目名挤掉
+    if style_gap:
+        note += "（本书文风三区未配置，建议先到设定·文风按题材填文风）"
     if invalid:
-        note += f"（{len(invalid)} 个条目 id 无效已剔除，别再引用）"
+        named = "、".join(invalid[:3])
+        note += f"（{len(invalid)} 个条目 id 无效已剔除：{named}）"
     if resolved:
         names = "、".join(str(getattr(e, "title", "") or "") for e, _r, _c in resolved[:3])
         more = f" 等 {len(resolved)} 条" if len(resolved) > 3 else ""
-        note += f"：写法条目带 {names}{more}"
+        note += f"：已解析 {len(resolved)} 条写法条目（{names}{more}）"
+        missing_reason = sum(1 for _e, reason, _c in resolved if not reason)
+        if missing_reason:
+            note += (
+                f"；{missing_reason} 条没写入选理由——补一句为什么选它、"
+                "或与书级哪条重复让位（裁决要能让作家看懂）"
+            )
+    elif norm:
+        note += "：未带有效写法条目——核对提示词里引用的条目 id"
     else:
-        note += "：写法条目未命中——正文将按本书文风设定生成"
+        note += "：未带写法条目——提示词里若引用了知识库条目，请把 entry_id 放进 picks"
     return _tool_result_from_card(
         "prose_plan",
         payload,

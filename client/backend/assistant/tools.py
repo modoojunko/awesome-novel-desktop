@@ -31,11 +31,21 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from assistant.caps.settings import SETTINGS_FIELD_WRITE, SETTINGS_PANEL_ZH
+from assistant.card_digest import (
+    digest_candidates,
+    digest_report,
+    digest_text,
+)
 from assistant.scopes import tools_for_thread
 
 # 转写预算（write/chapter_writer.py 判例同风格：按中文字符预算，不按 token）
 READ_CHAPTER_BUDGET_CHARS = 1500
-READ_SETTINGS_BUDGET_CHARS = 800
+# 设定分区读取预算（2026-11-25 boss 拍板 800→2000）：800 字读世界/主线长文会截半，
+# 且本工具没有续读参数——截了模型就再也拿不到后半段（read_settings spec 同源）。
+READ_SETTINGS_BUDGET_CHARS = 2000
+# 名册单独上限（不跟随主基数漂移）：diverge_character_group 会把这段原样拼进生成
+# 提示词，2000×2 会把名册注入从 1600 抬到 4000，属于改预算时不该顺带发生的事。
+READ_SETTINGS_CAST_BUDGET_CHARS = 1600
 # 检测问题行明细预算（人味 findings 的段号/原句/why/fix；朱雀段另列）
 READ_PROSE_CHECKS_BUDGET_CHARS = 2000
 
@@ -89,6 +99,9 @@ class Tool:
     args_hint: str = ""  # 派生缓存：__post_init__ 自 parameters 生成（入参示例）
     discipline: str = "anchored"  # anchored | divergent
     feature_key: str = ""  # 读类空串；对齐 frontend/src/lib/features.ts
+    # 执行门（c-writing-agent-tier）：写类工具必需（assistant-execute，标准起）；
+    # 启动校验缺声明即 fail loud；读类/产卡类恒空。
+    requires_feature: str = ""
     fn: Callable[..., Awaitable[ToolResult]] | None = None
     # 调度元数据（openworker _parallel_safe 同款）：low=只读低风险可并行，
     # 写类/发散类串行保序（boss 拍板 2026-11-15 调度对齐 openworker）
@@ -359,7 +372,7 @@ async def _read_settings(ctx: ToolContext, area: str = "cast") -> ToolResult:
         ]
         if not lines:
             return ToolResult(ok=True, summary="（名册为空）")
-        return ToolResult(ok=True, summary=_clip("\n".join(lines), READ_SETTINGS_BUDGET_CHARS * 2))
+        return ToolResult(ok=True, summary=_clip("\n".join(lines), READ_SETTINGS_CAST_BUDGET_CHARS))
 
     if area == "genre":
         # 题材五格现值＋未填点名（c-agent-page-field-truth）——读「这本书现在填了
@@ -392,10 +405,12 @@ async def _read_settings(ctx: ToolContext, area: str = "cast") -> ToolResult:
             return ToolResult(ok=True, summary="（世界设定还没有内容）")
         rules = "\n".join(render_red_lines(world))
         brief = world_summary_text(world)
-        return ToolResult(
-            ok=True,
-            summary=_clip((f"铁律：\n{rules}\n\n" if rules else "") + brief, READ_SETTINGS_BUDGET_CHARS),
-        )
+        text = (f"铁律：\n{rules}\n\n" if rules else "") + brief
+        # 世界 yaml 存在但八格全空时 rules/brief 都是空串——不能回空结果给模型
+        # （2026-11-25 真机：工具行空白，模型只能猜「世界观空白」）
+        if not text.strip():
+            return ToolResult(ok=True, summary="（世界设定还没有内容）")
+        return ToolResult(ok=True, summary=_clip(text, READ_SETTINGS_BUDGET_CHARS))
     if area == "hooks":
         from prompt.context import load_active_hooks
 
@@ -594,6 +609,7 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
         name="read_prose_checks",
         kind="read",
         risk_level="low",
+        feature_key="human-taste",
         parameters={
             "type": "object",
             "properties": {
@@ -688,6 +704,8 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
     Tool(
         name="write_volume_fields",
         kind="write",
+        requires_feature="assistant-execute",
+        effect_domain="volumes",
         parameters={
             "type": "object",
             "properties": {
@@ -1121,15 +1139,99 @@ async def _add_chapter(ctx, volume_ref: str = "vol-1", title: str = ""):
 # ── 世界观三件（读/产卡类，不写回）────────────────────────────────────
 
 
-async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", current: str = ""):
+# 世界要素中文名 → v2 键（标签从写白名单单源派生，不手抄第二份；再收几个简写
+# 别名——工具描述里写的是「代价/历史/铁律」，模型可能不按全名传）
+_WORLD_TOPIC_KEYS = {
+    label: key
+    for key, label in SETTINGS_FIELD_WRITE["world"].items()
+    if key != "no_power"
+}
+_WORLD_TOPIC_ALIASES = {
+    "舞台": "stage",
+    "力量": "power",
+    "代价": "cost",
+    "历史": "history",
+    "铁律": "constraints",
+    "细节": "extra",
+}
+
+
+def _world_topic_key(topic: str) -> str:
+    topic = str(topic or "").strip()
+    key = _WORLD_TOPIC_KEYS.get(topic)
+    if key:
+        return key
+    for alias, k in _WORLD_TOPIC_ALIASES.items():
+        if alias in topic:
+            return k
+    return ""
+
+
+def _world_text(value: Any) -> str:
+    """世界格现值 → 一段可读底稿（条目格拼「名：值」行，与面板 currentTextOf 同口径）。"""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        lines = []
+        for item in value:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("key") or "").strip()
+                note = str(item.get("note") or item.get("value") or "").strip()
+                line = f"{name}：{note}" if name and note else name or note
+            else:
+                line = str(item or "").strip()
+            if line:
+                lines.append(line)
+        return "\n".join(lines)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value or "").strip()
+
+
+async def _saved_world_current(ctx: ToolContext, topic: str) -> str:
+    """当前格已保存的作者底稿（面板把未保存的半稿直传；agent 只能读落盘）。"""
+    key = _world_topic_key(topic)
+    if not key:
+        return ""
+    try:
+        from filesystem.paths import KEY_TO_PATH
+        from filesystem.storage import get_storage
+
+        raw = await get_storage().read_yaml(ctx.root_path, KEY_TO_PATH["world"]) or {}
+    except Exception:  # noqa: BLE001——底稿读不到不阻断起草
+        return ""
+    return _world_text(raw.get(key))
+
+
+async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: str = ""):
     from assistant.caps.world import draft_world_cap
 
-    if not str(topic or "").strip():
+    topic_text = str(topic or "").strip()
+    if not topic_text:
         return _struct_fail("告诉我要素名（力量体系/代价/历史/势力/铁律……）。")
+    # 面板端点会把当前格作者底稿直传 current（未保存的半稿也算，AI 在其上补全
+    # 不推翻）。agent 侧模型未必主动读页面——这里兜底读已保存的这格，防止
+    # 「作者写了半截，AI 当没看见从零编」。
+    current_text = str(current or "").strip()
+    used_saved = not current_text
+    if used_saved:
+        current_text = await _saved_world_current(ctx, topic_text)
+    # 面板 chips 只传 topic；条目格形状按题名补默认（与 WorldSettingPanel SINK_SHAPE
+    # 同口径）——否则势力/铁律被当成一段话生成，写回时没有结构化条目。
+    # 只在**没传**时推断；模型显式要 text（写一段话）必须尊重。
+    shape_text = str(shape or "").strip()
+    if not shape_text:
+        if topic_text in ("势力",):
+            shape_text = "faction"
+        elif topic_text in ("世界铁律", "铁律", "历史与旧账", "历史", "更多世界细节", "细节"):
+            shape_text = "kv"
+        else:
+            shape_text = "text"
     result = await draft_world_cap(
         ctx.novel_id, ctx.user_id,
-        {"topic": str(topic).strip(), "shape": str(shape or "text"), "current": str(current or "")},
+        {"topic": topic_text, "shape": shape_text, "current": current_text},
     )
+    raw_value = result.get("value") if isinstance(result, dict) else None
     draft = result.get("draft") or result.get("content") or result
     # 生成核偶发把 {value: 文本} 包成 dict 或再包一层 JSON 串（真机实锤）——
     # 剥回纯文本，卡面可读、采纳写回不会把 JSON 串存进世界字段
@@ -1143,24 +1245,152 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "text", curren
                 draft = inner.get("value") or inner.get("draft") or inner.get("text") or draft
         except (ValueError, TypeError):
             pass
-    text = draft if isinstance(draft, str) else _json_dump(draft)
-    return _struct_card("text", {"topic": str(topic).strip(), "draft": text, "origin": "divergent"})
+    if isinstance(draft, list):
+        # 条目格（势力/铁律等）是列表：摘要＝人话逐行「名目：内容」，不能 _json_dump
+        # 上对话——step note/模型工具结果都读摘要（review P2：chips 本版首次产条目卡）。
+        text = _world_text(draft)
+    elif isinstance(draft, str):
+        text = draft
+    else:
+        text = _json_dump(draft)
+    summary = digest_text(f"世界观「{topic_text}」候选已出", text)
+    if used_saved and "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
+        # 放首行：工具步折叠行/会话存档只留首行＋首个条目（assistant/loop.py:_step_note）
+        warning = (
+            "（本页有没保存的改动，AI 只按已保存的这格补；先保存再起草更准。）"
+            if current_text
+            else "（本页有没保存的改动，这格已保存内容是空的；框里已经写了的话，先保存再起草。）"
+        )
+        summary = warning + "\n" + summary
+    return ToolResult(
+        ok=True,
+        summary=summary,
+        card={
+            "kind": "text",
+            "payload": {
+                "topic": topic_text,
+                "draft": text,
+                "origin": "divergent",
+                "value": raw_value,
+                "shape": shape_text,
+            },
+        },
+    )
+
+
+def _world_check_rows(result: dict) -> list[dict[str, str]]:
+    """世界体检行归一：{name,status,note}（各核出参名不同，摘要统一按这三键渲染）。"""
+    rows: list[dict[str, str]] = []
+    for item in result.get("items") or result.get("checks") or []:
+        if isinstance(item, dict):
+            rows.append(
+                {
+                    "name": str(item.get("name") or item.get("code") or "检查项"),
+                    "status": str(item.get("status") or item.get("level") or "warn"),
+                    "note": str(item.get("note") or item.get("text") or item.get("msg") or ""),
+                }
+            )
+        else:
+            rows.append({"name": "检查项", "status": "warn", "note": str(item)})
+    return rows
+
+
+def _world_check_digest(result: dict) -> str:
+    """世界观体检摘要：问题条目逐条（带判定），达标条目只计数。"""
+    rows = _world_check_rows(result)
+    verdict = str(result.get("verdict") or "").strip()
+    head = f"世界观体检完成（{verdict}）" if verdict else "世界观体检完成"
+    return digest_report(
+        head,
+        rows,
+        status_of=lambda it: it["status"],
+        render=lambda it: f"{it['name']}：{it['note'] or '需要处理'}",
+    )
 
 
 async def _check_worldbuilding(ctx):
     from assistant.caps.world import check_world_cap
 
     result = await check_world_cap(ctx.novel_id, ctx.user_id, {})
-    items = result.get("items") or result.get("checks") or []
-    return _struct_card("report", {"report": [{"name": "世界观一致性", "items": _as_check_items(items)}]})
+    payload_items = _as_check_items(result.get("items") or result.get("checks") or [])
+    return ToolResult(
+        ok=True,
+        summary=_world_check_digest(result),
+        card={
+            "kind": "report",
+            "payload": {"report": [{"name": "世界观一致性", "items": payload_items}]},
+        },
+    )
 
 
-async def _lore_suggest(ctx):
+async def _default_chapter_ref(ctx: ToolContext) -> str:
+    """当前写作章 ref：先聚焦对象，再前沿章；都没有回空串（调用方给人话出口）。"""
+    ref = str(ctx.focus_ref or "").strip()
+    if ref:
+        return ref
+    from chapters.frontier import frontier_info
+    from db import async_session
+
+    async with async_session() as db:
+        info = await frontier_info(db, ctx.novel_id)
+    frontier = info.get("frontier") if isinstance(info, dict) else {}
+    return str((frontier or {}).get("ref") or "")
+
+
+async def _lore_suggest(ctx, chapter_ref: str = ""):
+    """从指定章（缺省当前写作章）提世界要素建议；只出卡过目，写回走世界面板。"""
+    from fastapi import HTTPException
+
     from assistant.caps.world import lore_suggest_cap
 
-    result = await lore_suggest_cap(ctx.novel_id, ctx.user_id, {})
-    lore = result.get("lore") or result.get("suggestions") or []
-    return _struct_card("pick", {"candidates": _as_candidates(lore)})
+    ref = str(chapter_ref or "").strip() or await _default_chapter_ref(ctx)
+    if not ref:
+        # 与「正文为空」同一种失败语义（ok=False）：都是「现在提不了」，只差下一步
+        return ToolResult(
+            ok=False,
+            summary="全书还没有写过正文的章——先去正文页写一章，再来提世界要素。",
+        )
+    try:
+        result = await lore_suggest_cap(ctx.novel_id, ctx.user_id, {"chapter_ref": ref})
+    except HTTPException as e:
+        detail = str(e.detail)
+        # 空章是常见入口（刚建章还没写），给可执行的下一步而不是接口原话
+        if "正文为空" in detail:
+            return ToolResult(
+                ok=False,
+                summary=f"「{ref}」这章正文还是空的——先写一章正文，再来提世界要素。",
+            )
+        return ToolResult(ok=False, summary=detail)
+    lore = [it for it in (result.get("lore") or result.get("suggestions") or []) if isinstance(it, dict)]
+    # pick 卡渲染要 name/rationale；key/value/set/origin 一并保留——
+    # 展示映射不许丢数据（写回 /settings/world/lore-apply 认的是这四个键）
+    candidates = [
+        {
+            "name": f"{it.get('set') or '世界'}·{it.get('key') or '要素'}",
+            "rationale": str(it.get("value") or ""),
+            "key": str(it.get("key") or ""),
+            "value": str(it.get("value") or ""),
+            "set": str(it.get("set") or ""),
+            **({"origin": str(it["origin"])} if it.get("origin") else {}),
+        }
+        for it in lore
+    ]
+    if not candidates:
+        return ToolResult(
+            ok=True,
+            summary=f"「{ref}」这章没提出新的世界要素。",
+            card={"kind": "pick", "payload": {"candidates": [], "chapter_ref": ref}},
+        )
+    summary = digest_candidates(
+        f"「{ref}」世界要素建议",
+        candidates,
+        lambda c: f"{c['name']}：{c['rationale']}",
+    )
+    return ToolResult(
+        ok=True,
+        summary=summary,
+        card={"kind": "pick", "payload": {"candidates": candidates, "chapter_ref": ref}},
+    )
 
 
 def _json_dump(v):
@@ -1175,22 +1405,18 @@ def _as_check_items(items):
         for it in items:
             if isinstance(it, dict):
                 status = str(it.get("status") or it.get("level") or "warn")
-                out.append({"status": status, "text": str(it.get("text") or it.get("msg") or it)})
+                text = str(it.get("text") or it.get("msg") or "").strip()
+                if not text:
+                    # 世界体检出参是 {name,status,note}——旧兜底 str(it) 会把 dict
+                    # repr 直接画到报告卡上（人话红线）；按 name：note 收口
+                    name = str(it.get("name") or "").strip()
+                    note = str(it.get("note") or "").strip()
+                    text = f"{name}：{note}" if name and note else name or note
+                out.append({"status": status, "text": text})
             else:
                 out.append({"status": "warn", "text": str(it)})
     return out
 
-
-def _as_candidates(lore):
-    out = []
-    if isinstance(lore, list):
-        for it in lore:
-            if isinstance(it, dict):
-                out.append({"name": str(it.get("name") or it.get("title") or "候选"),
-                            "rationale": str(it.get("rationale") or it.get("summary") or it.get("text") or "")})
-            else:
-                out.append({"name": str(it)[:20], "rationale": str(it)})
-    return out
 
 # ── fn 绑定（延迟到模块底——工具函数已全量定义）────────────────────────
 
@@ -1207,33 +1433,33 @@ _lore_suggest_fn = _lore_suggest
 
 STRUCTURE_TOOLS: tuple = (
     Tool(
-        name="confirm_chapter", kind="write", risk_level="high", effect_domain="chapters",
+        name="confirm_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref（例：vol-1-ch-7）"}}, "required": ["chapter_ref"]},
         description="确认一章的章纲（作家说「确认章纲」类要求时代办）。授权卡批复后执行。",
         fn=_confirm_chapter_fn,
     ),
     Tool(
-        name="unconfirm_chapter", kind="write", risk_level="high", effect_domain="chapters",
+        name="unconfirm_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref"}}, "required": ["chapter_ref"]},
         description="撤回一章的章纲确认（回到草稿态，改完可再确认）。", fn=_unconfirm_chapter_fn,
     ),
     Tool(
-        name="archive_chapter", kind="write", risk_level="high", effect_domain="chapters",
+        name="archive_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref"}}, "required": ["chapter_ref"]},
         description="归档一章（有正文的章才能归档；归档后进已归档列表）。", fn=_archive_chapter_fn,
     ),
     Tool(
-        name="unarchive_chapter", kind="write", risk_level="high", effect_domain="chapters",
+        name="unarchive_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref"}}, "required": ["chapter_ref"]},
         description="取消一章的归档（恢复为可编辑态）。", fn=_unarchive_chapter_fn,
     ),
     Tool(
-        name="add_volume", kind="write", risk_level="high", effect_domain="volumes",
+        name="add_volume", kind="write", risk_level="high", effect_domain="volumes", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"title": {"type": "string", "description": "卷名（可空，服务端兜底「第N卷」）"}}, "required": []},
         description="新建一卷（作家说「开新卷/新增一卷」类要求时代办）。", fn=_add_volume_fn,
     ),
     Tool(
-        name="add_chapter", kind="write", risk_level="high", effect_domain="chapters",
+        name="add_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"volume_ref": {"type": "string", "description": "卷 ref（例：vol-1；缺省 vol-1）"}, "title": {"type": "string", "description": "章名（可空）"}}, "required": []},
         description="新增一章（排到指定卷的下一章）。", fn=_add_chapter_fn,
     ),
@@ -1242,8 +1468,8 @@ STRUCTURE_TOOLS: tuple = (
 WORLD_TOOLS: tuple = (
     Tool(
         name="draft_worldbuilding", kind="card", risk_level="high", feature_key="settings-ai-fields",
-        parameters={"type": "object", "properties": {"topic": {"type": "string", "description": "世界要素名（力量体系/代价/历史/势力/铁律……任意）"}, "shape": {"type": "string", "enum": ["text", "kv", "faction"], "description": "落格形状"}, "current": {"type": "string", "description": "当前格已有文字（半稿也算，模板在其上补全不推翻）"}}, "required": ["topic"]},
-        description="按主题起草世界观候选（一段话/条目/势力行）。设定·世界观语境用；产物过目采纳。", fn=_draft_worldbuilding_fn,
+        parameters={"type": "object", "properties": {"topic": {"type": "string", "description": "世界要素名（力量体系/代价/历史/势力/铁律……任意）"}, "shape": {"type": "string", "enum": ["text", "kv", "faction"], "description": "落格形状"}, "current": {"type": "string", "description": "当前格已有文字（作者刚说的新想法也放这里；不传＝自动读已保存的这格）"}}, "required": ["topic"]},
+        description="按主题起草世界观候选（一段话/条目/势力行）。不传 current 时自动按已保存的这格底稿补全，不推翻作者原文。设定·世界观语境用；产物过目采纳。", fn=_draft_worldbuilding_fn,
     ),
     Tool(
         name="check_worldbuilding", kind="card", risk_level="high", feature_key="settings-ai-fields",
@@ -1252,8 +1478,17 @@ WORLD_TOOLS: tuple = (
     ),
     Tool(
         name="lore_suggest", kind="card", risk_level="high", feature_key="settings-ai-fields",
-        parameters={"type": "object", "properties": {}},
-        description="从已归档章提世界观要素建议（传说/设定候选，不落库，采纳走面板）。", fn=_lore_suggest_fn,
+        parameters={
+            "type": "object",
+            "properties": {
+                "chapter_ref": {
+                    "type": "string",
+                    "description": "章 ref（例：vol-1-ch-7；缺省＝当前写作章）",
+                },
+            },
+        },
+        description="从指定章（缺省当前写作章）提世界观要素建议（传说/设定候选，不落库，写回走世界面板）。",
+        fn=_lore_suggest_fn,
     ),
 )
 
@@ -1266,9 +1501,6 @@ def _struct_fail(msg: str):
 def _struct_ok(msg: str):
     return ToolResult(ok=True, summary=msg)
 
-
-def _struct_card(kind: str, payload: dict):
-    return ToolResult(ok=True, summary="已出卡，过目后采纳。", card={"kind": kind, "payload": payload})
 
 # 书结构总览读工具并入（零内容元数据——agent 不拉全文也能答进度/状态问题）
 from assistant.tools import Tool as _ToolCls  # noqa: E402
@@ -1576,7 +1808,11 @@ async def _preview_write_settings_field(args: dict, project):
     字段回喂模型改对再来——作家不该看到一张写不成的授权单（2026-11-21 实锤：
     story.premise 弹卡裸 JSON）。读现值失败才回落（闸不受影响）。
     """
-    from assistant.caps.settings import read_settings_field, settings_field_overlong
+    from assistant.caps.settings import (
+        _core_promise_fields,
+        read_settings_field,
+        settings_field_overlong,
+    )
 
     stype = str(args.get("stype") or "")
     field = str(args.get("field") or "")
@@ -1616,10 +1852,18 @@ async def _preview_write_settings_field(args: dict, project):
             before = await read_settings_field(project.id, stype, field, "")
         except Exception:  # noqa: BLE001——读不到现值就只给 after（闸不受影响）
             before = ""
+    # 卡面上「改成什么」必须是人话：core_promise 的 {value,note}/多看点数组
+    # 原样上卡就是裸 JSON（boss 红线）——与写核同口径拆成一句话。
+    after = value
+    if stype == "genre" and field == "core_promise":
+        fields = _core_promise_fields(value)
+        after = fields["core_promise"] or fields.get("promise_note") or ""
+        if fields.get("promise_note") and fields.get("core_promise"):
+            after = f"{fields['core_promise']}（{fields['promise_note']}）"
     return {
         "tool": "write_settings_field",
         "entity": f"settings:{stype}:{field}",
-        "changes": [{"field": field, "label": label, "before": before, "after": value}],
+        "changes": [{"field": field, "label": label, "before": before, "after": after}],
     }
 
 
@@ -1660,7 +1904,7 @@ async def _write_settings_field(ctx, stype: str = "", field: str = "", value=Non
 
 PAGE_OPS_TOOLS: tuple[Tool, ...] = (
     Tool(
-        name="write_chapter_fields", kind="write", risk_level="high",
+        name="write_chapter_fields", kind="write", risk_level="high", requires_feature="assistant-execute",
         effect_domain="chapters",
         parameters={
             "type": "object",
@@ -1688,7 +1932,7 @@ PAGE_OPS_TOOLS: tuple[Tool, ...] = (
         preview_builder=_preview_write_chapter_fields,
     ),
     Tool(
-        name="write_settings_field", kind="write", risk_level="high",
+        name="write_settings_field", kind="write", risk_level="high", requires_feature="assistant-execute",
         effect_domain="settings",
         parameters={
             "type": "object",
@@ -1726,6 +1970,23 @@ TOOL_REGISTRY: tuple[Tool, ...] = TOOL_REGISTRY + PAGE_OPS_TOOLS
 
 
 _TOOLS_BY_NAME: dict[str, Tool] = {t.name: t for t in TOOL_REGISTRY}
+
+# 启动校验（c-writing-agent-tier）：执行类工具必须声明 requires_feature，缺声明 fail loud。
+_UNDECLARED_EXECUTE_TOOLS = [
+    t.name for t in TOOL_REGISTRY if t.kind == "write" and not t.requires_feature
+]
+if _UNDECLARED_EXECUTE_TOOLS:  # pragma: no cover - 启动即失败
+    raise RuntimeError(
+        f"执行类工具缺 requires_feature 声明（应填 assistant-execute）：{_UNDECLARED_EXECUTE_TOOLS}"
+    )
+# 反向守护：读类/产卡类不得声明执行键（spec：读类 MUST NOT 要求）。
+_NON_WRITE_WITH_EXECUTE = [
+    t.name for t in TOOL_REGISTRY if t.kind != "write" and t.requires_feature
+]
+if _NON_WRITE_WITH_EXECUTE:  # pragma: no cover - 启动即失败
+    raise RuntimeError(
+        f"读类/产卡类工具不应声明 requires_feature：{_NON_WRITE_WITH_EXECUTE}"
+    )
 
 
 def get_tool(name: str) -> Tool | None:

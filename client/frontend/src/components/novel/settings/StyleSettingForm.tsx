@@ -18,6 +18,7 @@
 
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -27,6 +28,8 @@ import {
 import { api } from "@/lib/api";
 import { minTierOf, tierLabel } from "@/lib/features";
 import { useDirtyState } from "@/hooks/useDirtyState";
+import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { useSerialSave } from "@/hooks/useSerialSave";
 import { Cfg, ListEditor, type SettingSaveHandle } from "./FormField";
 import { Ico, P } from "@/components/icons";
 import type { ChangeReceiptState } from "./ChangeReceipt";
@@ -464,6 +467,124 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
     }),
   );
 
+  // ── 助手可见写回（c-agent-visible-page-fill）：三区/禁用词/句式/例句/示范段 ──
+  const writeStyleFlat = useCallback((patch: Record<string, unknown>) => {
+    if ("role" in patch) setRole(String(patch.role ?? ""));
+    if ("rules" in patch) {
+      const arr = (patch.rules as unknown[]).map(String);
+      setRules(arr.length ? arr : [""]);
+    }
+    if ("craft" in patch) {
+      const arr = (patch.craft as unknown[]).map(String);
+      setCraft(arr.length ? arr : [""]);
+    }
+    if ("fewShots" in patch) {
+      const arr = (patch.fewShots as unknown[]).map(String);
+      setFewShots(arr.length ? arr : [""]);
+    }
+    if ("banned" in patch) setBanned((patch.banned as unknown[]).map(String));
+    if ("tics" in patch) setTics(patch.tics as typeof tics);
+    if ("styleSamples" in patch) setStyleSamples((patch.styleSamples as unknown[]).map(String));
+  }, [tics]);
+  const readStyleFlat = useCallback(
+    () => ({
+      role,
+      rules: rules.filter((x) => x.trim()),
+      craft: craft.filter((x) => x.trim()),
+      fewShots: fewShots.filter((x) => x.trim()),
+      banned: [...banned],
+      tics: tics.map((t) => ({ ...t })),
+      styleSamples: [...styleSamples],
+    }),
+    [role, rules, craft, fewShots, banned, tics, styleSamples],
+  );
+  const saveStyleFields = useSerialSave(
+    useCallback(
+      async (fields: Record<string, unknown>) => {
+        const base = (await api.get(`/novels/${projectId}/settings/style`)) as Record<string, unknown> | null;
+        const payload: Record<string, unknown> = {
+          role: String(base?.role ?? ""),
+          rules: Array.isArray(base?.rules) ? base.rules : [],
+          craft: Array.isArray(base?.craft) ? base.craft : [],
+          few_shot_examples: Array.isArray(base?.few_shot_examples) ? base.few_shot_examples : [],
+          banned_words: Array.isArray(base?.banned_words) ? base.banned_words : [],
+          tic_patterns: Array.isArray(base?.tic_patterns) ? base.tic_patterns : [],
+        };
+        if (Array.isArray(base?.style_samples) && base.style_samples.length > 0) {
+          payload.style_samples = base.style_samples;
+        }
+        if ("role" in fields) payload.role = String(fields.role ?? "");
+        if ("rules" in fields) payload.rules = (fields.rules as unknown[]).map(String).filter(Boolean);
+        if ("craft" in fields) {
+          payload.craft = (fields.craft as unknown[]).map(String).filter(Boolean).slice(0, 8);
+        }
+        if ("fewShots" in fields) {
+          payload.few_shot_examples = (fields.fewShots as unknown[]).map(String).filter(Boolean).slice(0, 3);
+        }
+        if ("banned" in fields) {
+          payload.banned_words = (fields.banned as unknown[]).map(String).filter(Boolean).slice(0, 100);
+        }
+        if ("tics" in fields) payload.tic_patterns = fields.tics;
+        if ("styleSamples" in fields) {
+          payload.style_samples = (fields.styleSamples as unknown[]).map(String).filter(Boolean).slice(0, 6);
+        }
+        await api.put(`/novels/${projectId}/settings/style`, payload);
+        const snap = getSnapshot() as Record<string, unknown> | null;
+        snapshotLoaded({ ...(snap ?? {}), ...fields });
+      },
+      [projectId, getSnapshot, snapshotLoaded],
+    ),
+  );
+  const { applyPatchVisible } = useAssistantFieldFill({
+    specs: {
+      role: { kind: "text" },
+      rules: { kind: "list" },
+      craft: { kind: "list" },
+      fewShots: { kind: "list" },
+      banned: { kind: "list" },
+      tics: { kind: "rows" },
+      styleSamples: { kind: "list" },
+    },
+    read: readStyleFlat,
+    write: writeStyleFlat,
+    saveFields: saveStyleFields,
+    record: (text, revert) => record(text, () => {}, revert),
+    resetKey: projectId,
+    isFieldDirty: (field) => {
+      const snap = getSnapshot() as Record<string, unknown> | null;
+      if (!snap) return false;
+      return JSON.stringify(snap[field]) !== JSON.stringify(readStyleFlat()[field as never]);
+    },
+    resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
+  });
+  const applyStylePatch = useCallback(
+    async (fields: Record<string, unknown>, receipt: string) => {
+      try {
+        return await applyPatchVisible(fields, {
+          receipt,
+          recordText: receipt,
+          announce: receipt,
+          source: "adopt",
+        });
+      } catch (e) {
+        if (e instanceof FieldNotVisibleError) {
+          // 目标控件尚未渲染（如示范段空态不显示该折叠组）：直接落表 + 更新表单，
+          // 让控件随状态出现；观感上没有逐字动画，但不阻断采纳。
+          writeStyleFlat(fields);
+          await saveStyleFields(fields);
+          return receipt;
+        }
+        if (e instanceof AutoWriteSkippedError) {
+          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
+          return null;
+        }
+        toast.error((e as Error)?.message || "文风保存失败，重试一次");
+        return null;
+      }
+    },
+    [applyPatchVisible, writeStyleFlat, saveStyleFields],
+  );
+
   /** 三行（polish/check/fewshot）的缓存命中与出卡调度；distill 不进弹窗体系。 */
   async function runAiCard(key: "polish" | "check" | "fewshot") {
     if (aiBusyRef.current) return; // 在途互斥
@@ -623,77 +744,53 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
     const nextBanned = _dedupeText([...banned, ...picked.banned]).slice(0, 100);
     const nextTics = _mergeTics(tics, picked.tics);
     const nextSamples = _dedupeText([...styleSamples, ...picked.samples]).slice(0, 6);
-    const prev = {
-      role,
-      rules: [...rules],
-      craft: [...craft],
-      banned: [...banned],
-      tics: tics.map((t) => ({ ...t })),
-      samples: [...styleSamples],
-    };
     const count =
       (picked.role ? 1 : 0) +
       picked.rules.length +
       picked.craft.length +
-      Math.max(0, nextBanned.length - prev.banned.length) +
-      Math.max(0, nextTics.length - prev.tics.length) +
-      Math.max(0, nextSamples.length - prev.samples.length);
-    record(
-      `按题材填了 ${count} 条，还没保存。不合适点「撤销」退回。`,
-      () => {
-        if (picked.role) setRole(picked.role);
-        if (picked.rules.length) setRules(picked.rules);
-        if (picked.craft.length) setCraft(picked.craft.slice(0, 8));
-        if (picked.banned.length) setBanned(nextBanned);
-        if (picked.tics.length) setTics(nextTics);
-        if (picked.samples.length) setStyleSamples(nextSamples);
-      },
-      () => {
-        setRole(prev.role);
-        setRules(prev.rules.length ? prev.rules : [""]);
-        setCraft(prev.craft.length ? prev.craft : [""]);
-        setBanned(prev.banned);
-        setTics(prev.tics);
-        setStyleSamples(prev.samples);
-      },
-    );
+      picked.banned.length +
+      picked.tics.length +
+      picked.samples.length;
+    const patch: Record<string, unknown> = {};
+    if (picked.role) patch.role = picked.role;
+    if (picked.rules.length) patch.rules = picked.rules;
+    if (picked.craft.length) patch.craft = picked.craft.slice(0, 8);
+    if (picked.banned.length) patch.banned = nextBanned;
+    if (picked.tics.length) patch.tics = nextTics;
+    if (picked.samples.length) patch.styleSamples = nextSamples;
     setCardOpen(false);
     setTab("text");
-    toast.success("已经填进文风页了，别忘了保存。");
+    void applyStylePatch(patch, `按题材填了 ${count} 条并保存。`).then((r) => {
+      if (r) toast.success("已写进文风并保存，可继续改");
+    });
   }
 
   /** 润色确认：三区写回＋回执撤销（原无预览直写路径退役，D7） */
   function adoptPolish() {
     if (!polishOut) return;
-    const prev = { role, rules: [...rules], craft: [...craft] };
-    record(
-      "已采纳「润色文字文风」：三区按题材＋简介重写（覆盖原内容，可撤销）",
-      () => {
-        setRole(polishOut.role);
-        setRules(polishOut.rules.length ? polishOut.rules : [""]);
-        setCraft(polishOut.craft.length ? polishOut.craft : [""]);
-      },
-      () => {
-        setRole(prev.role);
-        setRules(prev.rules);
-        setCraft(prev.craft);
-      },
-    );
     setCardOpen(false);
-    toast.success("已起草文字文风三区——每条都能改，锚定体检建议跑一遍");
+    void applyStylePatch(
+      {
+        role: polishOut.role,
+        rules: polishOut.rules.length ? polishOut.rules : [""],
+        craft: polishOut.craft.length ? polishOut.craft : [""],
+      },
+      "已写进文风三区并保存。",
+    ).then((r) => {
+      if (r) toast.success("已写进文风并保存，可继续改");
+    });
   }
 
   /** 例句提炼确认：写回例句区＋回执撤销 */
   function adoptFewshot() {
     if (!fewshotOut) return;
-    const prev = [...fewShots];
-    record(
-      `已提炼 ${fewshotOut.length} 条例句（来自已归档正文）`,
-      () => setFewShots(fewshotOut),
-      () => setFewShots(prev),
-    );
     setCardOpen(false);
-    toast.success("已写入例句区，可删改");
+    void applyStylePatch(
+      { fewShots: fewshotOut },
+      `已提炼 ${fewshotOut.length} 条例句并保存。`,
+    ).then((r) => {
+      if (r) toast.success("已写进例句区并保存，可删改");
+    });
   }
 
   // ── 量化页签 ──────────────────────────────────────────────────────
@@ -1088,6 +1185,7 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
             <textarea
               id="fRole"
               className="textarea"
+              data-ai-field="role"
               data-od-id="input-style-role"
               rows={2}
               value={role}
@@ -1104,7 +1202,7 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
                 风格特有的禁令写这里；通用 AI 腔词与高频句式归下方「禁用词」「句式规则」两组拦（同一处管体检）。
               </span>
             </div>
-            <div data-od-id="list-rules">
+            <div data-od-id="list-rules" data-ai-field="rules">
               <ListEditor
                 items={rules}
                 onChange={setRules}
@@ -1128,7 +1226,7 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
             tag="≤100 条"
             sum={`已填 ${banned.filter((w) => w.trim()).length} 条 · 出现在正文即拦；蒸馏学到的词自动并入去重`}
           >
-            <div data-od-id="list-banned-words">
+            <div data-od-id="list-banned-words" data-ai-field="banned">
               <ListEditor
                 items={banned.length ? banned : [""]}
                 onChange={setBanned}
@@ -1149,7 +1247,9 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
             tag="≤20 条"
             sum={`已填 ${tics.filter((t) => t.pattern.trim()).length} 条 · 正则拦「不是…而是」类高频癖好，写完的章按条体检`}
           >
-            <TicPatternEditor items={tics} onChange={setTics} />
+            <div data-ai-field="tics">
+              <TicPatternEditor items={tics} onChange={setTics} />
+            </div>
             <p className="opt" style={{ marginTop: 6 }}>
               每条＝正则＋单章允许次数＋修复说明；写章提示词与程序化体检同源取这里（提示词注入前 5 条，体检全量）。
             </p>
@@ -1163,7 +1263,7 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
                 已预填一套可用起点——<em>删改成你自己的即可</em>。每条给做法＋例子，读了能照着改一段（至多 8 条）。
               </span>
             </div>
-            <div data-od-id="list-craft">
+            <div data-od-id="list-craft" data-ai-field="craft">
               <ListEditor
                 items={craft}
                 onChange={setCraft}
@@ -1184,7 +1284,7 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
             tag="1–3 条"
             sum="最能代表目标文风的完整句子，AI 写章时照着这个手感写"
           >
-            <div data-od-id="list-fewshots">
+            <div data-od-id="list-fewshots" data-ai-field="fewShots">
               <ListEditor
                 items={fewShots}
                 onChange={setFewShots}
@@ -1203,7 +1303,7 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
               tag={`拆书导入 · ${styleSamples.length} 条`}
               sum="拆书带出来的原书段落，AI 写正文时照着这个腔调写"
             >
-              <div data-od-id="list-style-samples" className="ss-list">
+              <div data-od-id="list-style-samples" className="ss-list" data-ai-field="styleSamples">
                 {styleSamples.map((s, i) => (
                   <div key={`${i}-${s.slice(0, 12)}`} className="ss-row">
                     <p className="ss-txt">{s}</p>

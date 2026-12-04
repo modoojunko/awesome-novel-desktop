@@ -7,6 +7,7 @@ Depends 占位按位传），失败归一 CapabilityError（人话消息，工�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
@@ -22,16 +23,25 @@ def _cap_error_from_http(e: Exception) -> CapabilityError:
 
 
 async def generate_settings_field(
-    novel_id: str, stype: str, field: str, user_id: str, context: dict | None = None
+    novel_id: str,
+    stype: str,
+    field: str,
+    user_id: str,
+    context: dict | None = None,
+    title: str = "",
 ) -> dict:
-    """单字段生成核（题材四问等同源）。失败抛 CapabilityError。"""
+    """单字段生成核（题材四问等同源）。失败抛 CapabilityError。
+
+    title＝书名（面板端点同款入参）：题材提示词的 {title} 靠它，agent 侧此前
+    没传，书名行一直是空的。
+    """
     from db import async_session
     from settings.ai_router import generate_field
 
     try:
         async with async_session() as db:
             return await generate_field(
-                novel_id, stype, field, {"context": context or {}},
+                novel_id, stype, field, {"title": title, "context": context or {}},
                 {"id": user_id}, True, True, db,
             )
     except Exception as e:  # noqa: BLE001——HTTPException 归一
@@ -110,6 +120,118 @@ async def arc_ai_action(
 # 字段 → 作家看得懂的标签（授权卡/回执共用；键名是内部契约，绝不上卡面）
 # genre 不含 theme/sub_genre（c-agent-page-field-truth）：题材目录写走
 # settings_genre_pick 采纳卡单一通道（前端成对写整包 PUT），不在此开第二写路。
+def _clean_battlefield(value: Any) -> Any:
+    """battlefield 契约是 list[str]；生成核给 [{tagId}|{text}]，写回前归一。"""
+    if not isinstance(value, list):
+        return value
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, dict):
+            item = item.get("tagId") or item.get("text") or item.get("value") or ""
+        text = str(item or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _coerce_world_bool(value: Any) -> bool:
+    """现实向开关：JSON 布尔或模型常见的 true/false 文本，其余拒写。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    text = str(value or "").strip().lower()
+    if text in ("true", "1", "yes", "是", "开"):
+        return True
+    if text in ("false", "0", "no", "否", "关"):
+        return False
+    raise CapabilityError("现实向开关必须是 true/false")
+
+
+def _merge_world_entries(field: str, current: list, incoming: list) -> list:
+    """世界条目按 name/factions、key/其余去重追加，保留既有上限。
+
+    与前端 writeBackWorld 同语义：只追加新行，不整格替换、不覆盖同键旧行；
+    空数组拒写（避免误清空作家已有条目）。
+    """
+    from settings.world_model import (
+        CONSTRAINTS_MAX,
+        EXTRA_MAX,
+        FACTIONS_MAX,
+        HISTORY_MAX,
+    )
+
+    if not incoming:
+        raise CapabilityError("条目写入不能为空——要清空请回世界面板手动删")
+    caps = {
+        "factions": FACTIONS_MAX,
+        "constraints": CONSTRAINTS_MAX,
+        "history": HISTORY_MAX,
+        "extra": EXTRA_MAX,
+    }
+    cap = caps[field]
+
+    def _key(item: Any) -> str:
+        if isinstance(item, dict):
+            raw = item.get("name") if field == "factions" else (item.get("key") or item.get("name"))
+            return str(raw or "").strip()
+        return str(item or "").strip()
+
+    out = list(current or [])[:cap]
+    seen = {_key(x) for x in out if _key(x)}
+    for item in incoming:
+        key = _key(item)
+        if not key or key in seen:
+            continue
+        out.append(item)
+        seen.add(key)
+        if len(out) >= cap:
+            break
+    return out
+
+
+def _core_promise_fields(value: Any) -> dict[str, str]:
+    """core_promise 的 AI 值拆写：dict→标签+note，list→只拼 note（面板多选同口径）。"""
+    if isinstance(value, list):
+        notes = []
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("note") or item.get("value") or "").strip()
+            if text:
+                notes.append(text)
+        return {"core_promise": "", "promise_note": "\n".join(notes)}
+    if isinstance(value, dict):
+        out = {"core_promise": str(value.get("value") or value.get("core_promise") or "").strip()}
+        note = str(value.get("note") or value.get("promise_note") or "").strip()
+        if note:
+            out["promise_note"] = note
+        return out
+    return {"core_promise": str(value or "").strip()}
+
+
+def _ensure_genre_value(field: str, value: Any) -> None:
+    """空候选不写：生成核空数组/空值会清空作者已有禁区/战场/看点。"""
+    if field in ("forbidden_list", "battlefield"):
+        if not isinstance(value, list) or not value:
+            raise CapabilityError("卡上没有候选，不能清空已有设定——回题材面板重出。")
+    elif field == "core_promise":
+        if isinstance(value, list):
+            usable = any(
+                isinstance(item, dict)
+                and (str(item.get("value") or "").strip() or str(item.get("note") or "").strip())
+                for item in value
+            )
+        elif isinstance(value, dict):
+            usable = bool(
+                str(value.get("value") or "").strip() or str(value.get("note") or "").strip()
+            )
+        else:
+            usable = bool(str(value or "").strip())
+        if not usable:
+            raise CapabilityError("卡上没有可用看点，不能清空已有设定——回题材面板重出。")
+
+
 SETTINGS_FIELD_WRITE: dict[str, dict[str, str]] = {
     "genre": {
         # 设定页字段目录（单一源）：标签逐字等于页面 02-05 的可见小标题，顺序即
@@ -261,14 +383,25 @@ async def write_settings_field_cap(
 
             card = await get_novel_genre(db, novel_id)
             before = str(card.get(field, "") or "")
-            merged = {**card, field: value}
+            if field == "battlefield":
+                value = _clean_battlefield(value)
+            _ensure_genre_value(field, value)
+            if field == "core_promise":
+                merged = {**card, **_core_promise_fields(value)}
+            else:
+                merged = {**card, field: value}
             try:
                 payload = NovelGenreIn.model_validate(merged).model_dump()
             except Exception as e:  # noqa: BLE001——校验失败归一人话
                 raise CapabilityError(f"写入后校验不过（字段值不合法）：{e}") from e
             await put_novel_genre(db, novel_id, payload)
             await db.commit()
-            return {"entity": f"settings:{stype}:{field}", "before": before, "after": str(value)}
+            after = merged.get(field)
+            if field == "core_promise":
+                after = merged.get("core_promise") or merged.get("promise_note") or ""
+                if merged.get("core_promise") and merged.get("promise_note"):
+                    after = f"{merged['core_promise']}（{merged['promise_note']}）"
+            return {"entity": f"settings:{stype}:{field}", "before": before, "after": str(after or "")}
 
         if stype == "story":
             story = await get_storage().read_yaml(project.root_path, "story.yaml") or {}
@@ -277,14 +410,31 @@ async def write_settings_field_cap(
             await get_storage().write_yaml(project.root_path, "story.yaml", story)
             return {"entity": "settings:story:synopsis", "before": before, "after": story["synopsis"]}
 
-        # world：put_world_merged 是「新 payload 整包替换」语义——单字段写必须
-        # 先带齐 v2 现键再覆盖目标字段（否则清空其他键），旧原文由其落 _legacy。
-        from settings.world_model import V2_KEYS, put_world_merged
+        # world：先归一现值为 v2，再只覆盖/合并目标键；put_world_merged 是整包
+        # 替换语义——必须带齐 v2 现键（否则清空其他键），旧原文由其落 _legacy。
+        from settings.world_model import V2_KEYS, normalize_world, put_world_merged
 
         raw = await get_storage().read_yaml(project.root_path, KEY_TO_PATH["world"]) or {}
-        before = str(raw.get(field, "") or "")
-        payload = {k: raw.get(k) for k in V2_KEYS}
-        payload[field] = str(value)
+        base = normalize_world(raw)
+        before = base.get(field)
+        payload = {k: base.get(k) for k in V2_KEYS}
+        if field == "no_power":
+            payload[field] = _coerce_world_bool(value)
+        elif field in ("stage", "power", "cost"):
+            if not isinstance(value, str):
+                raise CapabilityError(f"{field} 必须是文本")
+            payload[field] = value
+        elif field in ("history", "factions", "constraints", "extra"):
+            if not isinstance(value, list):
+                raise CapabilityError(f"{field} 必须是条目数组")
+            payload[field] = _merge_world_entries(field, base.get(field) or [], value)
+        else:  # pragma: no cover - 白名单已挡
+            raise CapabilityError(f"不支持的字段：{stype}.{field}")
+        payload = normalize_world(payload)
         merged = put_world_merged(raw, payload)
         await get_storage().write_yaml(project.root_path, KEY_TO_PATH["world"], merged)
-        return {"entity": f"settings:world:{field}", "before": before, "after": str(value)}
+        return {
+            "entity": f"settings:world:{field}",
+            "before": before,
+            "after": payload.get(field),
+        }

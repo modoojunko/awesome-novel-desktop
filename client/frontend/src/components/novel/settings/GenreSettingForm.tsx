@@ -19,6 +19,8 @@ import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { Ico, P } from "@/components/icons";
 import { useDirtyState } from "@/hooks/useDirtyState";
+import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { useSerialSave } from "@/hooks/useSerialSave";
 import { genreAi, aiBlockReason, type GenreAiField } from "@/lib/ai";
 import { settingsPanelCommand } from "@/lib/chatRegistry";
 import AiCardModal, { type AiCardState } from "./AiCardModal"; // 休眠：收编后仅「换一个」等旧路径残留，清理挂 c-agent-panel-consolidate 收尾
@@ -57,6 +59,12 @@ export type GenreHandle = SettingSaveHandle & {
   /** 运行某格 AI，结果进弹窗出卡（缓存重开免请求，D9）。
    *  opts.multi：02 专用「多给几个看点」（后端 multi_point=true，返回 1-3 条数组）。 */
   runAi: (field: GenreAiField, opts?: { multi?: boolean }) => Promise<void>;
+  /** 助手可见写回（c-agent-visible-page-fill）：只保存本次字段，未就绪/不可见返回 null。 */
+  applyAssistantField: (
+    field: string,
+    value: unknown,
+    meta?: { label?: string; auto?: boolean },
+  ) => Promise<string | null>;
 };
 
 export type { GenreAiField };
@@ -122,6 +130,90 @@ const EMPTY: GenrePayload = {
   cost_ratio: null,
   battlefield: [],
 };
+
+const GENRE_FIELD_LABEL: Record<string, string> = {
+  theme: "题材",
+  sub_genre: "子类",
+  core_promise: "主要看什么",
+  promise_note: "主要看什么",
+  forbidden_list: "绝对禁止",
+  cost_ratio: "吃苦指数",
+  battlefield: "本小说斗什么",
+};
+
+/** 可见写回：把助手/工具给的字段值归一成面板的形状（core_promise 对象/数组拆成
+ *  标签+句子；battlefield 的 tagId/text 归一成字符串；空值拒写返回 null）。 */
+export function normalizeGenreAssistantValue(
+  field: string,
+  value: unknown,
+): Partial<GenrePayload> | null {
+  if (field === "core_promise") {
+    if (Array.isArray(value)) {
+      const notes = value
+        .map((item) =>
+          item && typeof item === "object"
+            ? String((item as Record<string, unknown>).note ?? (item as Record<string, unknown>).value ?? "").trim()
+            : String(item ?? "").trim(),
+        )
+        .filter(Boolean);
+      return notes.length
+        ? { core_promise: "", promise_note: notes.join("\n").slice(0, GENRE_LIMITS.promiseNote) }
+        : null;
+    }
+    if (value && typeof value === "object") {
+      const o = value as Record<string, unknown>;
+      const out: Partial<GenrePayload> = {
+        core_promise: String(o.value ?? "").trim().slice(0, GENRE_LIMITS.corePromise),
+      };
+      const note = String(o.note ?? "").trim();
+      if (note) out.promise_note = note.slice(0, GENRE_LIMITS.promiseNote);
+      return out.core_promise || out.promise_note ? out : null;
+    }
+    const tag = String(value ?? "").trim().slice(0, GENRE_LIMITS.corePromise);
+    return tag ? { core_promise: tag } : null;
+  }
+  if (field === "promise_note") {
+    const note = String(value ?? "").trim().slice(0, GENRE_LIMITS.promiseNote);
+    return note ? { promise_note: note } : null;
+  }
+  if (field === "forbidden_list") {
+    const list = Array.isArray(value)
+      ? value
+          .map((item) =>
+            item && typeof item === "object"
+              ? (item as ForbiddenItem)
+              : { text: String(item ?? "").trim() },
+          )
+          .filter((item) => item.tagId || item.text)
+      : [];
+    return list.length ? { forbidden_list: list } : null;
+  }
+  if (field === "battlefield") {
+    const list = Array.isArray(value)
+      ? value
+          .map((item) =>
+            item && typeof item === "object"
+              ? String((item as Record<string, unknown>).tagId ?? (item as Record<string, unknown>).text ?? "").trim()
+              : String(item ?? "").trim(),
+          )
+          .filter(Boolean)
+      : [];
+    return list.length ? { battlefield: list } : null;
+  }
+  if (field === "cost_ratio") {
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 1 && n <= 10 ? { cost_ratio: Math.round(n) } : null;
+  }
+  if (field === "theme") {
+    const theme = String(value ?? "").trim();
+    return theme ? { theme } : null;
+  }
+  if (field === "sub_genre") {
+    const sub = String(value ?? "").trim();
+    return sub ? { sub_genre: sub } : null;
+  }
+  return null;
+}
 
 function normalize(raw: unknown): GenrePayload {
   const d = (raw ?? {}) as Partial<GenrePayload>;
@@ -275,7 +367,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
   const [customForbidden, setCustomForbidden] = useState("");
   const [customBattlefield, setCustomBattlefield] = useState("");
   const loadedRef = useRef(false);
-  const { snapshotLoaded, markSaved, markDirty } = useDirtyState(data, onDirtyChange);
+  const { snapshotLoaded, markSaved, markDirty, getSnapshot } = useDirtyState(data, onDirtyChange);
   const cand = useCandidates();
   const { record: recordChange, clear: clearReceipt } = useChangeReceipt(onReceiptChange);
   /** 采纳瞬间的 data：AI 结果节点缓存在 sinks state 里，其 onAdopt 闭包停在
@@ -342,6 +434,91 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
   const patch = useCallback((p: Partial<GenrePayload>) => {
     setData((prev) => ({ ...prev, ...p }));
   }, []);
+
+  /** 可见写回：同步写 state + ref（动画帧需要即时值）。 */
+  const writeFields = useCallback((next: Record<string, unknown>) => {
+    const cast = next as Partial<GenrePayload>;
+    dataRef.current = { ...dataRef.current, ...cast };
+    setData((prev) => ({ ...prev, ...cast }));
+  }, []);
+
+  /** 字段级保存：以服务端当前卡为基线合并本次字段，不带走其它未保存编辑；
+   *  快照只合并本次字段。串行队列防手动保存与自动保存互相覆盖。 */
+  const saveFieldPayload = useSerialSave(
+    useCallback(
+      async (fields: Record<string, unknown>) => {
+        const cur = (await api.get(
+          `/novels/${projectId}/settings/${settingKey}`,
+        )) as Record<string, unknown> | null;
+        await api.put(`/novels/${projectId}/settings/${settingKey}`, {
+          ...(cur ?? {}),
+          ...fields,
+        });
+        if ("promise_note" in fields) {
+          noteBaseRef.current = String(fields.promise_note ?? "");
+          setNoteHint(false);
+        }
+        const snap = getSnapshot() as GenrePayload | null;
+        snapshotLoaded({ ...(snap ?? EMPTY), ...fields });
+      },
+      [projectId, settingKey, getSnapshot, snapshotLoaded],
+    ),
+  );
+
+  const { applyPatchVisible } = useAssistantFieldFill({
+    specs: {
+      promise_note: { kind: "text", maxLen: GENRE_LIMITS.promiseNote },
+      core_promise: { kind: "enum" },
+      forbidden_list: { kind: "list" },
+      battlefield: { kind: "list" },
+      cost_ratio: { kind: "number" },
+      theme: { kind: "enum" },
+      sub_genre: { kind: "enum" },
+    },
+    read: () => ({ ...dataRef.current }),
+    write: writeFields,
+    saveFields: saveFieldPayload,
+    record: (text, revert) => recordChange(text, () => {}, revert),
+    resetKey: projectId,
+    isFieldDirty: (field) => {
+      const snap = getSnapshot() as GenrePayload | null;
+      if (!snap) return false;
+      const key = field as keyof GenrePayload;
+      return JSON.stringify(snap[key]) !== JSON.stringify(dataRef.current[key]);
+    },
+    resolveElement: (field) => {
+      const key = field === "sub_genre" || field === "core_promise" ? "theme" : field;
+      if (field === "core_promise") {
+        return document.querySelector('[data-ai-field="promise_note"]');
+      }
+      return document.querySelector(`[data-ai-field="${key}"]`);
+    },
+  });
+
+  const applyAssistantField = useCallback(
+    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
+      const next = normalizeGenreAssistantValue(field, value);
+      if (!next) return null;
+      const label = GENRE_FIELD_LABEL[field] ?? field;
+      try {
+        return await applyPatchVisible(next, {
+          label: meta?.label,
+          receipt: `已写进「${label}」并保存。`,
+          recordText: `已写进「${label}」并保存。`,
+          announce: `已写进${label}。`,
+          source: meta?.auto ? "auto" : "adopt",
+        });
+      } catch (e) {
+        if (e instanceof FieldNotVisibleError) return null;
+        if (e instanceof AutoWriteSkippedError) {
+          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
+          return null;
+        }
+        throw e;
+      }
+    },
+    [applyPatchVisible],
+  );
 
   // ── 01 题材选择器（Cascader 式）：展开态 / 搜索词 / 正在浏览的大类 / 键盘游标 ──
   const [themeOpen, setThemeOpen] = useState(false);
@@ -889,7 +1066,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
         const reason = aiBlockReason(e);
         const msg =
           reason === "member_required"
-            ? (e as Error).message || "这是会员功能——开通后可用；免费版写作能力完整"
+            ? (e as Error).message || "这是会员功能——开通后可用；标准（免费）写作能力完整"
             : reason === "no_key"
               ? (e as Error).message || "先去「模型配置」添加 API Key"
               : reason === "missing_model" || reason === "invalid"
@@ -974,6 +1151,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
       save,
       runAi,
       markDirty,
+      applyAssistantField,
       clearAi: () => {
         setCards({});
         setVersions({});
@@ -982,7 +1160,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
         setCardError("");
       },
     }),
-    [save, runAi, markDirty],
+    [save, runAi, markDirty, applyAssistantField],
   );
 
   // 全书默认节奏（c-volume-pacing）：题材选中后出现；套路六选一＋每段几章，存书级偏好
@@ -1060,7 +1238,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
           </>
         }
       >
-        <div className="sel" ref={themeBoxRef} data-od-id="theme-select">
+        <div className="sel" ref={themeBoxRef} data-od-id="theme-select" data-ai-field="theme">
           <button
             type="button"
             className={`sel-field${themeOpen ? " on" : ""}`}
@@ -1316,6 +1494,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
           className="textarea"
           rows={3}
           maxLength={GENRE_LIMITS.promiseNote}
+          data-ai-field="promise_note"
           data-od-id="m1-input"
           placeholder="例：读者要看到夜班巡护者被逼入绝境后，用凡人之躯和街头智慧硬撼血族，每场猎杀都是弱者反杀强者的痛快，同时悬着「他会不会变成怪物」的钩子"
           value={data.promise_note}
@@ -1349,7 +1528,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
           </>
         }
       >
-        <div className="cap-row" style={{ marginBottom: 8 }}>
+        <div className="cap-row" style={{ marginBottom: 8 }} data-ai-field="forbidden_list">
           {cand.forbidden.map((c) => (
             <button
               key={c.id}
@@ -1417,6 +1596,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
             step={1}
             data-od-id="cost-slider"
             value={data.cost_ratio ?? 5}
+            data-ai-field="cost_ratio"
             onPointerDown={() => { costBaseRef.current = data.cost_ratio; costArmedRef.current = true; }}
             onFocus={() => { costBaseRef.current = data.cost_ratio; costArmedRef.current = true; }}
             onChange={(e) => patch({ cost_ratio: Number(e.target.value) })}
@@ -1451,7 +1631,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
           </>
         }
       >
-        <div className="cap-row" style={{ marginBottom: 6 }}>
+        <div className="cap-row" style={{ marginBottom: 6 }} data-ai-field="battlefield">
           {cand.battlefield.map((c) => (
             <button
               key={c.id}
