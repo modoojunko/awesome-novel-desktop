@@ -394,59 +394,6 @@ def test_write_settings_field_cap_genre_merges_without_clobber(monkeypatch):
     assert res["entity"] == "settings:genre:battlefield"
 
 
-def test_write_settings_field_cap_core_promise_splits_value_and_note(monkeypatch):
-    """review P3：agent 直写看点 {value,note} 要拆两字段——整 dict 塞 str 字段 400。"""
-    from assistant.caps.settings import write_settings_field_cap
-
-    card = {"core_promise": "旧承诺", "promise_note": "旧备注", "forbidden_list": []}
-    storage = _FakeStorage({})
-    put_capture: dict = {}
-    _patch_settings_env(monkeypatch, storage, card, put_capture)
-
-    res = _run(
-        write_settings_field_cap(
-            "n1", "genre", "core_promise",
-            {"value": "以弱破强", "note": "读者要看到弱者翻盘"}, "u1",
-        )
-    )
-    payload = put_capture["payload"]
-    assert payload["core_promise"] == "以弱破强"
-    assert payload["promise_note"] == "读者要看到弱者翻盘"
-    assert res["before"] == "旧承诺"
-    assert "以弱破强" in res["after"]
-    assert "弱者翻盘" in res["after"]  # 卡面回执是人话，不是裸 JSON
-
-    # 单条 dict 无 note：不洗掉作者既有 promise_note
-    _run(write_settings_field_cap("n1", "genre", "core_promise", {"value": "绝处逢生"}, "u1"))
-    assert put_capture["payload"]["core_promise"] == "绝处逢生"
-    assert put_capture["payload"]["promise_note"] == "旧备注"
-
-
-def test_preview_write_settings_field_core_promise_is_human_text(monkeypatch):
-    """授权卡「改成什么」是人话：{value,note} 不能原样上卡（boss 红线裸 JSON）。"""
-    from assistant.tools import get_tool
-
-    tool = get_tool("write_settings_field")
-    assert tool is not None and tool.preview_builder is not None
-
-    card = {"core_promise": "旧承诺", "promise_note": "旧备注"}
-    _patch_settings_env(monkeypatch, _FakeStorage({}), card, {})
-    project = SimpleNamespace(id="n1", root_path="/tmp/page-ops-book")
-    pv = _run(
-        tool.preview_builder(
-            {
-                "stype": "genre",
-                "field": "core_promise",
-                "value": {"value": "以弱破强", "note": "读者要看到弱者翻盘"},
-            },
-            project,
-        )
-    )
-    after = pv["changes"][0]["after"]
-    assert after == "以弱破强（读者要看到弱者翻盘）"
-    assert "{" not in after and "value" not in after
-
-
 def test_write_settings_field_cap_story_and_world(monkeypatch):
     """story.synopsis 单键写不覆盖 story.yaml 其他键；world v2 键合并写。"""
     from assistant.caps.settings import write_settings_field_cap
@@ -469,59 +416,6 @@ def test_write_settings_field_cap_story_and_world(monkeypatch):
     assert world["power"] == "新力量体系"
     assert world["stage"] == "旧阶段"  # v2 现键带齐——merge 不清他键
     assert res["entity"] == "settings:world:power"
-
-
-def test_write_settings_field_cap_world_entries_and_bool(monkeypatch):
-    """世界条目按结构合并（不落 repr 字符串）；no_power 落布尔。"""
-    from assistant.caps.settings import write_settings_field_cap
-
-    storage = _FakeStorage({
-        "settings/world-setting.yaml": {
-            "no_power": True,
-            "power": "旧力量体系",
-            "factions": [{"name": "旧势力", "note": "旧"}],
-        },
-    })
-    _patch_settings_env(monkeypatch, storage, {}, {})
-
-    res = _run(
-        write_settings_field_cap(
-            "n1", "world", "factions",
-            [{"name": "新势力", "note": "新"}, {"name": "旧势力", "note": "重名不追加"}],
-            "u1",
-        )
-    )
-    world = storage.files["settings/world-setting.yaml"]
-    assert isinstance(world["factions"], list)
-    assert [f["name"] for f in world["factions"]] == ["旧势力", "新势力"]
-    assert world["factions"][1]["note"] == "新"
-    assert world["power"] == "旧力量体系"  # 其他 v2 键不清
-    assert res["after"] == world["factions"]
-
-    res = _run(write_settings_field_cap("n1", "world", "no_power", False, "u1"))
-    world = storage.files["settings/world-setting.yaml"]
-    assert world["no_power"] is False
-    assert res["before"] is True and res["after"] is False
-
-
-def test_write_settings_field_cap_world_invalid_shape_zero_write(monkeypatch):
-    from assistant.caps.settings import write_settings_field_cap
-
-    storage = _FakeStorage({
-        "settings/world-setting.yaml": {"factions": [{"name": "旧势力", "note": "旧"}]},
-    })
-    _patch_settings_env(monkeypatch, storage, {}, {})
-
-    with pytest.raises(Exception) as ei:
-        _run(write_settings_field_cap("n1", "world", "factions", "不是数组", "u1"))
-    assert "条目数组" in str(ei.value)
-
-    with pytest.raises(Exception) as ei:
-        _run(write_settings_field_cap("n1", "world", "factions", [], "u1"))
-    assert "不能为空" in str(ei.value)
-
-    assert storage.written == []
-
 
 
 def test_write_settings_field_cap_rejects_unknown(monkeypatch):
@@ -635,8 +529,11 @@ def test_write_settings_field_cap_promise_note_and_theme_gate(monkeypatch):
 
 def test_settings_field_labels_match_settings_page():
     """标签表逐字等于设定页 02-05 小标题（2026-11-24 实锤：旧名 核心承诺/禁忌/
-    代价设定/战场 在设定页上找不到，作家授权后对不上）。"""
-    from assistant.caps.settings import SETTINGS_FIELD_WRITE
+    代价设定/战场 在设定页上找不到，作家授权后对不上）；02 标签不进 agent 可写集。"""
+    from assistant.caps.settings import (
+        SETTINGS_FIELD_AGENT_WRITE,
+        SETTINGS_FIELD_WRITE,
+    )
 
     genre = SETTINGS_FIELD_WRITE["genre"]
     assert genre["promise_note"] == "主要看什么"
@@ -645,10 +542,13 @@ def test_settings_field_labels_match_settings_page():
     assert genre["cost_ratio"] == "吃苦指数"
     assert genre["battlefield"] == "本小说斗什么"
 
+    writable = SETTINGS_FIELD_AGENT_WRITE["genre"]
+    assert "core_promise" not in writable
+    assert writable["promise_note"] == "主要看什么"
 
-def test_write_settings_field_cap_rejects_overlong_text(monkeypatch):
-    """超长值人话拦下（core_promise 60 字上限）——不落库，也不把 pydantic 英文
-    原样甩给模型。原始长度计（首尾空白不豁免，与 NovelGenreIn 同口径）。"""
+
+def test_write_settings_field_cap_rejects_tag_direct_write(monkeypatch):
+    """02 标签不通过字段写改（给作家省字的短标签，走出爽点采纳卡）。"""
     from assistant.caps.settings import write_settings_field_cap
 
     storage = _FakeStorage({})
@@ -656,15 +556,31 @@ def test_write_settings_field_cap_rejects_overlong_text(monkeypatch):
     _patch_settings_env(monkeypatch, storage, {"core_promise": "旧标签"}, put_capture)
 
     with pytest.raises(Exception) as ei:
-        _run(write_settings_field_cap("n1", "genre", "core_promise", "长" * 61, "u1"))
+        _run(write_settings_field_cap("n1", "genre", "core_promise", "以弱破强", "u1"))
     msg = str(ei.value)
-    assert "主要看什么 · 标签" in msg and "60" in msg
+    assert "标签" in msg and "promise_note" in msg and "出爽点" in msg
+    assert "payload" not in put_capture
+
+
+def test_write_settings_field_cap_rejects_overlong_text(monkeypatch):
+    """超长值人话拦下（promise_note 200 字上限）——不落库，也不把 pydantic 英文
+    原样甩给模型。原始长度计（首尾空白不豁免，与 NovelGenreIn 同口径）。"""
+    from assistant.caps.settings import write_settings_field_cap
+
+    storage = _FakeStorage({})
+    put_capture: dict = {}
+    _patch_settings_env(monkeypatch, storage, {"promise_note": "旧主句"}, put_capture)
+
+    with pytest.raises(Exception) as ei:
+        _run(write_settings_field_cap("n1", "genre", "promise_note", "长" * 201, "u1"))
+    msg = str(ei.value)
+    assert "主要看什么" in msg and "200" in msg
     assert "payload" not in put_capture  # 一个字段都没写
 
-    # 59 个正文字 + 2 个尾空格 = 原始 61 字：Pydantic 不 strip，闸必须同口径拦
+    # 199 个正文字 + 2 个尾空格 = 原始 201 字：Pydantic 不 strip，闸必须同口径拦
     with pytest.raises(Exception) as ei:
-        _run(write_settings_field_cap("n1", "genre", "core_promise", "长" * 59 + "  ", "u1"))
-    assert "这次给了 61 字" in str(ei.value)
+        _run(write_settings_field_cap("n1", "genre", "promise_note", "长" * 199 + "  ", "u1"))
+    assert "这次给了 201 字" in str(ei.value)
     assert "payload" not in put_capture
 
 
@@ -680,4 +596,177 @@ def test_settings_field_maxlen_only_text_fields():
     # 列表字段被误传成长字符串时，长度闸不接（让形状校验给人话）
     assert settings_field_overlong("genre", "battlefield", "抢" * 11) is None
     assert settings_field_overlong("genre", "forbidden_list", "禁" * 51) is None
+
+
+def test_write_settings_field_cap_world_keeps_native_types(monkeypatch):
+    """世界字段写保留页面契约类型：no_power 布尔、history 条目数组
+    （c-agent-field-write-parity：旧实现 str(value) → 开关写反/列表读回空）。"""
+    from assistant.caps.settings import write_settings_field_cap
+
+    storage = _FakeStorage({
+        "settings/world-setting.yaml": {
+            "no_power": True,
+            "history": [{"key": "旧朝", "value": "旧事"}],
+        },
+    })
+    _patch_settings_env(monkeypatch, storage, {}, {})
+
+    res = _run(write_settings_field_cap("n1", "world", "no_power", False, "u1"))
+    world = storage.files["settings/world-setting.yaml"]
+    assert world["no_power"] is False
+    assert res["before"] is True and res["after"] is False
+
+    _run(write_settings_field_cap(
+        "n1", "world", "history", [{"key": "新朝", "value": "新事"}], "u1"
+    ))
+    world = storage.files["settings/world-setting.yaml"]
+    assert world["history"] == [
+        {"key": "旧朝", "value": "旧事"},
+        {"key": "新朝", "value": "新事"},
+    ]
+    assert isinstance(world["history"], list)
+
+    # 「关」也接受，落布尔而不是字符串
+    _run(write_settings_field_cap("n1", "world", "no_power", "关", "u1"))
+    assert storage.files["settings/world-setting.yaml"]["no_power"] is False
+
+
+def test_write_settings_field_cap_world_history_merges_by_key_origin(monkeypatch):
+    """history/extra 幂等键是 (key, origin)：同 key 不同来源并存，同来源不重复。"""
+    from assistant.caps.settings import write_settings_field_cap
+
+    storage = _FakeStorage({
+        "settings/world-setting.yaml": {
+            "history": [{"key": "大战", "value": "旧事", "origin": "拆书A"}],
+        },
+    })
+    _patch_settings_env(monkeypatch, storage, {}, {})
+
+    _run(
+        write_settings_field_cap(
+            "n1",
+            "world",
+            "history",
+            [
+                {"key": "大战", "value": "另一场", "origin": "手动"},
+                {"key": "大战", "value": "重复来源", "origin": "拆书A"},
+            ],
+            "u1",
+        )
+    )
+    history = storage.files["settings/world-setting.yaml"]["history"]
+    assert history == [
+        {"key": "大战", "value": "旧事", "origin": "拆书A"},
+        {"key": "大战", "value": "另一场", "origin": "手动"},
+    ]
+
+
+def test_write_settings_field_cap_world_rejects_bad_shapes(monkeypatch):
+    """世界非法开关/条目形状人话拦下，不落库。"""
+    from assistant.caps.settings import write_settings_field_cap
+
+    storage = _FakeStorage({"settings/world-setting.yaml": {}})
+    _patch_settings_env(monkeypatch, storage, {}, {})
+
+    with pytest.raises(Exception) as ei:
+        _run(write_settings_field_cap("n1", "world", "no_power", "也许", "u1"))
+    assert "开/关" in str(ei.value)
+
+    with pytest.raises(Exception) as ei:
+        _run(write_settings_field_cap("n1", "world", "history", "不是数组", "u1"))
+    assert "条目数组" in str(ei.value)
+
+    with pytest.raises(Exception) as ei:
+        _run(write_settings_field_cap("n1", "world", "history", [], "u1"))
+    assert "不能为空" in str(ei.value)
+    assert storage.files["settings/world-setting.yaml"] == {}
+
+
+def test_write_chapter_fields_cap_merges_same_family(monkeypatch):
+    """同族多字段一次写全部落库：outline 的 summary+characters、memo 的
+    required_changes+prohibitions 不再浅合并互覆。"""
+    from assistant.caps.chapter import write_chapter_fields_cap
+
+    saved: dict = {}
+    _patch_chapter_store(monkeypatch, _assembled(), saved)
+    res = _run(write_chapter_fields_cap(
+        "n1", "vol-1-ch-2", "u1",
+        {
+            "summary": "新概要",
+            "characters": ["甲"],
+            "required_changes": ["新变化"],
+            "prohibitions": ["新禁止"],
+        },
+    ))
+    outline = saved["data"]["outline"]
+    memo = saved["data"]["memo"]
+    assert outline["summary"] == "新概要" and outline["characters"] == ["甲"]
+    assert memo["required_changes"] == ["新变化"] and memo["prohibitions"] == ["新禁止"]
+    assert {c["field"] for c in res["changes"]} == {
+        "summary", "characters", "required_changes", "prohibitions",
+    }
+
+
+def test_write_chapter_fields_cap_word_target_human_error(monkeypatch):
+    """目标字数非数字 → 人话，不落库（旧实现漏 ValueError 英文原文）。"""
+    from assistant.caps.chapter import write_chapter_fields_cap
+
+    saved: dict = {}
+    _patch_chapter_store(monkeypatch, _assembled(), saved)
+    with pytest.raises(Exception) as ei:
+        _run(write_chapter_fields_cap("n1", "vol-1-ch-2", "u1", {"word_target": "三千"}))
+    assert "本章目标字数要填数字" in str(ei.value)
+    assert saved == {}
+
+
+def test_write_chapter_fields_cap_rejects_over_limits(monkeypatch):
+    """章纲上限进写链：超限拒绝而不是让 store 静默截断/丢条（review 2026-11-24）。"""
+    from assistant.caps.chapter import write_chapter_fields_cap
+
+    saved: dict = {}
+    _patch_chapter_store(monkeypatch, _assembled(), saved)
+    cases = [
+        ({"summary": "长" * 301}, "最多 300 字"),
+        ({"challenge": "长" * 151}, "最多 150 字"),
+        ({"primary_mood": "长" * 51}, "最多 50 字"),
+        ({"characters": ["名" * 51]}, "每名最多 50 字"),
+        ({"plot_items": ["场景"] * 13}, "最多 12 条"),
+        ({"plot_items": ["长" * 201]}, "每项最多 200 字"),
+    ]
+    for fields, fragment in cases:
+        with pytest.raises(Exception) as ei:
+            _run(write_chapter_fields_cap("n1", "vol-1-ch-2", "u1", fields))
+        assert fragment in str(ei.value), (fields, str(ei.value))
+    assert saved == {}  # 一个字段都没写
+
+
+def test_chapter_field_labels_match_outline_page():
+    """章纲卡面字段名逐字等于章纲页各格名（OgPane）。"""
+    from assistant.caps.chapter import CHAPTER_FIELD_WRITE_KEYS
+
+    assert CHAPTER_FIELD_WRITE_KEYS["summary"] == "章纲概要"
+    assert CHAPTER_FIELD_WRITE_KEYS["prohibitions"] == "禁止事项"
+    assert CHAPTER_FIELD_WRITE_KEYS["plot_items"] == "剧情"
+
+
+def test_write_tool_descriptions_document_page_shapes():
+    """工具说明与页面形态一致：题材列表/数值、世界布尔/条目、章纲六档。"""
+    from assistant.tools import get_tool
+
+    settings = get_tool("write_settings_field")
+    field_desc = settings.parameters["properties"]["field"]["description"]
+    assert "[{tagId}" in field_desc
+    assert "字符串数组" in field_desc
+    assert "1-10" in field_desc
+    assert "no_power（开/关，布尔）" in field_desc
+    assert "条目数组" in field_desc
+    assert "core_promise" in field_desc and "不在本工具写" in field_desc
+    assert "core_promise" not in settings.parameters["properties"]["field"]["enum"]
+
+    chapter = get_tool("write_chapter_fields")
+    chapter_desc = chapter.parameters["properties"]["fields"]["description"]
+    assert "章纲概要" in chapter_desc
+    assert "禁止事项" in chapter_desc
+    assert "剧情(字符串数组)" in chapter_desc
+    assert "六档" in chapter_desc
 
