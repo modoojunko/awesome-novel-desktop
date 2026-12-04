@@ -4,8 +4,8 @@
 - 本卷主旨：…／- 本卷对抗物：〈类型〉·〈一句话〉／- 核心矛盾：…／- 预期结局：…
 - 关键节点：1. 〈阶段〉：〈内容〉 ｜ 2. …（单行 ｜ 连接）
 （c-volume-antagonist：整体目标与两条伏笔行退役——goal 并入 ending，伏笔只走台账注入）
-空段整行略过；**有意偏差（ADJUSTMENTS ③）**：全空返回空串而非原型占位符，
-以维持 prompt-sources「未填＝chars 0/empty=true」断言。只做剧情规划，不含角色言行。
+空段整行略过；**有意偏差（ADJUSTMENTS ③）**：全空返回空串而非原型占位符。
+只做剧情规划，不含角色言行。
 """
 
 from models.volume import Volume

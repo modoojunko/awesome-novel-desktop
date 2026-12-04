@@ -6,12 +6,11 @@ import { addFirstChapterViaTree, cleanupSessionNovels, stableClick } from "./hel
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================
-// 剧情推演 + 提示词六来源 E2E（storyline.html 四期尾，打桩 AI）：
+// 剧情推演 E2E（storyline.html 四期尾，打桩 AI）：
 //   ① PRO：章纲「剧情推演」→ 回合推进需先选走法 → 收进章纲追加一条剧情 → 刷新回读
 //   ② 免费态：推演入口不渲染
-//   ③ 提示词页签：六来源 chips + 只读清单（含未填标注）
 // 手法与 outline-ai-draft.spec.ts 一致：S端 真注册登录 + config.json 注入；
-// simulate / prompt-sources 端点 page.route fulfill。
+// simulate 端点 page.route fulfill。
 // =========================================================================
 
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19000/api/web";
@@ -213,44 +212,6 @@ test("免费态：剧情推演行可见但行级锁定「MAX 专属」（og 页�
     await expect(page.locator(".rail-assist.locked")).toHaveCount(0);
     // 推演弹窗不出现（disabled 吞点击）
     await expect(page.locator(".modal", { hasText: "剧情推演" })).toHaveCount(0);
-  } finally {
-    await restore();
-  }
-});
-
-test("提示词状态：正文页签作用域行显示组装来源统计（chips 详情随页签退役）", async ({
-  page,
-  request,
-}) => {
-  const { restore, token } = await setupSession(page);
-  try {
-    await ensurePromptAccess(request, token);
-    await setupFirstChapter(page, `e2e-sim-来源-${Date.now()}`);
-    await page.route("**/api/novels/*/chapters/*/prompt-sources", (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          sources: [
-            { key: "book", label: "全书设定", chars: 12, preview: "故事前提：……", empty: false },
-            { key: "volume", label: "大纲 · 卷纲", chars: 0, preview: "", empty: true },
-            { key: "outline", label: "本章章纲", chars: 30, preview: "章纲概要：……", empty: false },
-            { key: "style", label: "全书文风 ＋ 本章调整", chars: 40, preview: "本章覆盖：……", empty: false },
-            { key: "hooks", label: "伏笔进展 · 截至上一章", chars: 10, preview: "谁在暗中跟着她", empty: false },
-            { key: "cast", label: "本章涉及角色", chars: 8, preview: "林晚：", empty: false },
-          ],
-          total_chars: 100,
-          cast_count: 1,
-        }),
-      }),
-    );
-
-    // c-prompt-tab-retire：提示词页签退役；组装来源统计收编正文页签作用域行
-    await expect(page.getByRole("tab", { name: /^提示词/ })).toHaveCount(0);
-    await page.getByRole("tab", { name: /^正文/ }).click();
-    const target = page.locator(".ai-target");
-    await expect(target).toContainText("组装来源 100 字", { timeout: 10000 });
-    await expect(target).toContainText("本章提示词");
   } finally {
     await restore();
   }

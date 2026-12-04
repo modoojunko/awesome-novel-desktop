@@ -1,18 +1,18 @@
 import fs from "fs";
+import http from "node:http";
 import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page, type APIRequestContext } from "@playwright/test";
-import { addFirstChapterViaTree, cleanupSessionNovels, stableClick } from "./helpers";
+import { addFirstChapterViaTree, cleanupSessionNovels, stableClick, startProsePlan } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================
-// 提示词 → 正文生成 全链路 E2E（ai-prompt-crafting；c-retire-prompt-polish 后
-// 单段式，打桩 AI）：
-//   ① AiModal：本次组装稿（标「本次组装」，无润色入口）→ 作家编辑提示词 →
-//      「生成正文」（stub /write SSE）→ 正文落 editor
+// 正文方案卡 → 生成 全链路 E2E（c-agent-dialog-prose，打桩 AI）：
+//   ① 对话框出方案卡（卡上提示词＋写法条目）→「开始生成」→ 卡上提示词原样发
+//      给 /write（stub SSE）→ 正文落 editor
 //   ② 完工检查横幅：word_check 字数不足提示 + self_check 规则清单（可关闭）
 // 会话/打桩手法与 workbench-features.spec.ts 一致：S端 真注册登录 +
-// config.json 注入 trial；AI 端点用 page.route fulfill（不依赖真实模型）。
+// config.json 注入 trial；assistant/write 端点用 page.route fulfill（不依赖真实模型）。
 // =========================================================================
 
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19000/api/web";
@@ -24,6 +24,42 @@ const CONFIG_PATH = path.join(
 // e2e 一次性账号夹具（本地 docker 栈，非真实凭据）
 const TEST_PASSWORD = ["TestPass", "789!"].join("");
 const FAKE_KEY = ["sk-e2e", "-not-real"].join("");
+// c-api-config-save-gate 保存前探测：假配置必须有可达的 models 端点，否则 422。
+const PROBE_PORT = Number(process.env.E2E_PROBE_PORT || 45993);
+const PROBE_BASE = `http://host.docker.internal:${PROBE_PORT}/v1`;
+let probeServer: http.Server | null = null;
+
+test.beforeAll(async () => {
+  probeServer = http.createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url?.includes("/models")) {
+      res.end(JSON.stringify({ object: "list", data: [{ id: "e2e-probe-model", object: "model" }] }));
+      return;
+    }
+    if (req.url?.includes("/chat/completions")) {
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl-e2e-probe",
+          object: "chat.completion",
+          choices: [
+            { index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      );
+      return;
+    }
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    probeServer!.once("error", reject);
+    probeServer!.listen(PROBE_PORT, "0.0.0.0", () => resolve());
+  });
+});
+
+test.afterAll(async () => {
+  await new Promise<void>((resolve) => (probeServer ? probeServer.close(() => resolve()) : resolve()));
+});
 
 async function sRegisterAndLogin() {
   const name = `e2e_pp_${Date.now()}_${randomUUID().slice(0, 8)}`;
@@ -118,7 +154,7 @@ async function ensurePromptAccess(request: APIRequestContext, token: string) {
     data: {
       name: `e2e-pipeline-${Date.now()}`,
       vendor_id: "openai-compat",
-      base_url: "http://127.0.0.1:1",
+      base_url: PROBE_BASE,
       api_key: FAKE_KEY,
     },
     headers: { Authorization: `Bearer ${token}` },
@@ -138,19 +174,17 @@ const EDITED_PROMPT = [
   "章末落点：他收起通缉令，转身没入夜色。",
 ].join("\n");
 
-test("单段式：AiModal 组装→编辑→生成 + 完工检查横幅（c-retire-prompt-polish）", async ({
+test("方案卡：开始生成→卡上提示词透传→正文落 editor + 完工检查横幅", async ({
   page,
   request,
 }) => {
+  test.setTimeout(120_000);
   const { restore, token } = await setupSession(page);
   try {
     await ensurePromptAccess(request, token);
     await createNovel(page, `管线${Date.now() % 100000}`);
     await setupFirstChapter(page);
 
-    // ── 打桩 AI 端点（不依赖真实模型） ─────────────────────────────────
-    // /write SSE（glob 以 /write 结尾：不会误吞 /write/prompt 等子路径；续写端点已随
-    // c-retire-continue-writing 退役；提示词润色端点已随 c-retire-prompt-polish 退役）
     const CHUNK = "雨点砸在铁皮棚上，他没有抬头。守卫把通缉令举到火把下比对了很久。";
     const DONE_WORD_CHECK = {
       target: 2500,
@@ -161,13 +195,12 @@ test("单段式：AiModal 组装→编辑→生成 + 完工检查横幅（c-reti
     const DONE_SELF_CHECK = [
       { rule: "因果自然呈现", excerpts: ["因为画像不像，所以他松了手。"] },
     ];
-    let sentPrompt = "";
+    const bodies: Array<Record<string, unknown>> = [];
     await page.route("**/api/novels/*/chapters/*/write", async (route) => {
       try {
-        sentPrompt = (JSON.parse(route.request().postData() || "{}") as { prompt?: string })
-          .prompt ?? "";
+        bodies.push(JSON.parse(route.request().postData() || "{}"));
       } catch {
-        sentPrompt = "";
+        bodies.push({});
       }
       await route.fulfill({
         status: 200,
@@ -183,231 +216,32 @@ test("单段式：AiModal 组装→编辑→生成 + 完工检查横幅（c-reti
       });
     });
 
-    // ── 阶段一：AiModal 打开 → 本次组装稿（无润色入口） ────────────────
-    await page.getByRole("tab", { name: /^正文/ }).click();
-    await page.getByTestId("ai-write-btn").click(); // 2026-09-20 AI 入口唯一化右栏
-    const ai = page.getByRole("dialog", { name: "AI 生成正文" });
-    await expect(ai.getByTestId("ai-prompt")).toBeEnabled({ timeout: 10000 });
-    await expect(ai.getByTestId("ai-raw-tag")).toHaveText("本次组装");
-    // 退役面：弹窗内不得再有润色入口与两段式文案
-    await expect(ai.getByTestId("ai-polish")).toHaveCount(0);
-    await expect(ai.getByText("AI 润色")).toHaveCount(0);
-    await expect(ai.getByText(/两段式/)).toHaveCount(0);
-
-    // ── 阶段二：作家编辑提示词（组装稿可直接改）────────────────────────
-    await ai.getByTestId("ai-prompt").fill(EDITED_PROMPT);
-
-    // ── 阶段三：生成正文 → SSE 落 editor + 完工检查（c-workbench-density：
-    // 横幅收缩为编辑态工具行警示胶囊，点开展开明细条）─────────────────────
-    await ai.getByTestId("ai-confirm").click();
+    const plan = await startProsePlan(page, {
+      prompt: EDITED_PROMPT,
+      picks: [
+        { entry_id: "e1", concept: "手法", title: "城门对峙", reason: "本章冲突需要正面交锋" },
+        { entry_id: "e2", concept: "文笔", title: "冷硬短句", reason: "贴合悬疑压迫感" },
+      ],
+    });
+    const body = bodies[bodies.length - 1];
+    expect(body.prompt).toBe(plan.prompt);
+    expect(body.kb_picks).toEqual([
+      { entry_id: "e1", reason: "本章冲突需要正面交锋" },
+      { entry_id: "e2", reason: "贴合悬疑压迫感" },
+    ]);
     const editor = page.locator(".editor");
-    await expect(editor).toBeVisible({ timeout: 5000 });
     await expect(editor).toContainText("雨点砸在铁皮棚上", { timeout: 10000 });
-    // 编辑稿原样透传给生成端点（弹窗内不再有 AI 改写步骤）
-    expect(sentPrompt).toBe(EDITED_PROMPT);
 
     const pill = page.getByTestId("qc-banner");
     await expect(pill).toBeVisible({ timeout: 10000 });
     await expect(pill).toContainText("字数未达标");
-    // 明细条：点胶囊展开（qc-word/qc-self 迁入明细条，定位口径不变）
     await pill.click();
     await expect(page.getByTestId("qc-word")).toContainText("字数未达标");
     await expect(page.getByTestId("qc-word")).toContainText("2500");
     await expect(page.getByTestId("qc-self")).toContainText("因果自然呈现");
     await expect(page.getByTestId("qc-self")).toContainText("1 处");
-    // 再点收起明细（胶囊常驻至下次生成，无「知道了」关闭语义）
     await pill.click();
     await expect(page.getByTestId("qc-word")).toHaveCount(0);
-  } finally {
-    await restore();
-  }
-});
-
-// ═══ 生成模型选择位（c-prose-model-select）════════════════════════════════════
-//  模型域打桩（跨配置 × 多模型 + 本书模型就绪）→ 默认路径请求体不带按次模型对；
-//  换到另一配置的模型后请求体携带所选 `api_config_id` + `model`（仅本次生成）；
-//  弹层几何：多配置不越出视口（封顶＋整层滚动）、大屏 zoom 下与触发位对齐。
-
-/** 模型域打桩件（不依赖真实 Key/探测）：一条配置 = 组头 + 模型清单。 */
-const modelCfg = (id: string, name: string, vendor: string, models: string[]) => ({
-  id,
-  name,
-  vendor,
-  vendor_display_name: vendor,
-  api_format: "openai",
-  base_url: "https://example.com/v1",
-  api_key_masked: "sk-•••",
-  status: "active",
-  last_test_status: "ok",
-  last_test_error: null,
-  last_tested_at: null,
-  models,
-  models_updated_at: null,
-  created_at: "",
-  updated_at: "",
-});
-
-/** 起一单「生成正文」链路（会话＋空书一章＋模型域与 /write 桩），返回弹窗入口与抓到的请求体。 */
-async function setupModelPickerCase(
-  page: Page,
-  request: APIRequestContext,
-  configs?: Array<Record<string, unknown>>,
-) {
-  const { restore, token } = await setupSession(page);
-  await ensurePromptAccess(request, token);
-  await createNovel(page, `选模型${Date.now() % 100000}`);
-  await setupFirstChapter(page);
-
-  await page.route("**/api/v1/api-configs", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(
-        configs ?? [
-          modelCfg("c1", "深度求索", "deepseek", ["deepseek-v4-pro", "deepseek-v4-flash"]),
-          modelCfg("c2", "本地 · Ollama", "ollama", ["qwen2.5:14b"]),
-        ],
-      ),
-    }),
-  );
-  await page.route("**/api/v1/novels/*/ai-model", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        api_config_id: "c1",
-        config_name: "深度求索",
-        model: "deepseek-v4-pro",
-        ai_state: "ready",
-        message: "",
-      }),
-    }),
-  );
-
-  const CHUNK = "雨点砸在铁皮棚上，他没有抬头。";
-  const bodies: Array<Record<string, unknown>> = [];
-  await page.route("**/api/novels/*/chapters/*/write", async (route) => {
-    try {
-      bodies.push(JSON.parse(route.request().postData() || "{}"));
-    } catch {
-      bodies.push({});
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: "text/event-stream",
-      body:
-        `data: ${JSON.stringify({ type: "chunk", text: CHUNK })}\n\n` +
-        `data: ${JSON.stringify({ type: "done", full_text: CHUNK })}\n\n`,
-    });
-  });
-
-  await page.getByRole("tab", { name: /^正文/ }).click();
-  const openModal = async () => {
-    await page.getByTestId("ai-write-btn").click();
-    // c-prose-regen-replace：章内已有正文（前一次生成过）→ 先确认清空重写；空章直进
-    const regen = page.getByTestId("regen-confirm");
-    try {
-      await regen.waitFor({ state: "visible", timeout: 3000 });
-      await regen.click();
-    } catch {
-      /* 空章无确认门禁 */
-    }
-    const ai = page.getByRole("dialog", { name: "AI 生成正文" });
-    await expect(ai.getByTestId("ai-prompt")).toBeEnabled({ timeout: 10000 });
-    return ai;
-  };
-  return { restore, bodies, CHUNK, openModal };
-}
-
-test("生成模型选择位：默认本书模型不带按次模型对、换模型后进请求体", async ({
-  page,
-  request,
-}) => {
-  test.setTimeout(120_000);
-  const { restore, bodies, CHUNK, openModal } = await setupModelPickerCase(page, request);
-  try {
-    const ai = await openModal();
-
-    // 默认＝本书模型：触发位显示「配置名 · 模型名」
-    await expect(ai.getByTestId("ai-model-select")).toBeVisible();
-    await expect(ai.getByTestId("ai-model-name")).toHaveText("深度求索 · deepseek-v4-pro");
-    await ai.getByTestId("ai-confirm").click();
-    await expect(page.locator(".editor")).toContainText(CHUNK, { timeout: 10000 });
-    // 默认路径：请求体无按次模型对（与今日链路逐字一致）
-    expect(bodies[bodies.length - 1]).not.toHaveProperty("api_config_id");
-    expect(bodies[bodies.length - 1]).not.toHaveProperty("model");
-
-    // 重开弹窗 → 回本书模型（按次语义：不记忆、不持久）
-    const ai2 = await openModal();
-    await expect(ai2.getByTestId("ai-model-name")).toHaveText("深度求索 · deepseek-v4-pro");
-
-    // 换到另一配置的模型（弹层 portal 到 body：用 page 级定位）→ 请求体携带该对
-    await ai2.getByTestId("ai-model-select").click();
-    const panel = page.getByTestId("ai-model-panel");
-    await expect(panel).toBeVisible();
-    await expect(panel).toContainText("本地 · Ollama");
-    await panel.locator('[data-model="c2::qwen2.5:14b"]').click();
-    await expect(ai2.getByTestId("ai-model-name")).toHaveText("本地 · Ollama · qwen2.5:14b");
-    await ai2.getByTestId("ai-confirm").click();
-    await expect.poll(() => bodies.length, { timeout: 10000 }).toBe(2);
-    expect(bodies[bodies.length - 1]).toMatchObject({
-      api_config_id: "c2",
-      model: "qwen2.5:14b",
-    });
-  } finally {
-    await restore();
-  }
-});
-
-test("生成模型弹层：多配置不越出视口、大屏 zoom 下与触发位对齐（评审整改）", async ({
-  page,
-  request,
-}) => {
-  test.setTimeout(120_000);
-  const fourConfigs = [
-    modelCfg("c1", "深度求索", "deepseek", ["deepseek-v4-pro", "deepseek-v4-flash"]),
-    modelCfg("c2", "本地 · Ollama", "ollama", ["qwen2.5:14b", "llama3.1:8b"]),
-    modelCfg("c3", "通义 · Qwen", "qwen", ["qwen3.6-plus", "qwen3.6-max"]),
-    modelCfg("c4", "自建 · OpenAI 兼容", "openai-compat", ["gpt-5.2", "o3-mini"]),
-  ];
-  const { restore, openModal } = await setupModelPickerCase(page, request, fourConfigs);
-  try {
-    const ai = await openModal();
-    await ai.getByTestId("ai-model-select").click();
-    const panel = page.getByTestId("ai-model-panel");
-    await expect(panel).toBeVisible();
-
-    // ① 四组内容仍在，但弹层受视口约束：整层滚动而非下缘落出视口
-    for (const name of ["深度求索", "本地 · Ollama", "通义 · Qwen", "自建 · OpenAI 兼容"]) {
-      await expect(panel).toContainText(name);
-    }
-    const vp = page.viewportSize()!;
-    const box = (await panel.boundingBox())!;
-    expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(box.y + box.height).toBeLessThanOrEqual(vp.height + 1);
-    expect(await panel.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
-    // 末组模型滚到底即可见可点（旧实现下它落在视口外且拽不回来）
-    await panel.evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
-    await expect(panel.locator('[data-model="c4::gpt-5.2"]')).toBeInViewport();
-
-    // ② 大屏 zoom 层（html{zoom}，2560 宽 → 1.28）：弹层按视觉坐标对齐触发位
-    await page.setViewportSize({ width: 2560, height: 1400 });
-    const zoom = await page.evaluate(
-      () => Number.parseFloat(getComputedStyle(document.documentElement).zoom) || 1,
-    );
-    expect(zoom).toBeGreaterThan(1); // 前提：大屏缩放层确实生效
-    const trigger = (await ai.getByTestId("ai-model-select").boundingBox())!;
-    await expect
-      .poll(async () => {
-        const p = (await panel.boundingBox())!;
-        return Math.abs(p.width - trigger.width) + Math.abs(p.x - trigger.x);
-      })
-      .toBeLessThanOrEqual(3);
-    const p2 = (await panel.boundingBox())!;
-    // 视觉间距 = 6 × zoom（换算回布局 px 后仍随缩放等比放大，不再双重放大）
-    expect(p2.y - (trigger.y + trigger.height)).toBeCloseTo(6 * zoom, 0);
   } finally {
     await restore();
   }
@@ -444,14 +278,8 @@ test("重新生成＝替换写：旧正文清空、一次撤销回空稿，落�
     await editor.click();
     await page.keyboard.type("原有的一段话。");
     await page.waitForTimeout(700); // 等正文入 store（门禁判定读实时字数）
-    // 有正文章再生成：先过「重新生成正文」确认（c-prose-regen-replace）
-    await page.getByTestId("ai-write-btn").click();
-    const regen = page.getByTestId("regen-confirm");
-    await expect(regen).toBeVisible({ timeout: 10000 });
-    await regen.click();
-    const ai = page.getByRole("dialog", { name: "AI 生成正文" });
-    await expect(ai.getByTestId("ai-prompt")).toBeEnabled({ timeout: 10000 });
-    await ai.getByTestId("ai-confirm").click();
+    // 有正文章再生成：方案卡开始 → 重新生成确认 → 直接开流
+    await startProsePlan(page, { has_existing_prose: true });
     // 首字前（c-prose-gen-phases）：无框行内等待呈现可见、呼吸框未出现、旧正文已清空
     await expect(page.getByTestId("gen-line")).toBeVisible({ timeout: 10000 });
     await expect(page.locator(".prose-body.awaiting")).toHaveCount(1);
@@ -519,14 +347,7 @@ test("替换写被截断＝自动失败收尾（半截保留），旧正文经�
           `data: ${JSON.stringify({ type: "chunk", text: "新稿第二段半截。" })}\n\n`,
       }),
     );
-    await page.getByRole("tab", { name: /^正文/ }).click();
-    await page.getByTestId("ai-write-btn").click();
-    const regen = page.getByTestId("regen-confirm");
-    await expect(regen).toBeVisible({ timeout: 10000 });
-    await regen.click(); // 继续生成（清空重写确认）
-    const ai = page.getByRole("dialog", { name: "AI 生成正文" });
-    await expect(ai.getByTestId("ai-prompt")).toBeEnabled({ timeout: 10000 });
-    await ai.getByTestId("ai-confirm").click();
+    await startProsePlan(page, { has_existing_prose: true });
 
     // 半截已写入、旧正文已清空；流被切断（无 done/error）＝新口径按失败收尾，不再永挂生成态
     await expect(editor).toContainText("新稿第二段半截。", { timeout: 10000 });

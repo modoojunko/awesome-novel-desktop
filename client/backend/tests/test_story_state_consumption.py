@@ -1,5 +1,5 @@
 """故事状态消费链（c-chapter-dossier 6.x）：折叠去重四形态／unarchive 不消费／
-stale 跳过＋块头注记／预算硬闸／两路同源 golden／来源第七处＋缺口标注。
+stale 跳过＋块头注记／预算硬闸／两路同源 golden。
 （原「润色条件锚」用例随 c-retire-prompt-polish 退役——润色校验函数已删。）
 
 用法：
@@ -248,56 +248,6 @@ def test_block_quota_and_hard_gate():
     }
     gated = _story_state_block(huge)
     assert len(gated) <= 1500 + 200  # 标题/锚/规则行余量
-
-
-# ── 来源第七处＋缺口标注 ────────────────────────────────────────────────────
-
-
-def test_prompt_sources_seventh_source_and_gap():
-    _run(_ensure_tables())
-    from fastapi.testclient import TestClient
-
-    from auth_local.middleware import get_current_user
-    from main import app
-    from models.project import Novel
-
-    _root, nid = _seed_book(3)
-    # 第一章全采纳；第二章 1 采纳 1 待确认；当前写第三章
-    _put_rows(nid, 1, settings=[("势力", "第一章事实")])
-    _put_rows(nid, 2, settings=[("势力", "第二章事实")])
-    _put_rows(nid, 2, items=[("铜哨", "obtain", "林晚")], statuses="pending")
-
-    # 第三章切回 writing（当前章）
-    from models.chapter import Chapter
-
-    async def _cur():
-        async with async_session() as s:
-            ch = (await s.scalars(select(Chapter).where(
-                Chapter.project_id == nid, Chapter.ref == "vol-1-ch-3"))).one()
-            ch.status = "writing"
-
-    _run(_cur())
-
-    async def _uid():
-        async with async_session() as s:
-            return (await s.get(Novel, nid)).user_id
-
-    uid = _run(_uid())
-    app.dependency_overrides[get_current_user] = lambda: {"id": uid}
-    try:
-        with TestClient(app) as c:
-            r = c.get(f"/api/novels/{nid}/chapters/vol-1-ch-3/prompt-sources")
-        assert r.status_code == 200, r.text
-        srcs = {s["key"]: s for s in r.json()["sources"]}
-        assert set(srcs) == {
-            "book", "volume", "outline", "style", "hooks", "cast", "story_state",
-        }
-        ss = srcs["story_state"]
-        assert ss["empty"] is False
-        assert "第一章事实" in ss["preview"] + (ss["preview"] and "")
-        assert ss["note"] == "缺 1 条未确认"
-    finally:
-        app.dependency_overrides.clear()
 
 
 # ── 重写级联（c-chapter-dossier 7.x）────────────────────────────────────────

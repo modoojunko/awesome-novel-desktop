@@ -1,5 +1,5 @@
 // 本章变化（c-chapter-dossier）E2E 全链：归档受理→后台提取→设定/关系页签待确认→采纳→
-// 下一章组装来源第七处（缺口标注→采纳后可见）→重写级联（下游「设定待更新」）。
+// 重写级联（下游「设定待更新」）。
 // 本地桩 AI 秒回四域 JSON（提取提速桩）。
 import http from "node:http";
 import fs from "node:fs";
@@ -197,7 +197,7 @@ async function waitArchived(base: string, auth: Record<string, string>) {
   }
 }
 
-test("变化分区全链：归档受理提取→设定/关系页签待确认→采纳→下章来源第七处→重写级联", async ({ page, request }) => {
+test("变化分区全链：归档受理提取→设定/关系页签待确认→采纳→重写级联", async ({ page, request }) => {
   test.setTimeout(150_000);
   const { restore, token } = await setupSession(page);
   const auth = { Authorization: `Bearer ${token}` };
@@ -287,16 +287,9 @@ test("变化分区全链：归档受理提取→设定/关系页签待确认→�
     await expect(svgEl).not.toHaveAttribute("viewBox", "0 0 560 380");
     await rg.locator('[data-testid="rg-zoom-reset"]').click();
     await expect(svgEl).toHaveAttribute("viewBox", "0 0 560 380");
-    // ③ 第 2 章组装来源：第七处「故事状态」含已采纳内容
+    // ③ 第 2 章：归档前先确认章档预览里的认知行（来源端点随 c-retire-prompt-sources 退役）
     await page.locator(".col-tree .ch").nth(1).click();
     await page.getByRole("tab", { name: /^章纲/ }).click();
-    const ps = await (
-      await fetch(`${base}/chapters/vol-1-ch-2/prompt-sources`, { headers: auth })
-    ).json();
-    const ss = ps.sources.find((x: { key: string }) => x.key === "story_state");
-    expect(ss).toBeTruthy();
-    expect(ss.empty).toBe(false);
-    expect(ss.preview).toContain("临江渡口夜里封航"); // preview 截 120 字，认知段走 preview 端点断言
     const pv = await (await fetch(`${base}/dossier/preview?up_to_ref=vol-1-ch-1`, { headers: auth })).json();
     expect(pv.counts.knowledge).toBeGreaterThanOrEqual(1);
     expect(pv.domains.knowledge[0].learned).toBe(false); // 防泄底基线：阿蓟仍不知
@@ -344,13 +337,6 @@ test("变化分区全链：归档受理提取→设定/关系页签待确认→�
     await page.locator(".col-tree .ch").nth(1).click();
     await page.getByRole("tab", { name: /^设定/ }).click();
     await expect(page.getByTestId("changes-stale-banner").first()).toBeVisible({ timeout: 15000 });
-
-    // ⑤ 消费侧跳过 stale 章（重写后第 1 章变化已清空，第 2 章 stale → 状态块无内容）
-    const ps2 = await (
-      await fetch(`${base}/chapters/vol-1-ch-2/prompt-sources`, { headers: auth })
-    ).json();
-    const ss2 = ps2.sources.find((x: { key: string }) => x.key === "story_state");
-    expect(ss2.empty).toBe(true);
   } finally {
     await restore();
   }
