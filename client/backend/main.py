@@ -77,7 +77,6 @@ from workflow.router import backfill_router as workflow_backfill_router
 from workflow.router import router as workflow_router
 from write.ai_check import router as ai_check_router
 from write.plot_sim import router as plot_sim_router
-from write.prompt_sources import router as prompt_sources_router
 from write.router import router as write_router
 from write.router import scan_router as write_scan_router
 from write.seam_refill import router as seam_refill_router
@@ -682,7 +681,6 @@ app.include_router(archive_router)
 app.include_router(archives_router)
 app.include_router(style_shadow_router)
 app.include_router(plot_sim_router)
-app.include_router(prompt_sources_router)
 app.include_router(reconcile_router)
 app.include_router(dossier_router)
 app.include_router(dossier_book_router)

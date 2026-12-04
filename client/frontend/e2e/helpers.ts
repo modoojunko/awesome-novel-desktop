@@ -205,3 +205,73 @@ export async function cleanupSessionNovels(origin: string, token: string): Promi
   }
   return ok;
 }
+
+// ── 正文方案卡（c-agent-dialog-prose）：e2e 统一走对话框编排 ───────────────
+
+export type ProsePlanOptions = {
+  chapter_ref?: string;
+  chapter_title?: string;
+  word_target?: number;
+  prompt?: string;
+  picks?: Array<Record<string, unknown>>;
+  has_existing_prose?: boolean;
+};
+
+/** 桩 assistant SSE：点「生成正文」chip 后直接出一张方案卡（不跑真 agent）。 */
+export async function mockProsePlan(page: Page, opts: ProsePlanOptions = {}) {
+  const payload = {
+    chapter_ref: opts.chapter_ref ?? "vol-1-ch-1",
+    chapter_title: opts.chapter_title ?? "第一章",
+    word_target: opts.word_target ?? 2500,
+    prompt:
+      opts.prompt ??
+      "# 整章任务\n\n城门对峙一场戏：目标是带信入城，守卫盘查是阻碍，通缉令画像是钩子。\n章末落点：他收起通缉令，转身没入夜色。",
+    picks: opts.picks ?? [],
+    has_existing_prose: opts.has_existing_prose ?? false,
+  };
+  const event = (obj: unknown) => `data: ${JSON.stringify(obj)}\n\n`;
+  await page.route("**/api/novels/*/assistant/capabilities", (route) =>
+    route.fulfill({ json: { dialog_prose: true } }),
+  );
+  await page.route("**/api/novels/*/assistant/session*", (route) =>
+    route.fulfill({
+      json: { sessionId: "s-e2e-plan", pageCursor: "", grants: {}, messages: [] },
+    }),
+  );
+  await page.route("**/api/novels/*/assistant/chat", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body:
+        event({ type: "run_start", runId: "r-plan" }) +
+        event({
+          type: "artifact",
+          runId: "r-plan",
+          cardId: "plan-e2e",
+          kind: "prose_plan",
+          payload,
+        }) +
+        event({ type: "run_end", runId: "r-plan" }),
+    }),
+  );
+  return payload;
+}
+
+/** 打开方案卡并点「开始生成」；已有正文时顺手过重新生成确认。 */
+export async function startProsePlan(page: Page, opts: ProsePlanOptions = {}) {
+  const payload = await mockProsePlan(page, opts);
+  await page.getByRole("tab", { name: /^正文/ }).click();
+  const chip = page.getByTestId("aui2-chip-ai_write");
+  await expect(chip).toBeVisible({ timeout: 10000 });
+  await chip.click();
+  await expect(page.getByTestId("prose-plan-body")).toBeVisible({ timeout: 10000 });
+  await page.getByTestId("prose-plan-start").click();
+  const regen = page.getByTestId("regen-confirm");
+  try {
+    await regen.waitFor({ state: "visible", timeout: 1500 });
+    await regen.click();
+  } catch {
+    /* 空章无确认门禁 */
+  }
+  return payload;
+}

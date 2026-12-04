@@ -4,6 +4,7 @@
 // 隔离栈拓扑（e2e-iso-stack-traps）：显式 127.0.0.1、专属端口（vite 5174→uvicorn
 // 8399→fake 8398）、私有 DATA_ROOT；鉴权走 config.json token＋localStorage 同值。
 import { test, expect, type Page } from "@playwright/test";
+import { startProsePlan } from "./helpers";
 
 const ORIGIN = process.env.E2E_BASE_URL || "http://localhost:5174";
 const TOKEN = "e2e-think-token";
@@ -55,12 +56,8 @@ test("思考呈现全链：面板让位→收起条回看→正文零思考", as
     model: "MiniMax-M3.1-Flash",
   });
 
-  // 真实入口：右栏「生成正文」→提示词弹窗→「生成正文」
-  await page.locator(".rail-assist").getByText(/AI 生成正文|生成正文/).first().click();
-  await page
-    .getByRole("button", { name: "生成正文" })
-    .last()
-    .click({ timeout: 10000 });
+  // 真实入口：对话框方案卡「开始生成」
+  await startProsePlan(page);
 
   // ① 面板让位：思考面板在场、占位行退场、模型名与思考内容呈现
   const panel = page.getByTestId("think-panel");
