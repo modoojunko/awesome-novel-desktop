@@ -48,6 +48,13 @@ _FIELD_EXAMPLES: dict[str, str] = {
     "chapter": "第1章",
 }
 
+# 动态 ID 无法用静态值示例；错误回喂里给取 ID 的路径，避免模型照抄占位符。
+_ID_LOOKUP_HINTS: dict[str, str] = {
+    "kb_read": "先调 kb_search 取到 entry_id，再重发。",
+    "kb_update_entry": "先调 kb_search 取到 entry_id，再重发。",
+    "forget_book_memory": "先调 recall_book_memory 取到 memory_id，再重发。",
+}
+
 # 高频工具的语义化示例 override（schema 派生是底线，这些让错误回喂更像人话）
 _CONTRACT_OVERRIDES: dict[str, dict[str, Any]] = {
     "read_page_fields": {
@@ -122,6 +129,11 @@ _CONTRACT_OVERRIDES: dict[str, dict[str, Any]] = {
     "update_plan": {
         "input_examples": (
             {"items": [{"title": "（第一件事）"}]},
+        ),
+    },
+    "settings_genre_pick": {
+        "input_examples": (
+            {"theme": "都市"},
         ),
     },
 }
@@ -337,6 +349,9 @@ def format_arg_error(tool: Tool, violations: list[str]) -> str:
     )
     lines = ["工具参数不符合声明，未执行："]
     lines.extend(f"- {v}" for v in violations)
+    id_hint = _ID_LOOKUP_HINTS.get(tool.name)
+    if id_hint:
+        lines.append(id_hint)
     lines.append(f"入参示例（只示意字段形状，内容按当前书和作家要求填）：{example}")
     lines.append("请按声明修正后重发。")
     return "\n".join(lines)

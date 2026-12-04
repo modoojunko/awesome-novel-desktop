@@ -102,3 +102,24 @@ def test_required_container_examples_are_non_empty():
     assert CONTRACTS["kb_update_entry"].input_examples[0]["fields"]
     assert CONTRACTS["profile_update"].input_examples[0]["updates"]
     assert CONTRACTS["update_plan"].input_examples[0]["items"]
+
+
+def test_closed_catalog_example_uses_real_theme():
+    from genres.theme_catalog import theme_entry
+
+    theme = CONTRACTS["settings_genre_pick"].input_examples[0]["theme"]
+    assert theme != "示例"
+    assert theme_entry(theme) is not None
+
+
+def test_dynamic_id_error_points_to_lookup_tool():
+    kb = format_arg_error(get_tool("kb_read"), ["缺少必填字段：entry_id"])
+    assert "kb_search" in kb
+    kb_update = format_arg_error(
+        get_tool("kb_update_entry"), ["缺少必填字段：entry_id"]
+    )
+    assert "kb_search" in kb_update
+    forget = format_arg_error(
+        get_tool("forget_book_memory"), ["缺少必填字段：memory_id"]
+    )
+    assert "recall_book_memory" in forget
