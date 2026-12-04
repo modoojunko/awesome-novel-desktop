@@ -1122,14 +1122,20 @@ aside.col-ai:not(.as-drawer) {
   background: rgba(35, 48, 42, 0.04); border-radius: 8px; padding: 8px 10px;
   max-height: 160px; overflow: hidden;
 }
-/* 展开全部＝全文进固定高的内滚动窗：卡面/窗口高度不被长提示词撑高，
-   里面自带滑块滚到底（内容短于上限时自然贴内容，不出滑块） */
-.cd-plan-prompt-text.full {
-  max-height: min(360px, 50vh);
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(35, 48, 42, 0.25) transparent;
+/* 展开全部＝卡片大小不变：带「展开全部」的盒子两态都钉同一高度（160px，
+   宽窗口下 400 字预览本来会更矮，也挡住），点开只把「溢出藏掉」换成内滚动，
+   卡面高度不跳，全文靠内部滑块滚到底。
+   ⚠ 本应用跑 WKWebView：只写 scrollbar-width/color 时 WebKit 维持系统悬浮条
+   （默认「滚动时显示」，静止看不见滑块，实测占位 0px）；且标准属性会压掉
+   ::-webkit-scrollbar 样式化。故这里只走伪元素——显式样式化＝常显细滑块（实测占位 8px）。 */
+.cd-plan-prompt:has(.cd-expand-btn) .cd-plan-prompt-text { height: 160px; }
+.cd-plan-prompt-text.full { overflow-y: auto; }
+.cd-plan-prompt-text.full::-webkit-scrollbar { width: 8px; }
+.cd-plan-prompt-text.full::-webkit-scrollbar-thumb {
+  background: rgba(35, 48, 42, 0.25);
+  border-radius: 4px;
 }
+.cd-plan-prompt-text.full::-webkit-scrollbar-track { background: transparent; }
 /* 生成模型选择位（c-prose-plan-model-select）：默认本书模型、仅本次生成生效 */
 .cd-plan-model { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cd-plan-model .mp-wrap { width: auto; }
