@@ -149,10 +149,12 @@ def _coerce_world_bool(value: Any) -> bool:
 
 
 def _merge_world_entries(field: str, current: list, incoming: list) -> list:
-    """世界条目按 name/factions、key/其余去重追加，保留既有上限。
+    """世界条目按幂等键去重追加，保留既有上限。
 
-    与前端 writeBackWorld 同语义：只追加新行，不整格替换、不覆盖同键旧行；
-    空数组拒写（避免误清空作家已有条目）。
+    - factions：name；
+    - constraints：key（铁律是硬边界，同 key 永远原地更新/不重复）；
+    - history/extra：key + origin（同 key 不同来源合法并存，spec §2.1）；
+    - 只追加新行，不整格替换、不覆盖同键旧行；空数组拒写（避免误清空作家已有条目）。
     """
     from settings.world_model import (
         CONSTRAINTS_MAX,
@@ -171,17 +173,22 @@ def _merge_world_entries(field: str, current: list, incoming: list) -> list:
     }
     cap = caps[field]
 
-    def _key(item: Any) -> str:
+    def _key(item: Any) -> tuple[str, ...]:
         if isinstance(item, dict):
-            raw = item.get("name") if field == "factions" else (item.get("key") or item.get("name"))
-            return str(raw or "").strip()
-        return str(item or "").strip()
+            if field == "factions":
+                return (str(item.get("name") or "").strip(),)
+            raw = item.get("key") or item.get("name")
+            base = str(raw or "").strip()
+            if field in ("history", "extra"):
+                return (base, str(item.get("origin") or "").strip())
+            return (base,)
+        return (str(item or "").strip(),)
 
     out = list(current or [])[:cap]
-    seen = {_key(x) for x in out if _key(x)}
+    seen = {_key(x) for x in out if _key(x)[0]}
     for item in incoming:
         key = _key(item)
-        if not key or key in seen:
+        if not key[0] or key in seen:
             continue
         out.append(item)
         seen.add(key)

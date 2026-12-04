@@ -631,6 +631,36 @@ def test_write_settings_field_cap_world_keeps_native_types(monkeypatch):
     assert storage.files["settings/world-setting.yaml"]["no_power"] is False
 
 
+def test_write_settings_field_cap_world_history_merges_by_key_origin(monkeypatch):
+    """history/extra 幂等键是 (key, origin)：同 key 不同来源并存，同来源不重复。"""
+    from assistant.caps.settings import write_settings_field_cap
+
+    storage = _FakeStorage({
+        "settings/world-setting.yaml": {
+            "history": [{"key": "大战", "value": "旧事", "origin": "拆书A"}],
+        },
+    })
+    _patch_settings_env(monkeypatch, storage, {}, {})
+
+    _run(
+        write_settings_field_cap(
+            "n1",
+            "world",
+            "history",
+            [
+                {"key": "大战", "value": "另一场", "origin": "手动"},
+                {"key": "大战", "value": "重复来源", "origin": "拆书A"},
+            ],
+            "u1",
+        )
+    )
+    history = storage.files["settings/world-setting.yaml"]["history"]
+    assert history == [
+        {"key": "大战", "value": "旧事", "origin": "拆书A"},
+        {"key": "大战", "value": "另一场", "origin": "手动"},
+    ]
+
+
 def test_write_settings_field_cap_world_rejects_bad_shapes(monkeypatch):
     """世界非法开关/条目形状人话拦下，不落库。"""
     from assistant.caps.settings import write_settings_field_cap
