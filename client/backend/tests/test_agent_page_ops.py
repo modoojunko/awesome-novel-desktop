@@ -620,7 +620,10 @@ def test_write_settings_field_cap_world_keeps_native_types(monkeypatch):
         "n1", "world", "history", [{"key": "新朝", "value": "新事"}], "u1"
     ))
     world = storage.files["settings/world-setting.yaml"]
-    assert world["history"] == [{"key": "新朝", "value": "新事"}]
+    assert world["history"] == [
+        {"key": "旧朝", "value": "旧事"},
+        {"key": "新朝", "value": "新事"},
+    ]
     assert isinstance(world["history"], list)
 
     # 「关」也接受，落布尔而不是字符串
@@ -642,6 +645,10 @@ def test_write_settings_field_cap_world_rejects_bad_shapes(monkeypatch):
     with pytest.raises(Exception) as ei:
         _run(write_settings_field_cap("n1", "world", "history", "不是数组", "u1"))
     assert "条目数组" in str(ei.value)
+
+    with pytest.raises(Exception) as ei:
+        _run(write_settings_field_cap("n1", "world", "history", [], "u1"))
+    assert "不能为空" in str(ei.value)
     assert storage.files["settings/world-setting.yaml"] == {}
 
 

@@ -401,6 +401,8 @@ def _coerce_world_field_value(field: str, value):
                 )
             else:
                 raise CapabilityError(f"「{label}」的条目只能是对象或一行文字。")
+        if not entries:
+            raise CapabilityError("条目写入不能为空——要清空请回世界面板手动删")
         return entries
     if field in _WORLD_TEXT_FIELDS:
         if not isinstance(value, str):
@@ -489,6 +491,10 @@ def build_world_field_patch(raw: dict, field: str, value) -> tuple[dict, object,
     coerced = _coerce_world_field_value(field, value)
     payload = normalize_world(raw)
     before = payload.get(field)
+    if field in _WORLD_LIST_FIELDS:
+        coerced = _merge_world_entries(
+            field, before if isinstance(before, list) else [], coerced
+        )
     payload[field] = coerced
     try:
         WorldIn.model_validate(payload).model_dump()
