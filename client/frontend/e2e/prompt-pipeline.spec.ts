@@ -1,4 +1,5 @@
 import fs from "fs";
+import http from "node:http";
 import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page, type APIRequestContext } from "@playwright/test";
@@ -23,6 +24,42 @@ const CONFIG_PATH = path.join(
 // e2e 一次性账号夹具（本地 docker 栈，非真实凭据）
 const TEST_PASSWORD = ["TestPass", "789!"].join("");
 const FAKE_KEY = ["sk-e2e", "-not-real"].join("");
+// c-api-config-save-gate 保存前探测：假配置必须有可达的 models 端点，否则 422。
+const PROBE_PORT = Number(process.env.E2E_PROBE_PORT || 45993);
+const PROBE_BASE = `http://host.docker.internal:${PROBE_PORT}/v1`;
+let probeServer: http.Server | null = null;
+
+test.beforeAll(async () => {
+  probeServer = http.createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url?.includes("/models")) {
+      res.end(JSON.stringify({ object: "list", data: [{ id: "e2e-probe-model", object: "model" }] }));
+      return;
+    }
+    if (req.url?.includes("/chat/completions")) {
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl-e2e-probe",
+          object: "chat.completion",
+          choices: [
+            { index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      );
+      return;
+    }
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    probeServer!.once("error", reject);
+    probeServer!.listen(PROBE_PORT, "0.0.0.0", () => resolve());
+  });
+});
+
+test.afterAll(async () => {
+  await new Promise<void>((resolve) => (probeServer ? probeServer.close(() => resolve()) : resolve()));
+});
 
 async function sRegisterAndLogin() {
   const name = `e2e_pp_${Date.now()}_${randomUUID().slice(0, 8)}`;
@@ -117,7 +154,7 @@ async function ensurePromptAccess(request: APIRequestContext, token: string) {
     data: {
       name: `e2e-pipeline-${Date.now()}`,
       vendor_id: "openai-compat",
-      base_url: "http://127.0.0.1:1",
+      base_url: PROBE_BASE,
       api_key: FAKE_KEY,
     },
     headers: { Authorization: `Bearer ${token}` },
