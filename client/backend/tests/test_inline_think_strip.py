@@ -12,7 +12,6 @@ import types
 
 import pytest
 
-import ai_client as ai_client_module
 from ai_client import (
     AIClient,
     AIThinkingTimeoutError,
@@ -86,7 +85,9 @@ def test_unclosed_think_yields_nothing():
 def test_stripper_exception_falls_back_to_raw(monkeypatch):
     s = _InlineThinkStripper()
     assert s.feed("<think>思考") == ""  # 已进 STRIPPING
-    monkeypatch.setattr(ai_client_module, "_THINK_CLOSE", None)  # find(None) 必炸
+    import ai_providers.streaming as streaming_mod
+
+    monkeypatch.setattr(streaming_mod, "_THINK_CLOSE", None)  # find(None) 必炸
     assert s.feed("abc") == "abc"  # 异常兜底：按原始文本交付
     assert s.feed("def") == "def"  # 破损态持续直通
     assert s.finish() == ""

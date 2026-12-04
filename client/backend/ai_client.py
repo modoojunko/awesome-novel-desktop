@@ -9,9 +9,10 @@ import inspect
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,14 +21,36 @@ from anthropic import APIConnectionError as AnthropicConnectionError
 from anthropic import APIStatusError as AnthropicStatusError
 from anthropic import APITimeoutError as AnthropicTimeoutError
 from anthropic import AsyncAnthropic
-from anthropic import Timeout as AnthropicTimeout
+from anthropic import (
+    Timeout as AnthropicTimeout,  # noqa: F401 — 兼容 re-export（测试断言 SDK Timeout 类）
+)
 from openai import APIConnectionError as OpenAIConnectionError
 from openai import APIStatusError as OpenAIStatusError
 from openai import APITimeoutError as OpenAITimeoutError
 from openai import AsyncOpenAI
-from openai import Timeout as OpenAITimeout
+from openai import (
+    Timeout as OpenAITimeout,  # noqa: F401 — 兼容 re-export（测试断言 SDK Timeout 类）
+)
 from sqlalchemy import select
 
+from ai_providers import ProviderCapabilities, ThinkingStyle, capabilities_for
+from ai_providers.chat import (
+    AnthropicChatProvider,
+    OpenAIChatProvider,
+    _ChatProviderBase,
+)
+from ai_providers.errors import (  # noqa: F401 — 兼容 re-export（write/router、assistant/loop 从本模块导入）
+    AIRequestError,
+    AIThinkingTimeoutError,
+    AITimeoutError,
+    ToolsUnsupportedError,
+)
+from ai_providers.streaming import (  # noqa: F401
+    _InlineThinkStripper,
+    strip_inline_think,
+)
+from ai_providers.timeouts import _to_sdk_timeout
+from ai_providers.types import StreamEvent
 from api_configs.connection import normalize_openai_base
 from api_configs.crypto import decrypt_api_key
 from api_configs.vendor import (
@@ -47,6 +70,56 @@ _THINKING_UNSUPPORTED_BASES: set[str] = set()
 # disabled 被**值级**打回的端点（GLM-5.3 系强制思考）：「关」以 enabled＋low 替代
 # （GLM 迁移指引口径）；替代再被拒则升级进 _THINKING_UNSUPPORTED_BASES（不发参）
 _THINKING_FORCED_BASES: set[str] = set()
+
+# 端点明确拒绝 tools 的 base（c-agent-native-tools 运行时降级）：进程内记住，
+# 后续 AIClient 同 base 直接按 native_tools=false 走文本兜底；不依赖模型配置。
+_NATIVE_TOOLS_UNSUPPORTED_KEYS: set[str] = set()
+
+
+# 端点明确拒绝 tools 的句式（能力级，不是参数级）。`tools[0]...` 这类 schema
+# 校验错误不匹配；`tool_calls...` 也不匹配。
+_TOOLS_REJECTION_RE = re.compile(
+    r"\btools?\b(?:\s+(?:is|are|was|were))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\bfunctions?\b(?:\s+(?:is|are|was|were))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\btool[\s_-]+(?:calling|use|choice)\b(?:\s+(?:is|are))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\btool\s+calls?\b(?:\s+(?:is|are))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\bfunction[\s_-]+calling\b(?:\s+(?:is|are))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|\bfunction\s+calls?\b(?:\s+(?:is|are))?\s+"
+    r"(?:not\s+support(?:ed)?|unsupported|not\s+available|not\s+allowed)"
+    r"|(?:does\s+not|doesn't|not)\s+support\s+(?:native\s+)?"
+    r"(?:tools?|tool\s+calls?|tool[\s_-]+(?:calling|use|choice)|functions?|"
+    r"function[\s_-]+calling|function\s+calls?)\b",
+    re.IGNORECASE,
+)
+_TOOLS_REJECTION_ZH_RE = re.compile(
+    r"(?:不支持|无法支持|不允许)[^。\n]{0,20}?(?:工具调用|函数调用)"
+    r"|(?:工具调用|函数调用)[^。\n]{0,20}?(?:不支持|无法支持|不允许)"
+)
+
+
+def _native_tools_key(base_url: str, model: str) -> str:
+    """能力降级记忆键：base_url＋model（同网关不同模型互不连坐）。"""
+    return f"{base_url or ''}|{model or ''}"
+
+
+def forget_native_tools_unsupported(base_url: str | None = None) -> None:
+    """清运行时 tools 拒绝记忆（配置变更/显式重置时调用）。
+
+    base_url=None 清全部；给定时只清该 base 下所有模型（配置改了 key/model/格式后
+    允许重新尝试 native tools，不必重启进程）。
+    """
+    if base_url:
+        prefix = f"{base_url}|"
+        _NATIVE_TOOLS_UNSUPPORTED_KEYS.difference_update(
+            {k for k in _NATIVE_TOOLS_UNSUPPORTED_KEYS if k.startswith(prefix)}
+        )
+    else:
+        _NATIVE_TOOLS_UNSUPPORTED_KEYS.clear()
 _THINKING_DISABLED = {"type": "disabled"}
 
 # 超时纪律（ai-client-timeout-and-usage-accounting D1）：不依赖 SDK 默认
@@ -55,11 +128,8 @@ _THINKING_DISABLED = {"type": "disabled"}
 # 不受影响，供应商挂起 120s 内判死。max_retries=1 收敛最坏等待 ≈3 分钟。
 _CHAT_TIMEOUT = httpx.Timeout(connect=10.0, read=90.0, write=30.0, pool=10.0)
 
-# 原生 function calling vendor 白名单（c-agent-harness tasks 3.2；spike 实证 glm；
-# 未知 vendor（含 openai-compat 通用自配兜底——桩模型/兼容网关形态未知）默认
-# text 降级——能力矩阵 fail-safe 口径见 supports_native_tools）
-_NATIVE_TOOLS_VENDORS = {"glm", "openai"}
-_STREAM_READ_TIMEOUT = 120.0
+# 原生 function calling 能力已收口到 ai_providers.profiles（ProviderCapabilities）：
+# vendor 差异只在能力描述里声明，AIClient/harness 不再按 vendor 字符串分支。
 
 # 流式首字守卫（c-prose-thinking-timeout）：开思考后「思考」与正文共用 max_tokens
 # 预算，reasoning delta 一直滴、read 超时（相邻事件间隔口径）永远打不到——实测
@@ -75,26 +145,6 @@ _NETWORK_ERRORS: tuple[type[Exception], ...] = (
     AnthropicConnectionError,
     httpx.TimeoutException,
 )
-
-
-class AITimeoutError(Exception):
-    """AI 调用网络层失败（超时/连接不通）——区别于供应商拒绝业务参数。"""
-
-
-class AIThinkingTimeoutError(AITimeoutError):
-    """首字守卫超时：流上有动静但迟迟不出正文（多为思考强度过高烧光输出预算）。
-
-    归一出口按 AITimeoutError 语义原样放行（不在 _NETWORK_ERRORS 内），调用方
-    以子类先行捕获给出可读文案；seconds＝判死时刻的**实测**等待秒数（守卫在
-    deadline 过线后的下一个流事件才落刀，实测可略超配置上限），作文案与测试取值。"""
-
-    def __init__(self, seconds: float) -> None:
-        self.seconds = seconds
-        super().__init__(f"thinking timeout: no prose within {seconds:g}s")
-
-
-class AIRequestError(Exception):
-    """上游 HTTP 层拒绝且可归因（404/405＝地址/接口格式不对）——区别于网络层 AITimeoutError。"""
 
 
 # 上游 HTTP 拒绝（非网络层）：仅 404/405 归一化文案（内测 405 案），其余状态保持
@@ -164,191 +214,12 @@ def _upstream_route_message(exc: Exception, provider: str, base_url: str) -> str
     )
 
 
-def _stream_timeout() -> httpx.Timeout:
-    return httpx.Timeout(
-        connect=10.0, read=_STREAM_READ_TIMEOUT, write=30.0, pool=10.0
-    )
-
-
-# anthropic ≥1.4 把传输层从 httpx 换成 httpx2，并主动拒收任何 MRO 根模块为 httpx
-# 的对象（实测构造与请求两级都抛 TypeError）；openai ≥3 传输层同样迁到 httpx2
-# （自家 Timeout 即 httpx2.Timeout），当前版本尚容忍 httpx.Timeout。两个 provider
-# 都统一换算成各自 re-export 的 Timeout 类：anthropic 是硬要求，openai 是同口径
-# 防御（防其后续收紧）。旧版 SDK 的 Timeout 就是 httpx.Timeout，同一写法等价，
-# 故不需要按版本分支。逐相位换算以保住 connect/read 的不同口径。
-_SDK_TIMEOUTS: dict[str, Any] = {"anthropic": AnthropicTimeout, "openai": OpenAITimeout}
-
-
-def _to_sdk_timeout(provider: str, t: Any) -> Any:
-    """把超时换算成该 provider 传输栈认得的 Timeout 对象。"""
-    if not isinstance(t, httpx.Timeout):
-        return t  # 非 httpx.Timeout（如秒数）SDK 本来就认，原样透传
-    cls = _SDK_TIMEOUTS[provider]
-    return cls(connect=t.connect, read=t.read, write=t.write, pool=t.pool)
-
-
-@dataclass
-class StreamEvent:
-    text: str = ""
-    # 思考增量通道（c-thinking-display）：与正文分流的独立类别——同一结构新字段
-    # 而非子类，未升级的调用方按 falsy 天然忽略（正文流/完成事件零行为变化）。
-    # 三来源统一走此字段：openai 内联 <think>（剥离状态机边剥边透出）、
-    # openai reasoning_content 增量、anthropic thinking_delta。
-    # 思考事件不构成首字、不撤首字守卫；交付正文零思考的口径不变。
-    thinking: str = ""
-    is_done: bool = False
-    # 输出侧 tokens（c-ai-usage-correctness：语义收窄，OpenAI 流不再误记 total）
-    tokens: int = 0
-    # 输入侧 tokens（anthropic=message_start.input_tokens；OpenAI=prompt_tokens）
-    tokens_in: int = 0
-    # 终止原因（c-shortfall-refill 遥测）：openai=choices[].finish_reason、
-    # anthropic=message_delta.delta.stop_reason；length＝输出预算耗尽截断，
-    # 供「撞预算截断」与「模型自愿写短」分桶；供应商未回传＝空串（unknown 桶）
-    finish_reason: str = ""
-    # 原生 function calling（c-agent-harness tasks 3.1）：chat_stream(tools=…)
-    # 时供应商返回的结构化调用——按流内 index 聚合完成（name/arguments 分片
-    # 拼接、arguments 已解析为 dict；解析失败保留 args_raw）。文本协议路径
-    # 恒 None，调用方按 falsy 天然忽略。
-    tool_calls: list[dict] | None = None
-    error: str = ""
-
-
 # ── 内联思考剥离（c-inline-think-strip）─────────────────────────────────
 # MiniMax M2/M3 系（OpenAI 协议原生格式）把思考以 `<think>…</think>` 内联在
 # content 交付（官方文档明示需手动解析）；这是 openai 路径交付前的卫生层。
 # c-thinking-display 起：剥离段不再即攒即弃，滑窗外增量经 `thinking` 列表
 # 透出为思考事件；PASSING 态亦扫描中段再开标签（M2 系交错思考官方口径，
 # think→正文→think 不把第二段思考漏进交付文本）。
-_THINK_OPEN = "<think>"
-_THINK_CLOSE = "</think>"
-
-
-class _InlineThinkStripper:
-    """跨 chunk 的内联思考剥离状态机。
-
-    HOLDING：以「缓冲是否为 `<think>` 的前缀」判定——凑齐完整开标签转
-    STRIPPING；仍可能是前缀（如 "<th"）继续攒；一旦偏离（首个字符 ≠ "<"
-    即命中）缓冲整体放行转 PASSING，普通模型首 chunk 零延迟直通；
-    STRIPPING：思考段滑窗外增量透出进 `thinking` 列表（调用方逐 chunk
-    排空），仅保留尾部 ≤len(闭标签)-1 字符滑窗防 `</think>` 裂在 chunk
-    边界，内存有界；PASSING：直通，但以 ≤len(开标签)-1 字符尾部扣留扫描
-    中段再开标签（M2 系交错思考：正文后再开 `<think>` 转回 STRIPPING，
-    第二段思考不漏进交付文本——尾部扣留仅发生在疑似标签前缀时，普通
-    正文仍零延迟直通）。
-    流结束仍 HOLDING＝余量按非思考形态交付（未凑齐完整开标签即永不命中
-    剥离形态，如 "<th" 截断流）；仍 STRIPPING＝整段按思考处理不交付
-    （未闭合兜底，空产物由既有重试/报错路径接管）；PASSING 尾部扣留
-    余量按正文交付。内部异常按原始文本兜底——净化尽力而为，不得毁掉
-    正常生成。流式逐 chunk feed、非流式 strip_inline_think 一次喂入，
-    共用同一核心防双实现漂移。
-    """
-
-    def __init__(self) -> None:
-        self._mode = "holding"
-        self._buf = ""
-        self._tail = ""  # PASSING 态的疑似标签前缀扣留（≤len(开标签)-1）
-        self._broken = False
-        # 思考增量透出（c-thinking-display）：滑窗外增量逐段追加，调用方
-        # 每 chunk 后排空；与正文放行共用边界处理，防双实现漂移
-        self.thinking: list[str] = []
-
-    def _flush_close(self) -> str:
-        """在当前缓冲上找闭标签：未闭合→滑窗外增量透出、保留尾部滑窗（防
-        标签裂边界）；闭合→闭标签前思考段透出、余量转 PASSING 放行。"""
-        end = self._buf.find(_THINK_CLOSE)
-        if end < 0:
-            keep = len(_THINK_CLOSE) - 1
-            if len(self._buf) > keep:
-                self.thinking.append(self._buf[:-keep])
-                self._buf = self._buf[-keep:]
-            return ""
-        self._mode = "passing"
-        if end:
-            self.thinking.append(self._buf[:end])
-        out = self._buf[end + len(_THINK_CLOSE):]
-        self._buf = ""
-        return out
-
-    def _pass_scan(self, chunk: str) -> str:
-        """PASSING 态直通＋中段开标签扫描：疑似 `<think>` 前缀的尾部扣留，
-        凑齐完整开标签转 STRIPPING（余量进剥离段）。"""
-        self._tail += chunk
-        out = ""
-        while True:
-            i = self._tail.find(_THINK_OPEN)
-            if i < 0:
-                keep = 0
-                for k in range(min(len(_THINK_OPEN) - 1, len(self._tail)), 0, -1):
-                    if _THINK_OPEN.startswith(self._tail[-k:]):
-                        keep = k
-                        break
-                cut = len(self._tail) - keep
-                out += self._tail[:cut]
-                self._tail = self._tail[cut:]
-                return out
-            out += self._tail[:i]
-            self._buf = self._tail[i + len(_THINK_OPEN):]
-            self._tail = ""
-            self._mode = "stripping"
-            return out + self._flush_close()
-
-    def feed(self, chunk: str) -> str:
-        """喂入一个增量，返回本次可放行的正文（思考段走 `thinking` 列表）。"""
-        if self._broken:
-            return chunk
-        if not chunk:
-            return ""
-        try:
-            if self._mode == "passing":
-                return self._pass_scan(chunk)
-            if self._mode == "holding":
-                self._buf += chunk
-                if self._buf.startswith(_THINK_OPEN):
-                    # 判明内联思考：本 chunk 余量（摘除开标签）就地进剥离段
-                    self._mode = "stripping"
-                    self._buf = self._buf[len(_THINK_OPEN):]
-                    return self._flush_close()
-                if (
-                    len(self._buf) < len(_THINK_OPEN)
-                    and _THINK_OPEN.startswith(self._buf)
-                ):
-                    return ""  # 仍可能是开标签前缀（如 "<th"），继续攒
-                # 判明非思考形态：全部放行——首个字符 ≠ "<" 时零延迟直通
-                self._mode = "passing"
-                self._tail = ""
-                out, self._buf = self._buf, ""
-                return self._pass_scan(out)
-            # stripping：先累积本 chunk 再找闭标签
-            self._buf += chunk
-            return self._flush_close()
-        except Exception:  # noqa: BLE001 — 异常按原始交付兜底（spec 行为钉）
-            self._broken = True
-            self._buf = ""
-            self._tail = ""
-            return chunk
-
-    def finish(self) -> str:
-        """流结束收尾：返回剩余应交付的正文（见类注的未闭合/短文本兜底）。"""
-        if self._broken:
-            return ""
-        if self._mode == "holding":
-            out, self._buf = self._buf, ""
-            self._mode = "passing"
-            return out
-        out, self._tail = self._tail, ""  # PASSING 尾部扣留余量按正文交付
-        self._mode = "passing"
-        self._buf = ""
-        return out
-
-
-def strip_inline_think(text: str) -> str:
-    """非流式出口的内联思考剥离：一次喂入＋收尾，与流式共用状态机。"""
-    if not text or not text.startswith(_THINK_OPEN):
-        return text
-    s = _InlineThinkStripper()
-    return s.feed(text) + s.finish()
-
-
 # ── 会话内 API 调用归集（c-writing-agent 反馈流：思考/工具/模型调用全可见）────
 # contextvar 让同一任务（loop → run_tool → 草稿核心 client.chat）内的 provider
 # 调用自归集；循环侧 begin/drain 成对使用——无人收集时零开销（不 append）。
@@ -401,6 +272,14 @@ class AIClient:
         self._thinking_enabled = bool(thinking_enabled)
         self._thinking_effort = thinking_effort or "low"
         self._init_client(api_key, base_url, api_format, timeout, max_retries)
+        # 能力描述（c-agent-native-tools）：vendor 差异唯一收口点；__new__ 直装的
+        # 测试实例可无此属性，capabilities() 会按当前属性懒派生。
+        self._caps = capabilities_for(
+            vendor=self._vendor,
+            provider=self._provider,
+            model=self._model,
+            base_url=self._base_url,
+        )
 
     def _init_client(
         self,
@@ -581,11 +460,12 @@ class AIClient:
         # Gemini 兼容层契约（c-modelconfig-gemini-go）：无 thinking 顶层参数——
         # 开＝reasoning_effort（档位换算 low/high 原样、深 max→high）；
         # 关＝reasoning_effort none（部分型号关不掉，表单提示已告知）
-        if getattr(self, "_vendor", "") == "gemini":
+        style = self.capabilities().thinking_style
+        if style == ThinkingStyle.GEMINI_EFFORT:
             if getattr(self, "_thinking_enabled", False):
                 return {"reasoning_effort": gemini_effort(getattr(self, "_thinking_effort", "low"))}
             return {"reasoning_effort": "none"}
-        if getattr(self, "_vendor", "") == "opencode-go-claude":
+        if style == ThinkingStyle.OPENCODE_CLAUDE:
             # zen claude 上游（c-modelconfig-gemini-go 真机实证）：enabled 必须用
             # adaptive 裸形态（budget_tokens 是多余输入会被拒；经典 enabled/budget
             # 形态「not supported for this model」）；关＝disabled 形态实测可用
@@ -598,7 +478,7 @@ class AIClient:
         # getattr 兜底：`__new__` 直装的测试实例可无此属性（与 _vendor 同款约定）
         if getattr(self, "_thinking_enabled", False):
             effort = getattr(self, "_thinking_effort", "low") or "low"
-            if str(getattr(self, "_vendor", "") or "").strip().lower() == "glm":
+            if style == ThinkingStyle.GLM_NESTED:
                 # GLM coding 端点实测（2026-11-16，探针矩阵四形态对照）：顶层
                 # reasoning_effort 被静默吞思考流（不报错、工具照常）——档位
                 # 嵌套进 thinking{} 才照常流出 reasoning_content。方舟等 vendor
@@ -628,8 +508,7 @@ class AIClient:
         if explicit.get("reasoning_effort") or explicit.get("effort"):
             return {"thinking": explicit}
         effort = getattr(self, "_thinking_effort", "low") or "low"
-        vendor = str(getattr(self, "_vendor", "") or "").strip().lower()
-        if vendor == "glm":
+        if self.capabilities().thinking_style == ThinkingStyle.GLM_NESTED:
             return {"thinking": {**explicit, "reasoning_effort": effort}}
         return {"thinking": explicit, "reasoning_effort": effort}
 
@@ -640,11 +519,12 @@ class AIClient:
         补齐配置强度（显式自带 effort 优先）；disabled 按端点记忆折算——FORCED＝
         enabled＋low（判定类保「短平快出文本」），UNSPORTED＝None（发了也必被拒）。
         """
-        if getattr(self, "_vendor", "") == "gemini":
+        style = self.capabilities().thinking_style
+        if style == ThinkingStyle.GEMINI_EFFORT:
             if self._is_disabled_shaped(explicit):
                 return {"reasoning_effort": "none"}
             return {"reasoning_effort": gemini_effort(getattr(self, "_thinking_effort", "low"))}
-        if getattr(self, "_vendor", "") == "opencode-go-claude":
+        if style == ThinkingStyle.OPENCODE_CLAUDE:
             if self._is_disabled_shaped(explicit):
                 return {"thinking": dict(_THINKING_DISABLED)}
             return {"thinking": {"type": "adaptive"}}
@@ -705,24 +585,6 @@ class AIClient:
             _THINKING_UNSUPPORTED_BASES.add(self._base_url)
             _THINKING_FORCED_BASES.discard(self._base_url)
 
-    def _strip_thinking_from(self, target: dict) -> None:
-        """去参重试：thinking/reasoning_effort 全部摘除。"""
-        target.pop("thinking", None)
-        target.pop("reasoning_effort", None)
-
-    def _remember_thinking_rejection(self, sent_thinking: Any) -> None:
-        """按**本次被拒请求实际携带的 thinking** 分级记忆：disabled 形态＝disabled
-        被值级打回（FORCED，后续以 enabled＋low 替代）；enabled/无参形态＝参数本身
-        不被接受（UNSPORTED，后续不发）。替代请求再被拒时同样落到 UNSPORTED。"""
-        if not self._base_url:
-            return
-        if self._is_disabled_shaped(sent_thinking):
-            _THINKING_FORCED_BASES.add(self._base_url)
-            _THINKING_UNSUPPORTED_BASES.discard(self._base_url)
-        else:
-            _THINKING_UNSUPPORTED_BASES.add(self._base_url)
-            _THINKING_FORCED_BASES.discard(self._base_url)
-
     def _is_thinking_rejection(self, exc: Exception) -> bool:
         """端点在打回思考参数（去参重试的判据）。
 
@@ -733,6 +595,31 @@ class AIClient:
         return (
             "thinking" in low or "思考" in str(exc) or "reasoning" in low or "effort" in low
         )
+
+    @staticmethod
+    def _is_tools_rejection(exc: Exception) -> bool:
+        """端点是否明确拒绝 tools（原生 function calling 不支持）。
+
+        只在 400/404/405/422 上认，且必须是能力级句式（如 tools are not
+        supported / tool calling is not supported / does not support tools）。
+        `tools[0]...` schema 校验错误和 `tool_calls...` 历史错误都不算——
+        它们会把正常端点永久降级。
+        """
+        status = getattr(exc, "status_code", None)
+        if status not in (400, 404, 405, 422):
+            return False
+        raw = str(exc)
+        return bool(
+            _TOOLS_REJECTION_RE.search(raw)
+            or _TOOLS_REJECTION_ZH_RE.search(raw)
+        )
+
+    def _remember_tools_rejection(self) -> None:
+        """记住该 base 不支持 native tools：本进程后续请求直接走文本兜底。"""
+        base = getattr(self, "_base_url", "") or ""
+        model = getattr(self, "_model", "") or ""
+        if base:
+            _NATIVE_TOOLS_UNSUPPORTED_KEYS.add(_native_tools_key(base, model))
 
     def _anthropic_kwargs(self, kwargs: dict) -> dict:
         """把 Anthropic 侧不支持的入参落到 extra_body（跨 SDK 版本兼容）。"""
@@ -761,14 +648,36 @@ class AIClient:
             return self._model
         return model_name
 
-    def supports_native_tools(self, model: str = "") -> bool:
-        """供应商能力矩阵（c-agent-harness tasks 3.2）：原生 function calling 走 native。
+    def capabilities(self) -> ProviderCapabilities:
+        """本 provider/vendor/model 的能力描述（vendor 差异唯一出口）。
 
-        spike 实证（2026-11-16，design.md 附录）：glm openai 兼容端点 tools 原生
-        三场景全过。白名单口径：openai 协议端点＋vendor 白名单（glm/openai）；
-        anthropic 协议端点的 native FC 是 tool_use 块形态（本 change 不做）；
-        未知 vendor 默认 False＝降级文本协议（fail-safe）。
-        env ASSISTANT_HARNESS=native|text 可强制（tasks 4.1 路由用）。
+        `__new__` 直装的测试实例可能没有 `_caps`：按当前属性懒派生，调用方无需
+        关心具体 vendor。
+        """
+        caps = getattr(self, "_caps", None)
+        if caps is None:
+            caps = capabilities_for(
+                vendor=getattr(self, "_vendor", "") or "",
+                provider=getattr(self, "_provider", "") or "openai",
+                model=getattr(self, "_model", "") or "",
+                base_url=getattr(self, "_base_url", "") or "",
+            )
+            self._caps = caps
+        # 运行时降级记忆（端点拒绝过 tools）：即使 profile 声明 native，也按
+        # 文本兜底对外表达；新 run/新客户端同 base 直接受益。
+        key = _native_tools_key(
+            getattr(self, "_base_url", "") or "",
+            getattr(self, "_model", "") or "",
+        )
+        if key in _NATIVE_TOOLS_UNSUPPORTED_KEYS:
+            caps = replace(caps, native_tools=False)
+        return caps
+
+    def supports_native_tools(self, model: str = "") -> bool:
+        """原生 function calling 是否可用：能力位＋env 强制。
+
+        env ASSISTANT_HARNESS=native|text 可强制（路由/测试用）；否则读
+        `capabilities().native_tools`——vendor 差异不再在这里判断。
         """
         env = (os.environ.get("ASSISTANT_HARNESS") or "").strip().lower()
         if env == "native":
@@ -777,27 +686,25 @@ class AIClient:
             return False
         if self._provider != "openai":
             return False
-        return str(self._vendor or "").strip().lower() in _NATIVE_TOOLS_VENDORS
+        return self.capabilities().native_tools
 
     def requires_reasoning_echo(self) -> bool:
-        """原生 tools 历史是否必须回传 reasoning_content（c-agent-native-tool-history）。
+        """原生 tools 历史是否必须回传 reasoning_content（能力位）。
 
-        DeepSeek 官方文档：请求带 tools 时，历史 assistant 的 reasoning_content
-        必须完整回传（即使该轮未实际调用工具），漏回传返回 400。其它 OpenAI 兼容
-        vendor 未声明该要求——发送未知字段有被端点拒绝的风险，故只对 DeepSeek 开。
-        anthropic 协议的 thinking 走签名 block，不在此口径。
+        DeepSeek 官方要求；其它 vendor 不声明则不发未知字段。anthropic 协议的
+        thinking 走签名 block，不在本口径。
         """
         return (
             getattr(self, "_provider", "") == "openai"
-            and str(getattr(self, "_vendor", "") or "").strip().lower() == "deepseek"
+            and self.capabilities().reasoning_echo
         )
 
     def supports_latest_reminder(self) -> bool:
-        """是否支持 DeepSeek 的 latest_reminder 用户元信息消息（c-agent-latest-reminder）。
-
-        仅 openai 协议的 DeepSeek：其它端点可能拒未知 role；anthropic 协议不在口径。
-        """
-        return self.requires_reasoning_echo()
+        """是否支持 latest_reminder 用户元信息消息（能力位）。"""
+        return (
+            getattr(self, "_provider", "") == "openai"
+            and self.capabilities().latest_reminder
+        )
 
     @staticmethod
     def _openai_message(m: dict[str, Any], *, echo_reasoning: bool) -> dict[str, Any]:
@@ -818,6 +725,18 @@ class AIClient:
             entry["reasoning_content"] = m["reasoning_content"]
         return entry
 
+    def _chat_provider(self) -> _ChatProviderBase:
+        """按协议选择 transport；__new__ 直装实例也能懒创建。"""
+        impl = getattr(self, "_chat_impl", None)
+        if impl is None:
+            impl = (
+                OpenAIChatProvider(self)
+                if self._provider == "openai"
+                else AnthropicChatProvider(self)
+            )
+            self._chat_impl = impl
+        return impl
+
     async def chat(
         self,
         model: str,
@@ -837,180 +756,16 @@ class AIClient:
         判定（c-deconstruct-resilience：finish_reason=length 不得原样重试）依赖它；
         不传则零行为变化。
         """
-        model = self.resolve(model)
-        start = time.perf_counter()
-        if self._provider == "openai":
-            openai_messages: list[dict[str, Any]] = []
-            if system:
-                openai_messages.append({"role": "system", "content": system})
-            for m in messages:
-                openai_messages.append({"role": m["role"], "content": m["content"]})
-            extra = self._openai_thinking_extra(kwargs)
-            # json_mode 分层归属（D12）：业务层只传语义参数，客户端层按 api_format 落地
-            if kwargs.pop("json_mode", False):
-                kwargs["response_format"] = {"type": "json_object"}
-            attempt = 1
-            try:
-                response = await self._guarded(
-                    self._client.chat.completions.create(
-                        model=model,
-                        messages=openai_messages,
-                        max_tokens=max_tokens,
-                        extra_body=extra,
-                        **kwargs,
-                    )
-                )
-            except Exception as e:  # noqa: BLE001 — 端点不认思考参数时去掉再试一次
-                if isinstance(e, AITimeoutError):
-                    self._log_call(operation, model, start, error=e, attempt=attempt)
-                    raise  # 网络层失败不做 thinking 重试
-                if extra and self._is_thinking_rejection(e):
-                    self._remember_thinking_rejection(extra.get("thinking"))
-                    self._log_call(operation, model, start, error=e, attempt=attempt)
-                    self._strip_thinking_from(extra)
-                    attempt = 2
-                    try:
-                        response = await self._guarded(
-                            self._client.chat.completions.create(
-                                model=model,
-                                messages=openai_messages,
-                                max_tokens=max_tokens,
-                                extra_body=extra,
-                                **kwargs,
-                            )
-                        )
-                    except Exception as e2:  # noqa: BLE001 — 去参重试再失败也留痕（评审 P2）
-                        self._log_call(operation, model, start, error=e2, attempt=attempt)
-                        raise
-                else:
-                    self._log_call(operation, model, start, error=e, attempt=attempt)
-                    raise
-            if usage is not None:
-                u = getattr(response, "usage", None)
-                # OpenAI 的 prompt_tokens **已含**缓存命中部分（details.cached_tokens
-                # 是它的子集），故不再另加，避免重复计数。
-                usage["tokens_in"] = getattr(u, "prompt_tokens", 0) or 0
-                usage["tokens_out"] = getattr(u, "completion_tokens", 0) or 0
-            choices = list(getattr(response, "choices", None) or [])
-            if meta is not None and choices:
-                meta["finish_reason"] = getattr(choices[0], "finish_reason", None)
-            if not choices:
-                # choices 空（usage-only 响应等）＝无产物：按失败留痕，不记 ok
-                # （与 anthropic 无 text 块同口径，评审 P3）
-                self._log_call(
-                    operation, model, start,
-                    tokens_in=(usage or {}).get("tokens_in", 0),
-                    tokens_out=(usage or {}).get("tokens_out", 0),
-                    error=ValueError("模型未返回文本内容"),
-                )
-                raise ValueError("模型未返回文本内容（choices 空），请重试")
-            self._log_call(
-                operation, model, start,
-                tokens_in=(usage or {}).get("tokens_in", 0),
-                tokens_out=(usage or {}).get("tokens_out", 0),
-                attempt=attempt,
-            )
-            # 原生 FC 非流式出口（c-agent-harness tasks 3.3）：调用面扩展——
-            # 响应带 tool_calls 时进 meta（返回值类型 str 不变，既有调用方零感知；
-            # arguments 解析失败保留 args_raw，与流式通道同口径）
-            if meta is not None:
-                tc_list = getattr(choices[0].message, "tool_calls", None)
-                if tc_list:
-                    calls = []
-                    for tc in tc_list:
-                        raw = tc.function.arguments or ""
-                        item = {"id": tc.id, "name": tc.function.name,
-                                "arguments": None, "args_raw": raw}
-                        try:
-                            item["arguments"] = json.loads(raw or "{}")
-                        except ValueError:
-                            pass
-                        calls.append(item)
-                    meta["tool_calls"] = calls
-            # 内联思考剥离（c-inline-think-strip）：非 `<think>` 前缀形态原样返回
-            return strip_inline_think(choices[0].message.content or "")
-        else:
-            kwargs.pop("json_mode", None)  # Anthropic 无 response_format，靠 prompt + 归一化兜底
-            kwargs = self._anthropic_kwargs(kwargs)
-            kwargs = self._with_thinking_disabled(kwargs)
-            attempt = 1
-            try:
-                response = await self._guarded(
-                    self._client.messages.create(
-                        model=model,
-                        system=system,
-                        messages=messages,
-                        max_tokens=max_tokens,
-                        **kwargs,
-                    )
-                )
-            except Exception as e:  # noqa: BLE001 — 端点不认 thinking 时去掉再试一次
-                if isinstance(e, AITimeoutError):
-                    self._log_call(operation, model, start, error=e, attempt=attempt)
-                    raise  # 网络层失败不做 thinking 重试
-                if "thinking" in kwargs and self._is_thinking_rejection(e):
-                    self._remember_thinking_rejection(kwargs.get("thinking"))
-                    self._log_call(operation, model, start, error=e, attempt=attempt)
-                    kwargs.pop("thinking", None)
-                    extra_body = kwargs.get("extra_body")
-                    if isinstance(extra_body, dict):
-                        self._strip_thinking_from(extra_body)  # reasoning_effort 一并去参
-                    attempt = 2
-                    try:
-                        response = await self._guarded(
-                            self._client.messages.create(
-                                model=model,
-                                system=system,
-                                messages=messages,
-                                max_tokens=max_tokens,
-                                **kwargs,
-                            )
-                        )
-                    except Exception as e2:  # noqa: BLE001 — 去参重试再失败也留痕（评审 P2）
-                        self._log_call(operation, model, start, error=e2, attempt=attempt)
-                        raise
-                else:
-                    self._log_call(operation, model, start, error=e, attempt=attempt)
-                    raise
-            if usage is not None:
-                u = getattr(response, "usage", None)
-                # Anthropic 的 input_tokens **不含**缓存命中/写入的部分，二者另字段计。
-                # 漏掉它们会让「同一模板重复调用」的输入被系统性少算
-                # （实测同一 prompt：首调 913；二次 145 + cache_read 768 = 仍 913）。
-                usage["tokens_in"] = (
-                    (getattr(u, "input_tokens", 0) or 0)
-                    + (getattr(u, "cache_read_input_tokens", 0) or 0)
-                    + (getattr(u, "cache_creation_input_tokens", 0) or 0)
-                )
-                usage["tokens_out"] = getattr(u, "output_tokens", 0) or 0
-            if meta is not None:
-                meta["stop_reason"] = getattr(response, "stop_reason", None)
-            for block in response.content:
-                if getattr(block, "type", "") == "text" and block.text:
-                    self._log_call(
-                        operation, model, start,
-                        tokens_in=(usage or {}).get("tokens_in", 0),
-                        tokens_out=(usage or {}).get("tokens_out", 0),
-                        attempt=attempt,
-                    )
-                    # 内联思考剥离（c-prose-generation-headroom）：anthropic 端点
-                    # 思考关断时可能把 `<think>` 内联进 text 块；非该形态原样返回
-                    return strip_inline_think(block.text)
-            # 无 text 块（偶发：预算全用在思考 / 供应商只回 thinking）——
-            # 明确报错让上层可重试，**不得静默返回空串**（会被当成「非法 JSON」）；
-            # ok 行在文本确认后落（评审 P3：先记 ok 再抛错会让日志与调用方 _fail 矛盾）
-            blocks = [getattr(b, "type", "?") for b in (response.content or [])]
-            self._log_call(
-                operation, model, start,
-                tokens_in=(usage or {}).get("tokens_in", 0),
-                tokens_out=(usage or {}).get("tokens_out", 0),
-                attempt=attempt,
-                error=ValueError("模型未返回文本内容"),
-            )
-            raise ValueError(
-                f"模型未返回文本内容（返回块：{blocks or '空'}，stop_reason="
-                f"{getattr(response, 'stop_reason', '?')}），请重试"
-            )
+        return await self._chat_provider().chat(
+            model=model,
+            system=system,
+            messages=messages,
+            max_tokens=max_tokens,
+            usage=usage,
+            operation=operation,
+            meta=meta,
+            **kwargs,
+        )
 
     async def chat_stream(
         self,
@@ -1034,333 +789,17 @@ class AIClient:
         流内 index 聚合后以独立 StreamEvent(tool_calls=…) 产出（is_done 之前）；
         思考（reasoning_content）与工具调用并行流出，两通道互不挤占。
         """
-        model = self.resolve(model)
-        start = time.perf_counter()
-        if self._provider == "openai":
-            # 思考元数据累积（c-thinking-display 评审 P3a）：上提到外层 try 之前，
-            # 守卫判死失败行也要带走 thinking_chars
-            thinking_chars = 0
-            saw_thinking = False
-            kwargs.pop("json_mode", None)  # 流式不落 response_format
-            openai_messages: list[dict[str, Any]] = []
-            if system:
-                openai_messages.append({"role": "system", "content": system})
-            echo_reasoning = self.requires_reasoning_echo()
-            for m in messages:
-                openai_messages.append(
-                    self._openai_message(m, echo_reasoning=echo_reasoning)
-                )
-            extra = self._openai_thinking_extra(kwargs)
-            # 原生 FC（c-agent-harness 3.1）：tools 只进 openai 兼容分支；
-            # anthropic 协议分支不支持（能力矩阵判 text）——此处按 falsy 忽略
-            if not tools:
-                tools = None
-            try:
-                try:
-                    stream = await self._client.chat.completions.create(
-                        model=model,
-                        messages=openai_messages,
-                        max_tokens=max_tokens,
-                        stream=True,
-                        extra_body=extra,
-                        timeout=_to_sdk_timeout("openai", _stream_timeout()),
-                        tools=tools,
-                        **kwargs,
-                    )
-                except Exception as e:  # noqa: BLE001 — 端点不认思考参数时去参重开一次流（开流前）
-                    # 思考参数被拒只会发生在开流（请求体校验），流中途不会冒这类错，
-                    # 故此处重开不会重复产出
-                    if not extra or not self._is_thinking_rejection(e):
-                        raise
-                    self._remember_thinking_rejection(extra.get("thinking"))
-                    self._log_call(operation, model, start, error=e)  # 被拒的首次请求留痕（评审 P2）
-                    self._strip_thinking_from(extra)
-                    stream = await self._client.chat.completions.create(
-                        model=model,
-                        messages=openai_messages,
-                        max_tokens=max_tokens,
-                        stream=True,
-                        extra_body=extra,
-                        timeout=_to_sdk_timeout("openai", _stream_timeout()),
-                        tools=tools,
-                        **kwargs,
-                    )
-                done_out, done_in = 0, 0
-                done_fr = ""  # 终止原因（c-shortfall-refill 遥测）
-                # 缓存命中统计（c-agent-prompt-cache）：DeepSeek usage 顶层的
-                # prompt_cache_* 字段；SDK 未声明时落 model_extra。
-                cache_hit: int | None = None
-                cache_miss: int | None = None
-                # 思考呈现可观测（c-thinking-display 2.5）：思考时长/首字时刻/
-                # 思考字符数——只进 ai_call 行元数据，思考全文不落日志
-                stream_t0 = time.perf_counter()
-                first_text_at: float | None = None
-                # 首字守卫：思考期 reasoning delta 不带正文、只会让 read 超时
-                # （相邻事件间隔口径）一直顺延——核对首字前总时长，超限即判死
-                # （零 chunk 静默仍由 read 超时兜底）；秒数记实测值非配置值
-                first_started = time.monotonic() if first_content_timeout else 0.0
-                first_deadline = (
-                    first_started + first_content_timeout
-                    if first_content_timeout
-                    else None
-                )
-                # 内联思考剥离（c-inline-think-strip）：思考段零产出且不撤守卫
-                # ——守卫口径＝首个「交付正文」片段，内联思考不算首字。
-                # c-thinking-display：滑窗外增量经 stripper.thinking 透出为
-                # 思考事件（排空后复用列表对象，零额外分配）
-                stripper = _InlineThinkStripper()
-                # 原生 FC 聚合槽（c-agent-harness 3.1）：index→{id,name,args}
-                pending_tc: dict[int, dict[str, str]] = {}
-                async for chunk in stream:
-                    if first_deadline is not None and time.monotonic() >= first_deadline:
-                        raise AIThinkingTimeoutError(time.monotonic() - first_started)
-                    # 兼容供应商流末会发 choices=[] 的 usage-only 块——裸取 [0] 是
-                    # IndexError（不在 _NETWORK_ERRORS 内，会把成功生成记成 _fail）
-                    usage = getattr(chunk, "usage", None)
-                    if usage is not None:
-                        done_out = getattr(usage, "completion_tokens", 0) or 0
-                        done_in = getattr(usage, "prompt_tokens", 0) or 0
-                        cache_hit = getattr(usage, "prompt_cache_hit_tokens", None)
-                        cache_miss = getattr(usage, "prompt_cache_miss_tokens", None)
-                        if cache_hit is None and cache_miss is None:
-                            extra_usage = getattr(usage, "model_extra", None) or {}
-                            cache_hit = extra_usage.get("prompt_cache_hit_tokens")
-                            cache_miss = extra_usage.get("prompt_cache_miss_tokens")
-                    if not chunk.choices:
-                        continue
-                    fr = getattr(chunk.choices[0], "finish_reason", None)
-                    if fr:
-                        done_fr = fr  # 终止原因以流内最后一条为准（c-shortfall-refill）
-                    delta = chunk.choices[0].delta
-                    # 独立 reasoning_content 字段（DeepSeek/Qwen/Kimi 形态）转
-                    # 思考事件；与 content 并行时两通道天然无重复（来源不同字段）
-                    rc = getattr(delta, "reasoning_content", None) if delta else None
-                    if rc:
-                        saw_thinking = True
-                        thinking_chars += len(rc)
-                        yield StreamEvent(thinking=rc)
-                    # 原生 FC 聚合（spike 实证：name/arguments 按 index 分片流出；
-                    # 思考流与工具调用并行——reasoning 已先行透出，不在此处理）
-                    if delta and getattr(delta, "tool_calls", None):
-                        for tc in delta.tool_calls:
-                            slot = pending_tc.setdefault(
-                                tc.index, {"id": "", "name": "", "args": ""}
-                            )
-                            if tc.id:
-                                slot["id"] += tc.id
-                            if tc.function is not None:
-                                if tc.function.name:
-                                    slot["name"] += tc.function.name
-                                if tc.function.arguments:
-                                    slot["args"] += tc.function.arguments
-                    if delta and delta.content:
-                        prose = stripper.feed(delta.content)
-                        # 内联 <think> 剥离段滑窗外增量 → 思考事件（含中段
-                        # 再开标签的交错思考，M2 系官方口径）
-                        if stripper.thinking:
-                            saw_thinking = True
-                            for tp in stripper.thinking:
-                                thinking_chars += len(tp)
-                                yield StreamEvent(thinking=tp)
-                            stripper.thinking.clear()
-                        if prose:
-                            if first_text_at is None:
-                                first_text_at = time.perf_counter()
-                            first_deadline = None  # 首个正文片段已到，守卫即撤
-                            yield StreamEvent(text=prose)
-                # 流结束收尾：HOLDING 短文本残余按正文交付（未闭合思考不产出）
-                tail = stripper.finish()
-                if tail:
-                    if first_text_at is None:
-                        first_text_at = time.perf_counter()
-                    first_deadline = None
-                    yield StreamEvent(text=tail)
-                # 原生 FC 收口（is_done 前独立事件）：arguments 解析为 dict，
-                # 解析失败保留 args_raw 供上层抢救—— native 分支按 done 语义执行
-                if pending_tc:
-                    calls: list[dict] = []
-                    for idx in sorted(pending_tc):
-                        slot = pending_tc[idx]
-                        item: dict[str, Any] = {
-                            "id": slot["id"],
-                            "name": slot["name"],
-                            "arguments": None,
-                            "args_raw": slot["args"],
-                        }
-                        try:
-                            item["arguments"] = json.loads(slot["args"] or "{}")
-                        except ValueError:
-                            pass
-                        calls.append(item)
-                    yield StreamEvent(tool_calls=calls)
-                self._log_call(
-                    operation, model, start, tokens_in=done_in, tokens_out=done_out,
-                    thinking_ms=(
-                        (first_text_at - stream_t0) * 1000
-                        if (first_text_at and saw_thinking)
-                        else 0.0
-                    ),
-                    first_char_ms=(
-                        (first_text_at - start) * 1000 if first_text_at else 0.0
-                    ),
-                    thinking_chars=thinking_chars,
-                    cache_hit=cache_hit,
-                    cache_miss=cache_miss,
-                )
-                yield StreamEvent(
-                    is_done=True, tokens=done_out, tokens_in=done_in,
-                    finish_reason=done_fr,
-                )
-            except Exception as e:  # noqa: BLE001 — 归一目标外的异常原样重抛（_raise_normalized 尾行 raise）
-                if isinstance(e, AIThinkingTimeoutError):
-                    # 判死失败行也带思考元数据（评审 P3a）：观测面最需要的场景
-                    self._log_call(operation, model, start, error=e,
-                                   thinking_ms=e.seconds * 1000, thinking_chars=thinking_chars)
-                else:
-                    self._log_call(operation, model, start, error=e)
-                self._raise_normalized(e)
-        else:
-            kwargs = self._anthropic_kwargs(kwargs)
-            kwargs = self._with_thinking_disabled(kwargs)
-            # 首字守卫（与 openai 分支同构，c-prose-thinking-timeout）：思考期只有
-            # thinking_delta，read 超时（相邻事件间隔口径）打不到——核对首个
-            # text_delta 前的总时长。时钟含建连与至多一次思考拒参重开＝作者真实
-            # 等待；判死后 async with 退出即关流。
-            first_started = time.monotonic() if first_content_timeout else 0.0
-            first_deadline = (
-                first_started + first_content_timeout if first_content_timeout else None
-            )
-            # 思考元数据累积上提（评审 P3a，与 openai 分支同构）
-            thinking_chars = 0
-            saw_thinking = False
-            try:
-                # 思考参数被拒只会发生在开流（请求体校验），流中途不会冒这类错——
-                # 去参重开一次流不会重复产出（c-thinking-config；此前此路径无重试，
-                # 开思考后 anthropic 兼容端点拒缺 budget_tokens 会硬失败）
-                for attempt in (1, 2):
-                    try:
-                        async with self._client.messages.stream(
-                            model=model,
-                            system=system,
-                            messages=messages,
-                            max_tokens=max_tokens,
-                            timeout=_to_sdk_timeout("anthropic", _stream_timeout()),
-                            **kwargs,
-                        ) as stream:
-                            tokens_in = 0
-                            tokens_fr = ""  # 终止原因（c-shortfall-refill 遥测）
-                            # 思考呈现可观测（c-thinking-display 2.5）＋用量补漏
-                            # （2.6）：tokens_out 以 message_delta.usage 为准——
-                            # MiniMax anthropic 端点只在 message_delta 带回
-                            # output_tokens，message_stop 无 usage（实测恒 0）；
-                            # 官方 anthropic 流同字段累计值，末条即全量
-                            stream_t0 = time.perf_counter()
-                            first_text_at: float | None = None
-                            tokens_out_seen = 0
-                            # 内联思考剥离（c-prose-generation-headroom，与 openai
-                            # 分支同构）：MiniMax anthropic 端点思考关断时把
-                            # `<think>` 内联进 text_delta；思考段零产出且不撤守卫
-                            stripper = _InlineThinkStripper()
-                            async for event in stream:
-                                if (
-                                    first_deadline is not None
-                                    and time.monotonic() >= first_deadline
-                                ):
-                                    raise AIThinkingTimeoutError(
-                                        time.monotonic() - first_started
-                                    )
-                                if event.type == "message_start":
-                                    usage = getattr(event.message, "usage", None)
-                                    tokens_in = getattr(usage, "input_tokens", 0) or 0
-                                elif event.type == "content_block_delta":
-                                    delta_type = getattr(event.delta, "type", "")
-                                    if delta_type == "thinking_delta":
-                                        # 思考事件通道（c-thinking-display）：
-                                        # thinking_delta 原样透出，不构成首字
-                                        t = getattr(event.delta, "thinking", "") or ""
-                                        if t:
-                                            saw_thinking = True
-                                            thinking_chars += len(t)
-                                            yield StreamEvent(thinking=t)
-                                    elif delta_type == "text_delta":
-                                        prose = stripper.feed(event.delta.text)
-                                        if stripper.thinking:
-                                            saw_thinking = True
-                                            for tp in stripper.thinking:
-                                                thinking_chars += len(tp)
-                                                yield StreamEvent(thinking=tp)
-                                            stripper.thinking.clear()
-                                        if prose:
-                                            if first_text_at is None:
-                                                first_text_at = time.perf_counter()
-                                            first_deadline = None  # 首个正文片段已到
-                                            yield StreamEvent(text=prose)
-                                elif event.type == "message_delta":
-                                    # 终止原因在 message_delta.stop_reason（c-shortfall-refill）
-                                    sr = getattr(
-                                        getattr(event, "delta", None), "stop_reason", None
-                                    )
-                                    if sr:
-                                        tokens_fr = sr
-                                    u = getattr(event, "usage", None)
-                                    if u and getattr(u, "output_tokens", 0):
-                                        tokens_out_seen = u.output_tokens
-                                elif event.type == "message_stop":
-                                    tail = stripper.finish()
-                                    if tail:
-                                        if first_text_at is None:
-                                            first_text_at = time.perf_counter()
-                                        first_deadline = None
-                                        yield StreamEvent(text=tail)
-                                    tokens = tokens_out_seen
-                                    if hasattr(event, "usage") and event.usage:
-                                        tokens = tokens or event.usage.output_tokens
-                                    self._log_call(
-                                        operation, model, start,
-                                        tokens_in=tokens_in, tokens_out=tokens,
-                                        thinking_ms=(
-                                            (first_text_at - stream_t0) * 1000
-                                            if (first_text_at and saw_thinking)
-                                            else 0.0
-                                        ),
-                                        first_char_ms=(
-                                            (first_text_at - start) * 1000
-                                            if first_text_at
-                                            else 0.0
-                                        ),
-                                        thinking_chars=thinking_chars,
-                                    )
-                                    yield StreamEvent(
-                                        is_done=True, tokens=tokens, tokens_in=tokens_in,
-                                        finish_reason=tokens_fr,
-                                    )
-                        break
-                    except Exception as e:  # noqa: BLE001 — 端点不认思考参数时去参重开一次
-                        if isinstance(e, AIThinkingTimeoutError):
-                            raise  # 首字判死≠拒参：流中途裁决不可重开（重开＝再烧一遍；消息含「thinking」会被下方模糊匹配误判）
-                        if (
-                            attempt == 1
-                            and "thinking" in kwargs
-                            and self._is_thinking_rejection(e)
-                        ):
-                            self._remember_thinking_rejection(kwargs.get("thinking"))
-                            self._log_call(
-                                operation, model, start, error=e, attempt=attempt
-                            )  # 被拒的首次开流留痕（评审 P2）；重开再败由外层统一记录
-                            kwargs.pop("thinking", None)
-                            extra_body = kwargs.get("extra_body")
-                            if isinstance(extra_body, dict):
-                                self._strip_thinking_from(extra_body)
-                            continue
-                        raise
-            except Exception as e:  # noqa: BLE001 — 归一目标外的异常原样重抛（_raise_normalized 尾行 raise）
-                if isinstance(e, AIThinkingTimeoutError):
-                    # 判死失败行也带思考元数据（评审 P3a）
-                    self._log_call(operation, model, start, error=e,
-                                   thinking_ms=e.seconds * 1000, thinking_chars=thinking_chars)
-                else:
-                    self._log_call(operation, model, start, error=e)
-                self._raise_normalized(e)
+        async for ev in self._chat_provider().chat_stream(
+            model=model,
+            system=system,
+            messages=messages,
+            max_tokens=max_tokens,
+            operation=operation,
+            first_content_timeout=first_content_timeout,
+            tools=tools,
+            **kwargs,
+        ):
+            yield ev
 
 
 async def get_ai_client_for_user(user_id: str | None = None) -> AIClient:

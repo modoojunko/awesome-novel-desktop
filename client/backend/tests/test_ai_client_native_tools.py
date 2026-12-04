@@ -313,3 +313,152 @@ def test_supports_latest_reminder_matrix():
         api_key="k", base_url="https://x/anthropic", model="m",
         api_format="anthropic", vendor="deepseek",
     ).supports_latest_reminder() is False
+
+
+class _StatusError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        self.status_code = status
+        super().__init__(message)
+
+
+def test_tools_rejection_raises_signal_and_remembers_base(monkeypatch):
+    """端点拒 tools：抛 ToolsUnsupportedError，并记住该 base 走文本兜底。"""
+    import ai_client as mod
+
+    base = "https://reject-tools.example/v1"
+    mod.forget_native_tools_unsupported(base)
+
+    class _Completions:
+        async def create(self, **kwargs):
+            raise _StatusError(400, "tools are not supported by this model")
+
+    class _Reject:
+        def __init__(self, **kwargs) -> None:
+            self.chat = type("Chat", (), {"completions": _Completions()})()
+
+    monkeypatch.setattr(mod, "AsyncOpenAI", lambda **kw: _Reject())
+    c = mod.AIClient(api_key="k", base_url=base, model="m", vendor="glm")
+
+    async def _run():
+        try:
+            async for _ev in c.chat_stream(
+                model="m", system="", messages=[{"role": "user", "content": "x"}],
+                tools=TOOL_SPEC,
+            ):
+                pass
+        except mod.ToolsUnsupportedError:
+            return True
+        return False
+
+    assert _run_async(_run()) is True
+    assert c.supports_native_tools() is False
+    assert c.capabilities().native_tools is False
+    # 同 base 另一个模型不连坐：拒绝记忆按 base+model
+    c_model2 = mod.AIClient(api_key="k", base_url=base, model="m2", vendor="glm")
+    assert c_model2.supports_native_tools() is True
+    mod.forget_native_tools_unsupported(base)
+
+
+def test_tools_rejection_requires_unsupported_wording():
+    """坏 tool_calls 历史/schema 级 400 不能误判成端点不支持 tools。"""
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "Invalid parameter: tool_calls[0].function.arguments")
+    ) is False
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool parameter is not allowed")
+    ) is False
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool_calls is not allowed")
+    ) is False
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tools[0].function.name is not allowed")
+    ) is False
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "function_call is not allowed")
+    ) is False
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tools are not supported by this model")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "function calling is not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "this model does not support tools")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool calling is not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "does not support function calling")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "functions are not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "function call is not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool calls are not supported")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "does not support tool calls")
+    ) is True
+    assert AIClient._is_tools_rejection(
+        _StatusError(400, "tool_calls is not allowed")
+    ) is False
+
+
+def test_tools_rejection_after_thinking_retry_switches(monkeypatch):
+    """先拒 thinking、再拒 tools：第二次开流也要抛 ToolsUnsupportedError。"""
+    import ai_client as mod
+
+    base = "https://thinking-then-tools.example/v1"
+    mod.forget_native_tools_unsupported(base)
+    calls: list[dict] = []
+
+    class _Completions:
+        async def create(self, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise _StatusError(400, "thinking is not supported")
+            raise _StatusError(400, "tools are not supported by this model")
+
+    class _Reject:
+        def __init__(self, **kwargs) -> None:
+            self.chat = type("Chat", (), {"completions": _Completions()})()
+
+    monkeypatch.setattr(mod, "AsyncOpenAI", lambda **kw: _Reject())
+    c = mod.AIClient(
+        api_key="k", base_url=base, model="m", vendor="glm", thinking_enabled=True
+    )
+
+    async def _run():
+        try:
+            async for _ev in c.chat_stream(
+                model="m", system="", messages=[{"role": "user", "content": "x"}],
+                tools=TOOL_SPEC,
+            ):
+                pass
+        except mod.ToolsUnsupportedError:
+            return True
+        return False
+
+    assert _run_async(_run()) is True
+    assert len(calls) >= 2
+    assert c.supports_native_tools() is False
+    mod.forget_native_tools_unsupported(base)
+
+
+def test_forget_native_tools_unsupported_cache():
+    """配置变更重置：按 base 清该 base 所有模型或全清。"""
+    import ai_client as mod
+
+    mod._NATIVE_TOOLS_UNSUPPORTED_KEYS.update(
+        {"https://a/v1|m1", "https://a/v1|m2", "https://b/v1|m1"}
+    )
+    mod.forget_native_tools_unsupported("https://a/v1")
+    assert "https://a/v1|m1" not in mod._NATIVE_TOOLS_UNSUPPORTED_KEYS
+    assert "https://a/v1|m2" not in mod._NATIVE_TOOLS_UNSUPPORTED_KEYS
+    assert "https://b/v1|m1" in mod._NATIVE_TOOLS_UNSUPPORTED_KEYS
+    mod.forget_native_tools_unsupported()
+    assert mod._NATIVE_TOOLS_UNSUPPORTED_KEYS == set()

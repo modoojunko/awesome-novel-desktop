@@ -64,6 +64,7 @@ import {
 } from "@/lib/chatApi";
 import { CardBody, _clip } from "./CardBody";
 import { conversationToMarkdown } from "@/lib/chatCopy";
+import { stripToolMarkup } from "@/lib/stripToolMarkup";
 // chat.css 的唯一入口曾随 ChatDock 退役被带走（dock 全程裸奔＝抽屉/芯片/卡面全无样式）
 import "./chat.css";
 
@@ -859,7 +860,7 @@ function TraceCard({ data }: { data: TraceCardData }) {
             ? `运行轨迹（同样步骤 ×${count}：${names}）`
             : `运行轨迹（${steps.length} 步${names ? `：${names}` : ""}）`}
       </summary>
-      {thinking.trim() && <pre>{_clip(thinking, 2000)}</pre>}
+      {thinking.trim() && <pre>{stripToolMarkup(_clip(thinking, 2000))}</pre>}
       {steps.length > 0 && (
         <ul>
           {steps.map((st, i) => {
@@ -1107,6 +1108,7 @@ export function TraceStatusCard({ data }: { data: TraceStatusData }) {
 
 /** 思考正文（展开才挂载）：点开即贴最新一行；流式中作家没往上翻就继续跟到底 */
 function ThinkingScrollBody({ text }: { text: string }) {
+  const clean = stripToolMarkup(text);
   const ref = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef(true);
   useLayoutEffect(() => {
@@ -1124,7 +1126,7 @@ function ThinkingScrollBody({ text }: { text: string }) {
         stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
       }}
     >
-      {text}
+      {clean}
     </div>
   );
 }

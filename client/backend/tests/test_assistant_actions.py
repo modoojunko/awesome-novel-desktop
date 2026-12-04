@@ -1,11 +1,16 @@
 """动作协议解析测试（c-writing-agent 批A 1.4；c-agent-chat-memory 升 v2 哨兵分节）。
 
 v2 口径：叙述正文＋===ACT=== 哨兵＋动作 JSON（reply 字段退役）。
-兼容链：v2 哨兵分节 → 旧版单 JSON → 纯文本兜底（无哨兵非 JSON＝模型直接回答，
-整段按 final 交付，degraded 供遥测）。
+兼容链：v2 哨兵分节 → DSML 原生调用抢救 → 旧版单 JSON → 纯文本兜底
+（无哨兵非 JSON＝模型直接回答，整段按 final 交付，degraded 供遥测）。
 """
 
-from assistant.actions import ACT_SENTINEL, parse_action, stream_slice
+from assistant.actions import (
+    ACT_SENTINEL,
+    dsml_history_text,
+    parse_action,
+    stream_slice,
+)
 
 # ── v2 哨兵分节 ──────────────────────────────────────────────────
 
@@ -268,3 +273,134 @@ def test_code_fence_prefix_is_stripped_from_narration():
     a = parse_action(raw, tool_exists=_tool_exists)
     assert a.kind == "tool"
     assert a.reply == "好的，我来看一下。"
+
+
+# ── DSML 原生调用（DeepSeek v4.1 文本协议回退）────────────────────
+
+_DSML_READ_PAGE = (
+    "先看这页现值——铁律格空没空。\n\n"
+    "<｜｜DSML｜｜ calls>\n"
+    '<｜｜DSML｜｜ invoke name="read_page_fields">\n\n'
+    "</｜｜DSML｜｜ invoke>\n"
+    "</｜｜DSML｜｜ calls>"
+)
+
+
+def test_dsml_invoke_is_tool_action_with_clean_narration():
+    a = parse_action(_DSML_READ_PAGE)
+    assert a.kind == "tool"
+    assert a.tool == "read_page_fields"
+    assert a.args == {}
+    assert a.reply == "先看这页现值——铁律格空没空。"
+    assert a.dsml is True
+
+
+def test_dsml_parameters_become_args():
+    raw = (
+        "好，我写。\n"
+        '<｜｜DSML｜｜ tool_calls><｜｜DSML｜｜ invoke name="write_chapter_fields">'
+        '<｜｜DSML｜｜ parameter name="chapter" string="true">第1章</｜｜DSML｜｜ parameter>'
+        '<｜｜DSML｜｜ parameter name="fields">{"title": "开局"}</｜｜DSML｜｜ parameter>'
+        "</｜｜DSML｜｜ invoke></｜｜DSML｜｜ tool_calls>"
+    )
+    a = parse_action(raw)
+    assert a.kind == "tool"
+    assert a.tool == "write_chapter_fields"
+    assert a.args == {"chapter": "第1章", "fields": {"title": "开局"}}
+    assert "DSML" not in a.reply
+
+
+def test_dsml_without_invoke_is_protocol_error_and_hides_markup():
+    raw = "我先看看。\n<｜｜DSML｜｜ calls>\n</｜｜DSML｜｜ calls>"
+    a = parse_action(raw)
+    assert a.kind == "protocol_error"
+    assert a.reply == "我先看看。"
+    assert "DSML" not in a.reply
+
+
+def test_dsml_after_sentinel_is_still_rescued():
+    raw = (
+        "我先看看。\n===ACT===\n"
+        '<｜｜DSML｜｜ invoke name="read_settings">\n</｜｜DSML｜｜ invoke>'
+    )
+    a = parse_action(raw)
+    assert a.kind == "tool"
+    assert a.tool == "read_settings"
+    assert a.reply == "我先看看。"
+
+
+def test_dsml_in_sentinel_narration_is_cleaned():
+    """DSML 混在叙述段、尾部又是合法动作 JSON：人话里也不许留标记。"""
+    raw = (
+        "先看这页。\n<｜｜DSML｜｜ calls>\n"
+        f"{ACT_SENTINEL}\n"
+        '{"action": "tool", "tool": "read_settings", "args": {}}'
+    )
+    a = parse_action(raw)
+    assert a.kind == "tool"
+    assert a.tool == "read_settings"
+    assert a.reply == "先看这页。"
+    assert "DSML" not in a.reply
+
+
+def test_dsml_history_text_never_contains_markers():
+    a = parse_action(_DSML_READ_PAGE)
+    wire = dsml_history_text(a)
+    assert "DSML" not in wire
+    assert ACT_SENTINEL in wire
+    assert '"tool": "read_page_fields"' in wire
+
+
+def test_stream_slice_freezes_at_dsml_marker():
+    pos, frozen = stream_slice(_DSML_READ_PAGE, 0, False)
+    assert frozen is True
+    assert pos == _DSML_READ_PAGE.find("<")
+
+
+def test_stream_slice_holds_partial_dsml_marker():
+    # 叙述够长时只发到扣尾位；半截标记不得先上屏
+    buf = "一二三四五六七八九十一二三四五六七八九十<｜｜DSM"
+    pos, frozen = stream_slice(buf, 0, False)
+    assert frozen is False
+    assert pos <= buf.find("<")
+
+
+def test_dsml_closing_fragment_leak_is_protocol_error():
+    """上游解析中途失败只泄闭合残片（公开案例）：不得当普通正文交付。"""
+    raw = (
+        "先看这页。\n"
+        "</｜DSML｜parameter>\n"
+        "</｜DSML｜invoke>\n"
+        "</｜DSML｜tool_calls>"
+    )
+    a = parse_action(raw)
+    assert a.kind == "protocol_error"
+    assert a.reply == "先看这页。"
+    assert "DSML" not in a.reply
+
+
+def test_dsml_ascii_double_pipe_variant_is_rescued():
+    raw = (
+        'I will read it.<||DSML||tool_calls><||DSML||invoke name="read_settings">'
+        '<||DSML||parameter name="area" string="true">premise</||DSML||parameter>'
+        "</||DSML||invoke></||DSML||tool_calls>"
+    )
+    a = parse_action(raw)
+    assert a.kind == "tool"
+    assert a.tool == "read_settings"
+    assert a.args == {"area": "premise"}
+    assert a.reply == "I will read it."
+
+
+def test_stream_slice_freezes_at_dsml_closing_fragment():
+    buf = "先看这页。\n</｜DSML｜parameter>"
+    pos, frozen = stream_slice(buf, 0, False)
+    assert frozen is True
+    assert pos == buf.find("</｜DSML｜")
+
+
+def test_stream_slice_holds_partial_dsml_closing_tag():
+    buf = "一二三四五六七八九十一二三四五六七八九十</｜DSM"
+    pos, frozen = stream_slice(buf, 0, False)
+    assert frozen is False
+    assert pos <= buf.find("<")

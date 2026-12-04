@@ -135,6 +135,13 @@ async def lifespan(app: FastAPI):
     )
 
     _log = _logging.getLogger("uvicorn.error")
+    # 工具契约启动校验（c-agent-native-tools）：注册表与契约双向对拍；
+    # 缺契约/孤儿/空字段 fail loud，不带着半套契约面启动。
+    from assistant.tool_contracts import validate_tool_contracts
+
+    _contract_errs = validate_tool_contracts()
+    if _contract_errs:
+        raise RuntimeError("工具契约校验失败：" + "；".join(_contract_errs))
     _schema_fp = compute_schema_fingerprint(Base.metadata)
     _db_path = Path(DATABASE_URL.split("///")[-1])
     from db_lifecycle import boot_lifecycle as _boot_lifecycle

@@ -64,8 +64,11 @@ class ScriptedClient:
 def json_dumps_action(tool: str) -> str:
     import json
 
+    from assistant.tool_contracts import CONTRACTS
+
+    args = CONTRACTS[tool].input_examples[0] if tool in CONTRACTS else {}
     return json.dumps(
-        {"thought": "干活", "action": "tool", "tool": tool, "args": {}, "reply": ""},
+        {"thought": "干活", "action": "tool", "tool": tool, "args": args, "reply": ""},
         ensure_ascii=False,
     )
 
@@ -156,9 +159,21 @@ class ScriptedNativeClient:
         if self.calls > 1:
             yield StreamEvent(text="给你答复。", is_done=True, tokens=8, tokens_in=12)
         elif self.keyword in prompt:
+            from assistant.tool_contracts import CONTRACTS
+
+            args = (
+                CONTRACTS[self.tool].input_examples[0]
+                if self.tool in CONTRACTS
+                else {}
+            )
             yield StreamEvent(
                 tool_calls=[
-                    {"id": "call_1", "name": self.tool, "arguments": {}, "args_raw": "{}"}
+                    {
+                        "id": "call_1",
+                        "name": self.tool,
+                        "arguments": args,
+                        "args_raw": json.dumps(args, ensure_ascii=False),
+                    }
                 ]
             )
             yield StreamEvent(text="", is_done=True, tokens=8, tokens_in=12)

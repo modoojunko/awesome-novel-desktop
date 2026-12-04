@@ -422,13 +422,61 @@ async def _stream_chat(
     from assistant.scopes import discipline_of_thread
 
     thread = session_store.sanitize_thread_key(thread)
-    system = build_system_prompt(
+    try:
+        from ai_client import get_ai_client_for_novel
+
+        # 按次模型覆盖对（c-agent-thinking-bubbles）：与正文生成弹窗同源机制——
+        # 仅本轮生效、不改本书绑定；校验失败在流内给可读出口。
+        if api_config_id or model:
+            client = await get_ai_client_for_novel(
+                project.id,
+                api_config_id=api_config_id or None,
+                model=model or None,
+            )
+        else:
+            client = await get_ai_client_for_novel(project.id)
+    except ValueError as e:
+        msg = (
+            f"你选的助手模型用不了：{e}"
+            if (api_config_id or model)
+            else f"模型的钥匙配了但用不了：{e}"
+        )
+        yield _sse({"type": "gate", "reason": "client_error", "message": msg})
+        await session_store.append_message(
+            session,
+            role="assistant",
+            content=msg,
+            page=page,
+            payload={"gate": "client_error"},
+            card_kind="gate",
+        )
+        return
+
+    # 工具 harness 与提示词同源：native 走原生 tools（不注入文本动作协议），
+    # 文本兜底保留 ===ACT===；两套都装配好，端点拒绝 tools 时 loop 可切线重试。
+    _supports = getattr(client, "supports_native_tools", None)
+    native_tools = bool(_supports()) if callable(_supports) else False
+    system_text = build_system_prompt(
         identity_mod.identity_system_section(identity),
         stable_brief,
         thread=thread,
         domain_discipline=discipline_of_thread(thread),
         memory_section="",
+        native=False,
     )
+    if native_tools:
+        system = build_system_prompt(
+            identity_mod.identity_system_section(identity),
+            stable_brief,
+            thread=thread,
+            domain_discipline=discipline_of_thread(thread),
+            memory_section="",
+            native=True,
+        )
+        fallback_system = system_text
+    else:
+        system = system_text
+        fallback_system = ""
     rows = await session_store.load_messages(session)
     transcript = _history_transcript(rows, exclude_message_id=user_message_id)
     # 聚焦对象（作家说「这章/这一卷」的锚）：前端随消息带 focus={ref}
@@ -485,36 +533,6 @@ async def _stream_chat(
     tool_hint = nav_prime_hint(thread, message, tool_hint)
     tool_hint = genre_prime_hint(thread, message, tool_hint)
 
-    try:
-        from ai_client import get_ai_client_for_novel
-
-        # 按次模型覆盖对（c-agent-thinking-bubbles）：与正文生成弹窗同源机制——
-        # 仅本轮生效、不改本书绑定；校验失败在流内给可读出口。
-        if api_config_id or model:
-            client = await get_ai_client_for_novel(
-                project.id,
-                api_config_id=api_config_id or None,
-                model=model or None,
-            )
-        else:
-            client = await get_ai_client_for_novel(project.id)
-    except ValueError as e:
-        msg = (
-            f"你选的助手模型用不了：{e}"
-            if (api_config_id or model)
-            else f"模型的钥匙配了但用不了：{e}"
-        )
-        yield _sse({"type": "gate", "reason": "client_error", "message": msg})
-        await session_store.append_message(
-            session,
-            role="assistant",
-            content=msg,
-            page=page,
-            payload={"gate": "client_error"},
-            card_kind="gate",
-        )
-        return
-
     prior_plan = session_store.latest_plan(rows)
     tool_ctx = ToolContext(
         novel_id=project.id,
@@ -540,11 +558,15 @@ async def _stream_chat(
     if latest_reminder:
         # 静态纪律行（不含动态日期，前缀稳定）：告诉模型 latest_reminder 是可信
         # 当前日期来源——否则长人设下模型会按训练记忆/「没有日历」拒答。
-        system += (
+        time_note = (
             "\n\n── 当前时间 ──\n"
             "当前日期/星期由 latest_reminder 消息提供（格式：YYYY-MM-DD,星期X,...）；"
             "问到或用到「今天」时以它为准，不要凭训练记忆猜。"
         )
+        system += time_note
+        if fallback_system:
+            # 端点拒 tools 切文本兜底时同样需要这段纪律，提示词不能只跟 native 走。
+            fallback_system += time_note
     compaction_state = await session_store.load_compaction_state(session)
     # 跨轮重映射（compact.py remap_boundary）：持久化边界是轮内转写的裸索引，下一轮
     # 转写由落库投影重建、构成不同——先映射回本列表再进循环（映射不上则作废重建）
@@ -731,6 +753,7 @@ async def _stream_chat(
     loop = AgentLoop(
         client=client,
         system=system,
+        fallback_system=fallback_system,
         transcript=transcript,
         tool_ctx=tool_ctx,
         compaction_state=compaction_state,

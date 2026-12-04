@@ -6,6 +6,7 @@
 文本协议分支的行为锚点在 test_assistant_loop.py（原样保留）。
 """
 
+import asyncio
 import json
 
 import pytest
@@ -139,10 +140,334 @@ async def test_native_multi_call_batch(monkeypatch):
     events = [e async for e in loop.run("hi")]
     assert loop.result.tool_calls == 2
     assert [e["type"] for e in events].count("step_end") == 2
+    starts = [e for e in events if e["type"] == "step_start"]
+    ends = [e for e in events if e["type"] == "step_end"]
+    # 同轮多调用必须各有独立 stepId，否则前端第二张卡会永远挂运行中
+    assert len({e["stepId"] for e in starts}) == 2
+    assert {e["stepId"] for e in starts} == {e["stepId"] for e in ends}
     tool_rows = [m for m in loop.transcript if m.get("role") == "tool"]
     assert len(tool_rows) == 2
     ids = [m["tool_call_id"] for m in tool_rows]
     assert ids == ["call_0", "call_1"]
+
+
+@pytest.mark.asyncio
+async def test_native_text_protocol_leak_is_error_not_final(monkeypatch):
+    """native 模型回退到 ===ACT=== 文本协议：不得当 final 上屏/入历史。"""
+    _fake_tool(monkeypatch)
+    leak = (
+        "我先看进度。\n===ACT===\n"
+        '{"action": "tool", "tool": "read_settings", "args": {"area": "premise"}}'
+    )
+    client = FakeNativeClient([(leak, []), ("不该到这里。", [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and "===ACT===" in e.get("text", "")
+        for e in events
+    )
+    assert all("===ACT===" not in m.get("content", "") for m in loop.transcript)
+
+
+@pytest.mark.asyncio
+async def test_native_empty_answer_is_error_not_done(monkeypatch):
+    """native 空正文不得以 degraded=False 静默完成。"""
+    client = FakeNativeClient([("", [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "EmptyModelOutput"
+        for e in events
+    )
+    assert loop.result.degraded is True
+    assert not [e for e in events if e["type"] == "narration"]
+
+
+@pytest.mark.asyncio
+async def test_native_final_streams_narration_delta(monkeypatch):
+    """native 正常正文也要逐段下发 narration_delta，不再整段等收尾。"""
+    text = "这是第一段正文，先写到这里。"
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "narration_delta" and e.get("text") for e in events
+    )
+    assert loop.result.final_reply == text
+
+
+@pytest.mark.asyncio
+async def test_native_plain_tool_json_is_rejected_not_executed(monkeypatch):
+    """native 正常回答里的裸工具 JSON 不得执行，也不得原样当 final 上屏。"""
+    executed = []
+
+    async def fake_run_tool(ctx, name, args):
+        executed.append((name, args))
+        return ToolResult(ok=True, summary="ok")
+
+    fake = Tool(
+        name="read_progress",
+        kind="read",
+        description="读进度",
+        fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    text = '你可以用 read_progress {"anything": 1} 来看。'
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert executed == []
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_embedded_tool_json_is_rejected_not_executed(monkeypatch):
+    """native 的 {"name","arguments"} 文本形态也要当泄漏错误，不能当正文。"""
+    executed = []
+
+    async def fake_run_tool(ctx, name, args):
+        executed.append((name, args))
+        return ToolResult(ok=True, summary="ok")
+
+    fake = Tool(
+        name="read_progress",
+        kind="read",
+        description="读进度",
+        fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    text = '{"name":"read_progress","arguments":{}}'
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert executed == []
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_unknown_embedded_tool_json_is_rejected(monkeypatch):
+    """未知工具名的嵌入式 JSON 也不能原样当 final。"""
+    text = '{"name":"nuke","arguments":{}}'
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_unknown_bare_tool_after_prose_is_rejected(monkeypatch):
+    """正文前缀后的未知裸工具调用也不能上屏。"""
+    text = '你可以用 nuke {"x": 1} 来看。'
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_text_action_json_is_rejected(monkeypatch):
+    """无哨兵的文本动作 JSON 也不能当 final。"""
+    text = '{"action":"tool","tool":"read_settings","args":{}}'
+    client = FakeNativeClient([(text, [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("hi")]
+    assert any(
+        e["type"] == "error" and e.get("errorType") == "UnparsedToolCall"
+        for e in events
+    )
+    assert not any(
+        e["type"] == "narration" and text in (e.get("text") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_cancel_while_waiting_keeps_partial(monkeypatch):
+    """取消发生在等下一个 chunk 时，partial 正文保留且 interrupted 置位。"""
+    class SlowClient:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+
+        def supports_native_tools(self) -> bool:
+            return True
+
+        async def chat_stream(self, **kwargs):
+            from ai_client import StreamEvent
+
+            yield StreamEvent(text="先写到这里。")
+            self.started.set()
+            await asyncio.sleep(30)
+            yield StreamEvent(is_done=True)
+
+    client = SlowClient()
+    cancel = asyncio.Event()
+    loop = AgentLoop(
+        client=client,
+        system="sys",
+        transcript=[],
+        tool_ctx=None,
+        config=LoopConfig(),
+        cancel_event=cancel,
+    )
+
+    async def _collect():
+        return [e async for e in loop.run("写")]
+
+    task = asyncio.create_task(_collect())
+    await asyncio.wait_for(client.started.wait(), timeout=1)
+    cancel.set()
+    events = await asyncio.wait_for(task, timeout=2)
+    assert loop.result.interrupted is True
+    assert any(
+        e["type"] == "narration" and "先写到这里" in e.get("text", "")
+        for e in events
+    )
+    assert any(
+        e["type"] == "narration" and "先停在这里" in e.get("text", "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_prime_records_real_args(monkeypatch):
+    """prime 步 native 历史必须记录真实 args，不能写死 {}。"""
+    seen = {}
+
+    async def fake_run_tool(ctx, name, args):
+        seen.update(args)
+        return ToolResult(ok=True, summary="prime-result")
+
+    fake = Tool(
+        name="read_progress",
+        kind="read",
+        description="读进度",
+        fn=fake_run_tool,
+        parameters={
+            "type": "object",
+            "properties": {"chapter_ref": {"type": "string"}},
+            "required": ["chapter_ref"],
+        },
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    client = FakeNativeClient([("基于结果回答。", [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    _ = [
+        e
+        async for e in loop.run(
+            "hi",
+            prime={"tool": "read_progress", "args": {"chapter_ref": "vol-1-ch-7"}},
+        )
+    ]
+    assert seen == {"chapter_ref": "vol-1-ch-7"}
+    row = next(m for m in loop.transcript if m.get("tool_calls"))
+    assert json.loads(row["tool_calls"][0]["function"]["arguments"]) == {
+        "chapter_ref": "vol-1-ch-7"
+    }
+
+
+@pytest.mark.asyncio
+async def test_native_prime_invalid_args_not_executed(monkeypatch):
+    """prime 参数不合契约时不执行，回喂具体错误交给模型修正。"""
+    executed = []
+
+    async def fake_run_tool(ctx, name, args):
+        executed.append(name)
+        return ToolResult(ok=True, summary="ok")
+
+    fake = Tool(
+        name="read_progress",
+        kind="read",
+        description="读进度",
+        fn=fake_run_tool,
+        parameters={
+            "type": "object",
+            "properties": {"chapter_ref": {"type": "string"}},
+            "required": ["chapter_ref"],
+        },
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    client = FakeNativeClient([("我会先补参数。", [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [
+        e
+        async for e in loop.run(
+            "hi", prime={"tool": "read_progress", "args": {}}
+        )
+    ]
+    assert executed == []
+    assert any(
+        e["type"] == "step_end" and e.get("ok") is False for e in events
+    )
+    assert any(
+        m.get("role") == "user" and "缺少必填字段" in (m.get("content") or "")
+        for m in loop.transcript
+    )
 
 
 @pytest.mark.asyncio
@@ -531,3 +856,247 @@ async def test_update_plan_native_emits_plan_event(monkeypatch):
     assert run_end["planIncomplete"] == 2
     # 收口安全网：active 降为 pending
     assert [i["status"] for i in run_end["plan"]["items"]] == ["pending", "pending"]
+
+
+@pytest.mark.asyncio
+async def test_native_text_tool_call_is_salvaged(monkeypatch):
+    """native 端点把调用写成文本：salvage 成结构化调用执行，正文无标记。"""
+    _fake_tool(monkeypatch)
+    client = FakeNativeClient(
+        [
+            ('<tool_call>{"name":"read_progress","arguments":{}}</tool_call>', []),
+            ("看完了。", []),
+        ]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看进度")]
+    narr = "".join(
+        e.get("text", "") for e in events if e["type"] in ("narration", "narration_delta")
+    )
+    assert "tool_call" not in narr
+    assert any(e["type"] == "step_start" for e in events)
+    assert loop.result.final_reply == "看完了。"
+
+
+@pytest.mark.asyncio
+async def test_native_unparsed_tool_call_is_retriable_error(monkeypatch):
+    """未能抢救的文本调用：可重试错误，不假完成、不入历史。"""
+    _fake_tool(monkeypatch)
+    client = FakeNativeClient(
+        [('<tool_call>{"name":"nope","arguments":{}}</tool_call>', [])]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    err = next(e for e in events if e["type"] == "error")
+    assert err.get("errorType") == "UnparsedToolCall"
+    assert loop.result.final_reply == ""
+    assistant_rows = [m.get("content") or "" for m in loop.transcript if m.get("role") == "assistant"]
+    assert all("tool_call" not in c for c in assistant_rows)
+
+
+@pytest.mark.asyncio
+async def test_native_fenced_tool_syntax_is_explanation():
+    """代码围栏里的工具语法是讲解，按正常回答收口。"""
+    client = FakeNativeClient(
+        [("Qwen 写法：\n```\n<tool_call><function=x></function></tool_call>\n```\n就这样。", [])]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("讲讲 qwen 的写法")]
+    assert not any(e["type"] == "error" for e in events)
+    assert "Qwen" in loop.result.final_reply
+
+
+class _UnsupportedThenText:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def supports_native_tools(self) -> bool:
+        return True
+
+    async def chat_stream(self, **kwargs):
+        from ai_client import StreamEvent, ToolsUnsupportedError
+
+        self.calls += 1
+        if self.calls == 1:
+            raise ToolsUnsupportedError("tools not supported")
+        yield StreamEvent(
+            text='{"action":"final","reply":"好。"}', is_done=True, tokens=1, tokens_in=1
+        )
+
+    async def chat(self, **kwargs):
+        return "压缩摘要"
+
+
+@pytest.mark.asyncio
+async def test_tools_unsupported_switches_to_text_fallback():
+    """端点拒 tools：loop 切线到文本提示词重试本轮，不把 400 抛给作家。"""
+    client = _UnsupportedThenText()
+    loop = AgentLoop(
+        client=client,
+        system="native-prompt",
+        fallback_system="text-prompt",
+        transcript=[],
+        tool_ctx=None,
+        config=LoopConfig(),
+    )
+    events = [e async for e in loop.run("看看")]
+    assert loop.harness == "text"
+    assert loop.system == "text-prompt"
+    assert not any(e["type"] == "error" for e in events)
+    assert loop.result.final_reply == "好。"
+
+
+@pytest.mark.asyncio
+async def test_tools_unsupported_fallback_keeps_prime_result(monkeypatch):
+    """切文本兜底前 native prime 行要归一，不能让 tool 结果在窗口里丢掉。"""
+    async def fake_run_tool(ctx, name, args):
+        return ToolResult(ok=True, summary="prime-result")
+
+    fake = Tool(
+        name="read_progress",
+        kind="read",
+        description="读进度",
+        fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    loop = AgentLoop(
+        client=_UnsupportedThenText(),
+        system="native-prompt",
+        fallback_system="text-prompt",
+        transcript=[],
+        tool_ctx=None,
+        config=LoopConfig(),
+    )
+    _ = [
+        e
+        async for e in loop.run(
+            "看看", prime={"tool": "read_progress", "args": {}}
+        )
+    ]
+    assert any(
+        m.get("role") == "user" and "[tool result] prime-result" in (m.get("content") or "")
+        for m in loop.transcript
+    )
+    assert not any(m.get("role") == "tool" for m in loop.transcript)
+
+
+@pytest.mark.asyncio
+async def test_native_invalid_args_not_executed_then_retry_succeeds(monkeypatch):
+    """工具参数不合 schema：不执行、发失败步、回喂示例；模型改对后再执行。"""
+    executed = {"n": 0}
+
+    async def fake_run_tool(ctx, name, args):
+        executed["n"] += 1
+        return ToolResult(ok=True, summary="ok")
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    client = FakeNativeClient(
+        [
+            ("", [_tc(0, "read_progress", {"bogus": 1})]),
+            ("", [_tc(1, "read_progress", {})]),
+            ("看完了。", []),
+        ]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    assert executed["n"] == 1  # 坏参数那次没有执行
+    failed = [e for e in events if e["type"] == "step_end" and e.get("ok") is False]
+    assert failed and "参数不符合格式" in failed[0]["resultNote"]
+    tool_rows = [m for m in loop.transcript if m.get("role") == "tool"]
+    assert any("未知参数" in (m.get("content") or "") for m in tool_rows)
+    assert loop.result.final_reply == "看完了。"
+
+
+@pytest.mark.asyncio
+async def test_native_invalid_args_limit_turns_error(monkeypatch):
+    async def fake_run_tool(ctx, name, args):
+        raise AssertionError("不应执行")
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    bad = ("", [_tc(0, "read_progress", {"bogus": 1})])
+    client = FakeNativeClient([bad, bad, bad])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    err = next(e for e in events if e["type"] == "error")
+    assert err.get("errorType") == "InvalidToolArgs"
+    assert loop.result.final_reply == ""
+
+
+@pytest.mark.asyncio
+async def test_native_valid_call_with_leaked_text_is_sanitized(monkeypatch):
+    """合法 tool_calls 与正文工具标记同时出现：正文只留标记前叙述，标记不上屏/入历史。"""
+    _fake_tool(monkeypatch)
+    client = FakeNativeClient(
+        [
+            (
+                '先看一眼。\n<tool_call>{"name":"read_progress","arguments":{}}</tool_call>',
+                [_tc(0, "read_progress", {})],
+            ),
+            ("看完了。", []),
+        ]
+    )
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    narr = "".join(
+        e.get("text", "") for e in events if e["type"] in ("narration", "narration_delta")
+    )
+    assert "tool_call" not in narr
+    assert "先看一眼。" in narr
+    assistant_rows = [
+        m.get("content") or "" for m in loop.transcript if m.get("role") == "assistant"
+    ]
+    assert all("tool_call" not in c for c in assistant_rows)
+    assert loop.result.final_reply == "看完了。"
+
+
+@pytest.mark.asyncio
+async def test_arg_error_budget_stops_cross_tool_loop(monkeypatch):
+    """全局参数错误预算：未到单工具上限也会被总闸拦（防止换工具继续烧）。"""
+    async def fake_run_tool(ctx, name, args):
+        raise AssertionError("不应执行")
+
+    fake = Tool(
+        name="read_progress", kind="read", description="读进度", fn=fake_run_tool,
+        parameters={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(loop_mod, "get_tool", lambda n: fake if n == "read_progress" else None)
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    monkeypatch.setattr(loop_mod, "ARG_ERROR_BUDGET", 1)
+
+    bad = ("", [_tc(0, "read_progress", {"bogus": 1})])
+    client = FakeNativeClient([bad, bad])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [e async for e in loop.run("看看")]
+    err = next(e for e in events if e["type"] == "error")
+    assert err.get("errorType") == "InvalidToolArgs"
+    assert loop.result.final_reply == ""
