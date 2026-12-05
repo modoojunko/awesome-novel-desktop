@@ -721,7 +721,9 @@ details.cfg .inner { padding: 4px 14px 14px; }
 .benefit-row p { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
 
 /* ─── 专注模式 ─────────────────────────────────────────── */
-body.focus .col-tree, body.focus .col-progress, body.focus .wb .view.on.three-col .col-ai { display: none; }
+/* 右栏（aside.col-ai）已提壳层常驻（.wb-split > .col-ai）——不再嵌在 three-col 里，
+   旧作用域选择器匹配不到 → 专注模式只藏左树不藏右栏；改按 .wb 域命中 */
+body.focus .col-tree, body.focus .col-progress, body.focus .wb .col-ai { display: none; }
 body.focus .view.on.three-col { grid-template-columns: 1fr; }
 body.focus .editor-wrap { padding-inline: 8vw; }
 
