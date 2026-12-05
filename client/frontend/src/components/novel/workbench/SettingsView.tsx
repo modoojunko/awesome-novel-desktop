@@ -25,15 +25,14 @@ import {
 import { type SettingSaveHandle } from "@/components/novel/settings/FormField";
 import WorldSettingPanel from "@/components/novel/settings/world/WorldSettingPanel";
 import type { WorldPanelHandle } from "@/components/novel/settings/world/WorldSettingPanel";
-import StyleSettingForm, { type StylePanelHandle } from "@/components/novel/settings/StyleSettingForm";
+import StyleSettingForm from "@/components/novel/settings/StyleSettingForm";
 import BookScopeStrip from "@/components/novel/settings/BookScopeStrip";
 import ImportChoiceModal from "@/components/novel/settings/ImportChoiceModal";
 import { kbApi } from "@/lib/kbApi";
-import { styleKbApi, type StyleKbDraft } from "@/lib/styleApi";
 import KbSourceStrip from "@/components/novel/settings/KbSourceStrip";
-import HooksSettingForm, { type HookSaveState, type HooksPanelHandle } from "@/components/novel/settings/HooksSettingForm";
-import CharacterManager, { type CharGateHint } from "@/components/novel/settings/CharacterManager";
+import HooksSettingForm, { type HookSaveState } from "@/components/novel/settings/HooksSettingForm";
 import { type CharAiCtx } from "@/lib/characterModel";
+import CharacterManager, { type CharGateHint } from "@/components/novel/settings/CharacterManager";
 import { charactersApi } from "@/lib/charactersApi";
 import ModelSettingForm from "@/components/novel/settings/ModelSettingForm";
 import StoryArcForm, { type ArcFormHandle, type ArcAiAction } from "@/components/novel/settings/StoryArcForm";
@@ -45,13 +44,8 @@ import GenreSettingForm, {
 import { INTRO_SEGMENTS, INTRO_FORMULA, DONT_DO, INTRO_MAX_LEN, TABOO_RULES } from "@/lib/introTemplate";
 import { GENRE_DEFINITION } from "@/lib/genreVocab";
 import { useModelStatus } from "@/hooks/useModelStatus";
-import { useFeature } from "@/hooks/useTier";
 import { upgradeHintOf } from "@/lib/features";
 import type { AiState } from "@/types/api-config";
-import AiWriterAssistant, {
-  CharsAiRail,
-  type AiCapabilityRow,
-} from "@/components/novel/AiWriterAssistant";
 import AiCardModal, { type AiCardState } from "@/components/novel/settings/AiCardModal";
 import {
   ChangeReceiptBar,
@@ -217,6 +211,7 @@ export default function SettingsView({
   const arcFormRef = useRef<ArcFormHandle>(null);
   const genreRef = useRef<GenreHandle>(null);
   const introRef = useRef<IntroHandle>(null);
+  const worldRef = useRef<WorldPanelHandle>(null);
   // 可见写回注册（c-agent-visible-page-fill）：只在简介面板注册 story:synopsis；
   // applier 再查 isReady（加载完成且无加载错误），未就绪返回 null 让 dock 回落后台写。
   useEffect(() => {
@@ -315,117 +310,9 @@ export default function SettingsView({
   /** 世界面板句柄：save 落库；runAi 由右栏 AI 卡/格头快捷钮调用（world-setting-v2）。 */
 // D13：AI 行的门控只读后端 ai_state 一次分派（不再 useFeature + 本地推导两处判）
   const { aiState, aiMessage, refresh: refreshAiState } = useModelStatus(projectId);
-  /** AI 行运行态（受控下发给卡片）：点即置位、promise 落地即清，用户看得见后台在跑。 */
-  const [aiRunningKey, setAiRunningKey] = useState<string | null>(null);
-  const aiRowBusyRef = useRef(false);
-  const runIntroAi = useCallback(async (key: string, action: IntroAiAction) => {
-    if (aiRowBusyRef.current) return;
-    aiRowBusyRef.current = true;
-    setAiRunningKey(key);
-    try {
-      await introRef.current?.runAi(action);
-    } finally {
-      aiRowBusyRef.current = false;
-      setAiRunningKey(null);
-    }
-    },
-    [],
-  );
-  const runGenreAi = useCallback(
-    async (key: string, field: GenreAiField, opts?: { multi?: boolean }) => {
-    if (aiRowBusyRef.current) return;
-    aiRowBusyRef.current = true;
-    setAiRunningKey(key);
-    try {
-      await genreRef.current?.runAi(field, opts);
-    } finally {
-      aiRowBusyRef.current = false;
-      setAiRunningKey(null);
-    }
-  }, []);
-  const worldRef = useRef<WorldPanelHandle>(null);
-  const runWorldAi = useCallback(
-    async (key: string) => {
-      if (aiRowBusyRef.current) return;
-      aiRowBusyRef.current = true;
-      setAiRunningKey(key);
-      try {
-        await worldRef.current?.runAi(key);
-      } finally {
-        aiRowBusyRef.current = false;
-        setAiRunningKey(null);
-      }
-    },
-    [],
-  );
-  const charsRef = formRef;
-  const runCharsAi = useCallback(
-    async (key: string) => {
-      if (aiRowBusyRef.current) return;
-      aiRowBusyRef.current = true;
-      setAiRunningKey(key);
-      try {
-        await (charsRef.current as { runAi?: (k: string) => Promise<void> } | null)?.runAi?.(
-          key,
-        );
-      } finally {
-        aiRowBusyRef.current = false;
-        setAiRunningKey(null);
-      }
-    },
-    [charsRef],
-  );
-  /** 伏笔面板句柄：save/confirm 走 formRef；runAi 为伏笔右栏专属分发（批2） */
-  const hooksRef = useRef<HooksPanelHandle>(null);
-  const runHooksAi = useCallback(async (key: string) => {
-    if (aiRowBusyRef.current) return;
-    aiRowBusyRef.current = true;
-    setAiRunningKey(key);
-    try {
-      await hooksRef.current?.runAi?.(key);
-    } finally {
-      aiRowBusyRef.current = false;
-      setAiRunningKey(null);
-    }
-  }, []);
-  /** 文风面板句柄（style-settings-v2）：save/confirm 走 formRef；runAi 为文风右栏分发 */
-  const styleRef = useRef<StylePanelHandle>(null);
-  const runStyleAi = useCallback(async (key: string) => {
-    if (aiRowBusyRef.current) return;
-    aiRowBusyRef.current = true;
-    setAiRunningKey(key);
-    try {
-      await styleRef.current?.runAi?.(key);
-    } finally {
-      aiRowBusyRef.current = false;
-      setAiRunningKey(null);
-    }
-  }, []);
-  const [charCtx, setCharCtx] = useState<CharAiCtx | null>(null);
   /** 按题材填文风（c-style-kb-fill）：进文风面板取一次草稿摘要，只用于右栏行的描述与置灰。 */
-  const kbOfficial = useFeature("kb-official");
-  const [styleKb, setStyleKb] = useState<StyleKbDraft | null>(null);
-  useEffect(() => {
-    if (panel !== "style") return;
-    if (!kbOfficial) {
-      setStyleKb(null);
-      return;
-    }
-    let alive = true;
-    styleKbApi
-      .draft(projectId)
-      .then((d) => {
-        if (alive) setStyleKb(d);
-      })
-      .catch(() => {
-        // 摘要失败＝行退回通用描述仍可点（点击时再取一次，失败给 toast）
-        if (alive) setStyleKb(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [panel, projectId, kbOfficial]);
-  /** 角色列表已载入且一张卡都没有（右栏空态「从简介立主角」入口判据） */
+  const [charCtx, setCharCtx] = useState<CharAiCtx | null>(null);
+  const [worldNoPower, setWorldNoPower] = useState(false);
   const [charEmpty, setCharEmpty] = useState(false);
   /** 角色列表已载入且至少有一张卡（右栏「起草角色」新建分支判据） */
   const [charHasCards, setCharHasCards] = useState(false);
@@ -460,259 +347,6 @@ export default function SettingsView({
     }
     toast.info("这是会员功能——开通后可用；标准（免费）写作能力完整");
   }, []);
-  // 简介右栏 AI 四能力（并列，非先后流程）——onClick 经 introRef 调面板内 runAi
-  // 前置守卫（D14/O-3）：补缺失未体检 → 置灰 + 「先体检」
-  // 起草（c-intro-ai-draft）是唯一从零起的能力：题材已定的空简介落地就靠它出第一版
-  const [introspected, setIntrospected] = useState(false);
-  const introAiRows = useMemo<AiCapabilityRow[]>(
-    () => [
-      {
-        key: "draft",
-        name: "AI 起草",
-        desc: "先答三个小问题（可跳过），出 3 条候选挑一条填入；不满意「换一个」重出",
-        onClick: () => runIntroAi("draft", "draft"),
-      },
-      {
-        key: "check",
-        name: "体检",
-        desc: "六段逐项查达标 / 缺失 + 扫禁忌，只提醒不拦确认",
-        onClick: () => {
-          setIntrospected(true);
-          return runIntroAi("check", "introspect");
-        },
-      },
-      {
-        key: "fill",
-        name: "补缺失",
-        desc: "只补缺的段，候选采纳才插入",
-        disabled: !introspected,
-        hint: introspected ? undefined : "先体检",
-        onClick: () => runIntroAi("fill", "fill"),
-      },
-      {
-        key: "polish",
-        name: "润色",
-        desc: "保你原意压 AI 味，前后对照采纳才替换",
-        onClick: () => runIntroAi("polish", "polish"),
-      },
-    ],
-    [introspected, runIntroAi],
-  );
-
-  // 现实向开关（世界面板上报）：右栏力量两行随之退场，原位一行灰字占位
-  const [worldNoPower, setWorldNoPower] = useState(false);
-
-  // 世界右栏五行（world-setting-v2）：四问生成 + 一致性体检（答案落对应格下）
-  const worldAiRows = useMemo<AiCapabilityRow[]>(() => {
-    const rows: AiCapabilityRow[] = [
-      { key: "stage", name: "世界舞台", desc: "这是个什么世界，故事发生在哪 · 输入：书名+简介+题材", onClick: () => runWorldAi("stage") },
-      { key: "factions", name: "势力", desc: "谁在和谁争、各自想要什么 · 输入：简介+历史旧账（若已写）", onClick: () => runWorldAi("factions") },
-      { key: "constraints", name: "世界铁律", desc: "为这个世界立几条不许破的硬边界 · 输入：01-05 已填内容", onClick: () => runWorldAi("constraints") },
-      { key: "check", name: "一致性体检", desc: "简介、题材、世界三方对照，扫矛盾与漏洞 · 只提醒不拦确认", onClick: () => runWorldAi("check") },
-    ];
-    if (!worldNoPower) {
-      rows.splice(1, 0,
-        { key: "power", name: "力量体系", desc: "力量叫什么、分几级、上限在哪 · 输入：01+题材+简介", onClick: () => runWorldAi("power") },
-        { key: "cost", name: "力量的代价", desc: "用它要付什么代价 · 输入：02+简介", onClick: () => runWorldAi("cost") },
-      );
-    }
-    return rows;
-  }, [runWorldAi, worldNoPower]);
-
-  // 主线右栏三行（storyline-settings-v2）：全部聚焦主线——他项设定只作输入，
-  // 结论只落主线面板字段；runAi 经 formRef（ArcFormHandle）分发，面板内自带在途互斥
-  const runArcAiRow = useCallback(
-    async (key: string, action: ArcAiAction) => {
-      if (aiRowBusyRef.current) return;
-      aiRowBusyRef.current = true;
-      setAiRunningKey(key);
-      try {
-        await arcFormRef.current?.runAi(action);
-      } finally {
-        aiRowBusyRef.current = false;
-        setAiRunningKey(null);
-      }
-    },
-    [],
-  );
-  const arcAiRows = useMemo<AiCapabilityRow[]>(
-    () => [
-      {
-        key: "draft",
-        name: "起草主线",
-        desc: "把你的简介扩写成从头到尾的完整故事，顺带把结局三问答了；散着说想法也行",
-        onClick: () => runArcAiRow("draft", "draft"),
-      },
-      {
-        key: "ending",
-        name: "结局校准",
-        desc: "帮你把结局三问捋顺，和你的题材对味",
-        onClick: () => runArcAiRow("ending", "calibrate"),
-      },
-      {
-        key: "check",
-        name: "主线体检",
-        desc: "看看故事讲不讲得通、结尾接不接得上开头——只提醒，不拦你确认",
-        onClick: () => runArcAiRow("check", "check"),
-      },
-    ],
-    [runArcAiRow],
-  );
-
-  // 题材右栏四行（02-05 各答各题；01 题材目录不走 AI；06 剧情轨道已退役——归主线规划）
-  const genreAiRows = useMemo<AiCapabilityRow[]>(
-    () => [
-      {
-        key: "m1",
-        name: "主要看什么",
-        desc: "直接给几个看点，你**勾选**采纳（可多选/单选，也可以都别勾、自己写）。输入：题材 + 书名 + 简介 + 你已写的那句话",
-        onClick: () => runGenreAi("m1", "core_promise", { multi: true }),
-      },
-      {
-        key: "m2",
-        name: "绝对禁止",
-        desc: "本格问题：这本书绝不出现什么？输入：题材 + 02 的承诺 + 简介",
-        onClick: () => runGenreAi("m2", "forbidden_list"),
-      },
-      {
-        key: "m3",
-        name: "吃苦指数",
-        desc: "本格问题：主角得到好处，要付多大代价？输入：题材 + 02 的承诺 + 03 的禁项",
-        onClick: () => runGenreAi("m3", "cost_ratio"),
-      },
-      {
-        key: "m4",
-        name: "本小说斗什么",
-        desc: "本格问题：全书主要斗的是什么？输入：题材 + 02 的承诺 + 简介",
-        onClick: () => runGenreAi("m4", "battlefield"),
-      },
-    ],
-    [runGenreAi],
-  );
-
-  // 伏笔右栏四行（foreshadow-settings-v2；data-aiact h1-h4）：h2/h4 无选中置灰＋hint；
-  // 行点击经 hooksRef 分发（伏笔面板 runAi；批2 起草/体检为真能力，h2/h4 留批3）
-  const foreshadowAiRows = useMemo<AiCapabilityRow[]>(
-    () => [
-      {
-        key: "h1",
-        name: "起草伏笔",
-        desc: "按你的简介＋题材＋世界＋主线给 3 条候选，勾选采纳 · 输入：简介＋题材＋世界＋主线",
-        onClick: () => runHooksAi("h1"),
-      },
-      {
-        key: "h2",
-        name: "拟收束方案",
-        desc: "对当前选中的伏笔给收束方案 · 采纳后写入收束记录并移入已收束 · 输入：当前伏笔＋主线＋已写章纲",
-        disabled: !hookCtx,
-        hint: hookCtx ? undefined : "先选一条伏笔",
-        onClick: () => runHooksAi("h2"),
-      },
-      {
-        key: "h3",
-        name: "埋坑体检",
-        desc: "扫全部活跃伏笔 × 已写章纲：埋了没还的点名，给出建议收束章 · 只提醒不拦确认；章纲未建时降级为纯台账自检",
-        onClick: () => runHooksAi("h3"),
-      },
-      {
-        key: "h4",
-        name: "查一致性",
-        desc: "只查当前选中伏笔 × 简介/题材/世界：钩子是否与设定矛盾、代价是否对得上 · 只提醒不拦确认",
-        disabled: !hookCtx,
-        hint: hookCtx ? undefined : "先选一条伏笔",
-        onClick: () => runHooksAi("h4"),
-      },
-    ],
-    [hookCtx, runHooksAi],
-  );
-
-  // 文风右栏五行（style-settings-v2；data-aiact s1-s4；c-style-kb-fill 增首行）：
-  // 首行「按题材填文风」读官方写作知识库＝kb-official（PRO 起）；标准/免费档
-  // 行级锁定并走 PRO 升级出口，不请求 kb-draft（避免进面板即被 403 弹窗）。
-  // 蒸馏＝style-quant（MAX 专属，三档拆 key）——maxlk 锁视觉但保持可点，非 MAX 点击
-  // 端内直出升级口（member-block），不发请求；前端快照误放行时后端 style-quant 门
-  // 403 兜底。（AiWriterAssistant 行契约：锁定行 SHALL NOT disabled——吞 click 即无出口）
-  const styleQuant = useFeature("style-quant");
-  const styleAiRows = useMemo<AiCapabilityRow[]>(() => {
-    const kbTheme = styleKb?.theme ?? "";
-    const kbTotal = styleKb?.counts?.total ?? 0;
-    const kbEmpty = !!styleKb && (!kbTheme || kbTotal === 0);
-    return [
-      {
-        key: "kb",
-        name: "按题材填文风",
-        desc: !kbOfficial
-          ? "官方写作知识库是 PRO 权益；升级后可按题材取文风草稿，采纳才进表单。"
-          : !styleKb
-            ? "按这本书的题材，从知识库里找一份文风起点。"
-            : !kbTheme
-              ? "还没定题材，不知道该按哪个题材取。"
-              : kbTotal === 0
-                ? `知识库里还没有${kbTheme}的写法——先拆一本同题材的书，或者去知识库记几条。`
-                : `这本书是${kbTheme}，库里有 ${kbTotal} 条同题材的写法。点开挑一挑，采纳就填进文风页。`,
-        badge: kbOfficial ? undefined : <span className="pill pill-warn">{upgradeHintOf("kb-official")}</span>,
-        disabled: kbOfficial && kbEmpty,
-        hint: !kbOfficial ? undefined : !kbTheme ? "先定题材" : "库是空的",
-        ungated: true,
-        variant: kbOfficial ? undefined : "maxlk",
-        runningHint: "正在翻知识库…",
-        odId: "ai-style-kb",
-        onClick: () => {
-          if (!kbOfficial) {
-            window.dispatchEvent(
-              new CustomEvent("member-block", {
-                detail: { message: `按题材填文风为 ${upgradeHintOf("kb-official")}——升级后解锁` },
-              }),
-            );
-            return;
-          }
-          runStyleAi("kb");
-        },
-      },
-      {
-        key: "distill",
-        name: "蒸馏我的文风",
-        desc: "交 3,000–10,000 字你认可的案例 → 出「作者画像」给你确认 → 六行基线落卡 · 输入：粘贴文本、novel-samples 或已归档章节",
-        badge: styleQuant ? undefined : <span className="pill pill-warn">{upgradeHintOf("style-quant")}</span>,
-        variant: styleQuant ? undefined : "maxlk",
-        onClick: () => {
-          if (!styleQuant) {
-            // 端内直出升级口（zhuque 行先例）；后端 style-quant 门仍是权威兜底。
-            // 档位口径走 upgradeHintOf 单源（行内徽标同句），不写死档位名
-            window.dispatchEvent(
-              new CustomEvent("member-block", {
-                detail: { message: `文风蒸馏为 ${upgradeHintOf("style-quant")}——升级后解锁` },
-              }),
-            );
-            return;
-          }
-          runStyleAi("distill");
-        },
-      },
-      {
-        key: "polish",
-        name: "润色文字文风",
-        desc: "按题材文字文风＋简介起草或润色三区，采纳才写回 · 输入：题材＋简介",
-        onClick: () => runStyleAi("polish"),
-      },
-      {
-        key: "check",
-        name: "锚定体检",
-        desc: "文字文风三区锚定自检：身份/红线/手法是否自洽，并与禁用词/句式规则同源对齐 · 只提醒不拦确认",
-        onClick: () => runStyleAi("check"),
-      },
-      {
-        key: "fewshot",
-        name: "例句提炼",
-        desc: "从已归档正文里挑 1–3 条最能代表文风的句子 · 输入：已归档章节",
-        onClick: () => runStyleAi("fewshot"),
-      },
-    ];
-  }, [runStyleAi, styleQuant, styleKb, kbOfficial]);
-
-  useEffect(() => {
-    if (initialPanel) setPanel(normalizePanel(initialPanel));
-  }, [initialPanel]);
 
   // 页签回默认主页（c-write-home-rail-anchor）：重复点「设定」→ 面板拨回默认项。
   // 只认值变化（首帧的 0 不算），回执由既有 [panel] effect 一并清。
@@ -1142,9 +776,7 @@ export default function SettingsView({
                 <KbSourceStrip projectId={projectId} scope="style" />
                 <StyleSettingForm
                   ref={(h) => {
-                    // 双 ref：formRef 供 panel-foot save/confirm；styleRef 供右栏 runAi 分发
                     (formRef as React.MutableRefObject<SettingSaveHandle | null>).current = h;
-                    styleRef.current = h;
                   }}
                   projectId={projectId}
                   settingKey="style"
@@ -1156,9 +788,7 @@ export default function SettingsView({
             {panel === "foreshadow" && (
               <HooksSettingForm
                 ref={(h) => {
-                  // 双 ref：formRef 供 panel-foot save/confirm；hooksRef 供右栏 runAi 分发
                   (formRef as React.MutableRefObject<SettingSaveHandle | null>).current = h;
-                  hooksRef.current = h;
                 }}
                 projectId={projectId}
                 settingKey="hooks"
