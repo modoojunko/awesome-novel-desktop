@@ -143,7 +143,7 @@ export function scanResidue(dbPath) {
  */
 function applyInContainer(plan, log, dbPath) {
   const { execFileSync } = require("node:child_process");
-  const container = process.env.E2E_CLIENT_BACKEND_CONTAINER || "ai-novel-client-backend";
+  const container = clientContainerName();
   const payload = JSON.stringify({
     db: path.basename(dbPath), // 库名随版本变（novel-v{版本}.db / novel-dev.db），按宿主同名取
     novels: plan.testBooks.map((b) => ({ id: b.id, root_path: b.root_path || "" })),
@@ -295,8 +295,9 @@ export function sweepResidue({
     log(
       ok
         ? "· 已重启 C端 后端（清库后让它重开库，避免旧句柄读到已删行）"
-        : "· ⚠️ 未能重启 C端 后端：请手动 `docker restart ai-novel-client-backend`，" +
-          "否则后端持有已删除的 WAL、后续写入重启后会丢",
+        : "· ⚠️ 未能重启 C端 后端：请手动 `docker restart " +
+          clientContainerName() +
+          "`，否则后端持有已删除的 WAL、后续写入重启后会丢",
     );
   }
   return { applied: true, dirsRemoved, ...plan };
@@ -309,14 +310,20 @@ export function sweepResidue({
  * 解析项目，worktree/并行栈场景下解析到错误项目，曾把另一套栈的容器改名/重建搅局
  * （全量 e2e 中途 123 秒挂的根因）。容器名与被扫的 DEFAULT_DB 数据目录恒同源
  * （compose 的 container_name 硬编码），docker restart 只动这一个容器，不可能波及
- * 别的项目；容器名可用 E2E_CLIENT_BACKEND_CONTAINER 覆盖（真正并行的隔离栈场景）。
+ * 别的项目；隔离栈可用 E2E_CLIENT_CONTAINER 或 E2E_CLIENT_BACKEND_CONTAINER 覆盖。
  */
+function clientContainerName() {
+  return (
+    process.env.E2E_CLIENT_CONTAINER ||
+    process.env.E2E_CLIENT_BACKEND_CONTAINER ||
+    "ai-novel-client-backend"
+  );
+}
+
 function tryRestartBackend(log) {
   try {
     const { execFileSync } = require("node:child_process");
-    const container =
-      process.env.E2E_CLIENT_BACKEND_CONTAINER || "ai-novel-client-backend";
-    execFileSync("docker", ["restart", container], {
+    execFileSync("docker", ["restart", clientContainerName()], {
       stdio: "pipe",
       timeout: 60_000,
     });

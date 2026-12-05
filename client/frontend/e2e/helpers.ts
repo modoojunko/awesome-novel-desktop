@@ -1,9 +1,18 @@
 import fs from "fs";
+import path from "path";
 
 import { expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
 // 隔离栈错峰端口：E2E_CLIENT_API_URL 覆盖（默认仍是主栈 8000）
 export const BASE_URL = process.env.E2E_CLIENT_API_URL || "http://localhost:8000";
+
+/** 解析 E2E 数据目录；相对路径按旧约定挂在工作树根，绝对路径原样使用。 */
+export function e2eDataPath(...segments: string[]) {
+  const root = (process.env.E2E_DATA_ROOT || ".docker-data").trim();
+  return path.isAbsolute(root)
+    ? path.join(root, ...segments)
+    : path.resolve(process.cwd(), "..", "..", root, ...segments);
+}
 
 export function url(hashPath: string) {
   return `${BASE_URL}/#${hashPath}`;
