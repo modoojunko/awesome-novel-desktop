@@ -5,16 +5,15 @@ import { test, expect, type Page } from "@playwright/test";
 import { cleanupSessionNovels, stableClick } from "./helpers";
 
 /**
- * c-prompt-pack-client 6.1 · 写作能力（提示词包）四态卡 E2E。
+ * 写作能力（提示词包）四态 E2E——现行活链版（旧 PromptPackCard 卡随死组件退役）。
  *
- * 口径（design D5 状态×界面矩阵）：
- * - ready / syncing＝全静默（卡不渲染）；
- * - failed→「重新获取」＋「复制诊断信息」；
- * - tier_denied→「该能力随 MAX 提供」＋去升级（走 member-block 全局升级出口）；
- * - missing→登录语义卡（已登录显示重新获取）；
- * - 「重新获取」→ /prompt-pack/check 触发＋1s 轮询 status，ready 后卡片消失。
+ * 口径（PromptPackModal × NovelListPage 静默探测）：
+ * - 探测未装（非 dev）→ 自动首装弹窗（modal 自行 POST /check 开跑＋1s 轮询 status）；
+ *   status failed→失败态「写作能力没有就绪」＋「重新获取」（pack-retry）→ ready 后 done 收口；
+ * - status tier_denied→「去升级」走 member-block 全局升级出口；
+ * - 探测已装 ready＝全静默（不自动弹窗；账号菜单「写作能力」hint「已就绪 vX」）。
  *
- * 打桩口径与 expiry-notice 同源（verify 桩驱动；本地 prompt-pack 端点桩避免真同步）。
+ * 打桩口径与 expiry-notice 同源（verify 桩驱动；probe/check/status 本地桩避免真同步）。
  * 真链（假 CDN＋测试签名钥的 force 模式）见 backend 侧 test_prompt_pack_sync。
  */
 
@@ -84,6 +83,7 @@ async function stubPack(
   packStub: () => PackStub,
   statusStub?: () => PackStub,
   token?: string,
+  probeStub?: () => Record<string, unknown>,
 ) {
   // AuthGuard 判据＝localStorage token（config-page.spec 同款种子）；缺种子会落登录页
   if (token) await page.addInitScript((t) => localStorage.setItem("auth_token", t), token);
@@ -100,6 +100,17 @@ async function stubPack(
   await page.route("**/api/prompt-pack/check", (r) => r.fulfill({ json: { started: true } }));
   await page.route("**/api/prompt-pack/status", (r) =>
     r.fulfill({ json: (statusStub ?? packStub)() }),
+  );
+  // 书架静默探测（NovelListPage）：默认「已装 ready」＝全静默；探测桩随用例覆写
+  await page.route("**/api/prompt-pack/probe", (r) =>
+    r.fulfill({
+      json: probeStub?.() ?? {
+        installed_version: "7",
+        latest_version: "7",
+        update_available: false,
+        source: "pack",
+      },
+    }),
   );
 }
 
@@ -131,84 +142,91 @@ async function seedBook(page: Page, token: string): Promise<string> {
   return pid;
 }
 
-async function enterChapter(page: Page) {
-  await page.reload();
-  await page.locator(".mtab", { hasText: "写作" }).click();
-  await page.locator(".col-tree .ch").first().click();
-}
-
-test.describe("写作能力四态卡", () => {
-  test.fixme("failed：重新获取→轮询到 ready 后卡片消失（全静默）", async ({ page }) => {
-  // PromptPackCard（卡）现仅挂在死组件 AiWriterAssistant（应用零可达）；现行 pack
-  // 活链＝PromptPackModal（AcctMenu → openPackModal，账号菜单「写作能力」入口）——
-  // 四态 e2e 待改走该活入口重设计（无需 agent 桩）
-    test.setTimeout(120_000);
+test.describe("写作能力（提示词包）四态", () => {
+  test("failed：自动首装弹窗→重新获取→轮询到 ready 后 done 收口", async ({ page }) => {
+    test.setTimeout(90_000);
     const { token, username } = await sRegisterAndLogin();
     const restore = await writeOAuthSession(token, username);
     try {
-      let st: PackStub = { phase: "failed", reason: "cdn_unreachable" };
+      let st: PackStub = { phase: "failed", reason: "cdn_unreachable", tier: "pro" };
       await stubPack(
         page,
         () => ({ ...st, tier: "pro", version: "7" }),
         () => ({ ...st, tier: "pro", version: "7" }),
         token,
+        // 书架探测＝未装（非 dev）→ 自动首装弹窗（modal 自行 POST /check 开跑）
+        () => ({ installed_version: "", latest_version: "", update_available: false, source: "pack" }),
       );
-      await seedBook(page, token);
-      await enterChapter(page);
+      await page.goto(`${ORIGIN}/#/novels`);
 
-      const card = page.getByTestId("pack-card");
-      await expect(card).toBeVisible({ timeout: 15000 });
-      await expect(card).toContainText("写作能力没有就绪");
+      // check 已触发＋轮询 status=failed → 失败态：未就绪文案＋「重新获取」
+      await expect(page.getByTestId("pack-retry")).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText("写作能力没有就绪")).toBeVisible();
 
-      // 点「重新获取」后 status 转 ready → 轮询命中 → 卡消失
+      // 「重新获取」后 status 转 ready → 轮询命中 → done 收口，关闭即静默
       st = { phase: "ready", version: "7" };
-      await card.getByRole("button", { name: "重新获取" }).click();
-      await expect(page.getByTestId("pack-card")).toBeHidden({ timeout: 20000 });
+      await page.getByTestId("pack-retry").click();
+      await expect(page.getByTestId("pack-done-close")).toBeVisible({ timeout: 20_000 });
+      await page.getByTestId("pack-done-close").click();
+      await expect(page.locator(".modal")).toHaveCount(0);
     } finally {
       await cleanupSessionNovels(ORIGIN, token);
       restore();
     }
   });
 
-  test.fixme("tier_denied：去升级走 member-block 全局升级出口", async ({ page }) => {
-  // PromptPackCard（卡）现仅挂在死组件 AiWriterAssistant（应用零可达）；现行 pack
-  // 活链＝PromptPackModal（AcctMenu → openPackModal，账号菜单「写作能力」入口）——
-  // 四态 e2e 待改走该活入口重设计（无需 agent 桩）
-    test.setTimeout(120_000);
+  test("tier_denied：失败态「去升级」走 member-block 全局升级出口", async ({ page }) => {
+    test.setTimeout(90_000);
     const { token, username } = await sRegisterAndLogin();
     const restore = await writeOAuthSession(token, username);
     try {
-      await stubPack(page, () => ({ phase: "tier_denied", reason: "tier" }), undefined, token);
-      await seedBook(page, token);
-      await enterChapter(page);
+      await stubPack(
+        page,
+        () => ({ phase: "tier_denied", reason: "tier", tier: "pro", version: "7" }),
+        () => ({ phase: "tier_denied", reason: "tier", tier: "pro", version: "7" }),
+        token,
+        () => ({ installed_version: "", latest_version: "", update_available: false, source: "pack" }),
+      );
+      await page.goto(`${ORIGIN}/#/novels`);
 
-      const card = page.getByTestId("pack-card");
-      await expect(card).toBeVisible({ timeout: 15000 });
-      await expect(card).toContainText("该能力随 MAX 提供");
-      await card.getByRole("button", { name: "去升级" }).click();
-      await expect(page.locator(".modal", { hasText: "升级套餐解锁" })).toBeVisible({
-        timeout: 10000,
+      // 轮询 status=tier_denied → 失败态转 denied 分支：「去升级」
+      const upgrade = page.getByRole("button", { name: "去升级" });
+      await expect(upgrade).toBeVisible({ timeout: 20_000 });
+      await upgrade.click();
+      // member-block 全局升级出口（pack＝MAX 语境，标题「升级套餐解锁」）
+      await expect(
+        page.getByRole("dialog").getByRole("heading", { name: "升级套餐解锁" }),
+      ).toBeVisible({ timeout: 10_000 });
+    } finally {
+      await cleanupSessionNovels(ORIGIN, token);
+      restore();
+    }
+  });
+
+  test("ready：全静默（不自动弹窗；菜单 hint「已就绪」）", async ({ page }) => {
+    test.setTimeout(90_000);
+    const { token, username } = await sRegisterAndLogin();
+    const restore = await writeOAuthSession(token, username);
+    try {
+      await stubPack(
+        page,
+        () => ({ phase: "ready", tier: "pro", version: "7" }),
+        undefined,
+        token,
+        // 书架探测＝已装 ready → 无更新不弹窗
+        () => ({ installed_version: "7", latest_version: "7", update_available: false, source: "pack" }),
+      );
+      await page.goto(`${ORIGIN}/#/novels`);
+
+      // 探测 settled 后仍无任何弹窗（全静默）
+      await page.waitForTimeout(2_500);
+      await expect(page.locator(".modal")).toHaveCount(0);
+
+      // 菜单 hint 读探测缓存与 verify：已就绪 v7
+      await page.locator('[data-od-id="acct-trigger"]').click();
+      await expect(page.getByTestId("acct-menu-pack-hint")).toHaveText("已就绪 v7", {
+        timeout: 10_000,
       });
-    } finally {
-      await cleanupSessionNovels(ORIGIN, token);
-      restore();
-    }
-  });
-
-  test.fixme("ready：全静默（卡不渲染）", async ({ page }) => {
-  // PromptPackCard（卡）现仅挂在死组件 AiWriterAssistant（应用零可达）；现行 pack
-  // 活链＝PromptPackModal（AcctMenu → openPackModal，账号菜单「写作能力」入口）——
-  // 四态 e2e 待改走该活入口重设计（无需 agent 桩）
-    test.setTimeout(120_000);
-    const { token, username } = await sRegisterAndLogin();
-    const restore = await writeOAuthSession(token, username);
-    try {
-      await stubPack(page, () => ({ phase: "ready", version: "7" }), undefined, token);
-      await seedBook(page, token);
-      await enterChapter(page);
-
-      await expect(page.locator(".rail-assist").first()).toBeVisible({ timeout: 15000 });
-      await expect(page.getByTestId("pack-card")).toHaveCount(0);
     } finally {
       await cleanupSessionNovels(ORIGIN, token);
       restore();
