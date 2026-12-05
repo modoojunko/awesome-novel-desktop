@@ -172,7 +172,8 @@ test("剧情区手写编辑全链：写一条/加一条/删一条，自动保存
 
 test.fixme("抽卡三版：角标＋共用首尾；采纳整表替换（明示 N 条）＋回执窗口内撤销＋3 秒自动消失", async ({ page, request }) => {
   // 旧右栏剧情推演行（og-plot-draw）随 #1134 退役；现行入口＝对话框 chip
-  // draw_plot_cards（走 agent SSE → onPlotDraw 链）——e2e 待按 agent 桩重设计
+  // draw_plot_cards（走 agent 命令，产物卡在对话框内交付，PlotDrawModal 已不可达）
+  // ——e2e 待按对话框产物卡断言重设计
   const { restore, token } = await setupSession(page);
   try {
     const pid = await createNovelWithChapter(page, `剧情抽卡${Date.now() % 100000}`);
@@ -228,7 +229,7 @@ test.fixme("抽卡三版：角标＋共用首尾；采纳整表替换（明示 N
 
 test.fixme("免费锁定：剧情卡置灰禁点＋升级出口；手写剧情照常可用", async ({ page, request }) => {
   // 旧右栏行级门控（og-plot-draw 置灰＋og-upgrade-btn）随 #1134 退役；手写剧情落库链
-  // 仍活（OgPane 手写行）——门控断言待对话框 chip 门控 e2e 补齐后一并重设计
+  // 仍活（OgPane 手写行）——门控断言随对话框 agent 流程 e2e 一并重设计
   const { restore, token } = await setupSession(page, "none");
   try {
     const pid = await createNovelWithChapter(page, `剧情免费${Date.now() % 100000}`);

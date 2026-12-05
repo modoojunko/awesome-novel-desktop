@@ -149,7 +149,8 @@ async function openCastReviewViaDock(page: Page) {
 
 test.describe.configure({ timeout: 90000 }); // 建书链路慢栈预算（默认 30s 不够六步断言）
 
-test("盘点零新增一行收场（盘点收标准档，种 standard）", async ({ page }) => {  const { restore } = await setupSession(page, "standard");
+test("盘点零新增一行收场（盘点收标准档，种 standard）", async ({ page }) => {
+  const { restore } = await setupSession(page, "standard");
   try {
     await createNovelWithChapter(page, `e2e 零新增 ${Date.now()}`);
     await page.route("**/cast/ai-review", (r) => r.fulfill({ json: REVIEW_ZERO }));
@@ -161,7 +162,8 @@ test("盘点零新增一行收场（盘点收标准档，种 standard）", async
   }
 });
 
-test("抽卡→建卡并写入全链：PUT 名单＋建卡扩参载荷＋三处落账回执", async ({ page }) => {  const { restore } = await setupSession(page, "trial");
+test("抽卡→建卡并写入全链：PUT 名单＋建卡扩参载荷＋三处落账回执", async ({ page }) => {
+  const { restore } = await setupSession(page, "trial");
   try {
     await createNovelWithChapter(page, `e2e 建卡写入 ${Date.now()}`);
     await page.route("**/cast/ai-review", (r) => r.fulfill({ json: REVIEW_TWO_GAPS }));
@@ -205,7 +207,8 @@ test("抽卡→建卡并写入全链：PUT 名单＋建卡扩参载荷＋三处�
   }
 });
 
-test("手填空格形态：不露 AI 预填、无「返回换一张」（种 standard，盘点可开）", async ({ page }) => {  const { restore } = await setupSession(page, "standard");
+test("手填空格形态：不露 AI 预填、无「返回换一张」（种 standard，盘点可开）", async ({ page }) => {
+  const { restore } = await setupSession(page, "standard");
   try {
     await createNovelWithChapter(page, `e2e 手填形态 ${Date.now()}`);
     await page.route("**/cast/ai-review", (r) => r.fulfill({ json: REVIEW_TWO_GAPS }));
@@ -222,7 +225,8 @@ test("手填空格形态：不露 AI 预填、无「返回换一张」（种 sta
   }
 });
 
-test("换一批 exclude 请求体带（轴＋称呼＋人设）组合", async ({ page }) => {  const { restore } = await setupSession(page, "trial");
+test("换一批 exclude 请求体带（轴＋称呼＋人设）组合", async ({ page }) => {
+  const { restore } = await setupSession(page, "trial");
   try {
     await createNovelWithChapter(page, `e2e 换一批 ${Date.now()}`);
     await page.route("**/cast/ai-review", (r) => r.fulfill({ json: REVIEW_TWO_GAPS }));
@@ -249,7 +253,8 @@ test("换一批 exclude 请求体带（轴＋称呼＋人设）组合", async ({
   }
 });
 
-test("抽卡失败三出口（重试/自己填/先不抽了）", async ({ page }) => {  const { restore } = await setupSession(page, "trial");
+test("抽卡失败三出口（重试/自己填/先不抽了）", async ({ page }) => {
+  const { restore } = await setupSession(page, "trial");
   try {
     await createNovelWithChapter(page, `e2e 抽卡失败 ${Date.now()}`);
     await page.route("**/cast/ai-review", (r) => r.fulfill({ json: REVIEW_TWO_GAPS }));
@@ -267,7 +272,8 @@ test("抽卡失败三出口（重试/自己填/先不抽了）", async ({ page }
   }
 });
 
-test("多缺人回程：写完一个回结果页，第二个继续可处理", async ({ page }) => {  const { restore } = await setupSession(page, "trial");
+test("多缺人回程：写完一个回结果页，第二个继续可处理", async ({ page }) => {
+  const { restore } = await setupSession(page, "trial");
   try {
     await createNovelWithChapter(page, `e2e 多缺人 ${Date.now()}`);
     await page.route("**/cast/ai-review", (r) => r.fulfill({ json: REVIEW_TWO_GAPS }));
