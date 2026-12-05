@@ -185,7 +185,10 @@ const DRAFT_STUB = {
 };
 
 test.describe.serial("伏笔 AI 链路（批2）", () => {
-  test("① 起草：3 候选→取消勾选 1→采纳 2 条→回执撤销精确回滚", async ({
+  test.fixme("① 起草：3 候选→取消勾选 1→采纳 2 条→回执撤销精确回滚", async ({
+  // 旧右栏 AI 四行（data-aiact h1-h4）随 #1134 退役：h1/h3 收编对话框 agent
+  // （HooksSettingForm 空态钮只分派 onAskAssistant），h2/h4 已无面板触发钮——
+  // e2e 待按 agent 桩＋对话框产物卡重设计
     page,
     request,
   }) => {
@@ -255,7 +258,10 @@ test.describe.serial("伏笔 AI 链路（批2）", () => {
     }
   });
 
-  test("② 体检：warn 行点击跳转——选中对应伏笔＋聚焦计划收束字段", async ({
+  test.fixme("② 体检：warn 行点击跳转——选中对应伏笔＋聚焦计划收束字段", async ({
+  // 旧右栏 AI 四行（data-aiact h1-h4）随 #1134 退役：h1/h3 收编对话框 agent
+  // （HooksSettingForm 空态钮只分派 onAskAssistant），h2/h4 已无面板触发钮——
+  // e2e 待按 agent 桩＋对话框产物卡重设计
     page,
     request,
   }) => {
@@ -316,7 +322,10 @@ test.describe.serial("伏笔 AI 链路（批2）", () => {
     }
   });
 
-  test("③ 免费态：四行可见＋锁定，点行与空态旁路均零 AI 请求", async ({ page }) => {
+  test.fixme("③ 免费态：四行可见＋锁定，点行与空态旁路均零 AI 请求", async ({ page }) => {
+  // 旧右栏 AI 四行（data-aiact h1-h4）随 #1134 退役：h1/h3 收编对话框 agent
+  // （HooksSettingForm 空态钮只分派 onAskAssistant），h2/h4 已无面板触发钮——
+  // e2e 待按 agent 桩＋对话框产物卡重设计
     const { restore } = await setupSession(page, "none");
     try {
       const pid = await createNovel(page, `伏笔免费${Date.now() % 100000}`);
@@ -357,7 +366,10 @@ test.describe.serial("伏笔 AI 链路（批2）", () => {
     }
   });
 
-  test("④ 起草 502：失败 toast，面板不崩，原行可重试", async ({ page }) => {
+  test.fixme("④ 起草 502：失败 toast，面板不崩，原行可重试", async ({ page }) => {
+  // 旧右栏 AI 四行（data-aiact h1-h4）随 #1134 退役：h1/h3 收编对话框 agent
+  // （HooksSettingForm 空态钮只分派 onAskAssistant），h2/h4 已无面板触发钮——
+  // e2e 待按 agent 桩＋对话框产物卡重设计
     const { restore } = await setupSession(page);
     try {
       const pid = await createNovel(page, `伏笔失败${Date.now() % 100000}`);
@@ -421,7 +433,10 @@ const CHECK_STUB = {
 };
 
 test.describe.serial("伏笔 AI 链路（批3）", () => {
-  test("⑤ 拟收束：已有记录明示「覆盖并收束」→采纳写入→回执撤销还原", async ({
+  test.fixme("⑤ 拟收束：已有记录明示「覆盖并收束」→采纳写入→回执撤销还原", async ({
+  // 旧右栏 AI 四行（data-aiact h1-h4）随 #1134 退役：h1/h3 收编对话框 agent
+  // （HooksSettingForm 空态钮只分派 onAskAssistant），h2/h4 已无面板触发钮——
+  // e2e 待按 agent 桩＋对话框产物卡重设计
     page,
     request,
   }) => {
@@ -489,7 +504,10 @@ test.describe.serial("伏笔 AI 链路（批3）", () => {
     }
   });
 
-  test("⑥ 无选中：h2/h4 置灰＋hint 指路，零 AI 请求", async ({ page }) => {
+  test.fixme("⑥ 无选中：h2/h4 置灰＋hint 指路，零 AI 请求", async ({ page }) => {
+  // 旧右栏 AI 四行（data-aiact h1-h4）随 #1134 退役：h1/h3 收编对话框 agent
+  // （HooksSettingForm 空态钮只分派 onAskAssistant），h2/h4 已无面板触发钮——
+  // e2e 待按 agent 桩＋对话框产物卡重设计
     const { restore } = await setupSession(page);
     try {
       const pid = await createNovel(page, `伏笔置灰${Date.now() % 100000}`);
@@ -516,7 +534,10 @@ test.describe.serial("伏笔 AI 链路（批3）", () => {
     }
   });
 
-  test("⑦ 查一致性：结果落卡底 sink，行可点聚焦描述字段", async ({ page, request }) => {
+  test.fixme("⑦ 查一致性：结果落卡底 sink，行可点聚焦描述字段", async ({ page, request }) => {
+  // 旧右栏 AI 四行（data-aiact h1-h4）随 #1134 退役：h1/h3 收编对话框 agent
+  // （HooksSettingForm 空态钮只分派 onAskAssistant），h2/h4 已无面板触发钮——
+  // e2e 待按 agent 桩＋对话框产物卡重设计
     const { restore, token } = await setupSession(page);
     try {
       const pid = await createNovel(page, `伏笔一致${Date.now() % 100000}`);
