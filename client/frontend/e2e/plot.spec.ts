@@ -89,13 +89,8 @@ async function createNovelWithChapter(page: Page, name: string): Promise<string>
   if (!m) throw new Error(`无法解析 novel id: ${page.url()}`);
   await page.getByRole("button", { name: /^写作/ }).click();
   await expect(page.getByText("这本书怎么开始？")).toBeVisible({ timeout: 15000 });
-  await page.getByTestId("plan-first-volume").click();
-  await expect(
-    page.getByTestId("pick-modal").or(page.getByTestId("volume-plan-modal")),
-  ).toBeVisible({ timeout: 10000 });
-  if (await page.getByTestId("pick-modal").count()) {
-    await page.getByText("自己答四个问题").first().click();
-  }
+  // 空书起手卡「＋ 新增一卷」（empty-cta-vol）：旧右栏规划台入口随 #1134 退役
+  await page.locator('[data-od-id="empty-cta-vol"]').click();
   await expect(page.getByTestId("volume-plan-modal")).toBeVisible({ timeout: 10000 });
   await page.getByTestId("q-what").fill("沉舟捡到一枚不属于人类纪元的导航信标");
   await page.getByTestId("q-conflict").fill("想自己查清，与得靠船队");
@@ -175,7 +170,10 @@ test("剧情区手写编辑全链：写一条/加一条/删一条，自动保存
   }
 });
 
-test("抽卡三版：角标＋共用首尾；采纳整表替换（明示 N 条）＋回执窗口内撤销＋3 秒自动消失", async ({ page, request }) => {
+test.fixme("抽卡三版：角标＋共用首尾；采纳整表替换（明示 N 条）＋回执窗口内撤销＋3 秒自动消失", async ({ page, request }) => {
+  // 旧右栏剧情推演行（og-plot-draw）随 #1134 退役；现行入口＝对话框 chip
+  // draw_plot_cards（走 agent 命令，产物卡在对话框内交付，PlotDrawModal 已不可达）
+  // ——e2e 待按对话框产物卡断言重设计
   const { restore, token } = await setupSession(page);
   try {
     const pid = await createNovelWithChapter(page, `剧情抽卡${Date.now() % 100000}`);
@@ -229,7 +227,9 @@ test("抽卡三版：角标＋共用首尾；采纳整表替换（明示 N 条�
   }
 });
 
-test("免费锁定：剧情卡置灰禁点＋升级出口；手写剧情照常可用", async ({ page, request }) => {
+test.fixme("免费锁定：剧情卡置灰禁点＋升级出口；手写剧情照常可用", async ({ page, request }) => {
+  // 旧右栏行级门控（og-plot-draw 置灰＋og-upgrade-btn）随 #1134 退役；手写剧情落库链
+  // 仍活（OgPane 手写行）——门控断言随对话框 agent 流程 e2e 一并重设计
   const { restore, token } = await setupSession(page, "none");
   try {
     const pid = await createNovelWithChapter(page, `剧情免费${Date.now() % 100000}`);

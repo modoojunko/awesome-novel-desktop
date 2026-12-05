@@ -89,14 +89,9 @@ async function createNovelWithVolume(page: Page, name: string): Promise<string> 
   await page.getByRole("button", { name: /^写作/ }).click();
   // 空书起手卡先就位，再进规划台（右栏入口）
   await expect(page.getByText("这本书怎么开始？")).toBeVisible({ timeout: 15000 });
-  await page.getByTestId("plan-first-volume").click();
-  // PRO 档先进抽卡 → 切四问手写（免费档直接是四问页）
-  await expect(
-    page.getByTestId("pick-modal").or(page.getByTestId("volume-plan-modal")),
-  ).toBeVisible({ timeout: 10000 });
-  if (await page.getByTestId("pick-modal").count()) {
-    await page.getByText("自己答四个问题").first().click();
-  }
+  // 空书起手卡「＋ 新增一卷」（empty-cta-vol）：旧右栏规划台入口随 #1134 退役，
+  // 现行唯一 UI 入口＝直进四问手写页
+  await page.locator('[data-od-id="empty-cta-vol"]').click();
   await expect(page.getByTestId("volume-plan-modal")).toBeVisible({ timeout: 10000 });
   await page.getByTestId("q-what").fill("沉舟捡到一枚不属于人类纪元的导航信标");
   await page.getByTestId("q-conflict").fill("想自己查清，与得靠船队");
@@ -174,7 +169,9 @@ test("手写路径全链：中栏拆下一章 → 四段 → 排上 → 落点�
   }
 });
 
-test("AI 四态：正在想 → 三卡（角标＋剧情吸引力）→ 选卡 → 排上", async ({ page }) => {
+test.fixme("AI 四态：正在想 → 三卡（角标＋剧情吸引力）→ 选卡 → 排上", async ({ page }) => {
+  // 旧右栏 AI 拆章入口（volume-split-ai）随 #1134 退役——AI 拆章改走对话框 agent
+  // 流程，出卡 e2e 待按 agent 桩（SSE＋draft 卡）重设计（plot-sim 同款挂账）
   const { restore } = await setupSession(page);
   try {
     await createNovelWithVolume(page, `拆章AI${Date.now() % 100000}`);
@@ -214,7 +211,9 @@ test("AI 四态：正在想 → 三卡（角标＋剧情吸引力）→ 选卡 �
   }
 });
 
-test("AI 失败三出口：重试／自己写这一章／先不拆", async ({ page }) => {
+test.fixme("AI 失败三出口：重试／自己写这一章／先不拆", async ({ page }) => {
+  // 旧右栏 AI 拆章入口（volume-split-ai）随 #1134 退役——AI 拆章改走对话框 agent
+  // 流程，出卡 e2e 待按 agent 桩（SSE＋draft 卡）重设计（plot-sim 同款挂账）
   const { restore } = await setupSession(page);
   try {
     await createNovelWithVolume(page, `拆章失败${Date.now() % 100000}`);
@@ -233,7 +232,9 @@ test("AI 失败三出口：重试／自己写这一章／先不拆", async ({ pa
   }
 });
 
-test("只出两套：降级说明＋两张卡", async ({ page }) => {
+test.fixme("只出两套：降级说明＋两张卡", async ({ page }) => {
+  // 旧右栏 AI 拆章入口（volume-split-ai）随 #1134 退役——AI 拆章改走对话框 agent
+  // 流程，出卡 e2e 待按 agent 桩（SSE＋draft 卡）重设计（plot-sim 同款挂账）
   const { restore } = await setupSession(page);
   try {
     await createNovelWithVolume(page, `拆章两套${Date.now() % 100000}`);
@@ -309,7 +310,9 @@ test("派生视图：排上后卷页「剧情推进（派生）」按章列出�
   }
 });
 
-test("免费档：右栏 AI 入口锁定（PRO 说明），中栏手写照常可用", async ({ page }) => {
+test.fixme("免费档：右栏 AI 入口锁定（PRO 说明），中栏手写照常可用", async ({ page }) => {
+  // 旧右栏 AI 拆章入口（volume-split-ai）随 #1134 退役——AI 拆章改走对话框 agent
+  // 流程，出卡 e2e 待按 agent 桩（SSE＋draft 卡）重设计（plot-sim 同款挂账）
   const { restore } = await setupSession(page, "trial");
   try {
     await createNovelWithVolume(page, `拆章免费${Date.now() % 100000}`);
@@ -388,7 +391,9 @@ test("删章守卫：非尾章 409（先删其后或重拆）", async ({ page, r
   }
 });
 
-test("换方向：点「换 3 个方向」重新出卡（第二次响应覆盖第一次）", async ({ page }) => {
+test.fixme("换方向：点「换 3 个方向」重新出卡（第二次响应覆盖第一次）", async ({ page }) => {
+  // 旧右栏 AI 拆章入口（volume-split-ai）随 #1134 退役——AI 拆章改走对话框 agent
+  // 流程，出卡 e2e 待按 agent 桩（SSE＋draft 卡）重设计（plot-sim 同款挂账）
   const { restore } = await setupSession(page);
   try {
     await createNovelWithVolume(page, `拆章换向${Date.now() % 100000}`);
@@ -528,7 +533,9 @@ test("撤门禁：写作位在后面的卷，旧卷拆章照常排上（c-chapte
   }
 });
 
-test("未配模型：出卡失败给「去接一个模型」的就地引导（不报 500）", async ({ page }) => {
+test.fixme("未配模型：出卡失败给「去接一个模型」的就地引导（不报 500）", async ({ page }) => {
+  // 旧右栏 AI 拆章入口（volume-split-ai）随 #1134 退役——AI 拆章改走对话框 agent
+  // 流程，出卡 e2e 待按 agent 桩（SSE＋draft 卡）重设计（plot-sim 同款挂账）
   const { restore } = await setupSession(page);
   try {
     await createNovelWithVolume(page, `拆章缺模${Date.now() % 100000}`);

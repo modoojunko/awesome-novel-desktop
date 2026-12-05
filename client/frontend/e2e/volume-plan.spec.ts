@@ -1,7 +1,6 @@
-import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page } from "@playwright/test";
-import { cleanupSessionNovels, stableClick, writeConfigAtomic } from "./helpers";
+import { cleanupSessionNovels, e2eDataPath, stableClick, writeConfigAtomic } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================
@@ -12,14 +11,8 @@ import { entitlementFor } from "./tier-features";
 
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19000/api/web";
 const ORIGIN = process.env.E2E_BASE_URL || "http://localhost:5174";
-const CONFIG_PATH = path.join(
-  process.cwd(),
-  "..",
-  "..",
-  ".docker-data",
-  "client",
-  "config.json",
-);
+// 绝对数据根（#1168）：E2E_DATA_ROOT 原样使用，不再拼工作树相对路径
+const CONFIG_PATH = e2eDataPath("client", "config.json");
 
 async function sRegisterAndLogin() {
   const name = `e2e_vpa_${Date.now()}_${randomUUID().slice(0, 8)}`;
@@ -149,7 +142,9 @@ const CHECK_REPORT = {
   ],
 };
 
-test("付费抽卡链：打开即三卡→选 B→确认成卷→落点卡→卷纲四问一页纸含坎→伏笔入台账", async ({ page, request }) => {
+test.fixme("付费抽卡链：打开即三卡→选 B→确认成卷→落点卡→卷纲四问一页纸含坎→伏笔入台账", async ({ page, request }) => {
+  // 旧右栏抽卡入口随 #1134 退役（openPlanVolume 零调用，唯一 UI 入口＝四问手写；
+  // 抽卡链改走对话框 agent 流程，e2e 待补）＋ volume-verify-panel 断言同退役
   const { restore, token } = await setupSession(page);
   try {
     const pid = await createNovel(page, `抽卡${Date.now() % 100000}`);
@@ -208,7 +203,8 @@ test("付费抽卡链：打开即三卡→选 B→确认成卷→落点卡→卷
   }
 });
 
-test("取消与锁定：写请求发出前 Esc＝不落库；发出后 Esc 不关弹窗（locked）", async ({ page, request }) => {
+test.fixme("取消与锁定：写请求发出前 Esc＝不落库；发出后 Esc 不关弹窗（locked）", async ({ page, request }) => {
+  // 旧右栏抽卡入口随 #1134 退役（openPlanVolume 零调用）；抽卡链 e2e 待补（对话框 agent 流程）
   const { restore, token } = await setupSession(page);
   const H = { Authorization: `Bearer ${token}` };
   const volsOf = async (pid: string) =>
@@ -260,7 +256,8 @@ test("免费链：四问手写→直接创建→落点卡→卷纲可改", async
     await page.reload();
     await page.getByRole("button", { name: /^写作/ }).click();
     await expect(page.getByText("这本书怎么开始？")).toBeVisible({ timeout: 10000 });
-    await page.getByTestId("plan-first-volume").click();
+    // 空书起手卡「＋ 新增一卷」＝现行唯一 UI 入口（旧右栏规划台随 #1134 退役）
+    await page.locator('[data-od-id="empty-cta-vol"]').click();
     // 免费档＝四问手写页（无抽卡）
     await expect(page.getByTestId("volume-plan-modal")).toBeVisible({ timeout: 5000 });
     await expect(page.getByTestId("pick-modal")).toHaveCount(0);
@@ -278,7 +275,10 @@ test("免费链：四问手写→直接创建→落点卡→卷纲可改", async
   }
 });
 
-test("免费档：规划台可进、生成置灰带 PRO 说明；体检照常可用", async ({ page }) => {
+test.fixme("免费档：规划台可进、生成置灰带 PRO 说明；体检照常可用", async ({ page }) => {
+  // AI 规划台（desk-expand 置灰＋PRO 说明）与「卷的验证」体检面板都随 #1134 退役——
+  // 现行唯一 UI 入口＝manual 四问页（ SHALL NOT 出现 AI 动作），免费直建链已由
+  // 「免费链」用例覆盖；AI 台/体检 e2e 待对话框 agent 桩重设计
   // 免费档全库限建 1 本（真实用户书占额）→ 先试用档建书，再翻免费档刷新（同一本书）
   const { restore } = await setupSession(page, "trial");
   try {
@@ -293,7 +293,8 @@ test("免费档：规划台可进、生成置灰带 PRO 说明；体检照常可
     await expect(page.getByText("这本书怎么开始？")).toBeVisible({ timeout: 10000 });
 
     // 免费档＝四问手写页（无抽卡）：四问可写；铺空缺置灰＋PRO；直建可用
-    await page.getByTestId("plan-first-volume").click();
+    // 空书起手卡「＋ 新增一卷」＝现行唯一 UI 入口（旧右栏规划台随 #1134 退役）
+    await page.locator('[data-od-id="empty-cta-vol"]').click();
     await expect(page.getByTestId("volume-plan-modal")).toBeVisible();
     await expect(page.getByTestId("pick-modal")).toHaveCount(0);
     await page.getByTestId("q-what").fill("林野第一次主动出城查身世");
@@ -303,7 +304,7 @@ test("免费档：规划台可进、生成置灰带 PRO 说明；体检照常可
     await page.keyboard.press("Escape");
 
     // 直接创建建卷（免费路）→ 落点卡；「卷的验证」点行＝选中＋立刻体检（免费）
-    await page.getByTestId("plan-first-volume").click();
+    await page.locator('[data-od-id="empty-cta-vol"]').click();
     await page.getByTestId("q-what").fill("查身世");
     await page.getByTestId("desk-create").click();
     await expect(page.getByTestId("landing-card")).toBeVisible({ timeout: 10000 });
@@ -322,10 +323,11 @@ test("免费档：规划台可进、生成置灰带 PRO 说明；体检照常可
   }
 });
 
-test("卷页签右栏跟随与「重新规划这一卷」：组序随页签 + 确认不新建卷", async ({
+test.fixme("卷页签右栏跟随与「重新规划这一卷」：组序随页签 + 确认不新建卷", async ({
   page,
   request,
 }) => {
+  // 旧右栏卷右栏（volume-verify-panel/重新规划入口）随 #1134 退役＋抽卡链 e2e 待补（对话框 agent 流程）
   const { restore, token } = await setupSession(page);
   try {
     const pid = await createNovel(page, `重规划${Date.now() % 100000}`);

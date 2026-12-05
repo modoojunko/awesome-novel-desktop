@@ -86,13 +86,8 @@ async function createNovelWithChapter(page: Page, name: string): Promise<string>
   if (!m) throw new Error(`无法解析 novel id: ${page.url()}`);
   await page.getByRole("button", { name: /^写作/ }).click();
   await expect(page.getByText("这本书怎么开始？")).toBeVisible({ timeout: 15000 });
-  await page.getByTestId("plan-first-volume").click();
-  await expect(
-    page.getByTestId("pick-modal").or(page.getByTestId("volume-plan-modal")),
-  ).toBeVisible({ timeout: 10000 });
-  if (await page.getByTestId("pick-modal").count()) {
-    await page.getByText("自己答四个问题").first().click();
-  }
+  // 空书起手卡「＋ 新增一卷」（empty-cta-vol）：旧右栏规划台入口随 #1134 退役
+  await page.locator('[data-od-id="empty-cta-vol"]').click();
   await expect(page.getByTestId("volume-plan-modal")).toBeVisible({ timeout: 10000 });
   await page.getByTestId("q-what").fill("沉舟捡到一枚不属于人类纪元的导航信标");
   await page.getByTestId("q-conflict").fill("想自己查清，与得靠船队");
@@ -146,6 +141,12 @@ const CARDS = {
   note: "",
 };
 
+/** 旧右栏盘点入口（og-cast-review）随 #1134 退役：现行入口＝dock chip （设定页签 cast_review 直开，不过 agent） */
+async function openCastReviewViaDock(page: Page) {
+  await page.getByRole("tab", { name: /^设定/ }).click();
+  await stableClick(page.getByTestId("aui2-chip-cast_review"));
+}
+
 test.describe.configure({ timeout: 90000 }); // 建书链路慢栈预算（默认 30s 不够六步断言）
 
 test("盘点零新增一行收场（盘点收标准档，种 standard）", async ({ page }) => {
@@ -153,7 +154,7 @@ test("盘点零新增一行收场（盘点收标准档，种 standard）", async
   try {
     await createNovelWithChapter(page, `e2e 零新增 ${Date.now()}`);
     await page.route("**/cast/ai-review", (r) => r.fulfill({ json: REVIEW_ZERO }));
-    await stableClick(page.getByTestId("og-cast-review"));
+    await openCastReviewViaDock(page);
     await expect(page.getByText("不用加人", { exact: false })).toBeVisible({ timeout: 15000 });
     await expect(page.locator(".cr-gap")).toHaveCount(0);
   } finally {
@@ -179,7 +180,7 @@ test("抽卡→建卡并写入全链：PUT 名单＋建卡扩参载荷＋三处�
       }
       return r.continue();
     });
-    await stableClick(page.getByTestId("og-cast-review"));
+    await openCastReviewViaDock(page);
     await expect(page.locator(".cr-gap").first()).toBeVisible({ timeout: 15000 });
     await page.getByTestId("cr-draw").click();
     await expect(page.getByTestId("cr-pick-card-1")).toBeVisible({ timeout: 15000 });
@@ -196,10 +197,11 @@ test("抽卡→建卡并写入全链：PUT 名单＋建卡扩参载荷＋三处�
     expect(String(body.persona ?? "")).toContain("古董商");
     const prefill = body.prefill as Record<string, string> | undefined;
     expect(prefill?.plot ?? "").toContain("鉴定");
-    // 名单真落库：PUT 后再读表单名单含新名字
-    await page.waitForTimeout(3500);
-    const chars = await page.locator("#wf-chars").inputValue();
-    expect(chars).toContain("顾先生");
+    // 名单真落库：关弹窗回章纲页签（盘点入口在设定页签，OgPane 已随页签卸载），
+    // 重挂载读回显名单含新名字
+    await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
+    await page.getByRole("tab", { name: /^章纲/ }).click();
+    await expect(page.locator("#wf-chars")).toHaveValue(/顾先生/, { timeout: 10000 });
   } finally {
     await restore();
   }
@@ -210,7 +212,7 @@ test("手填空格形态：不露 AI 预填、无「返回换一张」（种 sta
   try {
     await createNovelWithChapter(page, `e2e 手填形态 ${Date.now()}`);
     await page.route("**/cast/ai-review", (r) => r.fulfill({ json: REVIEW_TWO_GAPS }));
-    await stableClick(page.getByTestId("og-cast-review"));
+    await openCastReviewViaDock(page);
     await expect(page.getByTestId("cr-fill-manual")).toBeVisible({ timeout: 15000 });
     await page.getByTestId("cr-fill-manual").click();
     await expect(page.getByTestId("cr-write")).toBeVisible({ timeout: 10000 });
@@ -233,7 +235,7 @@ test("换一批 exclude 请求体带（轴＋称呼＋人设）组合", async ({
       drawBodies.push(r.request().postDataJSON());
       return r.fulfill({ json: CARDS });
     });
-    await stableClick(page.getByTestId("og-cast-review"));
+    await openCastReviewViaDock(page);
     await expect(page.getByTestId("cr-draw")).toBeVisible({ timeout: 15000 });
     await page.getByTestId("cr-draw").click();
     await expect(page.getByTestId("cr-redraw")).toBeVisible({ timeout: 15000 });
@@ -257,7 +259,7 @@ test("抽卡失败三出口（重试/自己填/先不抽了）", async ({ page }
     await createNovelWithChapter(page, `e2e 抽卡失败 ${Date.now()}`);
     await page.route("**/cast/ai-review", (r) => r.fulfill({ json: REVIEW_TWO_GAPS }));
     await page.route("**/cast/ai-draw", (r) => r.fulfill({ status: 502, json: { detail: "AI 调用失败" } }));
-    await stableClick(page.getByTestId("og-cast-review"));
+    await openCastReviewViaDock(page);
     await expect(page.getByTestId("cr-draw")).toBeVisible({ timeout: 15000 });
     await page.getByTestId("cr-draw").click();
     await expect(page.getByTestId("cr-draw-error")).toBeVisible({ timeout: 20000 });
@@ -281,7 +283,7 @@ test("多缺人回程：写完一个回结果页，第二个继续可处理", as
         return r.fulfill({ json: { ok: true, data: { id: "c-new", name: "顾先生", role: "配角" } } });
       return r.continue();
     });
-    await stableClick(page.getByTestId("og-cast-review"));
+    await openCastReviewViaDock(page);
     await expect(page.getByTestId("gap-active")).toBeVisible({ timeout: 15000 });
     await page.getByTestId("cr-draw").click();
     await expect(page.getByTestId("cr-pick-card-1")).toBeVisible({ timeout: 15000 });
