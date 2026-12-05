@@ -263,7 +263,10 @@ async function registerAndLogin() {
 /** config.json 一律从容器内写（Docker Desktop virtiofs 判例：宿主侧写入的截断/
  *  半写在容器侧延迟可见——rename 换 inode 与就地覆写都撞过）。docker 不可达
  *  （非容器栈）时回落宿主就地写＋fsync。 */
-const CONTAINER_NAME = process.env.E2E_CLIENT_CONTAINER || "e2e-iso-client-backend";
+const CONTAINER_NAME =
+  process.env.E2E_CLIENT_CONTAINER ||
+  process.env.E2E_CLIENT_BACKEND_CONTAINER ||
+  "e2e-iso-client-backend";
 function containerWriteConfig(jsonText: string) {
   try {
     // 走 stdin 管道（零 shell 引号面——JSON 里的引号经 argv 曾被打碎）

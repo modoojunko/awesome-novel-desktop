@@ -6,23 +6,15 @@
 // 会话隔离跑法：E2E_BASE_URL/E2E_S_API/E2E_DATA_ROOT 环境变量注入独立栈与数据目录
 // （栈起法：CLIENT_DATA_DIR/SERVER_DATA_DIR 指独立目录 + docker-compose.e2e.yml）。
 import fs from "fs";
-import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page, type APIRequestContext } from "@playwright/test";
 import * as XLSX from "xlsx";
-import { cleanupSessionNovels, pollBackend, stableClick } from "./helpers";
+import { cleanupSessionNovels, e2eDataPath, pollBackend, stableClick } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19000/api/web";
 const ORIGIN = process.env.E2E_BASE_URL || "http://localhost:5174";
-const CONFIG_PATH = path.join(
-  process.cwd(),
-  "..",
-  "..",
-  process.env.E2E_DATA_ROOT || ".docker-data",
-  "client",
-  "config.json",
-);
+const CONFIG_PATH = e2eDataPath("client", "config.json");
 
 async function sRegisterAndLogin() {
   const name = `e2e_bi_${Date.now()}_${randomUUID().slice(0, 8)}`;

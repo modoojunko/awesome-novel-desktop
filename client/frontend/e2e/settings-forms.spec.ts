@@ -1,8 +1,7 @@
 import fs from "fs";
-import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page, type APIRequestContext, type Dialog } from "@playwright/test";
-import { cleanupSessionNovels, pollBackend, stableClick, writeFirstChapter } from "./helpers";
+import { cleanupSessionNovels, e2eDataPath, pollBackend, stableClick, writeFirstChapter } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================
@@ -22,15 +21,8 @@ import { entitlementFor } from "./tier-features";
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19000/api/web";
 const ORIGIN = process.env.E2E_BASE_URL || "http://localhost:5174";
 // docker C端 后端的 config.json（bind mount 数据目录 → /app/data）。
-// 会话隔离跑法可注入 E2E_DATA_ROOT（如 .docker-e2e-chars）——默认 .docker-data 不变。
-const CONFIG_PATH = path.join(
-  process.cwd(),
-  "..",
-  "..",
-  process.env.E2E_DATA_ROOT || ".docker-data",
-  "client",
-  "config.json",
-);
+// 会话隔离跑法可注入 E2E_DATA_ROOT（相对路径挂工作树根；也接受绝对路径）。
+const CONFIG_PATH = e2eDataPath("client", "config.json");
 
 /** S端 注册并登录，返回 JWT（免费用户，套餐 none）。 */
 async function sRegisterAndLogin() {
