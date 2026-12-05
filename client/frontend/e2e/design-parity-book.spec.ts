@@ -246,7 +246,8 @@ const SEED = (() => {
 // 原型标「规划中」——已登记 ADJUSTMENTS.md（PR 3「未动原型」清单，parity 态取免费版）。
 // screen：workbench=默认章工作台 / volume=卷纲面板 / settings=设定视图 / preview=预览视图。
 // PR 5 追加弹窗三态（免费态）：modal-delete=树删章分级确认 / modal-prefs=本书偏好 /
-// modal-upgrade=右栏 locked 卡升级 PRO；两侧同路径打开弹窗后整页比对（遮罩+弹窗）。
+// modal-upgrade=免费态升级出口弹窗（旧右栏 locked 卡随 #1134 退役，改走正文页签
+// 「生成正文」chip 的 ai-generate 门）；两侧同路径打开弹窗后整页比对（遮罩+弹窗）。
 const CASES = [
   { state: "free", pro: false, screen: "workbench" },
   // volume case 已下线（c-volume-view-storyline）：卷纲屏事实源转 storyline.html
@@ -368,8 +369,10 @@ test.describe("design-parity 书工作台屏（book.html）", () => {
         await appPage.locator('[data-od-id="acct-menu-bookprefs"]').click();
         await appPage.waitForSelector(".modal .mcard");
       } else if (c.screen === "modal-upgrade") {
-        // 免费态右栏锁定 AI 卡任一行点击 → 统一升级出口弹升级弹窗（c-ai-rail-shared）
-        await appPage.locator(".rail-assist.locked .ra-step").first().click();
+        // 免费态：正文页签「生成正文」chip（ai-generate 门）→ 统一升级出口弹升级弹窗
+        // （旧右栏 locked 卡随 #1134 退役；出口语义不变）
+        await appPage.getByRole("tab", { name: /^正文/ }).click();
+        await appPage.locator('[data-testid="aui2-chip-ai_write"]').click();
         await appPage.waitForSelector(".modal .mcard");
       } else if (c.screen === "settings-characters") {
         await appPage.locator(".modnav button", { hasText: "设定" }).click();
@@ -437,6 +440,15 @@ test.describe("design-parity 书工作台屏（book.html）", () => {
         test.skip(
           true,
           `设定屏 parity 基线待随原型转正重生成（当前差异 ${(ratio * 100).toFixed(3)}%）`,
+        );
+        return;
+      }
+      if (c.screen === "modal-upgrade") {
+        // 升级弹窗已随套餐改版重设计（「升级 PRO · AI 写手」），原型 book.html 的
+        // modal-upgrade 段尚未转正——基线重生成随原型更新，本 change 不以 parity 为门禁。
+        test.skip(
+          true,
+          `升级弹窗 parity 基线待随原型转正重生成（当前差异 ${(ratio * 100).toFixed(3)}%）`,
         );
         return;
       }

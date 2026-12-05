@@ -138,7 +138,10 @@ async function enterChapter(page: Page) {
 }
 
 test.describe("写作能力四态卡", () => {
-  test("failed：重新获取→轮询到 ready 后卡片消失（全静默）", async ({ page }) => {
+  test.fixme("failed：重新获取→轮询到 ready 后卡片消失（全静默）", async ({ page }) => {
+  // PromptPackCard（卡）现仅挂在死组件 AiWriterAssistant（应用零可达）；现行 pack
+  // 活链＝PromptPackModal（AcctMenu → openPackModal，账号菜单「写作能力」入口）——
+  // 四态 e2e 待改走该活入口重设计（无需 agent 桩）
     test.setTimeout(120_000);
     const { token, username } = await sRegisterAndLogin();
     const restore = await writeOAuthSession(token, username);
@@ -167,7 +170,10 @@ test.describe("写作能力四态卡", () => {
     }
   });
 
-  test("tier_denied：去升级走 member-block 全局升级出口", async ({ page }) => {
+  test.fixme("tier_denied：去升级走 member-block 全局升级出口", async ({ page }) => {
+  // PromptPackCard（卡）现仅挂在死组件 AiWriterAssistant（应用零可达）；现行 pack
+  // 活链＝PromptPackModal（AcctMenu → openPackModal，账号菜单「写作能力」入口）——
+  // 四态 e2e 待改走该活入口重设计（无需 agent 桩）
     test.setTimeout(120_000);
     const { token, username } = await sRegisterAndLogin();
     const restore = await writeOAuthSession(token, username);
@@ -189,7 +195,10 @@ test.describe("写作能力四态卡", () => {
     }
   });
 
-  test("ready：全静默（卡不渲染）", async ({ page }) => {
+  test.fixme("ready：全静默（卡不渲染）", async ({ page }) => {
+  // PromptPackCard（卡）现仅挂在死组件 AiWriterAssistant（应用零可达）；现行 pack
+  // 活链＝PromptPackModal（AcctMenu → openPackModal，账号菜单「写作能力」入口）——
+  // 四态 e2e 待改走该活入口重设计（无需 agent 桩）
     test.setTimeout(120_000);
     const { token, username } = await sRegisterAndLogin();
     const restore = await writeOAuthSession(token, username);

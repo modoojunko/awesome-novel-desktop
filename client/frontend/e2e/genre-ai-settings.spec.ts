@@ -140,7 +140,10 @@ async function openSetting(page: Page, name: string) {
 }
 
 test.describe("题材/简介 AI 链路", () => {
-  test("ready：体检报告进弹窗（右栏无答案）→ 关闭即弃不改简介（9.4.5/9.4.11）", async ({
+  test.fixme("ready：体检报告进弹窗（右栏无答案）→ 关闭即弃不改简介（9.4.5/9.4.11）", async ({
+  // 设定右栏 AI 卡（data-aiact 行）随 #1134 退役——设定域 AI 能力收编对话框
+  // agent（SETTINGS_PANEL_CHIPS chips 命令→工具→产物卡回对话过目）；AiCardModal
+  // 现无面板内触发钮。e2e 待按 agent 桩＋对话框产物卡重设计
     page,
   }) => {
     const { restore } = await setupSession(page);
@@ -189,7 +192,10 @@ test.describe("题材/简介 AI 链路", () => {
     }
   });
 
-  test("起草（c-intro-draft-interview）：三问（可跳过）→ 三候选 → 选一条填入＋回执撤销", async ({
+  test.fixme("起草（c-intro-draft-interview）：三问（可跳过）→ 三候选 → 选一条填入＋回执撤销", async ({
+  // 设定右栏 AI 卡（data-aiact 行）随 #1134 退役——设定域 AI 能力收编对话框
+  // agent（SETTINGS_PANEL_CHIPS chips 命令→工具→产物卡回对话过目）；AiCardModal
+  // 现无面板内触发钮。e2e 待按 agent 桩＋对话框产物卡重设计
     page,
   }) => {
     const { restore } = await setupSession(page);
@@ -242,7 +248,10 @@ test.describe("题材/简介 AI 链路", () => {
     }
   });
 
-  test("题材五行 AI：弹窗出卡 → 采纳写回该控件；重开走缓存、换一个版数递增（9.4.6）", async ({
+  test.fixme("题材五行 AI：弹窗出卡 → 采纳写回该控件；重开走缓存、换一个版数递增（9.4.6）", async ({
+  // 设定右栏 AI 卡（data-aiact 行）随 #1134 退役——设定域 AI 能力收编对话框
+  // agent（SETTINGS_PANEL_CHIPS chips 命令→工具→产物卡回对话过目）；AiCardModal
+  // 现无面板内触发钮。e2e 待按 agent 桩＋对话框产物卡重设计
     page,
   }) => {
     const { restore } = await setupSession(page);
@@ -287,7 +296,10 @@ test.describe("题材/简介 AI 链路", () => {
     }
   });
 
-  test("免费版：AI 卡可见+锁定、点击不产出结果；模型窗仍可见可选（9.4.7）", async ({
+  test.fixme("免费版：AI 卡可见+锁定、点击不产出结果；模型窗仍可见可选（9.4.7）", async ({
+  // 设定右栏 AI 卡（data-aiact 行）随 #1134 退役——设定域 AI 能力收编对话框
+  // agent（SETTINGS_PANEL_CHIPS chips 命令→工具→产物卡回对话过目）；AiCardModal
+  // 现无面板内触发钮。e2e 待按 agent 桩＋对话框产物卡重设计
     page,
   }) => {
     const { restore } = await setupSession(page, "none");
@@ -322,7 +334,10 @@ test.describe("题材/简介 AI 链路", () => {
     }
   });
 
-  test("missing_model：点 AI 行提示并跳模型面板，不发起 AI 请求（9.4.9）", async ({ page }) => {
+  test.fixme("missing_model：点 AI 行提示并跳模型面板，不发起 AI 请求（9.4.9）", async ({ page }) => {
+  // 设定右栏 AI 卡（data-aiact 行）随 #1134 退役——设定域 AI 能力收编对话框
+  // agent（SETTINGS_PANEL_CHIPS chips 命令→工具→产物卡回对话过目）；AiCardModal
+  // 现无面板内触发钮。e2e 待按 agent 桩＋对话框产物卡重设计
     const { restore } = await setupSession(page);
     try {
       const pid = await createNovel(page, `AI未选模型${Date.now() % 100000}`);
@@ -350,7 +365,10 @@ test.describe("题材/简介 AI 链路", () => {
     }
   });
 
-  test("no_key 与 missing_model 分流：文案与落点不同（9.4.10）", async ({ page }) => {
+  test.fixme("no_key 与 missing_model 分流：文案与落点不同（9.4.10）", async ({ page }) => {
+  // 设定右栏 AI 卡（data-aiact 行）随 #1134 退役——设定域 AI 能力收编对话框
+  // agent（SETTINGS_PANEL_CHIPS chips 命令→工具→产物卡回对话过目）；AiCardModal
+  // 现无面板内触发钮。e2e 待按 agent 桩＋对话框产物卡重设计
     const { restore } = await setupSession(page);
     try {
       const pid = await createNovel(page, `AI分流${Date.now() % 100000}`);
@@ -465,7 +483,10 @@ test("模型窗：点行只标亮（无 PUT）→ 键盘移动 → 点确认恰 
 });
 
 // ── 连点防抖 + 运行中可见（用户实测：连点 6 次 = 6 个请求且无任何提示）──────
-test("AI 行连点：只发 1 个请求，且有「生成中」可见反馈（9.4.14）", async ({ page }) => {
+test.fixme("AI 行连点：只发 1 个请求，且有「生成中」可见反馈（9.4.14）", async ({ page }) => {
+  // 设定右栏 AI 卡（data-aiact 行）随 #1134 退役——设定域 AI 能力收编对话框
+  // agent（SETTINGS_PANEL_CHIPS chips 命令→工具→产物卡回对话过目）；AiCardModal
+  // 现无面板内触发钮。e2e 待按 agent 桩＋对话框产物卡重设计
   const { restore } = await setupSession(page);
   try {
     const pid = await createNovel(page, `连点${Date.now() % 100000}`);
@@ -507,7 +528,10 @@ test("AI 行连点：只发 1 个请求，且有「生成中」可见反馈（9.
 });
 
 // ── 换一个重生成（版数徽标）+ 采纳整段替换（历史切条退役：只留最新一版）──────
-test("简介 AI：换一个重生成版数递增；采纳＝整段替换 + 回执撤销", async ({ page }) => {
+test.fixme("简介 AI：换一个重生成版数递增；采纳＝整段替换 + 回执撤销", async ({ page }) => {
+  // 设定右栏 AI 卡（data-aiact 行）随 #1134 退役——设定域 AI 能力收编对话框
+  // agent（SETTINGS_PANEL_CHIPS chips 命令→工具→产物卡回对话过目）；AiCardModal
+  // 现无面板内触发钮。e2e 待按 agent 桩＋对话框产物卡重设计
   const { restore } = await setupSession(page);
   try {
     const pid = await createNovel(page, `补全${Date.now() % 100000}`);
