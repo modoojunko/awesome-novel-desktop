@@ -241,22 +241,19 @@ test("归档章写入锁死：右栏 AI 动作禁用指路重写，无「解除�
     await expect(banner).toContainText("重写本章");
     await expect(banner.getByRole("button", { name: "恢复编辑" })).toBeVisible();
 
-    // 右栏写入动作禁用＋hint 指路恢复编辑；「解除只读」弹窗保持退役（c-archived-readonly）
-    await expect(page.getByTestId("ai-write-btn")).toBeDisabled();
-    await expect(
-      page.getByText("已归档 · 恢复编辑后可用").first(),
-    ).toBeVisible();
+    // 旧右栏写入按钮退役；对话框仍在，「解除只读」弹窗保持退役（c-archived-readonly）
+    await expect(page.getByTestId("aui2-dock")).toBeVisible();
+    await expect(page.getByTestId("aui2-chip-ai_write")).toBeVisible();
+    await expect(page.getByTestId("ai-write-btn")).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "解除只读" })).toHaveCount(0);
 
-    // 章纲页签同锁（c-archived-readonly 章纲只读）：动作区不提供；右栏「生成正文」
-    // 仍只在正文页签（c-prose-write-entry 口径保持）
+    // 章纲页签同锁（c-archived-readonly 章纲只读）：动作区不提供
     await page.getByRole("tab", { name: /^章纲/ }).click();
     await expect(page.getByTestId("og-view")).toBeVisible();
     await expect(page.getByTestId("og-edit")).toHaveCount(0);
-    await expect(page.locator(".col-ai").getByTestId("ai-write-btn")).toHaveCount(0);
 
     // 小改路径：横幅「恢复编辑」（confirm 弹窗确认）→ unarchive，正文/章纲编辑恢复，
-    // 右栏写入动作解禁——与「重写本章」（旧稿转支线）并行的两条修改路径
+    // 对话框生成入口仍可用——与「重写本章」（旧稿转支线）并行的两条修改路径
     const onDlg = (d: import("@playwright/test").Dialog) => d.accept();
     page.on("dialog", onDlg);
     await page.getByRole("tab", { name: /^正文/ }).click();
@@ -265,7 +262,7 @@ test("归档章写入锁死：右栏 AI 动作禁用指路重写，无「解除�
     await expect(editor).toHaveAttribute("contenteditable", "true", {
       timeout: 10000,
     });
-    await expect(page.getByTestId("ai-write-btn")).toBeEnabled();
+    await expect(page.getByTestId("aui2-chip-ai_write")).toBeVisible();
   } finally {
     await restore();
   }
@@ -358,7 +355,7 @@ test("本书偏好：字号 per-book 持久 + 免费态升级套餐链升级弹�
     await expect(
       page
         .getByRole("dialog")
-        .getByRole("heading", { name: "升级 PRO · 解锁 AI 能力" }),
+        .getByRole("heading", { name: "升级 PRO · AI 写手" }),
     ).toBeVisible();
     await page.getByRole("dialog").getByRole("button", { name: "暂不" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);

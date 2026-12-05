@@ -2,7 +2,7 @@
 // 字号/行距/归档 AI 摘要 per-book（pref.book.{pid}.*，全局偏好兜底）+ 账号行。
 // 工作台 appbar「设置」入口专用（list.html 全局偏好弹窗仍走 PrefsModal）。
 // 产品化（ADJUSTMENTS）：升级 PRO 按钮链升级弹窗（S端 门户），账号行 tier 用真实 /auth/verify。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Modal from "@/components/design/Modal";
 import UpgradeModal from "@/components/novel/UpgradeModal";
 import { api } from "@/lib/api";
@@ -61,6 +61,9 @@ export default function BookPrefsModal({
   const [aiSummary, setAiSummary] = useState(true);
   // 章节默认字数（c-chapter-default-words）：字符串态容纳输入中途（空/超界由保存时归一）
   const [wordTarget, setWordTarget] = useState(String(CHAPTER_WORD_TARGET_DEFAULT));
+  // 后端回灌不打架守卫：作家已动过输入框就不再覆盖——回灌 GET 慢于手速时，
+  // 晚到的 setWordTarget 会把已输入的值冲回旧值（保存出去的就是被冲掉的值）
+  const wordTouchedRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [tier, setTier] = useState<string>("");
   const [isMember, setIsMember] = useState(false);
@@ -75,10 +78,11 @@ export default function BookPrefsModal({
     // 字数是唯一走后端的偏好（生成链要用）：弹窗开启时从后端回灌缓存与输入框；
     // 失败回落缓存值（不打扰——保存时另有明确报错）
     setWordTarget(String(getCachedChapterWordTarget(projectId)));
+    wordTouchedRef.current = false;
     let alive = true;
     loadChapterWordTarget(projectId)
       .then((v) => {
-        if (alive) setWordTarget(String(v));
+        if (alive && !wordTouchedRef.current) setWordTarget(String(v));
       })
       .catch(() => {
         // 后端不可达：保持缓存值
@@ -195,7 +199,10 @@ export default function BookPrefsModal({
             aria-label="章节默认字数"
             style={{ width: 130 }}
             value={wordTarget}
-            onChange={(e) => setWordTarget(e.target.value)}
+            onChange={(e) => {
+              wordTouchedRef.current = true;
+              setWordTarget(e.target.value);
+            }}
           />
         </div>
         <div className="pref-row">

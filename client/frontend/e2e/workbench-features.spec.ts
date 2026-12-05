@@ -141,20 +141,6 @@ async function apiGetJSON(request: APIRequestContext, token: string, path: strin
   return r.json();
 }
 
-/** 注入一条 active ApiConfig，使 require_ai_access 门控放行（不测真实连接）。 */
-async function ensurePromptAccess(request: APIRequestContext, token: string) {
-  const r = await request.post(`${ORIGIN}/api/v1/api-configs`, {
-    data: {
-      name: `e2e-prompt-${Date.now()}`,
-      vendor_id: "openai-compat",
-      base_url: "http://127.0.0.1:1",
-      api_key: "sk-e2e-" + "not-real", // 假 Key 运行时拼装
-    },
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  expect(r.ok()).toBeTruthy();
-}
-
 // -------------------------------------------------------------------------
 // ① 章纲：OgPane 留存格子表单（概要/出场角色/必须完成的变化/主情绪）→ 保存草稿
 // -------------------------------------------------------------------------
@@ -316,17 +302,10 @@ test("卷视图：点卷节点 → 五页签 → 卷纲两态编辑保存 → �
     await expect(progress).toContainText("拟定")
     await expect(progress).toContainText("第 1 章");
 
-    // 右栏卷语境（volume-plan-ai）：选中卷＝验证面板（免费、只读；四页签统计卡退役）
-    await expect(page.getByText("AI 助手")).toBeVisible();
-    await expect(page.getByTestId("volume-verify-panel")).toBeVisible();
-    await expect(page.getByTestId("volume-check-btn")).toBeVisible();
-    // 右栏随卷页签（c-write-home-rail-anchor）：当前页签＝真实页签名；卷纲页签多一个重新规划入口
-    await expect(page.getByTestId("volume-rail-tab")).toHaveText("卷纲");
-    await expect(page.getByTestId("volume-replan")).toBeVisible();
+    // 右栏（#1134 旧卷右栏退役）：壳层常驻＝助手对话框 dock
+    await expect(page.getByTestId("aui2-dock")).toBeVisible();
     await page.getByRole("tab", { name: "章节", exact: true }).click();
-    await expect(page.getByTestId("volume-rail-tab")).toHaveText("章节");
-    await expect(page.getByTestId("volume-rail-lead")).toContainText("已写内容与卷纲的出入");
-    await expect(page.getByTestId("volume-replan")).toHaveCount(0);
+    await expect(page.getByTestId("aui2-dock")).toBeVisible();
     // 台账行（章纲一句话列）＋点行跳章
     const row = page.locator(".vol-chrow", { hasText: "第一章" });
     await expect(row).toBeVisible();
@@ -574,36 +553,34 @@ test("章纲格子：读者获得/章末落点/目标字数填值保存 + 回读
 });
 
 // -------------------------------------------------------------------------
-// ⑨ 右栏 AI 辅助随页签切换（workbench-storyline-ai-panel，storyline col-ai 口径）
+// ⑨ 对话框 chips 随章内页签切换（c-agent-dialog-prose；旧右栏随 #1134 退役）
 // -------------------------------------------------------------------------
-test("右栏 AI 辅助随页签切换：引导语/统计卡/动作清单（动作全部落地）", async ({
-  page,
-  request,
-}) => {
-  const { restore, token } = await setupSession(page);
+test("对话框 chips 随页签切换：章纲动作/正文动作/提示词页签不回潮", async ({ page }) => {
+  const { restore } = await setupSession(page);
   try {
-    await ensurePromptAccess(request, token);
-    await createNovel(page, `e2e-rail-${Date.now()}`);
+    await createNovel(page, `e2e-dock-${Date.now()}`);
     await writeFirstChapter(page);
-    // 显式切回章纲并等查看态就绪（点章落章纲的回落竞态结算）
+    await expect(page.getByTestId("aui2-dock")).toBeVisible({ timeout: 10000 });
+
+    // 章纲页签：规划/盘点/补缺类 chips
     await page.getByRole("tab", { name: /^章纲/ }).click();
     await expect(page.getByTestId("og-edit")).toBeVisible({ timeout: 10000 });
-    // 章纲页签：面板随页签切换；动作全部落地（占位机制已退役，不再有「规划中」）
-    await expect(page.getByText("AI 助手 · 章纲")).toBeVisible({ timeout: 10000 });
-    const railCard = page.locator(".rail-assist");
-    // 推演归 MAX（2026-10-05）：trial 会话下行级锁「MAX 专属」（hint 单源 upgradeHintOf）；补全缺失=ai-plan 可用
-    await expect(railCard.getByRole("button", { name: /剧情推演/ })).toBeDisabled();
-    await expect(railCard.getByRole("button", { name: /剧情推演/ })).toContainText("MAX 专属");
-    await expect(railCard.getByRole("button", { name: /补全缺失字段/ })).toBeEnabled();
-    await expect(railCard.getByText("规划中")).toHaveCount(0);
-    // 正文页签：面板切到正文（统计正文字数）；c-renwei-check：去AI味改写链退役，
-    // 检测入口＝人味检测（本地免费、无门控）；旧单卡不得回潮
+    for (const key of [
+      "draft_chapter_split",
+      "check_consistency",
+      "simulate_plot",
+      "draw_plot_cards",
+      "review_cast",
+      "settings_og_fill",
+    ]) {
+      await expect(page.getByTestId(`aui2-chip-${key}`)).toBeVisible();
+    }
+
+    // 正文页签：生成/检测/续写类 chips；旧提示词页签不得回潮
     await page.getByRole("tab", { name: /^正文/ }).click();
-    await expect(page.getByText("AI 助手 · 正文")).toBeVisible();
-    await expect(railCard.getByTestId("ai-polish")).toHaveCount(0);
-    await expect(railCard.getByTestId("ai-para-group")).toHaveCount(0);
-    await expect(page.getByTestId("rail-renwei-check")).toBeVisible();
-    // 提示词页签退役（c-prompt-tab-retire）：组装来源统计随状态收编正文页签作用域行
+    for (const key of ["ai_write", "renwei", "seam", "zhuque"]) {
+      await expect(page.getByTestId(`aui2-chip-${key}`)).toBeVisible();
+    }
     await expect(page.getByRole("tab", { name: /^提示词/ })).toHaveCount(0);
   } finally {
     await restore();
@@ -678,8 +655,8 @@ test("预览阅读器：三栏/跨卷翻页/配置持久化/写作选中不变",
     await page.getByTestId("pv-next").click();
     await expect(page.getByTestId("pv-chapter")).toContainText("第二章 · 渡口");
     await page.getByTestId("pv-next").click();
-    // 章号卷内编号（第二卷首章 = 第一章 · 归航）
-    await expect(page.getByTestId("pv-chapter")).toContainText("第一章 · 归航");
+    // 章号全局编号（第二卷首章 = 全书第三章 · 归航）
+    await expect(page.getByTestId("pv-chapter")).toContainText("第三章 · 归航");
     await expect(page.getByTestId("pv-chapter").locator(".pv-voltag")).toHaveText("第二卷");
     // 末章禁用 + 上一章回跨
     await expect(page.getByTestId("pv-next")).toHaveAttribute("aria-disabled", "true");
@@ -687,7 +664,7 @@ test("预览阅读器：三栏/跨卷翻页/配置持久化/写作选中不变",
     await expect(page.getByTestId("pv-chapter")).toContainText("第二章 · 渡口");
     // 目录直切
     await page.locator(".pv-ch", { hasText: "归航" }).click();
-    await expect(page.getByTestId("pv-chapter")).toContainText("第一章 · 归航");
+    await expect(page.getByTestId("pv-chapter")).toContainText("第三章 · 归航");
 
     // ── 阅读配置：夜间 + 小号立即生效并落 localStorage ──
     await page.getByRole("group", { name: "主题" }).locator("button", { hasText: "夜间" }).click();

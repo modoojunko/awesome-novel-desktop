@@ -299,7 +299,7 @@ test("PRO：归档 → 后台收尾提案 → 采纳写回/驳回", async ({ pag
     const hit = flat.find((e: { key?: string }) => e.key === "临江渡口");
     expect(hit?.origin).toBe("vol-1-ch-1");
 
-    // 伏笔页签：驳回「伏笔登记」；右栏「登记新伏笔」→ run 端点 → toast
+    // 伏笔页签：驳回「伏笔登记」；旧右栏「登记新伏笔」随 #1134 退役
     await page.getByRole("tab", { name: /^伏笔/ }).click();
     await expect(pane.getByText("归档收尾 · 伏笔登记提案")).toBeVisible();
     const hookRow = pane.locator(".reconcile-row", { hasText: "伏笔登记" });
@@ -308,12 +308,6 @@ test("PRO：归档 → 后台收尾提案 → 采纳写回/驳回", async ({ pag
     await expect(
       pane.locator("details.rc-decided summary", { hasText: "已处理 1" }),
     ).toBeVisible({ timeout: 10000 });
-    const runBtn = page.locator(".rail-assist").getByRole("button", { name: /登记新伏笔/ });
-    await expect(runBtn).toBeEnabled({ timeout: 10000 });
-    await runBtn.click();
-    await expect(page.getByText(/已开始收尾提取|已有收尾任务在跑/)).toBeVisible({
-      timeout: 10000,
-    });
 
     // 操作页签只留生命周期卡：无任何提案行；已归档章归档卡提供「重新归档」
     await page.getByRole("tab", { name: /^操作/ }).click();

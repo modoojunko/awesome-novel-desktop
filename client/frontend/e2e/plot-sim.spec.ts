@@ -155,7 +155,7 @@ const SIM = {
 
 const STRATEGY_WARN = "推演走法 · 中途先接一次意外，再拉回主线";
 
-test("MAX：按回合推演 → 收进章纲追加一条剧情 → 刷新回读（推演归 MAX，2026-10-05 拍板）", async ({ page, request }) => {
+test.fixme("MAX：按回合推演 → 收进章纲追加一条剧情 → 刷新回读（旧右栏入口退役；对话框推演 e2e 待补）", async ({ page, request }) => {
   const { restore, token } = await setupSession(page, "max");
   try {
     await ensurePromptAccess(request, token);
@@ -200,7 +200,7 @@ test("MAX：按回合推演 → 收进章纲追加一条剧情 → 刷新回读�
   }
 });
 
-test("免费态：剧情推演行可见但行级锁定「MAX 专属」（og 页签不整卡锁）", async ({ page }) => {
+test.fixme("免费态：剧情推演行可见但行级锁定「MAX 专属」（旧右栏入口退役；对话框推演 e2e 待补）", async ({ page }) => {
   const { restore } = await setupSession(page, "none");
   try {
     await setupFirstChapter(page, `e2e-sim-免费-${Date.now()}`);
