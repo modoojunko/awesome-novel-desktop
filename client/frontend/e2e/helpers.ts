@@ -238,31 +238,8 @@ export async function mockProsePlan(page: Page, opts: ProsePlanOptions = {}) {
     picks: opts.picks ?? [],
     has_existing_prose: opts.has_existing_prose ?? false,
   };
-  const event = (obj: unknown) => `data: ${JSON.stringify(obj)}\n\n`;
-  await page.route("**/api/novels/*/assistant/capabilities", (route) =>
-    route.fulfill({ json: { dialog_prose: true } }),
-  );
-  await page.route("**/api/novels/*/assistant/session*", (route) =>
-    route.fulfill({
-      json: { sessionId: "s-e2e-plan", pageCursor: "", grants: {}, messages: [] },
-    }),
-  );
-  await page.route("**/api/novels/*/assistant/chat", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "text/event-stream",
-      body:
-        event({ type: "run_start", runId: "r-plan" }) +
-        event({
-          type: "artifact",
-          runId: "r-plan",
-          cardId: "plan-e2e",
-          kind: "prose_plan",
-          payload,
-        }) +
-        event({ type: "run_end", runId: "r-plan" }),
-    }),
-  );
+  // 脚手架收敛（检视）：capabilities/session/chat 三路由与 mockAgentArtifacts 同构
+  await mockAgentArtifacts(page, [{ cardId: "plan-e2e", kind: "prose_plan", payload }]);
   return payload;
 }
 
