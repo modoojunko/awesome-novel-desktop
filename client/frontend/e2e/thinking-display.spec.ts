@@ -142,6 +142,8 @@ function seedConfigToken() {
     pc_hash: "e2ethink0000000000000000000000",
   };
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+  const existed = fs.existsSync(CONFIG_PATH);
+  const original = existed ? fs.readFileSync(CONFIG_PATH, "utf-8") : null;
   const mine = JSON.stringify(cfg, null, 2);
   const writeMine = () => fs.writeFileSync(CONFIG_PATH, mine);
   writeMine();
@@ -158,15 +160,26 @@ function seedConfigToken() {
   })();
 }
 
+/** 还原种子前的 config（原文件原样回写；原本不存在则删——姊妹 spec 同款口径） */
+function restoreConfigToken() {
+  if (originalConfig !== null) fs.writeFileSync(CONFIG_PATH, originalConfig);
+  else fs.rmSync(CONFIG_PATH, { force: true });
+}
+
+let originalConfig: string | null = null;
 let fakeServer: http.Server | null = null;
 
 test.beforeAll(async () => {
+  originalConfig = fs.existsSync(CONFIG_PATH)
+    ? fs.readFileSync(CONFIG_PATH, "utf-8")
+    : null;
   await seedConfigToken();
   fakeServer = await startFakeAnthropic();
 });
 
 test.afterAll(async () => {
   await new Promise<void>((r) => (fakeServer ? fakeServer.close(() => r()) : r()));
+  restoreConfigToken();
 });
 
 test("思考呈现全链：面板让位→收起条回看→正文零思考", async ({ page }) => {
