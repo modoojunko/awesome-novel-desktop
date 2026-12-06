@@ -308,6 +308,14 @@ class AIClient:
             "timeout": _to_sdk_timeout(provider, timeout or _CHAT_TIMEOUT),
             "max_retries": max_retries,
         }
+        # c-happy-eyeballs-dialer：SDK 出网共享竞速拨号客户端（坏 v6 黑洞不再
+        # 占满连接超时窗）；SDK 的 timeout/max_retries 管请求面，与本客户端不冲突
+        try:
+            from http_client import build_async_client
+
+            common["http_client"] = build_async_client()
+        except Exception as exc:  # noqa: BLE001 — 注入失败退回 SDK 自建（既有语义）
+            logger.warning("event=ai_race_client_skip err=%s —— SDK 回落自建 http_client", exc)
         # c-modelconfig-gemini-go：OpenCode 订阅网关身份头（会话标识＋产品 UA）——
         # 生成与探针（connection.py）同口径；非该网关 SHALL NOT 附带
         if is_opencode_base(base_url):
