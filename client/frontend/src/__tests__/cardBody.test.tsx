@@ -87,6 +87,43 @@ describe("CardBody 渲染分支", () => {
     expect(screen.getByText(/往回收/)).toBeTruthy();
   });
 
+  it("题材词表卡：tagId 翻中文并逐条成行，不裸奔英文 id（2026-12-06 真机实锤）", () => {
+    renderBody("text", {
+      stype: "genre",
+      field: "forbidden_list",
+      value: [
+        { tagId: "forbidden:no-deus-ex-machina" },
+        { tagId: "forbidden:no-free-powerup" },
+        { text: "禁止用现实游戏攻略直接解决异界难题" },
+        { tagId: "forbidden:not-in-vocab", text: "" },
+      ],
+    });
+    expect(screen.getByText("禁天降外援")).toBeTruthy();
+    expect(screen.getByText("禁白捡神器")).toBeTruthy();
+    expect(screen.getByText("禁止用现实游戏攻略直接解决异界难题")).toBeTruthy();
+    // 未知 id 原样保留（不静默吞），候选逐条带编号
+    expect(screen.getByText("forbidden:not-in-vocab")).toBeTruthy();
+    expect(screen.getByText("候选 1")).toBeTruthy();
+    expect(screen.getByText("候选 4")).toBeTruthy();
+    expect(screen.queryByText(/forbidden:no-deus-ex-machina/)).toBeNull();
+  });
+
+  it("本小说斗什么卡（battlefield）：同走词表翻译", () => {
+    renderBody("text", {
+      stype: "genre",
+      field: "battlefield",
+      value: [{ tagId: "battlefield:resources" }, { tagId: "battlefield:status" }],
+    });
+    expect(screen.getByText("抢资源")).toBeTruthy();
+    expect(screen.getByText("爬地位")).toBeTruthy();
+    expect(screen.queryByText(/battlefield:/)).toBeNull();
+  });
+
+  it("吃苦指数卡：数值带标尺与锚点例句，不再是光秃一个 7", () => {
+    renderBody("text", { stype: "genre", field: "cost_ratio", value: 7 });
+    expect(screen.getByText(/7 分（1 最轻、10 最重）→ 折寿十年，换一次出手/)).toBeTruthy();
+  });
+
   it("卷纲草稿卡（draft 对象）：字段化＋埋设揭示行", () => {
     render(
       <CardBody

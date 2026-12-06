@@ -2,6 +2,8 @@
 // 原样抽出：ChatDock 退役后卡面由 Aui2Dock 的 cardConfig 继续消费，视觉零变化）。
 import type React from "react";
 
+import { COST_SENTENCES, costAnchor, vocabLabel } from "@/lib/genreVocab";
+
 /** 已知键的中文标签（通用兜底渲染用；未收录键回退原键名）。 */
 const GENERIC_LABELS: Record<string, string> = {
   directions: "剧情方向", versions: "剧情清单", plans: "本卷走法", branches: "支线候选",
@@ -322,6 +324,21 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
     const label = SETTINGS_FIELD_LABELS[field] ?? field;
     const value = data.value;
     const rows: [string, string][] = [];
+    // 04 吃苦指数：数值配标尺例句（costAnchor→锚点句）——光一个「7」没有尺度感
+    // （2026-12-06 真机实锤）。
+    if (field === "cost_ratio") {
+      const n = Number(value);
+      if (Number.isFinite(n) && n > 0) {
+        return (
+          <div className="cd-draft">
+            <div className="cd-draft-row">
+              <b>{SETTINGS_FIELD_LABELS.cost_ratio}</b>
+              <span>{`${n} 分（1 最轻、10 最重）→ ${COST_SENTENCES[costAnchor(n)]}`}</span>
+            </div>
+          </div>
+        );
+      }
+    }
     if (value && typeof value === "object" && !Array.isArray(value)) {
       const v = value as Record<string, unknown>;
       const main = v.value ?? v.text ?? v.draft ?? "";
@@ -329,16 +346,24 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
       if (main !== "") rows.push([label, String(main)]);
       if (note !== "") rows.push(["备注", String(note)]);
     } else if (Array.isArray(value)) {
-      const texts = value
-        .map((x) => {
+      // 候选逐条成行：词表 tagId 先翻中文（vocabLabel——模型产出常是裸 id，
+      // 连排成一坨「forbidden:xxx、forbidden:yyy」＝裸英文墙，2026-12-06 真机实锤）；
+      // 自定义 text/value 优先于词表翻译；未知 id 原样保留（不静默吞）。
+      const items = value
+        .map((x): string => {
           if (x && typeof x === "object") {
             const o = x as Record<string, unknown>;
-            return String(o.text ?? o.tagId ?? "");
+            const custom = String(o.text ?? o.value ?? "").trim();
+            const tag = String(o.tagId ?? "").trim();
+            const head = custom || (tag ? vocabLabel(tag) : "");
+            const note = String(o.note ?? "").trim();
+            if (head && note) return `${head}（${note}）`;
+            return head || note;
           }
-          return String(x ?? "");
+          return vocabLabel(String(x ?? "").trim());
         })
         .filter(Boolean);
-      if (texts.length) rows.push([label, texts.join("、")]);
+      items.forEach((text, i) => rows.push([`候选 ${i + 1}`, text]));
     } else if (value != null) {
       rows.push([label, String(value)]);
     }
