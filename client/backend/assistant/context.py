@@ -25,11 +25,39 @@ BOOK_BRIEF_BUDGET_CHARS = 300
 WINDOW_BUDGET_CHARS = 120_000
 
 
+async def _settings_fill_line(novel: Any) -> str:
+    """设定填报真值行（c-agent-settings-fill-truth）：已填 N/7＋名单。
+
+    内容判据单源＝workflow/readiness（与左栏「已填」徽章同一套 checker）。
+    只注填报状态，不注字段值——值仍走 read_page_fields 按需读（字段不进提示词，
+    c-agent-page-context 口径）。真机实锤（2026-12-06）：上下文里没有任何设定
+    填报信号时，flash 会从「空书」＋流程位置脑补「题材简介还没填/设定面板基本
+    是空的」（0 步 2 秒纯幻觉）——判例同页签真值注入（c-agent-nav）：模型无真值
+    就信推理，纪律话术治不动。
+    """
+    from workflow.readiness import READINESS_CHECKERS, compute_readiness
+
+    res = await compute_readiness(str(getattr(novel, "root_path", "") or ""), novel.id)
+    labels = [label for _key, label, _jump, _check in READINESS_CHECKERS]
+    missing = {str(m.get("label") or "") for m in res.get("missing") or []}
+    filled = [x for x in labels if x not in missing]
+    line = (
+        f"设定：已填 {len(filled)}/{len(labels)}"
+        f"（{'、'.join(filled) if filled else '尚无'}）"
+    )
+    if missing:
+        line += f"；未填：{'、'.join(x for x in labels if x in missing)}"
+    else:
+        line += "；七项齐了"
+    return line
+
+
 async def build_book_brief_parts(novel: Any, db: Any) -> tuple[str, str]:
     """书级 brief 拆两段（c-agent-prompt-cache）：(稳定, 动态)。
 
     - 稳定段＝书名/题材：跨轮不变，进系统前缀（前缀缓存可复用）；
-    - 动态段＝进度（frontier 三态真值/字数）：随写作变化，拼到当前 user 消息尾部。
+    - 动态段＝进度（frontier 三态真值/字数）＋设定填报真值（只注状态不注值，
+      c-agent-settings-fill-truth）：随写作/填报变化，拼到当前 user 消息尾部。
     任一段失败降级为空串；`build_book_brief` 保持两段拼接的旧出口。
     """
     from chapters.frontier import frontier_info
@@ -76,7 +104,16 @@ async def build_book_brief_parts(novel: Any, db: Any) -> tuple[str, str]:
                 f"进度：全书 {len(chapters)} 章（已归档 {archived}）；{progress}"
             )
         else:
-            dynamic_lines.append("进度：空书（还没有章节）")
+            # 「空书」只指正文（2026-12-06 真机实锤：裸「空书」被模型读成全书皆空，
+            # 连设定面板都跟着说「基本是空的」）——措辞限定到正文，设定状态见下一行。
+            dynamic_lines.append("进度：还没有章节（「空书」只指正文，不代表设定空）")
+    except Exception:  # noqa: BLE001
+        pass
+    # 设定填报真值（c-agent-settings-fill-truth）：只注状态不注字段值；缺席不致命。
+    try:
+        fill_line = await _settings_fill_line(novel)
+        if fill_line:
+            dynamic_lines.append(fill_line)
     except Exception:  # noqa: BLE001
         pass
     stable = "；".join(stable_lines)

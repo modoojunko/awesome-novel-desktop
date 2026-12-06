@@ -652,7 +652,11 @@ def test_system_prefix_stable_and_progress_in_user_tail(monkeypatch):
     assert "书名：" in system
     assert "进度：" not in system, "动态进度不得进系统前缀"
     user_input = str(rec["runs"][0]["input"])
-    assert "进度：空书" in user_input, "动态进度应拼在当前 user 消息尾部"
+    assert "进度：还没有章节" in user_input, "动态进度应拼在当前 user 消息尾部"
+    # c-agent-settings-fill-truth（2026-12-06 真机实锤）：裸「空书」被模型读成设定
+    # 全空（「题材简介还没填/设定面板基本是空的」幻觉）——措辞限定正文＋填报真值随行。
+    assert "「空书」只指正文" in user_input
+    assert "设定：已填" in user_input and "未填：" in user_input
 
 
 class _ReminderClient(_FakeClient):
