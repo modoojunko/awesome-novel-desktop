@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { test, expect, type Page } from "@playwright/test";
-import { cleanupSessionNovels, e2eDataPath, stableClick, writeConfigAtomic } from "./helpers";
+import { cleanupSessionNovels, e2eDataPath, mockAgentArtifacts, stableClick, writeConfigAtomic } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================
@@ -142,107 +142,64 @@ const CHECK_REPORT = {
   ],
 };
 
-test.fixme("付费抽卡链：打开即三卡→选 B→确认成卷→落点卡→卷纲四问一页纸含坎→伏笔入台账", async ({ page, request }) => {
-  // 旧右栏抽卡入口随 #1134 退役（openPlanVolume 零调用，唯一 UI 入口＝四问手写；
-  // 抽卡链改走对话框 agent 流程，e2e 待补）＋ volume-verify-panel 断言同退役
+test("agent 卷纲草案卡：铺这一卷→artifact→采纳写回 PUT vol-1→回执＋后端直查", async ({ page, request }) => {
+  // 旧右栏抽卡链随 #1134 退役；现行链＝dock chip「铺这一卷」→agent 对话产物卡
+  // （卷纲草案 text 卡）→「采纳 · 写入」→writeBackVolume PUT 既有卷（真落库直查）
+  test.setTimeout(90_000);
   const { restore, token } = await setupSession(page);
   try {
-    const pid = await createNovel(page, `抽卡${Date.now() % 100000}`);
-    await expect(page.getByText("这本书怎么开始？")).toBeVisible({ timeout: 10000 });
+    const pid = await createNovel(page, `卷卡${Date.now() % 100000}`);
+    // 垫 vol-1：写回＝PUT 既有卷（agent 草案卡是改纲不是建卷）
+    const auth = { Authorization: `Bearer ${token}` };
+    expect(
+      (await request.post(`${ORIGIN}/api/novels/${pid}/volumes`, { data: { title: "第一卷" }, headers: { "Content-Type": "application/json", ...auth } })).status(),
+    ).toBeLessThan(300);
 
-    await page.route("**/api/novels/*/volumes/ai/options", (r) => r.fulfill({ json: THREE_PLANS }));
-    await page.route("**/api/novels/*/volumes/ai/expand", (r) => r.fulfill({ json: EXPAND }));
-    // 锚点单源（plan-anchor）：每张卡的「上接」取它
-    const ANCHOR = {
-      vol_no: 1,
-      prev_ending: {
-        text: "全景起步：她从母港出发，是船上唯一的人",
-        source: "来自主线全景的「他从哪起步」",
+    await page.goto(`${ORIGIN}/#/novel/${pid}`);
+    await page.locator(".mtab", { hasText: "写作" }).click();
+    await mockAgentArtifacts(page, [
+      {
+        cardId: "vol-draft-e2e",
+        kind: "text",
+        payload: {
+          vol_no: 1,
+          draft: {
+            name: "血誓",
+            summary: "妹妹失踪的悬念铺开，边城收尾。",
+            conflict: "匿名信的真假之辨",
+            ending: "内鬼浮出水面",
+            chapter_target: 12,
+            antagonist_type: "人物",
+            antagonist_line: "执法官雷——点名要他停手",
+          },
+        },
       },
-    };
-    await page.route("**/volumes/plan-anchor**", (r) => r.fulfill({ json: ANCHOR }));
-    // 抽卡入口（右栏）
-    await page.getByTestId("plan-first-volume").click();
-    await expect(page.getByTestId("pick-modal")).toBeVisible({ timeout: 5000 });
-    await expect(page.getByTestId("pick-grid")).toBeVisible({ timeout: 5000 });
-    const cards = page.locator(".pick-card");
-    await expect(cards).toHaveCount(3);
-    // 每张卡自带「上接」（c-write-home-rail-anchor）：与锚点同源；第 1 卷＝起点
-    for (const no of [1, 2, 3]) {
-      const row = page.getByTestId(`pick-enter-${no}`);
-      await expect(row).toContainText("起点");
-      await expect(row).toContainText(ANCHOR.prev_ending.text);
-    }
-    // 三卡互异
-    const texts = await cards.allTextContents();
-    expect(new Set(texts.map((t) => t.slice(0, 30))).size).toBe(3);
-    // 选中 B → aria-checked → 确认
-    await page.getByTestId("pick-card-2").click();
-    expect(await page.getByTestId("pick-card-2").getAttribute("aria-checked")).toBe("true");
-    await page.getByTestId("pick-confirm").click();
-    // 落点卡承接（含卷名/章数）
-    await expect(page.getByTestId("landing-card")).toBeVisible({ timeout: 10000 });
-    await expect(page.getByTestId("landing-card")).toContainText("血酬");
-    // 卷纲四问一页纸含坎
-    await page.getByTestId("landing-open-outline").click();
-    await expect(page.getByText(/3这一卷的坎|这一卷的坎/)).toBeVisible({ timeout: 8000 });
-    await expect(page.getByText(/执法官雷/)).toBeVisible({ timeout: 5000 });
-    // 确认落库后不残留「落地后清选中」信号：卷页保存后仍停在卷页（检视 P2 回归）
-    await page.getByRole("button", { name: "编辑卷纲" }).click();
-    await page.getByRole("button", { name: "保存", exact: true }).click();
-    await expect(page.getByText("卷纲已保存")).toBeVisible({ timeout: 8000 });
-    await expect(page.getByRole("button", { name: "编辑卷纲" })).toBeVisible({ timeout: 5000 });
-    // 不落库直查：伏笔建议入台账（batch 真调用）
-    const H = { Authorization: `Bearer ${token}` };
-    const hooks = await (await request.get(`${ORIGIN}/api/novels/${pid}/hooks`, { headers: H })).json();
-    const items = hooks?.data?.items ?? [];
-    expect(items.length).toBeGreaterThanOrEqual(1); // 猎血短刃入册
-    expect(items.some((h: { description: string }) => h.description.includes("猎血短刃"))).toBe(true);
+    ]);
+    await page.getByTestId("aui2-chip-draft_volume_expand").click();
+    const adopt = page.getByTestId("chat-adopt");
+    await expect(adopt).toBeVisible({ timeout: 15000 });
+    await adopt.click();
+
+    // 回执（writeBackVolume 返回文案）
+    await expect(page.getByText("已写入第 1 卷的卷纲要点")).toBeVisible({ timeout: 10_000 });
+    // 后端直查：七字段全落（PUT 契约＝四问一页纸同族）
+    const vol = (await (
+      await request.get(`${ORIGIN}/api/novels/${pid}/volumes/vol-1`, { headers: auth })
+    ).json()) as Record<string, unknown>;
+    expect(vol.title).toBe("血誓");
+    expect(String(vol.summary)).toContain("妹妹失踪");
+    expect(vol.core_conflict).toBe("匿名信的真假之辨");
+    expect(vol.ending).toBe("内鬼浮出水面");
+    expect(vol.chapter_target).toBe(12);
+    expect(vol.antagonist_type).toBe("人物");
+    expect(vol.antagonist_line).toBe("执法官雷——点名要他停手");
+    // 采纳后卡翻「已采纳」：foot 采纳钮退场
+    await expect(page.getByTestId("chat-adopt")).toHaveCount(0);
   } finally {
     await restore();
   }
 });
 
-test.fixme("取消与锁定：写请求发出前 Esc＝不落库；发出后 Esc 不关弹窗（locked）", async ({ page, request }) => {
-  // 旧右栏抽卡入口随 #1134 退役（openPlanVolume 零调用）；抽卡链 e2e 待补（对话框 agent 流程）
-  const { restore, token } = await setupSession(page);
-  const H = { Authorization: `Bearer ${token}` };
-  const volsOf = async (pid: string) =>
-    (await (await request.get(`${ORIGIN}/api/novels/${pid}/volumes`, { headers: H })).json()) as
-      Array<{ ref: string }>;
-  try {
-    const pid = await createNovel(page, `取消${Date.now() % 100000}`);
-    await expect(page.getByText("这本书怎么开始？")).toBeVisible({ timeout: 10000 });
-    await page.route("**/api/novels/*/volumes/ai/options", (r) => r.fulfill({ json: THREE_PLANS }));
-    let releaseExpand!: (v?: unknown) => void;
-    const gate = new Promise<void>((r) => { releaseExpand = r; });
-    await page.route("**/api/novels/*/volumes/ai/expand", async (r) => {
-      await gate;
-      await r.fulfill({ json: EXPAND });
-    });
-
-    // ① 写请求发出**前**取消：expand 尚未发出 → Esc 关弹窗 → 后端零卷（token 守卫丢弃 pending）
-    await page.getByTestId("plan-first-volume").click();
-    await page.getByTestId("pick-card-1").click();
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("pick-modal")).toHaveCount(0);
-    expect(await volsOf(pid)).toEqual([]);
-
-    // ② 写请求发出**后**：弹窗 locked —— Esc 不得关窗，落库照常完成并承接落点卡
-    await page.getByTestId("plan-first-volume").click();
-    await page.getByTestId("pick-card-1").click();
-    await page.getByTestId("pick-confirm").click();
-    await expect(page.getByText("正在铺这一卷…")).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("pick-modal")).toBeVisible(); // locked：关不掉
-    releaseExpand();
-    await expect(page.getByTestId("landing-card")).toBeVisible({ timeout: 10000 });
-    const vols = await volsOf(pid);
-    expect(vols.map((v) => v.ref)).toEqual(["vol-1"]); // 恰好一卷、无重复
-  } finally {
-    await restore();
-  }
-});
 
 test("免费链：四问手写→直接创建→落点卡→卷纲可改", async ({ page }) => {
   // 免费档全库限建 1 本（真实用户书占额）→ trial 建书后翻免费档刷新（既有配方）
@@ -275,107 +232,91 @@ test("免费链：四问手写→直接创建→落点卡→卷纲可改", async
   }
 });
 
-test.fixme("免费档：规划台可进、生成置灰带 PRO 说明；体检照常可用", async ({ page }) => {
-  // AI 规划台（desk-expand 置灰＋PRO 说明）与「卷的验证」体检面板都随 #1134 退役——
-  // 现行唯一 UI 入口＝manual 四问页（ SHALL NOT 出现 AI 动作），免费直建链已由
-  // 「免费链」用例覆盖；AI 台/体检 e2e 待对话框 agent 桩重设计
-  // 免费档全库限建 1 本（真实用户书占额）→ 先试用档建书，再翻免费档刷新（同一本书）
-  const { restore } = await setupSession(page, "trial");
+test("agent 卷纲草案卡：不采纳＝零写回（卡留在对话不落库）", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { restore, token } = await setupSession(page);
   try {
-    const pid = await createNovel(page, `免费规划${Date.now() % 100000}`);
-    const fs = await import("fs");
-    const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8"));
-    cfg.tier = "none";
-    cfg.expires_at = "";
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+    const pid = await createNovel(page, `卷卡零写${Date.now() % 100000}`);
+    const auth = { Authorization: `Bearer ${token}` };
+    expect(
+      (await request.post(`${ORIGIN}/api/novels/${pid}/volumes`, { data: { title: "第一卷" }, headers: { "Content-Type": "application/json", ...auth } })).status(),
+    ).toBeLessThan(300);
+
+    await page.goto(`${ORIGIN}/#/novel/${pid}`);
+    await page.locator(".mtab", { hasText: "写作" }).click();
+    await mockAgentArtifacts(page, [
+      {
+        cardId: "vol-draft-no",
+        kind: "text",
+        payload: {
+          vol_no: 1,
+          draft: { name: "不该出现的卷名", summary: "不该落库。", conflict: "", ending: "", chapter_target: 1, antagonist_type: "", antagonist_line: "" },
+        },
+      },
+    ]);
+    await page.getByTestId("aui2-chip-draft_volume_expand").click();
+    await expect(page.getByTestId("chat-adopt")).toBeVisible({ timeout: 15000 });
+
+    // 不采纳 → 刷新重进（卡留线程但零写回）→ 后端直查卷纲未被改
     await page.reload();
-    await page.getByRole("button", { name: /^写作/ }).click();
-    await expect(page.getByText("这本书怎么开始？")).toBeVisible({ timeout: 10000 });
-
-    // 免费档＝四问手写页（无抽卡）：四问可写；铺空缺置灰＋PRO；直建可用
-    // 空书起手卡「＋ 新增一卷」＝现行唯一 UI 入口（旧右栏规划台随 #1134 退役）
-    await page.locator('[data-od-id="empty-cta-vol"]').click();
-    await expect(page.getByTestId("volume-plan-modal")).toBeVisible();
-    await expect(page.getByTestId("pick-modal")).toHaveCount(0);
-    await page.getByTestId("q-what").fill("林野第一次主动出城查身世");
-    await expect(page.getByTestId("desk-expand")).toBeDisabled();
-    await expect(page.locator(".plan-badge").first()).toBeVisible();
-    await expect(page.getByTestId("desk-create")).toBeEnabled();
-    await page.keyboard.press("Escape");
-
-    // 直接创建建卷（免费路）→ 落点卡；「卷的验证」点行＝选中＋立刻体检（免费）
-    await page.locator('[data-od-id="empty-cta-vol"]').click();
-    await page.getByTestId("q-what").fill("查身世");
-    await page.getByTestId("desk-create").click();
-    await expect(page.getByTestId("landing-card")).toBeVisible({ timeout: 10000 });
-
-    await page.route("**/api/novels/*/volumes/*/ai/check", (r) =>
-      r.fulfill({ json: CHECK_REPORT }),
-    );
-    // 「卷的验证」点行＝选中该卷并立刻体检（免费可用）
-    await page.getByTestId("verify-vol-1").click();
-    await expect(page.getByTestId("volume-check-report")).toBeVisible({
-      timeout: 10000,
-    });
-    await expect(page.getByTestId("volume-check-report")).toContainText("对已写内容");
+    await page.locator(".mtab", { hasText: "写作" }).click();
+    const vol = (await (
+      await request.get(`${ORIGIN}/api/novels/${pid}/volumes/vol-1`, { headers: auth })
+    ).json()) as Record<string, unknown>;
+    expect(vol.title).toBe("第一卷");
+    expect(vol.summary ?? "").not.toContain("不该落库");
+    expect(vol.chapter_target ?? null).toBeNull();
   } finally {
     await restore();
   }
 });
 
-test.fixme("卷页签右栏跟随与「重新规划这一卷」：组序随页签 + 确认不新建卷", async ({
-  page,
-  request,
-}) => {
-  // 旧右栏卷右栏（volume-verify-panel/重新规划入口）随 #1134 退役＋抽卡链 e2e 待补（对话框 agent 流程）
+
+test("agent 卷纲草案卡：vol-2 多卷写回各归各卷，不串卷", async ({ page, request }) => {
+  test.setTimeout(90_000);
   const { restore, token } = await setupSession(page);
   try {
-    const pid = await createNovel(page, `重规划${Date.now() % 100000}`);
-    await expect(page.getByText("这本书怎么开始？")).toBeVisible({ timeout: 10000 });
-    await page.route("**/api/novels/*/volumes/ai/options", (r) => r.fulfill({ json: THREE_PLANS }));
-    await page.route("**/api/novels/*/volumes/ai/expand", (r) => r.fulfill({ json: EXPAND }));
-    await page.route("**/api/novels/*/volumes/*/ai/check", (r) => r.fulfill({ json: CHECK_REPORT }));
-    // 先建出第一卷（付费＝抽卡）
-    await page.getByTestId("plan-first-volume").click();
-    await expect(page.getByTestId("pick-grid")).toBeVisible({ timeout: 5000 });
-    await page.getByTestId("pick-card-1").click();
-    await page.getByTestId("pick-confirm").click();
-    await expect(page.getByTestId("landing-card")).toBeVisible({ timeout: 10000 });
-    await page.getByTestId("landing-open-outline").click();
-    await expect(page.getByTestId("volume-verify-panel")).toBeVisible({ timeout: 10000 });
+    const pid = await createNovel(page, `卷卡二卷${Date.now() % 100000}`);
+    const auth = { Authorization: `Bearer ${token}` };
+    for (const t of ["第一卷", "第二卷"]) {
+      expect(
+        (await request.post(`${ORIGIN}/api/novels/${pid}/volumes`, { data: { title: t }, headers: { "Content-Type": "application/json", ...auth } })).status(),
+      ).toBeLessThan(300);
+    }
 
-    // 体检 → 组序随页签（卷纲＝对主线打头；本卷章节＝对已写内容打头）
-    await page.getByTestId("volume-check-btn").click();
-    const report = page.getByTestId("volume-check-report");
-    await expect(report).toBeVisible({ timeout: 10000 });
-    await expect(page.getByTestId("volume-rail-tab")).toHaveText("卷纲");
-    await expect(report.locator(".rp-k").first()).toHaveText("对主线");
-    await expect(page.getByTestId("volume-replan")).toBeVisible();
-    await page.getByRole("tab", { name: "章节", exact: true }).click();
-    await expect(page.getByTestId("volume-rail-tab")).toHaveText("章节");
-    await expect(report.locator(".rp-k").first()).toHaveText("对已写内容");
-    await expect(page.getByTestId("volume-replan")).toHaveCount(0);
-    await page.getByRole("tab", { name: "卷纲" }).click();
+    await page.goto(`${ORIGIN}/#/novel/${pid}`);
+    await page.locator(".mtab", { hasText: "写作" }).click();
+    await mockAgentArtifacts(page, [
+      {
+        cardId: "vol2-draft-e2e",
+        kind: "text",
+        payload: {
+          vol_no: 2,
+          draft: {
+            name: "北渡",
+            summary: "第二卷：渡口北岸的反扑。",
+            conflict: "缺粮与追兵",
+            ending: "夜渡脱身",
+            chapter_target: 10,
+            antagonist_type: "环境",
+            antagonist_line: "封冻的渡口",
+          },
+        },
+      },
+    ]);
+    await page.getByTestId("aui2-chip-draft_volume_expand").click();
+    await expect(page.getByTestId("chat-adopt")).toBeVisible({ timeout: 15000 });
+    await page.getByTestId("chat-adopt").click();
+    await expect(page.getByText("已写入第 2 卷的卷纲要点")).toBeVisible({ timeout: 10_000 });
 
-    // 重新规划这一卷：卷号＝本卷；确认后更新原卷，不新建卷
-    let createCalls = 0;
-    await page.route("**/api/novels/*/volumes", (r) => {
-      if (r.request().method() === "POST") createCalls += 1;
-      return r.fallback();
-    });
-    await page.getByTestId("volume-replan").click();
-    await expect(page.getByTestId("pick-modal")).toBeVisible({ timeout: 5000 });
-    await expect(page.getByText(/规划第一卷/).first()).toBeVisible();
-    await page.getByTestId("pick-card-2").click();
-    await page.getByTestId("pick-confirm").click();
-    // 确认后回默认页（本书 0 章且从未排章 → 落点卡）
-    await expect(page.getByTestId("landing-card")).toBeVisible({ timeout: 10000 });
-    expect(createCalls).toBe(0);
-    const H = { Authorization: `Bearer ${token}` };
-    const vols = await (
-      await request.get(`${ORIGIN}/api/novels/${pid}/volumes`, { headers: H })
-    ).json();
-    expect(vols).toHaveLength(1);
+    const v1 = (await (await request.get(`${ORIGIN}/api/novels/${pid}/volumes/vol-1`, { headers: auth })).json()) as Record<string, unknown>;
+    const v2 = (await (await request.get(`${ORIGIN}/api/novels/${pid}/volumes/vol-2`, { headers: auth })).json()) as Record<string, unknown>;
+    expect(v2.title).toBe("北渡");
+    expect(String(v2.summary)).toContain("反扑");
+    expect(v2.antagonist_type).toBe("环境");
+    // vol-1 不被串卷
+    expect(v1.title).toBe("第一卷");
+    expect(v1.summary ?? "").not.toContain("反扑");
   } finally {
     await restore();
   }

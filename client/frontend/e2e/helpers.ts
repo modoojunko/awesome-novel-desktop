@@ -266,6 +266,41 @@ export async function mockProsePlan(page: Page, opts: ProsePlanOptions = {}) {
   return payload;
 }
 
+/** agent 对话桩（通用版）：chat SSE 按序交付任意产物卡（run_start→artifact×N→run_end）。
+ *  mockProsePlan＝本桩的 prose_plan 特化；卡渲染/采纳走 ArtifactCard（`chat-adopt`），
+ *  可写回卡种见 dockWriteBack（卷纲草案/设定字段/世界观/角色草案）。 */
+export async function mockAgentArtifacts(
+  page: Page,
+  artifacts: Array<{ cardId: string; kind: string; payload: Record<string, unknown> }>,
+) {
+  const event = (obj: unknown) => `data: ${JSON.stringify(obj)}\n\n`;
+  await page.route("**/api/novels/*/assistant/capabilities", (route) =>
+    route.fulfill({ json: { dialog_prose: true } }),
+  );
+  await page.route("**/api/novels/*/assistant/session*", (route) =>
+    route.fulfill({
+      json: { sessionId: "s-e2e-agent", pageCursor: "", grants: {}, messages: [] },
+    }),
+  );
+  const body =
+    event({ type: "run_start", runId: "r-agent" }) +
+    artifacts
+      .map((a) =>
+        event({
+          type: "artifact",
+          runId: "r-agent",
+          cardId: a.cardId,
+          kind: a.kind,
+          payload: a.payload,
+        }),
+      )
+      .join("") +
+    event({ type: "run_end", runId: "r-agent" });
+  await page.route("**/api/novels/*/assistant/chat", (route) =>
+    route.fulfill({ status: 200, contentType: "text/event-stream", body }),
+  );
+}
+
 /** 打开方案卡并点「开始生成」；已有正文时顺手过重新生成确认。 */
 export async function startProsePlan(page: Page, opts: ProsePlanOptions = {}) {
   const payload = await mockProsePlan(page, opts);
