@@ -287,6 +287,93 @@ async def test_book_brief_parts_stable_progress_separated(monkeypatch):
     assert "2,000 字" in dynamic_b
 
 
+# ── 设定填报真值行（c-agent-settings-fill-truth）─────────────────────────────
+# 2026-12-06 真机实锤：上下文零设定信号时，flash 从「空书」脑补「题材简介还没
+# 填/设定面板基本是空的」（0 步 2 秒纯幻觉）——动态 brief 注入填报状态真值。
+
+
+async def _brief_parts_with_readiness(monkeypatch, readiness: dict):
+    """readiness 打桩：真 checker 会碰 DB/YAML，单测只验拼装口径。"""
+    import workflow.readiness as _rd
+    from assistant.context import build_book_brief_parts
+
+    async def _fake_readiness(root_path, novel_id=None):
+        return readiness
+
+    monkeypatch.setattr(_rd, "compute_readiness", _fake_readiness)
+    return await build_book_brief_parts(_BriefNovel(), None)
+
+
+async def _brief_parts_both(monkeypatch, info: dict, readiness: dict):
+    import chapters.frontier as _fr
+
+    async def _fake_frontier(db, novel_id):
+        return info
+
+    monkeypatch.setattr(_fr, "frontier_info", _fake_frontier)
+    return await _brief_parts_with_readiness(monkeypatch, readiness)
+
+
+def _readiness(filled_labels: list[str]) -> dict:
+    all_labels = [
+        "题材类型", "故事简介", "世界设定", "角色管理", "主线规划", "文风", "伏笔管理",
+    ]
+    return {
+        "complete": not filled_labels,
+        "missing": [
+            {"key": "k", "label": x, "jump": "j"}
+            for x in all_labels if x not in filled_labels
+        ],
+        "warning": "",
+    }
+
+
+@pytest.mark.asyncio
+async def test_book_brief_empty_book_scopes_kongshu_and_carries_fill_truth(monkeypatch):
+    """空书措辞限定正文＋设定填报真值随行——模型不再把「空书」读成设定全空。"""
+    _stable, dynamic = await _brief_parts_both(
+        monkeypatch,
+        {"chapters": [], "frontier": {}},
+        _readiness(["题材类型", "故事简介", "世界设定"]),
+    )
+    assert "还没有章节" in dynamic
+    assert "「空书」只指正文" in dynamic
+    assert "进度：空书（还没有章节）" not in dynamic  # 旧措辞退役
+    assert "设定：已填 3/7（题材类型、故事简介、世界设定）" in dynamic
+    assert "未填：角色管理、主线规划、文风、伏笔管理" in dynamic
+
+
+@pytest.mark.asyncio
+async def test_book_brief_settings_fill_line_all_filled(monkeypatch):
+    """七项齐：报 7/7＋「七项齐了」，不再出「未填」名单。"""
+    _stable, dynamic = await _brief_parts_both(
+        monkeypatch,
+        {"chapters": [], "frontier": {}},
+        _readiness([
+            "题材类型", "故事简介", "世界设定", "角色管理", "主线规划", "文风", "伏笔管理",
+        ]),
+    )
+    assert "设定：已填 7/7" in dynamic
+    assert "七项齐了" in dynamic
+    assert "未填：" not in dynamic
+
+
+@pytest.mark.asyncio
+async def test_book_brief_settings_fill_line_fail_soft(monkeypatch):
+    """readiness 炸了→设定行缺席不致命，进度行仍在（降级不升级）。"""
+    import workflow.readiness as _rd
+
+    async def _boom(root_path, novel_id=None):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(_rd, "compute_readiness", _boom)
+    _stable, dynamic = await _brief_parts_with_frontier(
+        monkeypatch, {"chapters": [], "frontier": {}}
+    )
+    assert "设定：" not in dynamic
+    assert "还没有章节" in dynamic
+
+
 def test_latest_reminder_text_fixed_date():
     """c-agent-latest-reminder：日期/星期按 Asia/Shanghai、中文星期、空 location。"""
     from datetime import datetime
