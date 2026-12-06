@@ -244,7 +244,9 @@ class TestSystemPrompt:
         assert "最高依据，照着写" in system
         assert "〔1〕夜里落了雪" in system
         empty = ChapterContext().build_system_prompt()
-        assert "文风示范段" not in empty
+        # 断言钉节头而非短语：缺省笔法静态行（prompts v12 前后均含「文风示范段」字样）
+        # 合法提及该词，未配置时真正不该出现的是「文风示范段（本书原文摘录」节
+        assert "文风示范段（本书原文摘录" not in empty
 
     def test_style_samples_cap_three(self):
         """注入只取前 3 条：恒定层体积可控、逐章一致。"""
@@ -286,20 +288,49 @@ class TestSystemPrompt:
         assert "## 本卷卷纲" not in system
         assert "## 人物档案" not in system
 
-    def test_cast_anchors_full_roster_not_chapter_filtered(self):
-        """c-cast-split-user-layer：system 锚＝主角/反派恒定卡；配角与未设角色不入 system。"""
+    def test_system_has_no_cast_profiles_full_roster(self):
+        """c-cast-user-only：system 层零人物档案——主角/反派/配角/未设一律不进；
+        主角完整卡（含认知层）无条件进 user 视点块（不看出场命中）。"""
         ctx = ChapterContext()
         ctx.cast_items = [
-            {"name": "林野", "role": "主角", "persona": "求安稳的夜班巡护员"},
+            {
+                "name": "林野",
+                "role": "主角",
+                "persona": "求安稳的夜班巡护员",
+                "dossier": {"speech": "短句，少形容词"},
+                "cog": {"v1": "让妹妹过安稳日子"},
+            },
+            {
+                "name": "玄夜",
+                "role": "反派",
+                "persona": "教团主教",
+                "cog": {"v1": "夺回圣银圣物"},
+            },
             {"name": "银铎", "role": "配角", "persona": "教团猎魔人"},
             {"name": "猎魔人", "role": "", "dossier": {"speech": "教规腔"}},
         ]
         system = ctx.build_system_prompt()
-        assert "林野" in system
-        assert "求安稳的夜班巡护员" in system
+        assert "## 人物档案" not in system
+        assert "林野" not in system
+        assert "求安稳的夜班巡护员" not in system
+        assert "玄夜" not in system
         assert "银铎" not in system
         assert "猎魔人" not in system
-        assert "求安稳的夜班巡护员" in system
+        # 角色增改不改 system 字节（缓存前缀与角色数据彻底解耦）
+        grown = ChapterContext()
+        grown.cast_items = [
+            *ctx.cast_items,
+            {"name": "新丁", "role": "配角", "persona": "新来的"},
+        ]
+        assert grown.build_system_prompt() == system
+        # user 层：主角完整卡无条件进视点块；反派/配角未提名不出
+        user = ctx.to_user_material()
+        assert "## 本章视点角色" in user
+        assert "林野" in user
+        assert "求安稳的夜班巡护员" in user
+        assert "让妹妹过安稳日子" in user
+        assert "玄夜" not in user
+        assert "银铎" not in user
 
     def test_system_stable_across_chapters(self):
         """同书两章（不同出场/剧情/前情/影子）system 逐字节一致。"""
@@ -319,10 +350,10 @@ class TestSystemPrompt:
         assert a.build_system_prompt() == b.build_system_prompt()
 
     def test_new_character_changes_system_once_user_carries_appearance(self):
-        """c-cast-split-user-layer：新增配角 system 逐字节不变；出场配角走 user 层。
+        """c-cast-user-only：新增配角 system 逐字节不变；出场角色走 user 层。
 
-        旧口径（配角入 system、新增时 system 变化一次）随 c-cast-split-user-layer
-        退役：极性卡（主角/反派）恒定，配角按本章素材文本匹配出场进 user。
+        前作 c-cast-split-user-layer 已把配角挪出 system，本变更收尾：
+        system 层零人物档案，反派/配角/未设角色按本章素材文本匹配出场进 user。
         """
         base = ChapterContext()
         base.cast_items = [{"name": "林野", "role": "主角", "persona": "巡护员"}]
@@ -333,17 +364,60 @@ class TestSystemPrompt:
         ]
         # 新增配角：system 不动（缓存前缀不受新角色影响）
         assert base.build_system_prompt() == grown.build_system_prompt()
-        # 本章素材提到银铎 → user 层出「本章出场配角」卡
+        # 本章素材提到银铎 → user 层出「本章出场角色」卡
         onstage = ChapterContext()
         onstage.cast_items = grown.cast_items
         onstage.plot_items = ["银铎在巷口拦住林野盘问"]
         user = onstage.to_user_material()
-        assert "## 本章出场配角" in user
+        assert "## 本章出场角色" in user
         assert "银铎" in user
         # 未出场 → 两层都不出现
         offstage = ChapterContext()
         offstage.cast_items = grown.cast_items
         assert "银铎" not in offstage.to_user_material()
+
+    def test_antagonist_onstage_hit_and_miss(self):
+        """c-cast-user-only：反派并入出场命中——提名章 user 出完整卡（含认知层），
+        未提名章两层都不出现。"""
+        card = {
+            "name": "玄夜",
+            "role": "反派",
+            "persona": "教团主教",
+            "cog": {"v1": "夺回圣银圣物"},
+        }
+        hit = ChapterContext()
+        hit.cast_items = [card]
+        hit.plot_items = ["玄夜在钟楼俯瞰全城"]
+        user = hit.to_user_material()
+        assert "## 本章出场角色" in user
+        assert "玄夜" in user
+        assert "夺回圣银圣物" in user
+        miss = ChapterContext()
+        miss.cast_items = [card]
+        assert "玄夜" not in miss.to_user_material()
+        assert "玄夜" not in miss.build_system_prompt()
+
+    def test_protagonist_not_duplicated_in_onstage_block(self):
+        """主角由视点块单独承载：素材提名主角也不进「本章出场角色」块。"""
+        ctx = ChapterContext()
+        ctx.cast_items = [
+            {"name": "林野", "role": "主角", "persona": "巡护员"},
+            {"name": "玄夜", "role": "反派", "persona": "主教"},
+        ]
+        ctx.plot_items = ["林野与玄夜在城门对峙"]
+        user = ctx.to_user_material()
+        # 视点块位置靠前：在当前章节（章纲行）之后
+        assert user.index("## 本章视点角色") > user.index("章纲：")
+        assert "## 本章出场角色" in user
+        onstage = user.split("## 本章出场角色", 1)[1]
+        assert "玄夜" in onstage
+        assert "林野" not in onstage
+
+    def test_no_cast_no_user_cast_sections(self):
+        """无角色书：视点/出场两块都不出空节。"""
+        user = ChapterContext().to_user_material()
+        assert "## 本章视点角色" not in user
+        assert "## 本章出场角色" not in user
 
     def test_supporting_cast_matched_by_alias(self):
         """出场判定含别名：本章素材用别名提到，卡仍按出场注入。"""
@@ -353,7 +427,7 @@ class TestSystemPrompt:
         ]
         ctx.previous_tail = "教团女人收起银盘，转身离开。"
         user = ctx.to_user_material()
-        assert "## 本章出场配角" in user
+        assert "## 本章出场角色" in user
         assert "银铎" in user
 
     def test_braces_in_material_do_not_crash(self):

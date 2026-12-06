@@ -412,13 +412,13 @@ def _plot_block(items) -> str:
 
 
 def _onstage_supporting_cast(ctx: "ChapterContext") -> str:
-    """本章出场配角档案（c-cast-split-user-layer）：配角/未设角色卡按出场进 user 层。
+    """本章出场角色档案（c-cast-user-only）：反派/配角/未设角色卡按出场进 user 层。
 
     出场判定＝卡名或别名逐字出现在本章素材文本（章纲概要/要撞的墙/章末落点/
-    剧情条目/前情/上章结尾原文/故事状态/必须完成）。主角与反派不在此列
-    （system 恒定锚，见 cast_anchors_block）。无命中回空串（不出空节）。
+    剧情条目/前情/上章结尾原文/故事状态/必须完成）。主角不在此列——由
+    to_user_material 的「本章视点角色」块无条件承载。无命中回空串（不出空节）。
     """
-    from prompt.context import _CAST_DEPTH_ROLES, cast_profile_block
+    from prompt.context import cast_profile_block
 
     story = ctx.story_state if isinstance(ctx.story_state, dict) else {}
     corpus_parts = [
@@ -436,7 +436,7 @@ def _onstage_supporting_cast(ctx: "ChapterContext") -> str:
         return ""
     items = []
     for it in ctx.cast_items:
-        if it.get("role") in _CAST_DEPTH_ROLES:
+        if it.get("role") == "主角":
             continue
         names = [str(it.get("name") or "").strip()]
         names += [str(a).strip() for a in (it.get("aliases") or []) if str(a).strip()]
@@ -561,8 +561,9 @@ class ChapterContext:
         # 本章文风影子（chapter-style-shadow）：命中行覆盖基线渲染；直建 ctx 默认空
         self.style_shadow: dict = {}
         self.hooks = []
-        # 全书角色档案（c-write-prompt-layering 装、c-cast-split-user-layer 拆）：
-        # system 锚只取主角/反派（cast_anchors_block），配角按本章出场进 user 层
+        # 全书角色档案（c-write-prompt-layering 装、c-cast-split-user-layer 拆、
+        # c-cast-user-only 收尾）：system 层零人物档案，主角卡进「本章视点角色」、
+        # 反派/配角/未设角色按本章出场进 user 层
         self.cast_items: list[dict] = []
         # 组装期素材病告警（lint_assembled_prompt）：显式透出，不阻断
         self.lint_warnings: list[str] = []
@@ -799,12 +800,13 @@ class ChapterContext:
     def build_system_prompt(self) -> str:
         """写正文 system 恒定层：由本书设定组装，逐章字节一致（缓存生命线）。
 
-        恒定承诺的失效源只有设定变更/换卷/新增角色；章级差异（出场状态、文风影子、
-        前情）一律经 to_user_material 传递。空段整节跳过——恒定层不出空节；
+        恒定承诺的失效源只有设定变更/换卷（c-cast-user-only 后任意角色增改
+        都不改本层字节）；章级差异（出场状态、角色档案、文风影子、前情）一律经
+        to_user_material 传递。空段整节跳过——恒定层不出空节；
         世界观走全量通道（势力/历史/细节不裁剪、无「另有 N 条从略」）；
         文风影子 SHALL NOT 进本层（user 层覆盖块承接）。
         """
-        from prompt.context import cast_anchors_block, render_template
+        from prompt.context import render_template
         from prompts import load_layers
         from settings.world_model import render_world_block
 
@@ -871,9 +873,10 @@ class ChapterContext:
             "world_block": render_world_block(self.world_setting, None),
             "iron_rules": iron_rules,
             "volume_outline": self.volume_outline,
-            "cast_anchors": (
-                cast_anchors_block(self.cast_items) if self.cast_items else ""
-            ),
+            # c-cast-user-only：system 层零人物档案——恒传空串兜底旧提示词包
+            # （旧模板仍有「## 人物档案\n{cast_anchors}」，空节被既有跳过逻辑吞掉，
+            # 不出字面占位符）；新包模板已删节删占位，此键成为无害冗余。
+            "cast_anchors": "",
         }
 
         # 逐节渲染：节体为空 → 连节头整节跳过（恒定层不出空节）；
@@ -931,6 +934,18 @@ class ChapterContext:
             lines.extend(f"- {g}" for g in goals)
         lines.append("")
 
+        # c-cast-user-only：主角完整卡（人设＋档案八格＋认知六层）无条件进 user
+        # 视点块——system 层零人物档案后主角档案的唯一落点；不看出场命中
+        # （防视点角色信息逐章闪烁），位置靠前稳定 POV。
+        from prompt.context import cast_profile_block
+
+        protagonists = [it for it in self.cast_items if it.get("role") == "主角"]
+        pov = cast_profile_block(protagonists) if protagonists else ""
+        if pov:
+            lines.append("## 本章视点角色")
+            lines.append(pov)
+            lines.append("")
+
         # Previous chapter recap / 语义前情
         prev = self.previous_context or self.previous_chapter_recap
         if prev:
@@ -966,12 +981,13 @@ class ChapterContext:
                 lines.append(seg)
             lines.append("")
 
-        # c-cast-split-user-layer：配角档案按本章出场进 user 层——system 恒定锚
-        # 只留主角/反派；出场判定＝配角名（含别名）出现在本章素材文本
-        # （章纲/要撞的墙/章末落点/剧情条目/前情/上章结尾/故事状态/必须完成）中。
+        # c-cast-user-only：反派/配角/未设角色档案按本章出场进 user 层——
+        # system 层零人物档案；出场判定＝卡名（含别名）出现在本章素材文本
+        # （章纲/要撞的墙/章末落点/剧情条目/前情/上章结尾/故事状态/必须完成）
+        # 中；主角由视点块承载，不在此重复。
         supporting = _onstage_supporting_cast(self)
         if supporting:
-            lines.append("## 本章出场配角")
+            lines.append("## 本章出场角色")
             lines.append(supporting)
             lines.append("")
 
@@ -1318,9 +1334,10 @@ async def build_chapter_context(
                     }
                 )
 
-    # 全书角色档案（c-write-prompt-layering 装、c-cast-split-user-layer 拆）：
-    # system 锚＝主角/反派恒定卡（设定变更才变）；配角/未设角色按本章出场走
-    # to_user_material 的「本章出场配角」块——新增配角不再改写 system 缓存前缀。
+    # 全书角色档案（c-write-prompt-layering 装、c-cast-split-user-layer 拆、
+    # c-cast-user-only 收尾）：system 层零人物档案（任意角色增改不改 system 缓存
+    # 前缀）；主角完整卡走 to_user_material 的「本章视点角色」块无条件承载，
+    # 反派/配角/未设角色按本章出场走「本章出场角色」块。
     if novel_id:
         try:
             from settings.character_service import list_characters
