@@ -40,8 +40,15 @@ ExcMap = {TimeoutError: ConnectTimeout, OSError: ConnectError}
 
 
 def _resolve_addrs(host: str, port: int) -> list[tuple]:
-    """系统解析 → 去重保序的 sockaddr 列表（RFC6724 序，v6 优先随系统）。"""
-    infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    """系统解析 → 去重保序的 sockaddr 列表（RFC6724 序，v6 优先随系统）。
+
+    解析失败映射 httpcore ConnectError——默认后端经 anyio exc_map 同样映射
+    （gaierror⊂OSError），race 路在源头保持异常族一致（review P1）。
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except OSError as exc:
+        raise ConnectError(f"resolve {host!r}: {exc}") from exc
     addrs: list[tuple] = []
     for info in infos:
         sa = info[-1]
@@ -107,6 +114,8 @@ class HappyAsyncBackend(httpcore.AsyncNetworkBackend):
                 return
             if not winner:
                 winner.append(stream)
+            else:  # 胜者已定后完成的败者：显式关流（20ms 轮询窗内双连完成即泄漏）
+                await stream.aclose()
 
         # 首选立即，其余按 stagger 交错；首胜即收口（cancel 败者任务）。
         # socket_options：anyio 流默认已开 TCP_NODELAY，自定义选项竞速路不逐一套用。

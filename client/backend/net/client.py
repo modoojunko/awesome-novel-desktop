@@ -1,8 +1,9 @@
 # backend/http_client.py
 """出网 HTTP 客户端统一工厂（c-httpx-socks-fallback）。
 
-后端全部出网 httpx 调用经此构造（AsyncClient×7＋同步 Client×2；openai/anthropic
-SDK 内部自建 client 不经此——由 httpx[socks] 依赖覆盖）。
+后端全部出网 httpx 调用经此构造（AsyncClient×7＋同步 Client×2）；openai/anthropic
+SDK 经 ai_client 注入 `http_client=build_async_client()` 共享本工厂（SDK 传输层
+已迁 httpx2 者拒收注入，见 ai_client._sdk_with_race_fallback 的回落口径）。
 
 为什么需要工厂：httpx trust_env=True 读系统代理与环境变量，SOCKS 形态代理在
 构造期即 `import socksio`——打包产物缺该包时 AsyncClient/Client 构造直接抛

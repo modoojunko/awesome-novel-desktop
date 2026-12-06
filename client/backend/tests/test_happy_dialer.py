@@ -179,3 +179,20 @@ def test_ai_client_sdk_rejection_falls_back(monkeypatch):
     )
     assert "http_client" not in built  # 回落自建
     assert isinstance(client._client, RejectingSDK)
+
+
+@pytest.mark.asyncio
+async def test_resolve_failure_maps_to_connect_error(monkeypatch):
+    """review P1：解析失败（gaierror）SHALL 映射 httpcore ConnectError，不裸穿。"""
+    import socket as _socket
+
+    def boom(host, port, **kw):
+        raise _socket.gaierror(8, "nodename nor servname")
+
+    monkeypatch.setattr(dialer.socket, "getaddrinfo", boom)
+    b = HappyAsyncBackend(stagger=0.05)
+    with pytest.raises(ConnectError):
+        await b.connect_tcp("no-such-host.invalid", 443, timeout=4)
+    sb = HappySyncBackend(stagger=0.05)
+    with pytest.raises(ConnectError):
+        sb.connect_tcp("no-such-host.invalid", 443, timeout=4)
