@@ -343,8 +343,11 @@ def test_zhuque_connect_timeout_falls_back_to_ipv4(zhuque_http, cap_zhuque):
     assert out["status"] == "success"
     assert len(zhuque_http.calls) == 2, "首连失败后恰好回退重试一次"
     assert len(zhuque_http.inits) == 2
-    assert "transport" not in zhuque_http.inits[0], "首连不带专用 transport"
+    from net.dialer import HappyAsyncTransport
+
+    assert isinstance(zhuque_http.inits[0].get("transport"), HappyAsyncTransport), "首连＝工厂竞速 transport（c-happy-eyeballs-dialer）"
     assert zhuque_http.inits[1].get("transport") is not None, "回退强制 IPv4 transport"
+    assert zhuque_http.inits[1]["transport"] is not zhuque_http.inits[0]["transport"], "回退另建强制 IPv4 transport"
     records = _zhuque_lines(cap_zhuque)
     assert len(records) == 1, "回退不改「每调用恰一行」契约"
     line = records[0].getMessage()

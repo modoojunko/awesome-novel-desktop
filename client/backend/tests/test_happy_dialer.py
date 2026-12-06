@@ -150,3 +150,32 @@ def test_ai_client_injects_race_http_client(monkeypatch):
         timeout=None, max_retries=0,
     )
     assert captured.get("http_client") is not None
+
+
+def test_ai_client_sdk_rejection_falls_back(monkeypatch):
+    """stub/真 SDK（httpx2 口径）拒收注入 → 剥 http_client 回落自建，不炸构造。"""
+    import ai_client
+
+    built = {}
+
+    class RejectingSDK:
+        def __init__(self, **kw):
+            if "http_client" in kw:
+                raise TypeError(
+                    "Invalid `http_client` argument; `httpx.AsyncClient` is from the "
+                    "`httpx` package, but this SDK uses `httpx2`."
+                )
+            built.update(kw)
+            self.chat = type("C", (), {"completions": None})()
+            self.messages = type("M", (), {"create": None})()
+
+    monkeypatch.setattr(ai_client, "AsyncOpenAI", RejectingSDK)
+    client = ai_client.AIClient(
+        api_key="sk-x", base_url="https://api.xx.com/v1", model="m", vendor="deepseek",
+    )
+    client._init_client(
+        api_key="sk-x", base_url="https://api.xx.com/v1", api_format="openai",
+        timeout=None, max_retries=0,
+    )
+    assert "http_client" not in built  # 回落自建
+    assert isinstance(client._client, RejectingSDK)

@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from http_client import build_async_client, build_sync_client
+from net.dialer import HappyAsyncTransport, HappySyncTransport
 
 _SOCKS_WITH_CREDS = "socks5://user:pass@127.0.0.1:59999"  # 端口未监听即可：构造期不连网
 
@@ -35,6 +36,7 @@ def test_async_socks_env_builds_socks_transport(monkeypatch):
     client = build_async_client(timeout=1)
     assert client._trust_env is True
     (transport,) = client._mounts.values()  # 单一环境代理 → 单 mounts 条目
+    assert isinstance(transport, HappyAsyncTransport)  # 竞速 transport 承载代理分支
     assert isinstance(transport._pool, httpcore.AsyncSOCKSProxy)
 
 
@@ -44,6 +46,7 @@ def test_sync_socks_env_builds_socks_transport(monkeypatch):
     with build_sync_client(timeout=1) as client:
         assert client._trust_env is True
         (transport,) = client._mounts.values()
+        assert isinstance(transport, HappySyncTransport)  # 竞速 transport 承载代理分支
         assert isinstance(transport._pool, httpcore.SOCKSProxy)
 
 
@@ -68,8 +71,14 @@ def test_async_degrades_to_direct_on_construction_error(monkeypatch, caplog):
 
     assert client._trust_env is False  # 降级直连
     assert not client._mounts  # 无任何代理 mounts
-    assert calls[0] == {"timeout": 1, "transport": None}  # 首笔 kwargs 全透传
+    # 首笔 kwargs：env 代理在 → 竞速 transport 挂 mounts（transport 位留空）；降级重建＝直连池
+    assert calls[0]["timeout"] == 1
+    assert calls[0]["transport"] is None
+    assert calls[0]["mounts"] and all(
+        isinstance(t, HappyAsyncTransport) for t in calls[0]["mounts"].values()
+    )
     assert calls[1]["trust_env"] is False  # 重建仅覆写代理感知
+    assert not calls[1].get("mounts")  # 降级重建剥代理 mounts
     assert calls[1]["timeout"] == 1
 
     joined = " ".join(r.getMessage() for r in caplog.records)

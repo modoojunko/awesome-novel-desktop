@@ -240,6 +240,21 @@ def api_calls_drain() -> list[dict]:
     return list(buf) if buf else []
 
 
+def _sdk_with_race_fallback(factory, kwargs: dict):
+    """SDK 构造遇 http_client 拒收即剥注入回落自建（c-happy-eyeballs-dialer）。
+
+    传输层已迁 httpx2 的 SDK（与 conftest stub 的最严口径）会拒收 httpx1 客户端：
+    TypeError 提及 http_client 时剥键重试，其余 TypeError 原样抛（真参数错误不吞）。
+    httpx2 竞速客户端移植落地后此回落即退役。
+    """
+    try:
+        return factory(**kwargs)
+    except TypeError as exc:
+        if "http_client" not in kwargs or "http_client" not in str(exc):
+            raise
+        logger.warning("event=ai_race_client_skip err=%s —— SDK 拒收注入，回落自建", exc)
+        return factory(**{k: v for k, v in kwargs.items() if k != "http_client"})
+
 class AIClient:
     """Provider-agnostic AI client.
 
@@ -309,7 +324,8 @@ class AIClient:
             "max_retries": max_retries,
         }
         # c-happy-eyeballs-dialer：SDK 出网共享竞速拨号客户端（坏 v6 黑洞不再
-        # 占满连接超时窗）；SDK 的 timeout/max_retries 管请求面，与本客户端不冲突
+        # 占满连接超时窗）。SDK 传输层已迁 httpx2 者会拒收 httpx1 客户端——
+        # 构造期 TypeError 即剥 http_client 回落 SDK 自建（见 _sdk_with_race_fallback）
         try:
             from http_client import build_async_client
 
@@ -325,7 +341,7 @@ class AIClient:
             kwargs = {"api_key": api_key, **common}
             if base_url:
                 kwargs["base_url"] = base_url
-            self._client = AsyncAnthropic(**kwargs)
+            self._client = _sdk_with_race_fallback(AsyncAnthropic, kwargs)
         else:
             self._provider = "openai"
             kwargs = {"api_key": api_key, **common}
@@ -338,7 +354,7 @@ class AIClient:
                 base_url = normalize_openai_base(base_url)
                 kwargs["base_url"] = base_url
                 self._base_url = base_url
-            self._client = AsyncOpenAI(**kwargs)
+            self._client = _sdk_with_race_fallback(AsyncOpenAI, kwargs)
 
     def _raise_normalized(self, e: Exception) -> None:
         """异常归一：网络层 → AITimeoutError；上游 404/405 → AIRequestError；其余原样上抛。

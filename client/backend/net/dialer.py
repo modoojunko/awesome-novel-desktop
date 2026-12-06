@@ -26,7 +26,7 @@ import httpcore
 import httpx
 from httpcore._backends.anyio import AnyIOBackend, AnyIOStream
 from httpcore._backends.base import NetworkBackend
-from httpcore._backends.sync import SyncStream
+from httpcore._backends.sync import SyncBackend, SyncStream
 from httpcore._exceptions import ConnectError, ConnectTimeout
 from httpcore._sync.connection_pool import ConnectionPool as SyncConnectionPool
 from httpcore._sync.http_proxy import HTTPProxy as SyncHTTPProxy
@@ -135,7 +135,7 @@ class HappySyncBackend(NetworkBackend):
         _base: NetworkBackend | None = None,
     ) -> None:
         self._stagger = stagger
-        self._base = _base or NetworkBackend()
+        self._base = _base or SyncBackend()  # 真默认后端（抽象基类 connect_tcp 是 NotImplementedError）
 
     def connect_tcp(  # noqa: PLR0912 — 状态机分支直排
         self,
@@ -280,6 +280,7 @@ class HappyAsyncTransport(httpx.AsyncHTTPTransport):
                     "Using SOCKS proxy, but the 'socksio' package is not installed. "
                     "Make sure to install httpx using `pip install httpx[socks]`."
                 ) from exc
+            common.pop("socket_options")  # 对齐 httpx：SOCKS 分支不收 socket_options
             self._pool = httpcore.AsyncSOCKSProxy(
                 proxy_url=httpcore.URL(
                     scheme=proxy.url.raw_scheme,
@@ -351,6 +352,7 @@ class HappySyncTransport(httpx.HTTPTransport):
                     "Using SOCKS proxy, but the 'socksio' package is not installed. "
                     "Make sure to install httpx using `pip install httpx[socks]`."
                 ) from exc
+            common.pop("socket_options")  # 对齐 httpx：SOCKS 分支不收 socket_options
             self._pool = SyncSOCKSProxy(
                 proxy_url=httpcore.URL(
                     scheme=proxy.url.raw_scheme,

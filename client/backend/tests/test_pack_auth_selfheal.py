@@ -254,7 +254,7 @@ class _StatusClient:
     resp: ClassVar[_StatusResp | None] = None
     calls: ClassVar[list[str]] = []
 
-    def __init__(self, *, timeout=None):  # noqa: ARG002 — 与 httpx 签名对齐
+    def __init__(self, *, timeout=None, transport=None, trust_env=True):  # noqa: ARG002 — 与 httpx 签名对齐（c-happy-eyeballs-dialer 起含 transport）
         pass
 
     async def __aenter__(self):

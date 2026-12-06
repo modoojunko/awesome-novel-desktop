@@ -63,23 +63,60 @@ def _log_degrade(exc: Exception) -> None:
     )
 
 
+def _race_mounts(kwargs: dict, transport_cls) -> dict | None:
+    """按 httpx 既有 env 代理语义构造竞速 mounts（c-happy-eyeballs-dialer）。
+
+    显式 transport/proxy/mounts 由调用方全权（原样透传不注入）；否则复用
+    httpx._utils.get_environment_proxies（与 Client(trust_env=True) 同一解析）
+    把环境代理逐条挂上竞速 transport——显式 transport 会屏蔽 env 代理，
+    所以注入必须连 mounts 一起接管，语义才与 httpx 原生等价。
+    """
+    if kwargs.get("transport") is not None or kwargs.get("proxy") is not None:
+        return None
+    if kwargs.get("mounts"):
+        return None
+    from httpx._utils import get_environment_proxies
+
+    trust_env = kwargs.get("trust_env", True)
+    env = get_environment_proxies() if trust_env else {}
+    if not env:
+        return None
+    return {
+        pattern: transport_cls(proxy=proxy, trust_env=trust_env)
+        for pattern, proxy in env.items()
+    }
+
+
 def build_async_client(**kwargs: Any) -> httpx.AsyncClient:
     """出网 AsyncClient 统一入口；构造期异常降级 trust_env=False 直连重建。
 
     只接构造期异常（代理配置类：ImportError/畸形代理 ValueError 等）；构造成功后
     的使用期异常不接——那是各调用点既有错误路径（Timeout/RequestError → code=-1）。
-    默认 transport＝RFC8305 竞速拨号（HappyAsyncTransport）；显式传 transport 时不覆盖。
+    无环境代理：默认 transport＝RFC8305 竞速拨号（HappyAsyncTransport）；
+    有环境代理：竞速 transport 逐条挂 mounts（与 httpx 原生 env 代理语义等价）；
+    显式 transport/proxy/mounts 时不覆盖。
     """
     from net.dialer import HappyAsyncTransport
 
     kw = dict(kwargs)
-    if kw.get("transport") is None:
-        kw["transport"] = HappyAsyncTransport(trust_env=kw.get("trust_env", True))
+    injected = False
+    if kw.get("transport") is None and "proxy" not in kw:
+        mounts = _race_mounts(kw, HappyAsyncTransport)
+        if mounts:
+            kw["mounts"] = {**(kw.get("mounts") or {}), **mounts}
+            injected = True
+        else:
+            kw["transport"] = HappyAsyncTransport(trust_env=kw.get("trust_env", True))
+            injected = True
     try:
         return httpx.AsyncClient(**kw)
     except Exception as exc:  # noqa: BLE001 — 降级是本工厂的存在理由，见模块 docstring
         _log_degrade(exc)
-        return httpx.AsyncClient(**{**kw, "trust_env": False})
+        kw = {**kw, "trust_env": False}
+        if injected:  # 注入物随降级重建：直连池＋无代理 mounts（对齐 httpx 原语义）
+            kw.pop("mounts", None)
+            kw["transport"] = HappyAsyncTransport(trust_env=False)
+        return httpx.AsyncClient(**kw)
 
 
 def build_sync_client(**kwargs: Any) -> httpx.Client:
@@ -87,10 +124,21 @@ def build_sync_client(**kwargs: Any) -> httpx.Client:
     from net.dialer import HappySyncTransport
 
     kw = dict(kwargs)
-    if kw.get("transport") is None:
-        kw["transport"] = HappySyncTransport(trust_env=kw.get("trust_env", True))
+    injected = False
+    if kw.get("transport") is None and "proxy" not in kw:
+        mounts = _race_mounts(kw, HappySyncTransport)
+        if mounts:
+            kw["mounts"] = {**(kw.get("mounts") or {}), **mounts}
+            injected = True
+        else:
+            kw["transport"] = HappySyncTransport(trust_env=kw.get("trust_env", True))
+            injected = True
     try:
         return httpx.Client(**kw)
     except Exception as exc:  # noqa: BLE001 — 同上
         _log_degrade(exc)
-        return httpx.Client(**{**kw, "trust_env": False})
+        kw = {**kw, "trust_env": False}
+        if injected:  # 注入物随降级重建（同异步口径）
+            kw.pop("mounts", None)
+            kw["transport"] = HappySyncTransport(trust_env=False)
+        return httpx.Client(**kw)
