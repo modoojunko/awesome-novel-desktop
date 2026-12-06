@@ -1011,11 +1011,11 @@ class TestConnectionFlow:
                 200, json={"choices": [{"message": {"content": "你好！"}}]}
             )
 
-        monkeypatch.setattr(
-            conn_mod.httpx,
-            "AsyncClient",
-            lambda **kw: real_client(transport=_httpx.MockTransport(handler), **kw),
-        )
+        def _fake_async_client(**kw):
+            kw["transport"] = _httpx.MockTransport(handler)  # 测试强制回放路（覆盖工厂默认竞速 transport）
+            return real_client(**kw)
+
+        monkeypatch.setattr(conn_mod.httpx, "AsyncClient", _fake_async_client)
         out = _run_async(
             do_test_connection("deepseek", "sk", "https://api.deepseek.com", "openai")
         )
