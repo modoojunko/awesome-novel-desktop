@@ -2646,9 +2646,7 @@ export function Aui2Dock({
                   }
                   if (c.open) onOpenAction?.(c.open);
                   else {
-                    // no_prime＝必填参数要模型现想的工具，不发 hint（空参 prime
-                    // 必被校验打回，产「参数不符合格式」错误卡——12-07 实锤）
-                    if (!c.no_prime) pendingHintRef.current = { tool: c.key, args: c.args ?? {} };
+                    pendingHintRef.current = { tool: c.key, args: c.args ?? {} };
                     void onSubmit({ query: c.command });
                   }
                 }}
