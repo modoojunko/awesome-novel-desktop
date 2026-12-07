@@ -256,7 +256,9 @@ def put_style(raw: dict, body: dict) -> dict:
     for key, cap in (
         ("rules", _MAX_RULES),
         ("craft", _MAX_CRAFT),
-        ("few_shot_examples", _MAX_FEWSHOT),
+        # few_shot_examples 已随蒸馏退役（c-style-quant-retire-draft-style）：
+        # legacy 形状 PUT 同样不受理该键——payload 经 normalize 恒带此键，
+        # 不在循环里列它即「携带被忽略」，存量值留存不被覆写
         ("style_samples", _MAX_SAMPLES),
     ):
         incoming = payload.get(key)

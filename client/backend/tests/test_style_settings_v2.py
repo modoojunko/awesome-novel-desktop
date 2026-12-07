@@ -144,6 +144,20 @@ class TestNormalizeStyle:
         assert merged2["banned_words"] == ["突然"]
         assert merged2["role"] == "新身份"  # payload 没带 role 不清空？——不，白名单语义是全量替换该键
 
+    def test_few_shot_key_ignored_on_put(self):
+        """例句键退役（c-style-quant-retire-draft-style）：新旧两分支 PUT 携带
+        few_shot_examples 一律被忽略不报错，存量值留存不被覆写。"""
+        base = normalize_style(OLD_STYLE)
+        base["few_shot_examples"] = ["存量例句"]
+        # 新前端分支：白名单推导不含例句键——携带被忽略
+        merged = put_style(base, {"role": "新身份", "few_shot_examples": ["新例句"]})
+        assert merged["few_shot_examples"] == ["存量例句"]
+        assert merged["role"] == "新身份"
+        # legacy 形状分支：normalize 恒产出例句键——循环不列它即「携带被忽略」
+        legacy_body = {"narrator_role": "旧全知", "tone": {"pov": ["x"]}, "few_shot_examples": ["新例句"]}
+        merged2 = put_style(base, legacy_body)
+        assert merged2["few_shot_examples"] == ["存量例句"]
+
 
 
 class TestStyleEndpoints:
