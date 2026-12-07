@@ -320,8 +320,7 @@ def test_chips_agent_tools_declared_in_their_threads():
         "ch:settings": ["check_consistency"],
         "ch:relations": ["check_consistency"],
         "ch:hooks": ["check_consistency"],
-        "ch:style": ["check_consistency"],
-        "ch:actions": [],
+        "ch:actions": [],  # ch:style 页签随章级文风影子退役
         "ch:prose": [],
         "vol": ["draft_volume_expand", "draft_chapter_split", "check_consistency"],
         "set:chars": ["draft_arc", "check_consistency"],
@@ -330,6 +329,7 @@ def test_chips_agent_tools_declared_in_their_threads():
         "set:intro": ["settings_intro"],
         "set:foreshadow": ["settings_hooks_draft", "settings_hooks_check"],
         "set:arc": ["draft_arc", "check_consistency"],
+        "set:style": ["draft_style"],  # 按题材填文风＝open chip 不在表内
         "preview": [],
     }
     registry = {t.name for t in TOOL_REGISTRY}

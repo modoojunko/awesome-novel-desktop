@@ -25,7 +25,6 @@ const RULES_PH = "可执行的硬规则。例：「突然」每章不超过 4 �
 function mockStyle(rules: string[]) {
   apiState.get.mockImplementation((url: string) => {
     if (url.endsWith("/settings/style")) return Promise.resolve({ role: "一位小说家", rules });
-    if (url.endsWith("/settings/style-quant")) return Promise.resolve({});
     return Promise.reject(new Error(`unexpected GET ${url}`));
   });
 }

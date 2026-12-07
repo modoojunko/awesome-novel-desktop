@@ -199,33 +199,6 @@ def test_cast_review_standard_passes_feature_gate():
     assert _post("/cast/ai-review").status_code != 403
 
 
-# ── 文风蒸馏 ↔ 三区 AI 的 key 归位钉（style-quant=MAX / style-suggest=标准）──
-
-def test_style_distill_standard_403_max():
-    """文风蒸馏 = style-quant（MAX 专属）：standard → 403 feature_required(max)。"""
-    _set_session("standard")
-    r = client.post(f"/api/novels/{PROJ}/settings/ai/style-distill/step1",
-                    json={}, headers=_hdr())
-    assert r.status_code == 403
-    detail = r.json()["detail"]
-    assert detail["reason"] == "feature_required"
-    assert detail["tier_required"] == "max"
-
-
-def test_style_distill_max_passes_feature_gate():
-    _set_session("max")
-    r = client.post(f"/api/novels/{PROJ}/settings/ai/style-distill/step1",
-                    json={}, headers=_hdr())
-    assert r.status_code != 403
-
-
-def test_style_ai_standard_passes_feature_gate():
-    """三区 AI = style-suggest（标准起）：standard 过门（非 403）——与蒸馏拆 key 不误伤。"""
-    _set_session("standard")
-    r = client.post(f"/api/novels/{PROJ}/settings/ai/style/check",
-                    json={}, headers=_hdr())
-    assert r.status_code != 403
-
 
 # ── 提示词面板：PRO 专属（档位门）＋ 看/改不依赖写作大模型 Key ────────────────
 # 口径（2026-10-08 用户拍板）：买了 PRO、还没配模型 Key 的人，打开提示词面板看/改已存

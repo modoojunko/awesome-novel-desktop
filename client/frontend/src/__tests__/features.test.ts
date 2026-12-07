@@ -20,7 +20,6 @@ const PRO_FEATURES: FeatureKey[] = [
   "outline-advanced-fields",
   "ai-plan",
   "chapter-review",
-  "style-suggest",
   "ai-generate",
   "prompt-panel",
   "ai-detect",
@@ -32,7 +31,6 @@ const MAX_FEATURES: FeatureKey[] = [
   "image-generate",
   "human-taste",
   "ai-plot",
-  "style-quant",
   "deconstruct-import",
   "assistant-diverge",
 ];

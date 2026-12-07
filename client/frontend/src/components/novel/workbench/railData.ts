@@ -48,6 +48,4 @@ export interface RailChapterData {
   gapsLoading?: boolean;
   /** 六类案头检查（就地弹窗） */
   onAiCheck?: (kind: AiCheckKind) => void;
-  /** 文风「AI 建议本章调整」触发（StyleShadowPane 信号拉取；2026-09-20 入口收口右栏） */
-  onStyleSuggest?: () => void;
 }

@@ -12,7 +12,6 @@ const V2_STANDARD_LEGACY = [
   "ai-plan",
   "chapter-review",
   "settings-ai-fields",
-  "style-suggest",
   "outline-advanced-fields",
   "ai-model",
   "assistant-execute",
@@ -33,7 +32,6 @@ const V4_MAX = [
   "human-taste",
   "assistant-diverge",
   "ai-plot",
-  "style-quant",
   "deconstruct-import",
 ] as const;
 

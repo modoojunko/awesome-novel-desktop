@@ -28,7 +28,6 @@ from kb.match import (
     SelectedItem,
     Selection,
     digest_candidates,  # noqa: F401 — P1 LLM 选择器候选摘要域（公开预留）
-    is_quantitative,
     select_block,
 )
 from models.chapter import Chapter, ChapterCharacter
@@ -246,7 +245,7 @@ def _rebuild_selection(
     items_with_entries, signals: MatchSignals | None = None
 ) -> Selection | None:
     """run 清单 → Selection（批F F2：条目文本走 text_snapshot 快照——条目编辑后
-    同 run 重建仍逐字节同块）。decision=to_shadow 的条目不回块（量化走影子）。"""
+    同 run 重建仍逐字节同块）。"""
     picked: list[SelectedItem] = []
     for item, entry in items_with_entries:
         if entry is None or item.decision != "included":
@@ -258,112 +257,6 @@ def _rebuild_selection(
     if not picked:
         return None
     return Selection(signals=signals, items=picked)
-
-
-async def _clear_kb_shadow_rows(db: AsyncSession, chapter_id: int) -> None:
-    """清当章全部「知识库·」影子行（批F F4：停用/零命中/重选路径同清——
-    旧量化约束不得绕过停用语义继续注入）。作者手填行不动。"""
-    import json as _json
-
-    ch = await db.get(Chapter, chapter_id)
-    if ch is None:
-        return
-    try:
-        shadow = _json.loads(ch.style_shadow or "{}")
-    except Exception:  # noqa: BLE001
-        return
-    rows = shadow.get("rows") if isinstance(shadow.get("rows"), dict) else {}
-    kept = {k: v for k, v in rows.items()
-            if not str(v.get("reason") or "").startswith(_SHADOW_KB_PREFIX)}
-    if kept != rows:
-        shadow["rows"] = kept
-        ch.style_shadow = _json.dumps(shadow, ensure_ascii=False)
-
-
-async def _apply_quant_shadow(
-    db: AsyncSession, chapter_id: int, quant_items: list[tuple[str, SelectedItem]]
-) -> None:
-    """量化条目 → 当章影子行（F6：value 只提数值短语＋condition 拆场面短语，
-    「约 X」槽位不再塞整句；condition 进 reason 面具「交手场面适用」）。
-
-    幂等：reason 前缀「知识库·」的行覆盖更新不堆叠；作者手填行不动。
-    与 run/items 同事务（本函数只改对象不 commit——F4 单事务口径）。"""
-    import json as _json
-    import re as _re
-
-    ch = await db.get(Chapter, chapter_id)
-    if ch is None:
-        return
-    try:
-        shadow = _json.loads(ch.style_shadow or "{}")
-    except Exception:  # noqa: BLE001
-        shadow = {}
-    rows = shadow.get("rows") if isinstance(shadow.get("rows"), dict) else {}
-    value_pat = _re.compile(
-        r"(?:不超过|不少于|至少|至多|低于|约|左右|以内)?\s*\d+(?:\.\d+)?\s*"
-        r"(?:字|句|段|行|%|％)(?:以内|左右|上下)?"
-    )
-    for dim, item in quant_items:
-        text = (item.entry.instruction or "").strip()
-        m = value_pat.search(text)
-        value = m.group(0).strip() if m else text
-        head = text[: m.start()] if m else ""
-        dim_word = ""
-        for w in ("句长", "段落", "篇幅", "修饰", "对话", "情绪", "镜头"):
-            if w in head[-6:]:
-                dim_word = w
-                break
-        if dim_word:
-            value = f"{dim_word}{value}"
-        cond_m = _re.match(r"^([\u4e00-\u9fa5]{1,4})(时|场面|情况)", text)
-        condition = cond_m.group(0) if cond_m else ""
-        title = item.entry.title or text[:16]
-        reason = f"{_SHADOW_KB_PREFIX}{title}"
-        rows[dim] = {
-            "value": value,
-            "reason": reason,
-            **({"condition": condition} if condition else {}),
-            "source": "kb",
-        }
-    shadow["rows"] = rows
-    ch.style_shadow = _json.dumps(shadow, ensure_ascii=False)
-
-
-async def _split_quantitative(
-    db: AsyncSession, *, chapter_id: int, selection: Selection
-) -> Selection | None:
-    """量化条目（句长≤N字 类）→ 当章影子行数据变更（不 commit——与 run 同事务），
-    其余条目留在写法块——同槽双写因此为 0。
-
-    基线前提：书级 style_quant 未蒸馏或缺该维度基线行时影子无处渲染，量化条目
-    回退进写法块（无基线＝无双写冲突源，design.md C2 注记）。"""
-    from filesystem.paths import STYLE_QUANT_PATH
-    from filesystem.storage import get_storage
-    from settings.style_quant_model import BASELINE_KEYS
-
-    ch = await db.get(Chapter, chapter_id)
-    if ch is None:
-        return selection
-    novel = await db.get(Novel, ch.project_id)
-    if novel is None or not novel.root_path:
-        return selection
-    doc = await get_storage().read_yaml(novel.root_path, STYLE_QUANT_PATH) or {}
-    baseline = doc.get("baseline") if isinstance(doc.get("baseline"), dict) else {}
-
-    def _baseline_has(key: str) -> bool:
-        item = baseline.get(key)
-        return bool(isinstance(item, dict) and str(item.get("value", "") or "").strip())
-
-    stay, to_shadow = [], []
-    for item in selection.items:
-        dim = is_quantitative(item.entry)
-        if dim in BASELINE_KEYS and _baseline_has(dim):
-            to_shadow.append((dim, item))
-        else:
-            stay.append(item)
-    if to_shadow:
-        await _apply_quant_shadow(db, chapter_id, to_shadow)
-    return Selection(signals=selection.signals, items=stay)
 
 
 async def prepare_write_block(
@@ -394,9 +287,6 @@ async def prepare_write_block(
             )
         ).scalar_one_or_none()
         if ch is None or (domain is None and not book_scope):
-            if ch is not None:
-                await _clear_kb_shadow_rows(db, ch.id)
-                await db.commit()
             return None, None, None
         if book_scope:
             from kb.book_scope import book_scope_fingerprint
@@ -468,12 +358,8 @@ async def prepare_write_block(
                     book_scope=novel_id if book_scope else None,
                 )
                 if selr is None:
-                    await _clear_kb_shadow_rows(db, ch.id)
                     await db.commit()
                     return None, None, None
-                # 先清旧影子再 split 写新影子（顺序反了会把刚写的量化行自己清掉）
-                await _clear_kb_shadow_rows(db, chapter_pk)
-                selr = await _split_quantitative(db, chapter_id=chapter_pk, selection=selr)
                 await db.flush()
                 if selr is None:
                     await db.commit()
@@ -502,12 +388,8 @@ async def prepare_write_block(
                     genre=genre, concepts=concepts, book_scope=novel_id if book_scope else None,
                 )
                 if selr is None:
-                    await _clear_kb_shadow_rows(db, chapter_pk)  # F4：零命中同清影子
                     await db.commit()
                     return None, None, None  # 零命中不出块、不留 run
-                selr = await _split_quantitative(db, chapter_id=chapter_pk, selection=selr)
-                if selr is None:
-                    return None, None, None
                 run = KbMatchRun(
                     novel_id=novel_id,
                     chapter_ref=chapter_ref,
@@ -552,16 +434,6 @@ async def prepare_write_block(
                     if race is None:
                         raise
                     run = race
-                    # 赢家 run 的量化条目影子补写（rollback 丢了本流影子改动）
-                    pair = await _load_run_items(db, run, user_id=user_id)
-                    quant = []
-                    for it, entry in pair:
-                        dim = is_quantitative(entry) if entry else None
-                        if dim and it.decision == "included":
-                            quant.append((dim, SelectedItem(
-                                entry=entry, score=it.score or 0.0, reason=it.reason or "",
-                            )))
-                    await _apply_quant_shadow(db, chapter_pk, quant)
                     await db.commit()
 
         pair = await _load_run_items(db, run, user_id=user_id)
@@ -702,12 +574,7 @@ async def build_block_from_picks(
             seen.add(eid)
             norm.append((eid, str((p or {}).get("reason") or "").strip()))
         if not norm:
-            # 零挑选＝回退本书文风设定：旧「知识库·」影子行必须清掉
-            # （prepare 零命中同口径；review P2：曾残留旧量化约束继续注入）
-            ch = await _chapter_pk(db, novel_id=novel_id, chapter_ref=chapter_ref)
-            if ch is not None:
-                await _clear_kb_shadow_rows(db, ch)
-                await db.commit()
+            # 零挑选＝回退本书文风设定
             return None, None, None
         ch = (
             await db.execute(
@@ -720,7 +587,6 @@ async def build_block_from_picks(
         ).scalar_one_or_none()
         if ch is None:
             return None, None, None
-        chapter_pk = ch.id
         prompt_sha = hashlib.sha256((prompt or "").encode("utf-8")).hexdigest()[:16]
         brief_hash = _agent_brief_hash(novel_id, chapter_ref, prompt_sha, norm)
 
@@ -745,19 +611,14 @@ async def build_block_from_picks(
                 db, novel_id=novel_id, user_id=user_id, picks=norm
             )
             if not resolved:
-                # 条目全失效＝零命中：同清旧影子（不兜底凑数）
-                await _clear_kb_shadow_rows(db, chapter_pk)
+                # 条目全失效＝零命中（不兜底凑数）
                 await db.commit()
                 return None, None, None
             picked = [
                 SelectedItem(entry=e, score=0.0, reason=reason or "助手·剧情匹配")
                 for e, reason, _clause in resolved
             ]
-            # 先清旧影子再拆量化（顺序反了会把刚写的量化行自己清掉——prepare 同口径）
-            await _clear_kb_shadow_rows(db, chapter_pk)
-            selr = await _split_quantitative(
-                db, chapter_id=chapter_pk, selection=Selection(signals=None, items=picked)
-            )
+            selr = Selection(signals=None, items=picked)
             await db.flush()
             if selr is None or not selr.items:
                 await db.commit()
@@ -796,14 +657,6 @@ async def build_block_from_picks(
                 run = await _find_run()
                 if run is None:
                     raise
-                quant = []
-                for it, entry in await _load_run_items(db, run, user_id=user_id):
-                    dim = is_quantitative(entry) if entry else None
-                    if dim and it.decision == "included":
-                        quant.append((dim, SelectedItem(
-                            entry=entry, score=it.score or 0.0, reason=it.reason or "",
-                        )))
-                await _apply_quant_shadow(db, chapter_pk, quant)
                 await db.commit()
 
         pair = await _load_run_items(db, run, user_id=user_id)

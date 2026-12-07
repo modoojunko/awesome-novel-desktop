@@ -81,6 +81,10 @@ const CHIP_KEYS = [
   "settings_hooks_check",
   "draft_worldbuilding",
   "draft_character",
+  // 文风面板（c-style-quant-retire-draft-style）：draft_style＝助手起草卡
+  // （command 型）；style_kb_fill＝open 型知识库勾选卡
+  "draft_style",
+  "style_kb_fill",
 ] as const;
 
 /** 正文生成编排形态（c-agent-dialog-prose）：true＝「生成正文」chip 发指令进
@@ -162,7 +166,6 @@ const REGISTRATIONS: ChatPageRegistration[] = [
           { key: "check_consistency", label: "体检", command: "给本章做一次体检。" },
           { key: "cast_review", label: "人物盘点", command: "", open: "cast_review" },
         ],
-        style: [{ key: "renwei", label: "人味检测", command: "", open: "renwei" }],
         relations: [{ key: "cast_review", label: "人物盘点", command: "", open: "cast_review" }],
         hooks: [{ key: "check_consistency", label: "体检", command: "给本章做一次体检。" }],
         actions: [],
@@ -235,6 +238,18 @@ export const SETTINGS_PANEL_CHIPS: Record<string, ChatChip[]> = {
     { key: "draft_names", label: "起名字", command: "给我出几个角色名候选。" },
     { key: "check_consistency", label: "一致性体检", command: "做一次一致性体检。" },
   ],
+  // 文风面板（c-style-quant-retire-draft-style）：蒸馏退役，两颗 chip＝文风仅有的
+  // 两个 AI 来源——「起草文风」发指令进对话（draft_style 产物卡过目采纳），
+  // 「按题材填文风」open 型开面板内知识库勾选卡（免费，不发指令）。
+  style: [
+    {
+      key: "draft_style",
+      label: "起草文风",
+      command: "帮我起草全书文风。",
+      feature: "settings-ai-fields",
+    },
+    { key: "style_kb_fill", label: "按题材填文风", command: "", open: "style_kb_fill" },
+  ],
   default: [
     { key: "draft_arc", label: "起草主线", command: "帮我起草主线。" },
     { key: "check_consistency", label: "主线自检", command: "做一次主线自检。" },
@@ -259,8 +274,8 @@ export function matchRegistration(scope: ChatPageScope): ChatPageRegistration | 
  *  章级注册按页签全组扫（chips 随章内页签换装，漏扫一签即漏检一签）；
  *  设定级注册按面板全组扫（c-agent-panel-consolidate：收编面板 chips 全量过闸——
  *  此前只扫 fallback，面板组 chips 逃在校验外）。 */
-const CHAPTER_TAB_SWEEP = ["og", "prose", "settings", "relations", "hooks", "actions", "style"];
-const SETTINGS_PANEL_SWEEP = ["genre", "intro", "foreshadow", "arc", "world", "chars", "default"];
+const CHAPTER_TAB_SWEEP = ["og", "prose", "settings", "relations", "hooks", "actions"]; // style 页签随章级文风影子退役
+const SETTINGS_PANEL_SWEEP = ["genre", "intro", "foreshadow", "arc", "world", "chars", "style", "default"];
 
 export function validateRegistrations(regs: readonly ChatPageRegistration[] = REGISTRATIONS): void {
   for (const r of regs) {

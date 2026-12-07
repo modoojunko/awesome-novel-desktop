@@ -305,3 +305,80 @@ export async function writeBackCharacter(
     ? `新角色「${name || created.id}」已建卡（${role}）：名字和人设写进去了；性别年龄/身份/关系/功能这几格在卡上照着补。`
     : `新角色「${name || created.id}」已建卡（${role}）。`;
 }
+
+// ── 文风起草卡（c-style-quant-retire-draft-style）────────────────────
+/** style_draft 卡 → 可写字段集（有值不覆盖）：三区带 keep 标记的组跳过——
+ *  作家已写的内容不被卡面候选覆盖；护栏组（禁用词/句式/示范段）恒为增量，
+ *  合并去重语义在写回端（可见链 handle / 后台 writeBackStyleFields）各自落地。 */
+export function collectStyleDraftFields(payload: Record<string, unknown>): Record<string, unknown> {
+  const keep = (payload.keep ?? {}) as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const role = String(payload.role ?? "").trim();
+  if (!keep.role && role) out.role = role;
+  const rules = Array.isArray(payload.rules) ? payload.rules.map(String).filter((x) => x.trim()) : [];
+  if (!keep.rules && rules.length) out.rules = rules;
+  const craft = Array.isArray(payload.craft) ? payload.craft.map(String).filter((x) => x.trim()) : [];
+  if (!keep.craft && craft.length) out.craft = craft.slice(0, 8);
+  const banned = Array.isArray(payload.banned) ? payload.banned.map(String).filter((x) => x.trim()) : [];
+  if (banned.length) out.banned = banned;
+  const tics = Array.isArray(payload.tics) ? payload.tics : [];
+  if (tics.length) out.tics = tics;
+  const samples = Array.isArray(payload.samples) ? payload.samples.map(String).filter((x) => x.trim()) : [];
+  if (samples.length) out.styleSamples = samples;
+  return out;
+}
+
+/** 文风起草卡后台写回兜底（文风面板未开）：GET 现值合并后 PUT 整卡——
+ *  文风 KV 是整文件覆盖语义，盲写会把作者其他键洗掉。护栏组合并去重
+ *  （面板 adoptKb 同口径），三区整组替换（collect 已滤掉有值组）。 */
+export async function writeBackStyleFields(
+  projectId: string,
+  fields: Record<string, unknown>,
+): Promise<string> {
+  const { api } = await import("@/lib/api");
+  const cur = (await api.get(`/novels/${projectId}/settings/style`)) as Record<string, unknown> | null;
+  const data: Record<string, unknown> = { ...(cur ?? {}) };
+  const dedupe = (items: string[]): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of items) {
+      const v = String(raw ?? "").trim();
+      if (v && !seen.has(v)) {
+        seen.add(v);
+        out.push(v);
+      }
+    }
+    return out;
+  };
+  if (typeof fields.role === "string" && fields.role.trim()) data.role = fields.role.trim();
+  if (Array.isArray(fields.rules) && fields.rules.length) data.rules = fields.rules;
+  if (Array.isArray(fields.craft) && fields.craft.length) data.craft = fields.craft.slice(0, 8);
+  if (Array.isArray(fields.banned) && fields.banned.length) {
+    const existing = Array.isArray(cur?.banned_words) ? (cur?.banned_words as unknown[]).map(String) : [];
+    data.banned_words = dedupe([...existing, ...(fields.banned as string[])]).slice(0, 100);
+  }
+  if (Array.isArray(fields.tics) && fields.tics.length) {
+    const existing = Array.isArray(cur?.tic_patterns) ? (cur?.tic_patterns as Array<Record<string, unknown>>) : [];
+    const seen = new Set(existing.map((t) => String(t?.pattern ?? "").trim()).filter(Boolean));
+    const add = (fields.tics as Array<Record<string, unknown>>).filter((t) => {
+      const k = String(t?.pattern ?? "").trim();
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    data.tic_patterns = [...existing, ...add].slice(0, 20);
+  }
+  if (Array.isArray(fields.styleSamples) && fields.styleSamples.length) {
+    const existing = Array.isArray(cur?.style_samples) ? (cur?.style_samples as unknown[]).map(String) : [];
+    data.style_samples = dedupe([...existing, ...(fields.styleSamples as string[])]).slice(0, 6);
+  }
+  await api.put(`/novels/${projectId}/settings/style`, data);
+  const n =
+    (fields.role ? 1 : 0) +
+    (Array.isArray(fields.rules) ? fields.rules.length : 0) +
+    (Array.isArray(fields.craft) ? fields.craft.length : 0) +
+    (Array.isArray(fields.banned) ? fields.banned.length : 0) +
+    (Array.isArray(fields.tics) ? fields.tics.length : 0) +
+    (Array.isArray(fields.styleSamples) ? fields.styleSamples.length : 0);
+  return `已写进文风 ${n} 条并保存——切回文风面板就能看到（你已写的内容没动）。`;
+}

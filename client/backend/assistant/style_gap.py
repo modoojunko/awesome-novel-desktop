@@ -1,8 +1,8 @@
 """本书文风三区就绪判断（c-agent-prose-kb-picks 单源）。
 
-只读 `project_settings.style`（JSON 文本）：`role/rules/craft/few_shot_examples`
-全空＝未配置。读取失败按未配置处理（fail-visible：让编排提示「先去填」，
-不阻断检索）。
+只读 `project_settings.style`（JSON 文本）：`role/rules/craft` 全空＝未配置
+（例句字段已随蒸馏退役——c-style-quant-retire-draft-style，存量值不计入判定）。
+读取失败按未配置处理（fail-visible：让编排提示「先去填」，不阻断检索）。
 """
 
 from __future__ import annotations
@@ -37,5 +37,4 @@ async def style_three_zones_empty(db: AsyncSession, root_path: str) -> bool:
         str(style.get("role") or "").strip()
         or style.get("rules")
         or style.get("craft")
-        or style.get("few_shot_examples")
     )

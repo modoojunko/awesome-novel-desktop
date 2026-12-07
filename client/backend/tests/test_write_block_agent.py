@@ -171,20 +171,6 @@ def _shadow_rows(novel_id: str) -> dict:
     return _run(_go())
 
 
-def test_空picks_清旧知识库影子行_作者行不动():
-    uid, novel_id, _ids = _run(_seed())
-    _set_shadow(novel_id)
-    assert _run(_call(novel_id, uid, [])) == (None, None, None)
-    rows = _shadow_rows(novel_id)
-    assert "syntax" not in rows  # 旧「知识库·」行已清
-    assert rows["tone"]["value"] == "作者手填"  # 作者手填行不动
-
-
-def test_全无效id_清旧知识库影子行():
-    uid, novel_id, _ids = _run(_seed())
-    _set_shadow(novel_id)
-    assert _run(_call(novel_id, uid, [{"entry_id": "ghost-1"}])) == (None, None, None)
-    assert "syntax" not in _shadow_rows(novel_id)
 
 
 def test_resolve_pick_entries_无效清单与clause():

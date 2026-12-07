@@ -25,7 +25,7 @@ import {
 import { type SettingSaveHandle } from "@/components/novel/settings/FormField";
 import WorldSettingPanel from "@/components/novel/settings/world/WorldSettingPanel";
 import type { WorldPanelHandle } from "@/components/novel/settings/world/WorldSettingPanel";
-import StyleSettingForm from "@/components/novel/settings/StyleSettingForm";
+import StyleSettingForm, { type StylePanelHandle } from "@/components/novel/settings/StyleSettingForm";
 import BookScopeStrip from "@/components/novel/settings/BookScopeStrip";
 import ImportChoiceModal from "@/components/novel/settings/ImportChoiceModal";
 import { kbApi } from "@/lib/kbApi";
@@ -127,6 +127,9 @@ export interface SettingsViewProps {
   /** 简介采纳流式写回（c-agent-visible-page-fill）：当前是简介面板且已加载时注册
    *  story:synopsis 目标；其余面板/未加载不注册——dock 采纳卡回落后台写回。 */
   visibleRegistry?: VisibleFieldRegistry;
+  /** 文风面板 AI 分发（c-style-dock-chips）：dock open 芯片 → 面板句柄 runAi。
+   *  seq 变更即派发一次（homeSeq 同款信号协议）；面板不在文风时空操作。 */
+  styleAi?: { seq: number; key: string };
 }
 
 /** 旧面板键 → 新面板键（外部 jump 载荷兼容）；默认＝设定首项「题材」（c-genre-first-order） */
@@ -142,7 +145,7 @@ function normalizePanel(v: string | undefined): string {
 export default function SettingsView({
   projectId, initialPanel, homeSeq, settingsStatus, confirmedStatus, charStale, confirmSetting,
   onRefreshConfirmState, onDirtyChange, onGoWrite, novelName, onPanelChange,
-  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry,
+  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry, styleAi,
 }: SettingsViewProps) {
   const [panel, setPanel] = useState(() => normalizePanel(initialPanel));
   useEffect(() => {
@@ -209,6 +212,9 @@ export default function SettingsView({
   const formRef = useRef<SettingSaveHandle>(null);
   /** 主线面板句柄（save 走 formRef 同一 ref；runAi 为 arc 面板专属能力） */
   const arcFormRef = useRef<ArcFormHandle>(null);
+  /** 文风面板句柄（save 走 formRef 同一 ref；runAi 为 style 面板专属能力——
+   *  dock open 芯片 kb/distill 经 styleAi 信号派发到这，c-style-dock-chips） */
+  const styleFormRef = useRef<StylePanelHandle>(null);
   const genreRef = useRef<GenreHandle>(null);
   const introRef = useRef<IntroHandle>(null);
   const worldRef = useRef<WorldPanelHandle>(null);
@@ -307,6 +313,21 @@ export default function SettingsView({
       },
     );
   }, [panel, projectId, visibleRegistry]);
+  // 文风可见写回注册（c-style-quant-retire-draft-style）：只在文风面板注册
+  // settings:style:fields 聚合目标（draft_style 卡采纳链）——applyAssistantFields
+  // 内做「有值不覆盖」裁决与护栏合并，面板不可见不注册（dock 回落后台写回）。
+  useEffect(() => {
+    if (!visibleRegistry || panel !== "style") return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "style", "fields"),
+      async (value) => {
+        const h = styleFormRef.current;
+        if (!h?.applyAssistantFields) return null;
+        return await h.applyAssistantFields(value as Record<string, unknown>);
+      },
+    );
+  }, [panel, projectId, visibleRegistry]);
+
   /** 世界面板句柄：save 落库；runAi 由右栏 AI 卡/格头快捷钮调用（world-setting-v2）。 */
 // D13：AI 行的门控只读后端 ai_state 一次分派（不再 useFeature + 本地推导两处判）
   const { aiState, aiMessage, refresh: refreshAiState } = useModelStatus(projectId);
@@ -356,6 +377,17 @@ export default function SettingsView({
     firstHomeSeq.current = homeSeq;
     setPanel(normalizePanel(undefined));
   }, [homeSeq]);
+
+  // dock open 芯片派发（c-style-dock-chips）：seq 变更即对文风句柄 runAi 一次
+  // （kb=按题材填文风勾选卡 / distill=量化参数向导）；面板已切走则丢弃——
+  // chips 只在文风面板可见，正常点不到这种组合。
+  const firstStyleAiSeq = useRef(styleAi?.seq ?? 0);
+  useEffect(() => {
+    if (!styleAi || styleAi.seq === firstStyleAiSeq.current) return;
+    firstStyleAiSeq.current = styleAi.seq;
+    if (panel !== "style") return;
+    void styleFormRef.current?.runAi?.(styleAi.key);
+  }, [styleAi, panel]);
 
   const handleDirtyChange = useCallback(
     (v: boolean) => {
@@ -777,6 +809,8 @@ export default function SettingsView({
                 <StyleSettingForm
                   ref={(h) => {
                     (formRef as React.MutableRefObject<SettingSaveHandle | null>).current = h;
+                    // 双 ref（arcFormRef 同款）：styleFormRef 供 dock 芯片 runAi 分发
+                    styleFormRef.current = h;
                   }}
                   projectId={projectId}
                   settingKey="style"

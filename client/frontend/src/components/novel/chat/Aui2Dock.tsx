@@ -28,6 +28,8 @@ import {
   writeBackChapterFields,
   writeBackCharacter,
   writeBackSettingsField,
+  collectStyleDraftFields,
+  writeBackStyleFields,
   writeBackVolume,
   writeBackWorld,
 } from "@/lib/dockWriteBack";
@@ -136,6 +138,11 @@ const DockCtx = createContext<{
     auto?: boolean,
   ) => Promise<string | null>;
   /** 卷纲批量可见写回：写步成功后重放；不可见返回 null。 */
+  /** 文风批量可见写回（c-style-quant-retire-draft-style）：draft_style 卡采纳链；
+   *  文风面板未开（无注册）返回 null——回落后台写回（GET 合并 PUT）。 */
+  streamStyleFields?: (
+    fields: Record<string, unknown>,
+  ) => Promise<string | null>;
   streamVolumeFields?: (
     ref: string,
     fields: Record<string, unknown>,
@@ -338,6 +345,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   const worldAdoptable =
     !isWorldCard || worldCardAdoptable(String(payload.topic ?? ""), payload.value);
   const isCharacterDraft = payload.character_draft != null;
+  const isStyleDraft = data.kind === "style_draft";
   // 简介三候选卡（c-agent-intro-card-adopt）：候选在 payload 顶层、带 story.synopsis
   // 写回位置；选一条后 footer 采纳。value 不在 payload（不能默认写第一条）。
   const introCandidates = Array.isArray(payload.candidates)
@@ -360,7 +368,8 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
     (isWorldCard && worldAdoptable) ||
     isCharacterDraft ||
     isIntroDraft ||
-    isOgFill;
+    isOgFill ||
+    isStyleDraft;
   // 简介候选卡是多选一：已采纳后仍保留「换成这条」，否则回放旧会话时只剩
   // 候选与「点下面采纳」的提示、按钮却不见了（2026-12-02 真机实锤）。
   const canAdopt =
@@ -476,6 +485,22 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
             value: synopsis,
           });
         }
+      } else if (isStyleDraft) {
+        // 文风起草卡（c-style-quant-retire-draft-style）：有值不覆盖——collect 已按
+        // keep 标记滤掉有值组；面板开着逐组可见填入，未开回落后台 GET 合并 PUT。
+        const fields = collectStyleDraftFields(payload);
+        if (!Object.keys(fields).length) {
+          throw new Error("三区都有值了——这张卡没有要补的，想换内容直接在文风页改。");
+        }
+        const visible = ctx.streamStyleFields
+          ? await ctx.streamStyleFields(fields)
+          : null;
+        if (visible != null) {
+          receipt = visible;
+          streamedToPanel = true;
+        } else {
+          receipt = await writeBackStyleFields(data.projectId, fields);
+        }
       } else if (isOgFill) {
         const ref = String(payload.chapter_ref ?? "");
         const raw = (payload.fills ?? {}) as Record<string, unknown>;
@@ -523,7 +548,9 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
       // 写回后按域刷新（c-agent-panel-consolidate）：settings 域走宿主 dirty 守卫；
       // 简介流式写回已由面板自己更新输入框并落库，不再重挂面板。
       if (!streamedToPanel) {
-        ctx.refreshDomain?.(isSettingsField || isWorldCard || isIntroDraft ? "settings" : "chapters");
+        ctx.refreshDomain?.(
+          isSettingsField || isWorldCard || isIntroDraft || isStyleDraft ? "settings" : "chapters",
+        );
       }
       ctx.up({ id: `rcpt-${id}`, role: "assistant", content: receipt });
     } catch (e) {
@@ -1390,6 +1417,7 @@ export function Aui2Dock({
   onProsePlanStart,
   streamSettingsField,
   streamChapterFields,
+  streamStyleFields,
   streamVolumeFields,
 }: {
   projectId: string;
@@ -1431,6 +1459,8 @@ export function Aui2Dock({
     auto?: boolean,
   ) => Promise<string | null>;
   /** 卷纲批量可见写回：写步成功后重放；不可见返回 null。 */
+  /** 文风批量可见写回（c-style-quant-retire-draft-style）：draft_style 卡采纳链 */
+  streamStyleFields?: (fields: Record<string, unknown>) => Promise<string | null>;
   streamVolumeFields?: (
     ref: string,
     fields: Record<string, unknown>,
@@ -1635,6 +1665,7 @@ export function Aui2Dock({
       markAdopted,
       refreshDomain,
       streamSettingsField,
+      streamStyleFields,
       streamChapterFields,
       streamVolumeFields,
       proseStart: onProsePlanStart,
@@ -1650,6 +1681,7 @@ export function Aui2Dock({
       markAdopted,
       refreshDomain,
       streamSettingsField,
+      streamStyleFields,
       streamChapterFields,
       streamVolumeFields,
       onProsePlanStart,

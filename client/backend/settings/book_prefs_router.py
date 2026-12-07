@@ -4,7 +4,7 @@
 - PUT /settings/book-prefs   只受理「章节默认字数」（body: {chapter_word_target}）
 
 注册顺序必须先于 settings/router.py 的 GET /settings/{type} 兜底（main.py，
-characters/hooks/style-quant 先例）。book-prefs 键仿 threads/style-quant：
+characters/hooks 先例）。book-prefs 键仿 threads：
 route_relative_path 专用键，不进 PATH_TO_KEY——通用 /settings/{type} 天然拒绝该类型。
 """
 
@@ -47,7 +47,7 @@ async def put_book_prefs(
     db: AsyncSession = Depends(get_db),
 ):
     """唯一前端写路径：章节默认字数＋全书默认节奏（c-volume-pacing）。字段缺省＝
-    无操作成功（沿用 style-quant 口径）；null/空＝清除设置（回落缺省），
+    无操作成功（沿用专用键口径）；null/空＝清除设置（回落缺省），
     越界/非整数 400。"""
     project = await get_novel(db, project_id, user["id"])
     if not project:

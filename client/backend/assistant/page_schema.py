@@ -176,7 +176,6 @@ _UNSUPPORTED = {
     "ch:relations": "角色关系",
     "ch:hooks": "伏笔",
     "ch:actions": "章节操作",
-    "ch:style": "文风",
     "preview": "预览",
 }
 

@@ -169,7 +169,8 @@ async def test_budget_truncates_from_first_overflow(monkeypatch):
 
 def test_scopes_mount_prose_and_style_domains():
     assert "read_prose_checks" in tools_for_thread("ch:prose")
-    assert "read_prose_checks" in tools_for_thread("ch:style")
+    # ch:style 域随章级文风影子退役（c-style-quant-retire-draft-style）
+    assert "read_prose_checks" not in tools_for_thread("ch:style")
     # 非正文/文风域不挂（设定页看检测问题行请切回正文页签）
     assert "read_prose_checks" not in tools_for_thread("set:world")
     assert "read_prose_checks" not in tools_for_thread("ch:og")

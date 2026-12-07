@@ -33,7 +33,8 @@ STYLE_WRITE_KEYS = (
     "role",
     "rules",
     "craft",
-    "few_shot_examples",
+    # few_shot_examples 已随蒸馏退役（c-style-quant-retire-draft-style）：
+    # 写边界不再受理该键（PUT 携带被忽略不报错），存量值留存不注入
     "style_samples",
     "banned_words",
     "tic_patterns",
@@ -255,7 +256,9 @@ def put_style(raw: dict, body: dict) -> dict:
     for key, cap in (
         ("rules", _MAX_RULES),
         ("craft", _MAX_CRAFT),
-        ("few_shot_examples", _MAX_FEWSHOT),
+        # few_shot_examples 已随蒸馏退役（c-style-quant-retire-draft-style）：
+        # legacy 形状 PUT 同样不受理该键——payload 经 normalize 恒带此键，
+        # 不在循环里列它即「携带被忽略」，存量值留存不被覆写
         ("style_samples", _MAX_SAMPLES),
     ):
         incoming = payload.get(key)
@@ -337,45 +340,4 @@ async def read_style_migrated(root_path: str) -> dict:
     return read_style(raw)
 
 
-async def append_banned_words(root_path: str, words) -> int:
-    """禁用词服务端追加（原 append_anti_ai_words 改目标）：蒸馏学到的词写入文风 KV
-    的 ``banned_words``，NFKC＋大小写归一后跨词表去重；满表静默丢弃返回实际新增数。
 
-    机器段只走服务端写入，人类整表写走 PUT 白名单。注意共址后竞态语义（design D4）：
-    人类保存＝以所见为准覆盖，commit 后由前端回读合并两键兜住旧快照覆盖丢词。
-    """
-    if not isinstance(words, list) or not words:
-        return 0
-    clean: list[str] = []
-    seen: set[str] = set()
-    for w in words[:50]:
-        w = str(w).strip()[:_BANNED_WORD_MAX]
-        if not w:
-            continue
-        k = _word_key(w)
-        if k not in seen:
-            seen.add(k)
-            clean.append(w)
-    if not clean:
-        return 0
-
-    from filesystem.storage import get_storage
-
-    raw = await get_storage().read_yaml(root_path, "settings/writing-style.yaml") or {}
-    merged = normalize_style(raw)
-    if _has_legacy_keys(raw) and "_legacy_style" not in raw:
-        merged.setdefault("_legacy_style", raw)
-    existing = {_word_key(w) for w in merged.get("banned_words", [])}
-    added = 0
-    for w in clean:
-        if len(merged["banned_words"]) >= _MAX_BANNED:
-            break
-        k = _word_key(w)
-        if k in existing:
-            continue
-        merged["banned_words"].append(w)
-        existing.add(k)
-        added += 1
-    if added:
-        await get_storage().write_yaml(root_path, "settings/writing-style.yaml", merged)
-    return added

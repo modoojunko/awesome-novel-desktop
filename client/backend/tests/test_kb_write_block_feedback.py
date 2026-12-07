@@ -1,7 +1,6 @@
-"""写法块批C测试（c-kb-write-block）：量化影子转写/冲突率=0/反馈端点/运行清单。"""
+"""写法块批C测试（c-kb-write-block）：反馈端点/运行清单（量化影子随蒸馏退役已删）。"""
 
 import asyncio
-import json
 import uuid
 
 from fastapi.testclient import TestClient
@@ -63,52 +62,12 @@ async def _seed_book():
         return uid, novel.id, q_entry.id, s_entry.id
 
 
-async def _write_quant_baseline(novel_id: str):
-    """蒸馏书级量化基线（syntax 行）——影子覆盖的前提。"""
-    from filesystem.paths import STYLE_QUANT_PATH
-    from filesystem.storage import get_storage
-
-    async with async_session() as db:
-        novel = (await db.execute(sel(Novel).where(Novel.id == novel_id))).scalar_one()
-        await get_storage().write_yaml(
-            novel.root_path, STYLE_QUANT_PATH,
-            {"confidence": 80, "baseline": {"syntax": {"value": "约18字", "tolerance": 20}}},
-        )
-
 
 async def _prepare(novel_id: str, uid: str):
     async with async_session() as db:
         return await prepare_write_block(
             db, novel_id=novel_id, chapter_ref="vol-1-ch-1", user_id=uid
         )
-
-
-async def _chapter_shadow(novel_id: str) -> dict:
-    async with async_session() as db:
-        ch = (await db.execute(
-            sel(Chapter).where(Chapter.project_id == novel_id)
-        )).scalars().first()
-        return json.loads(ch.style_shadow or "{}")
-
-
-def test_量化转影子_冲突率零():
-    uid, novel_id, qid, _sid = _run(_seed_book())
-    _run(_write_quant_baseline(novel_id))
-    block, _run_id, items = _run(_prepare(novel_id, uid))
-    assert block is not None
-    # 冲突率=0：量化条目不出现在块内（写法块只留定性手法）
-    assert "句长不超过12字" not in block
-    assert any("借力打力" in i["text"] for i in items)
-    assert all(i["entry_id"] != qid for i in items)
-
-    # 量化值落当章影子（既有 shadow_override_lines 渲染「本章覆盖」）
-    rows = _run(_chapter_shadow(novel_id)).get("rows", {})
-    assert "syntax" in rows and "知识库·" in rows["syntax"]["reason"]
-    assert "12字" in rows["syntax"]["value"]
-
-    # 幂等：再跑一次影子行不堆叠（同 dim 覆盖更新）
-    _run(_prepare(novel_id, uid))
-    assert _run(_chapter_shadow(novel_id)).get("rows", {}) == rows
 
 
 def test_无基线_量化条目回退进块():

@@ -114,6 +114,18 @@ describe("chatRegistry 补面（c-agent-decision-archive 覆盖债）", () => {
     expect(reg.chips(other).length).toBeGreaterThan(0);
   });
 
+  it("settings style 面板：文风自有 chips，不再回落主线默认组", () => {
+    // 蒸馏退役后终态两颗（c-style-quant-retire-draft-style）：起草文风发指令进对话
+    // （draft_style 产物卡），按题材填文风 open 型开面板内知识库勾选卡
+    const scope = { view: "advanced-settings" as const, ...base, settingPanel: "style" };
+    const reg = matchRegistration(scope)!;
+    const chips = reg.chips(scope);
+    expect(chips.map((c) => c.key)).toEqual(["draft_style", "style_kb_fill"]);
+    expect(chips.find((c) => c.key === "draft_style")?.feature).toBe("settings-ai-fields");
+    expect(chips.find((c) => c.key === "style_kb_fill")?.open).toBe("style_kb_fill");
+    expect(chips.some((c) => c.key === "draft_arc")).toBe(false);
+  });
+
   it("threadKeyOf 全视图映射（页签一线程口径）", () => {
     expect(threadKeyOf({ view: "workbench", chapterRef: "vol-1-ch-7", volumeSelId: null, emptyBook: false, chapterTab: "prose" })).toBe("ch:prose");
     expect(threadKeyOf({ view: "workbench", chapterRef: "vol-1-ch-7", volumeSelId: null, emptyBook: false })).toBe("ch:og");

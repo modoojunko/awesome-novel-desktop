@@ -3,7 +3,7 @@
 当前唯一字段＝**章节默认字数**：章纲「本章目标字数」留空时，生成链（写正文的
 提示词字数要求）与前端表单文案（「留空默认 XXX」）共用的 per-book 默认值。
 
-- 键 ``book-prefs`` 仿 threads/style-quant：route_relative_path 专用键、不进
+- 键 ``book-prefs`` 仿 threads 先例：route_relative_path 专用键、不进
   PATH_TO_KEY（不进通用 /settings/{type} 端点）；读写只走 book_prefs_router。
 - 区间与缺省单源在本模块（前端镜像 ``src/lib/chapterTarget.ts``，
   tests/test_shared_constants_parity.py 对拍）：写正文的夹取守卫与表单校验必须是

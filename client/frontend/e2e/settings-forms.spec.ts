@@ -414,14 +414,10 @@ test("文风：两页签（文字文风三区＋量化空态）→ 确认完成�
     await page.getByRole("button", { name: /^设定/ }).click();
     await openSetting(page, "文风");
 
-    // 两页签：文字文风（默认签）｜量化参数（未蒸馏 → 空态）
-    await expect(page.locator('[data-od-id="style-tabs"]')).toBeVisible();
-    // c-style-kb-fill：新书三区留空 → 徽标「未填」（不再假装有题材默认）
-    await expect(page.locator('[data-od-id="style-tab-badge"]')).toHaveText("未填");
-    await page.locator('[data-od-id="ptab-quant"]').click();
-    await expect(page.locator('[data-od-id="quant-empty"]')).toBeVisible();
-    await expect(page.locator('[data-od-id="quant-tab-badge"]')).toHaveText("未蒸馏");
-    await page.locator('[data-od-id="ptab-text"]').click();
+    // 单表单（蒸馏退役，c-style-quant-retire-draft-style）：无页签条、无徽标、无量化列
+    await expect(page.locator('[data-od-id="style-tabs"]')).toHaveCount(0);
+    await expect(page.locator('[data-od-id="style-tab-badge"]')).toHaveCount(0);
+    await expect(page.locator('[data-od-id="quant-empty"]')).toHaveCount(0);
     // 未完成（7/8）：完成卡不出现（settings-done-entry）
     await expect(page.locator('[data-od-id="settings-done-card"]')).toHaveCount(0);
 

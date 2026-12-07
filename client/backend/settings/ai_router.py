@@ -12,7 +12,6 @@
 
 import json
 import re
-from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -27,8 +26,8 @@ from filesystem.storage import get_storage
 from genres.novel_genre_service import get_novel_genre
 from novels.service import get_novel
 from prompt.context import cast_profile_block
-from prompts import PromptPackMissing, load_layers
 from prompts import load as load_prompt
+from prompts import load_layers
 from settings.hooks_model import (
     DESCRIPTION_MAX,
     HOOK_TYPE_KEYS,
@@ -44,7 +43,7 @@ router = APIRouter(prefix="/api/novels/{project_id}/settings", tags=["settings-a
 
 # 支持按字段生成的设定类型（hooks 已随伏笔 AI 四能力退役——foreshadow-settings-v2 9.1；
 # anti-ai 已随禁用词收编退役——banned-words-into-style）
-FIELD_GENERATABLE = {"genre"}  # style 已升级三区 AI（/ai/style/{polish,check,fewshot-mine}）＋蒸馏
+FIELD_GENERATABLE = {"genre"}  # style 字段级生成随蒸馏退役（c-style-quant-retire-draft-style）——文风起草走 assistant draft_style 卡工具
 
 # 题材五行字段（01 口味胶囊不走 AI；promise_note 不单独成行，随 core_promise 出参）
 GENRE_FIELDS = ("core_promise", "forbidden_list", "cost_ratio", "battlefield")
@@ -64,10 +63,6 @@ _GENRE_PROMPTS = {
     "cost_ratio": "settings_genre_cost_ratio",
     "battlefield": "settings_genre_battlefield",
 }
-_STYPE_PROMPTS = {
-    "style": "settings_style",
-}
-
 # 六段名 / 禁忌三元（体检归一化白名单；与前端 lib/introTemplate.ts 逐字一致）
 INTRO_SEGMENT_NAMES = (
     "主角身份",
@@ -1893,378 +1888,6 @@ def _normalize_learn_extract(data) -> dict | None:
     return {"role": role, "rules": rules, "craft": craft, "samples": samples}
 
 
-async def _load_quant_doc(root_path: str) -> dict:
-    from filesystem.paths import STYLE_QUANT_PATH
-    from filesystem.storage import get_storage
-    from settings.style_quant_model import quant_doc
-
-    return quant_doc(await get_storage().read_yaml(root_path, STYLE_QUANT_PATH) or {})
-
-
-async def _save_quant_doc(root_path: str, doc: dict) -> None:
-    from filesystem.paths import STYLE_QUANT_PATH
-    from filesystem.storage import get_storage
-
-    await get_storage().write_yaml(root_path, STYLE_QUANT_PATH, doc)
-
-
-async def _assemble_distill_samples(project, body: dict, db) -> tuple[str, int, list[str], int]:
-    """样本两路装配：novel-samples/ 文件＋勾选已归档章节；区间校验（3,000–10,000）。
-
-    粘贴文本第三路不经此函数——step1 在调用前已受理 body.text 并自行校验。
-    """
-    import os
-
-    from models.archive import Archive
-    from models.chapter import Chapter
-    from settings.style_quant_model import SAMPLE_MAX, SAMPLE_MIN
-
-    files = [str(x) for x in (body.get("files") or []) if str(x).strip()]
-    chapter_ids = [str(x) for x in (body.get("chapter_ids") or []) if str(x).strip()]
-    from config import book_disk_dir
-
-    samples_dir = os.path.join(book_disk_dir(project.root_path), "novel-samples")
-    texts: list[str] = []
-    used: list[str] = []
-    matched_chapters = 0
-    for name in files[:20]:
-        safe = os.path.realpath(os.path.join(samples_dir, name))
-        if os.path.dirname(safe) != os.path.realpath(samples_dir) or not os.path.isfile(safe):
-            raise HTTPException(400, f"样本文件不可用：{name}")
-        with open(safe, encoding="utf-8", errors="ignore") as f:
-            texts.append(f.read())
-        used.append(name)
-    if chapter_ids:
-        rows = await db.execute(
-            select(Archive)
-            .join(Chapter, Chapter.id == Archive.chapter_id)
-            .where(Chapter.project_id == project.id, Archive.chapter_id.in_(chapter_ids))
-        )
-        for a in rows.scalars():
-            matched_chapters += 1
-            texts.append(a.content or "")
-            used.append(a.title or "已归档章节")
-    text = "\n\n".join(texts)
-    chars = len("".join(text.split()))
-    if chars < SAMPLE_MIN:
-        raise HTTPException(400, f"样本合计 {chars} 字，少于 {SAMPLE_MIN} 字统计噪声大——再补一些你认可的文章")
-    if chars > SAMPLE_MAX:
-        raise HTTPException(400, f"样本合计 {chars} 字，超过 {SAMPLE_MAX} 字——挑最有代表性的几章")
-    return text, chars, used, matched_chapters
-
-
-async def _distill_llm(project, user, db, *, system: str, prompt: str):
-    """蒸馏单步 LLM 调用：沿 hooks 管线（judge 重试＋记账＋JSON 解析）。"""
-    from api_configs.usage import record_usage
-
-    client = await get_ai_client_for_novel(project.id)
-    usage: dict = {}
-    try:
-        text = await _judge_chat(
-            client,
-            model="haiku",
-            system=system,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.3,
-            json_mode=True,
-            usage=usage,
-            operation="settings_style_distill",
-        )
-    except AITimeoutError:
-        await _record_failure(
-            db, user_id=user["id"], project_id=project.id,
-            api_config_id=project.ai_config_id,
-            operation="settings_style_distill", model=effective_model(project),
-            usage=usage,
-        )
-        raise HTTPException(502, "AI 服务响应超时，请稍后重试")
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001
-        await _record_failure(
-            db, user_id=user["id"], project_id=project.id,
-            api_config_id=project.ai_config_id,
-            operation="settings_style_distill", model=effective_model(project),
-            usage=usage,
-        )
-        raise HTTPException(502, f"AI 学习失败，可重试：{e!s}") from e
-    await record_usage(
-        db,
-        user_id=user["id"],
-        project_id=project.id,
-        api_config_id=project.ai_config_id,
-        operation="settings_style_distill",
-        model=effective_model(project),
-        tokens_in=usage.get("tokens_in", 0),
-        tokens_out=usage.get("tokens_out", 0),
-    )
-    return _parse_json(text, "文风蒸馏")
-
-
-@router.post("/ai/style-distill/{action}")
-@ai_feature("style-quant")  # 文风蒸馏＝MAX 件（style-suggest/style-quant 拆 key，10-05 拍板）
-async def style_distill_ai(
-    project_id: str,
-    action: str,
-    body: dict,
-    user: dict = Depends(get_current_user),
-    _: bool = Depends(require_ai_access),
-    __: bool = Depends(require_novel_model),
-    db: AsyncSession = Depends(get_db),
-):
-    """蒸馏三步＋落卡（A3 组装审阅形）：每步产物落 style-quant.draft，中断续跑；
-    「不像，再学一次」＝ step3 带 force 重跑；commit 落正式区＋history＋禁用词并入。"""
-    if action not in _STYLE_DISTILL_ACTIONS:
-        raise HTTPException(400, f"不支持的蒸馏动作：{action}")
-    project = await get_novel(db, project_id, user["id"])
-    if not project:
-        raise HTTPException(404, "Project not found")
-    body = body or {}
-    doc = await _load_quant_doc(project.root_path)
-    draft = doc.get("draft") or {}
-
-    if action == "commit":
-        from settings.style_model import append_banned_words
-        from settings.style_quant_model import commit_draft
-
-        doc = commit_draft(doc, sample_chars=int(draft.get("sample_chars") or 0), chapter_count=int(draft.get("chapter_count") or 0), at=datetime.now(UTC).isoformat(timespec="seconds"))
-        await _save_quant_doc(project.root_path, doc)
-        banned = (draft.get("step3") or {}).get("banned") or []
-        added = await append_banned_words(project.root_path, banned) if banned else 0
-        return {"ok": True, "quant": await _load_quant_doc(project.root_path), "banned_added": added}
-
-    if not isinstance(body, dict):
-        body = {}
-
-    if action == "step1":
-        # 粘贴样本（c-style-paste-distill）：text 非空＝显式重启——本分支必须置于
-        # 续跑短路之前，否则新样本会被「draft.step1 已存在即 resumed」吞掉。
-        # 清 draft 仅内存态：本端点 save-at-end，校验/LLM 失败时持久层旧 draft 零写入。
-        raw_text = body.get("text")
-        if raw_text is not None and not isinstance(raw_text, str):
-            raise HTTPException(400, "粘贴样本格式不对——请重新粘贴文本内容")
-        paste = raw_text.strip() if isinstance(raw_text, str) else ""
-        if paste:
-            from settings.style_quant_model import SAMPLE_MAX, SAMPLE_MIN
-
-            chars = len("".join(paste.split()))
-            if chars < SAMPLE_MIN:
-                raise HTTPException(400, f"样本合计 {chars} 字，少于 {SAMPLE_MIN} 字统计噪声大——再补一些你认可的文章")
-            if chars > SAMPLE_MAX:
-                raise HTTPException(400, f"样本合计 {chars} 字，超过 {SAMPLE_MAX} 字——挑最有代表性的几章")
-            draft = {}
-        elif draft.get("step1"):
-            return {"ok": True, "resumed": True, "step": draft.get("step", 0)}
-        if paste:
-            text, used, matched_chapters = paste, ["粘贴文本"], 0
-        else:
-            text, chars, used, matched_chapters = await _assemble_distill_samples(project, body, db)
-        prompt = load_prompt("style_distill_step1").format(sample=text)
-        data = await _distill_llm(project, user, db, system="你是文风分析师。只输出 JSON，不要任何其他文字。", prompt=prompt)
-        sections = data.get("sections") if isinstance(data, dict) else None
-        if not isinstance(sections, list) or not sections:
-            raise HTTPException(502, "样本标注返回结构不对，可重试")
-        draft.update({
-            "step": 1,
-            "sample_chars": chars,
-            "chapter_count": matched_chapters,
-            "samples_used": used,
-            "step1": {"sections": sections[:40]},
-        })
-        doc["draft"] = draft
-        await _save_quant_doc(project.root_path, doc)
-        return {"ok": True, "step": 1, "sections": len(sections[:40])}
-
-    if action == "step2":
-        if draft.get("step2"):
-            return {"ok": True, "resumed": True, "step": draft.get("step", 0)}
-        if not draft.get("step1"):
-            raise HTTPException(400, "先完成第一步（样本标注）")
-        step1_lines = "\n".join(
-            f"- {s.get('label')}（{s.get('layer')}）" for s in draft["step1"].get("sections", []) if isinstance(s, dict)
-        )
-        prompt = load_prompt("style_distill_step2").format(
-            sample_chars=draft.get("sample_chars", 0), step1_summary=step1_lines or "（无）"
-        )
-        data = await _distill_llm(project, user, db, system="你是文风量化分析师。只输出 JSON，不要任何其他文字。", prompt=prompt)
-        metrics = data.get("metrics") if isinstance(data, dict) else None
-        if not isinstance(metrics, dict):
-            raise HTTPException(502, "量化统计返回结构不对，可重试")
-        draft["step"] = 2
-        draft["step2"] = {"metrics": metrics}
-        doc["draft"] = draft
-        await _save_quant_doc(project.root_path, doc)
-        return {"ok": True, "step": 2}
-
-    # step4：文字层提取（c-style-distill-full）——必须置于 step3 落尾之前（step3 是隐式 else）。
-    # 样本由请求重供：draft 不存原文，前端每次随请求携带与 step1 同一 body；
-    # 本步的 text 只作样本供给，MUST NOT 触发 step1 的「text 非空＝清空重启」语义。
-    if action == "step4":
-        if not body.get("force") and draft.get("step4"):
-            return {"ok": True, "resumed": True, "step": draft.get("step", 0)}
-        if not draft.get("step1"):
-            raise HTTPException(400, "先完成第一步（样本标注）")
-        raw_text = body.get("text")
-        if raw_text is not None and not isinstance(raw_text, str):
-            raise HTTPException(400, "粘贴样本格式不对——请重新粘贴文本内容")
-        paste = raw_text.strip() if isinstance(raw_text, str) else ""
-        if paste:
-            from settings.style_quant_model import SAMPLE_MAX, SAMPLE_MIN
-
-            chars = len("".join(paste.split()))
-            if chars < SAMPLE_MIN:
-                raise HTTPException(400, f"样本合计 {chars} 字，少于 {SAMPLE_MIN} 字统计噪声大——再补一些你认可的文章")
-            if chars > SAMPLE_MAX:
-                raise HTTPException(400, f"样本合计 {chars} 字，超过 {SAMPLE_MAX} 字——挑最有代表性的几章")
-            text = paste
-        else:
-            text, _chars, _used, _matched = await _assemble_distill_samples(project, body, db)
-        try:
-            tpl = load_prompt("style_learn_extract")
-        except PromptPackMissing:
-            # 包版本斜坡（客户端新于已装包）：结构化降级，非 500；三步基线路径不受牵连
-            raise HTTPException(503, "本机提示词包过旧，缺文字层提取模板——联网更新提示词包后再学文字层")
-        prompt = tpl.format(sample=text)
-        data = await _distill_llm(project, user, db, system="你是文风提取师。只输出 JSON，不要任何其他文字。", prompt=prompt)
-        learn = _normalize_learn_extract(data)
-        if learn is None:
-            raise HTTPException(502, "文字层提取返回结构不对，可重试")
-        draft["step"] = 4
-        draft["step4"] = learn
-        doc["draft"] = draft
-        await _save_quant_doc(project.root_path, doc)
-        return {"ok": True, "step": 4, **learn}
-
-    # step3：归纳九维＋画像＋禁用词候选；force=「不像，再学一次」（只重跑本步）
-    if action == "step3" and not body.get("force") and draft.get("step3"):
-        return {"ok": True, "resumed": True, "step": draft.get("step", 0)}
-    if not draft.get("step2"):
-        raise HTTPException(400, "先完成第二步（量化统计）")
-    metrics = (draft.get("step2") or {}).get("metrics") or {}
-    metrics_lines = "\n".join(f"- {k}：{v}" for k, v in metrics.items())
-    prompt = load_prompt("style_distill_step3").format(metrics=metrics_lines)
-    data = await _distill_llm(project, user, db, system="你是文风蒸馏师。只输出 JSON，不要任何其他文字。", prompt=prompt)
-    if not isinstance(data, dict) or not isinstance(data.get("baseline"), dict):
-        raise HTTPException(502, "文风归纳返回结构不对，可重试")
-    banned = data.get("banned")
-    # 落卡行单源（c-style-paste-distill）：确认卡预览与 commit 共用同一构建产物。
-    # confidence 必须显式注入——build_baseline 缺省 0 会全员落 ±30%（一致地错且断言照样绿）。
-    from settings.style_quant_model import build_baseline, confidence_for
-
-    rows = build_baseline(
-        {**data, "confidence": confidence_for(int(draft.get("sample_chars") or 0), int(draft.get("chapter_count") or 0))}
-    )
-    draft["step"] = 3
-    draft["step3"] = {
-        "baseline": data.get("baseline"),
-        "details": data.get("details") or {},
-        "portrait": _clamp_str(data.get("portrait"), 1200),
-        "banned": [str(x).strip()[:50] for x in banned if str(x).strip()][:50] if isinstance(banned, list) else [],
-        "rows": rows,
-    }
-    doc["draft"] = draft
-    await _save_quant_doc(project.root_path, doc)
-    return {"ok": True, "step": 3, "portrait": draft["step3"]["portrait"]}
-
-
-@router.post("/ai/style/{action}")
-@ai_feature("style-suggest")  # 文风三区 AI（自己写正文时的建议）＝标准档起，与蒸馏拆 key
-async def run_style_ai(
-    project_id: str,
-    action: str,
-    body: dict,
-    user: dict = Depends(get_current_user),
-    _: bool = Depends(require_ai_access),
-    __: bool = Depends(require_novel_model),
-    db: AsyncSession = Depends(get_db),
-):
-    """文风三区 AI：polish（润色/起草三区）/check（锚定体检）/fewshot-mine（例句提炼）。
-
-    旧 /ai/style/{field} 单字段生成随三区改版退役——落到本路由未知 action 分支，
-    给专门退役文案（hooks 9.1 先例）。
-    """
-    if action not in ("polish", "check", "fewshot-mine"):
-        raise HTTPException(
-            400,
-            "文风单字段生成已退役：文风 AI 升级为三区，"
-            "请改用 /ai/style/polish（润色文字文风）、/check（锚定体检）、/fewshot-mine（例句提炼）",
-        )
-    project = await get_novel(db, project_id, user["id"])
-    if not project:
-        raise HTTPException(404, "Project not found")
-    body = body or {}
-    story = await get_storage().read_yaml(project.root_path, "story.yaml") or {}
-    premise = _clamp_str(story.get("synopsis"), 600)
-
-    if action == "polish":
-        if not premise:
-            raise HTTPException(400, "先写两句简介，AI 才有依据帮你起草文风")
-        ctx = body.get("context", {}) or {}
-        ctx_text = "\n".join(f"- {k}：{v}" for k, v in ctx.items() if v) or "（空——按蓝图起草）"
-        prompt = load_prompt("settings_style").format(premise=premise, context=ctx_text)
-        system = "你是小说文风设定专家。只输出 JSON，不要任何其他文字。"
-        data = await _distill_llm(project, user, db, system=system, prompt=prompt)
-        if not isinstance(data, dict):
-            raise HTTPException(502, "文风起草返回结构不对，可重试")
-        role = _clamp_str(data.get("role"), 500)
-        rules = [str(x).strip()[:500] for x in data.get("rules", []) if str(x).strip()][:8]
-        craft = [str(x).strip()[:500] for x in data.get("craft", []) if str(x).strip()][:8]
-        if not role or not rules:
-            raise HTTPException(502, "文风起草缺少身份或红线，可重试")
-        return {"role": role, "rules": rules, "craft": craft}
-
-    if action == "check":
-        role = _clamp_str(body.get("role"), 500)
-        rules = [str(x).strip()[:500] for x in body.get("rules", []) if str(x).strip()]
-        craft = [str(x).strip()[:500] for x in body.get("craft", []) if str(x).strip()]
-        if not role:
-            raise HTTPException(400, "先写叙事身份——锚定体检对当前三区生效")
-        # banned-words-into-style：疲劳词单源自文风 KV（统一迁移感知读路径）
-        from settings.style_model import read_style_migrated
-
-        style_doc = await read_style_migrated(project.root_path)
-        fatigue = [str(w) for w in (style_doc.get("banned_words") or [])][:40]
-        rules_text = "\n".join(f"- {r}" for r in rules) or "（未填）"
-        craft_text = "\n".join(f"- {c}" for c in craft) or "（未填）"
-        prompt = load_prompt("style_check").format(
-            role=role, rules=rules_text, craft=craft_text,
-            fatigue="、".join(str(w) for w in fatigue) or "（空）",
-        )
-        system = "你是小说设定一致性审校。只输出 JSON，不要任何其他文字。"
-        data = await _distill_llm(project, user, db, system=system, prompt=prompt)
-        checks = data.get("checks") if isinstance(data, dict) else None
-        if not isinstance(checks, list):
-            raise HTTPException(502, "锚定体检返回结构不对，可重试")
-        return {
-            "checks": checks[:8],
-            "verdict": _clamp_str(data.get("verdict"), 200) if isinstance(data, dict) else "",
-        }
-
-    # fewshot-mine：从已归档正文提炼 1-3 条标志句
-    from models.archive import Archive
-    from models.chapter import Chapter
-
-    rows = await db.execute(
-        select(Archive)
-        .join(Chapter, Chapter.id == Archive.chapter_id)
-        .where(Chapter.project_id == project.id)
-        .order_by(Archive.archived_at.desc())
-        .limit(6)
-    )
-    texts = [(a.title or "章节", (a.content or "")[:1200]) for a in rows.scalars()]
-    if not texts:
-        raise HTTPException(400, "还没有已归档章节——写完一章并归档后，AI 才能替你挑例句")
-    corpus = "\n\n".join(f"【{t}】\n{c}" for t, c in texts)
-    _s_fw, prompt = load_layers("style_fewshot_mine")
-    prompt = prompt.format(corpus=corpus)
-    system = _s_fw or "你是文风编辑。只输出 JSON，不要任何其他文字。"
-    data = await _distill_llm(project, user, db, system=system, prompt=prompt)
-    lines = [str(x).strip()[:300] for x in (data.get("lines") or []) if str(x).strip()][:3] if isinstance(data, dict) else []
-    if not lines:
-        raise HTTPException(502, "例句提炼返回结构不对，可重试")
-    return {"lines": lines}
-
-
 @router.post("/ai/{stype}/{field}")
 @ai_feature("settings-ai-fields")
 async def generate_field(
@@ -2293,13 +1916,12 @@ async def generate_field(
         # （提示词模板不动，不随本改版发提示词包）。
         premise = "（作者还没写简介——请仅凭题材、书名与候选池，给出该题材最典型的候选）"
 
-    # prompt 命名：仅 genre 特判 field 级，其余仍走 settings_{stype}
-    if stype == "genre":
-        if field not in GENRE_FIELDS:
-            raise HTTPException(400, f"题材不支持该字段生成：{field}")
-        prompt_name = _GENRE_PROMPTS[field]
-    else:
-        prompt_name = _STYPE_PROMPTS[stype]
+    # prompt 命名：genre 特判 field 级（style 字段级生成已随蒸馏退役）
+    if stype != "genre":  # FIELD_GENERATABLE 现仅 genre——防御分支
+        raise HTTPException(400, f"Field generation not supported for: {stype}")
+    if field not in GENRE_FIELDS:
+        raise HTTPException(400, f"题材不支持该字段生成：{field}")
+    prompt_name = _GENRE_PROMPTS[field]
 
     context = body.get("context", {}) or {}
     if stype == "genre":
@@ -2414,3 +2036,134 @@ async def generate_field(
         value = _normalize_genre_value(field, value)
 
     return {"value": value}
+
+
+async def draft_style_core(project_id: str, user: dict, db: AsyncSession) -> dict:
+    """文风起草核（c-style-quant-retire-draft-style）：assistant draft_style 卡工具专用。
+
+    面板路由 /ai/style/polish 已随蒸馏退役——起草走助手产物卡。三区由
+    settings_style 模板经书情（题材/简介/主线/知识库参考/三区现值）起草；
+    禁用词/句式/示范段直接取知识库同题材条目（词表与原书段落不劳模型编）。
+    三区有值时原样回传 keep 标记——采纳端只填空组，不覆盖作家已写内容。
+    """
+    project = await get_novel(db, project_id, user["id"])
+    if project is None:
+        raise LookupError("book not found")
+
+    from genres.service import resolve_genre_context
+    from settings.style_kb import style_draft_from_kb
+    from settings.style_model import read_style_migrated
+
+    story = await get_storage().read_yaml(project.root_path, "story.yaml") or {}
+    premise = str(story.get("synopsis") or "").strip()[:600]
+    gctx = await resolve_genre_context(project.root_path, project.id)
+    theme = str((gctx or {}).get("theme") or "").strip()
+
+    style = await read_style_migrated(project.root_path)
+    cur = {
+        "role": str(style.get("role") or "").strip(),
+        "rules": [str(x).strip() for x in (style.get("rules") or []) if str(x).strip()],
+        "craft": [str(x).strip() for x in (style.get("craft") or []) if str(x).strip()],
+    }
+    keep = {
+        "role": bool(cur["role"]),
+        "rules": bool(cur["rules"]),
+        "craft": bool(cur["craft"]),
+    }
+
+    kb = await style_draft_from_kb(db, user_id=user["id"], theme=theme)
+
+    ctx_lines: list[str] = []
+    if theme:
+        ctx_lines.append(f"- 题材：{theme}")
+    if premise:
+        ctx_lines.append(f"- 故事前提：{premise}")
+    arc = story.get("story_arc")
+    if isinstance(arc, dict):
+        arc_text = str(arc.get("fullstory") or arc.get("one_line") or "").strip()
+    else:
+        arc_text = str(arc or "").strip()
+    if arc_text:
+        ctx_lines.append(f"- 全书主线：{arc_text[:400]}")
+    if kb.get("role"):
+        ctx_lines.append(f"- 知识库·叙事身份参考：{kb['role']}")
+    if kb.get("rules"):
+        ctx_lines.append("- 知识库·硬约束参考：" + "；".join(kb["rules"][:5]))
+    if kb.get("craft"):
+        ctx_lines.append("- 知识库·手法参考：" + "；".join(kb["craft"][:5]))
+    if cur["role"]:
+        ctx_lines.append(f"- 现值·叙事身份（保留，不覆盖）：{cur['role']}")
+    if cur["rules"]:
+        ctx_lines.append("- 现值·硬约束（保留，不覆盖）：" + "；".join(cur["rules"][:5]))
+    if cur["craft"]:
+        ctx_lines.append("- 现值·手法（保留，不覆盖）：" + "；".join(cur["craft"][:5]))
+
+    prompt = load_prompt("settings_style").format(
+        premise=premise or "（作者还没写简介——请仅凭题材与知识库写法给出候选）",
+        context="\n".join(ctx_lines) or "（空——按题材常识起草）",
+    )
+    client = await get_ai_client_for_novel(project_id)
+    usage: dict = {}
+    try:
+        text = await _judge_chat(
+            client,
+            model="haiku",
+            system="你是小说文风设定专家。只输出 JSON，不要任何其他文字。",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.3,
+            json_mode=True,
+            usage=usage,
+            operation="settings_style_draft",
+        )
+    except AITimeoutError:
+        await _record_failure(
+            db, user_id=user["id"], project_id=project.id,
+            api_config_id=project.ai_config_id,
+            operation="settings_style_draft", model=effective_model(project), usage=usage,
+        )
+        raise HTTPException(502, "AI 服务响应超时，请稍后重试")
+    except Exception as e:  # noqa: BLE001
+        await _record_failure(
+            db, user_id=user["id"], project_id=project.id,
+            api_config_id=project.ai_config_id,
+            operation="settings_style_draft", model=effective_model(project), usage=usage,
+        )
+        raise HTTPException(502, f"AI 生成失败，可重试：{e!s}") from e
+
+    # 记账先于解析：调用已完成（钱已花），JSON 不合法也要留痕
+    from api_configs.usage import record_usage
+
+    await record_usage(
+        db,
+        user_id=user["id"],
+        project_id=project.id,
+        api_config_id=project.ai_config_id,
+        operation="settings_style_draft",
+        model=effective_model(project),
+        tokens_in=usage.get("tokens_in", 0),
+        tokens_out=usage.get("tokens_out", 0),
+    )
+
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        data = None
+    if not isinstance(data, dict):
+        raise HTTPException(502, "文风起草返回结构不对，可重试")
+
+    role = str(data.get("role") or "").strip()[:500]
+    rules = [str(x).strip()[:500] for x in (data.get("rules") or []) if str(x).strip()][:8]
+    craft = [str(x).strip()[:500] for x in (data.get("craft") or []) if str(x).strip()][:8]
+    if not role or not rules:
+        raise HTTPException(502, "文风起草缺少身份或红线，可重试")
+
+    return {
+        "theme": theme,
+        "role": role,
+        "rules": rules,
+        "craft": craft,
+        "banned": [str(x) for x in (kb.get("banned_words") or [])][:100],
+        "tics": list(kb.get("tic_patterns") or [])[:20],
+        "samples": [str(x) for x in (kb.get("style_samples") or [])][:6],
+        "keep": keep,
+    }

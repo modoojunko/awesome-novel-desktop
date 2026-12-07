@@ -88,6 +88,7 @@ _DOMAIN_TOOLS: dict[str, dict[str, frozenset[str]]] = {
                 "settings_hooks_check",
                 "settings_intro",
                 "draft_arc",
+                "draft_style",  # 文风起草卡（c-style-quant-retire-draft-style）
                 "check_consistency",
                 "draft_names",
                 "diverge_character_group",
@@ -116,11 +117,6 @@ _DOMAIN_TOOLS: dict[str, dict[str, frozenset[str]]] = {
         "domain": "操作",
         "label": "操作助手",
         "tools": frozenset({"switch_tab"}),
-    },
-    "ch:style": {
-        "domain": "文风",
-        "label": "文风助手",
-        "tools": frozenset({"check_consistency", "switch_tab", "read_prose_checks"}),
     },
     "vol": {
         "domain": "卷纲",

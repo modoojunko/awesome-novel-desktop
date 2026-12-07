@@ -1676,8 +1676,7 @@ _TAB_ZH = {
     "relations": "角色关系",
     "hooks": "伏笔",
     "actions": "操作",
-    "style": "文风",
-}
+}  # style 页签随章级文风影子退役（c-style-quant-retire-draft-style）
 
 
 async def _switch_tab(ctx, tab: str = ""):
@@ -1732,7 +1731,7 @@ NAV_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="switch_tab", kind="read", risk_level="low",
         effect_action="navigate", effect_domain="ui", effect_target_from="tab",
-        parameters={"type": "object", "properties": {"tab": {"type": "string", "enum": list(_TAB_ZH), "description": "目标页签：og=章纲、prose=正文、settings=设定、relations=角色关系、hooks=伏笔、actions=操作、style=文风"}}, "required": ["tab"]},
+        parameters={"type": "object", "properties": {"tab": {"type": "string", "enum": list(_TAB_ZH), "description": "目标页签：og=章纲、prose=正文、settings=设定、relations=角色关系、hooks=伏笔、actions=操作"}}, "required": ["tab"]},
         description=(
             "切换作家正在看的章节页签（作家说「切到正文/给我看章纲」类要求时调）。"
             "调用前的话术用进行时（「我切过去」），不要说「已切」——切换由系统执行。"
@@ -1754,7 +1753,7 @@ NAV_TOOLS: tuple[Tool, ...] = (
                     "description": (
                         "目标位置编码：view 或 view:章ref[:页签]。"
                         "view=novels(书架)|workbench(写作)|settings(设定)|preview(预览)；"
-                        "章 ref 形如 vol-1-ch-3；页签=og|prose|settings|relations|hooks|actions|style。"
+                        "章 ref 形如 vol-1-ch-3；页签=og|prose|settings|relations|hooks|actions。"
                         "例：workbench:vol-1-ch-3:prose（打开第3卷第3章的正文）、settings（设定面板）。"
                     ),
                 }

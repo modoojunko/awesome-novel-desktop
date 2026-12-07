@@ -6,8 +6,8 @@ config.json 种子＋隔离临时库——**禁用 dependency_overrides**（over
 （scope["route"].endpoint.__ai_feature__，与 FastAPI ≥0.115 真实装配同形）。
 
 口径（2026-10-05 拍板）：free=全锁；standard=ai-plan/chapter-review/
-settings-ai-fields/style-suggest 放行、ai-generate/ai-detect 403(pro)、
-ai-plot/ai-polish/style-quant 403(max)；pro/trial=pro 全放（trial 同权含朱雀）、
+settings-ai-fields 放行、ai-generate/ai-detect 403(pro)、
+ai-plot/ai-polish 403(max)；pro/trial=pro 全放（trial 同权含朱雀）、
 MAX 件 403(max)；max=全放。未配 Key 一律 503（过档位门后判）。
 """
 
@@ -131,9 +131,6 @@ def test_standard_ai_plan_pass():
     assert _call("ai-plan") is True
 
 
-def test_standard_style_suggest_pass():
-    assert _call("style-suggest") is True
-
 
 def test_standard_ai_generate_403_pro():
     _expect_403("ai-generate", "feature_required", "pro")
@@ -146,9 +143,6 @@ def test_standard_ai_detect_403_pro():
 def test_standard_ai_plot_403_max():
     _expect_403("ai-plot", "feature_required", "max")
 
-
-def test_standard_style_quant_403_max():
-    _expect_403("style-quant", "feature_required", "max")
 
 
 def test_standard_prompt_panel_403_pro():
@@ -192,7 +186,7 @@ def test_trial_ai_plot_403_max():
 # ── max：全放 ──
 def test_max_all_pass():
     _seed("max")
-    for key in ("ai-plan", "ai-generate", "ai-detect", "ai-plot", "style-quant"):
+    for key in ("ai-plan", "ai-generate", "ai-detect", "ai-plot"):
         assert _call(key) is True, key
 
 

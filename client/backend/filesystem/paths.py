@@ -27,12 +27,6 @@ CHARACTER_PREFIX = "character:"  # DB key 前缀：character:{filename.yaml}
 THREADS_PATH = "threads.yaml"
 THREADS_KEY = "threads"
 
-# style-quant（style-settings-v2）：量化层专用键，同 threads 先例——不进 PATH_TO_KEY
-# （通用 /settings/{type} 天然拒绝），只走 settings/style_quant_router.py 专用端点；
-# PUT 仅受理锁定切换，基线数值服务端只写（评审 P0：防表单整卡覆盖回踩只读基线）。
-STYLE_QUANT_PATH = "settings/style-quant.yaml"
-STYLE_QUANT_KEY = "style-quant"
-
 # 作品偏好（c-chapter-default-words，内测反馈#10）：本章目标字数的全局默认等
 # per-book 偏好，同 style-quant 先例——专用键不进 PATH_TO_KEY（不进通用设定端点），
 # 只走 settings/book_prefs_router.py；生成链（chapter_writer）按本键取未填章的字数默认。
@@ -62,8 +56,6 @@ def route_relative_path(relative_path: str) -> str | None:
         return PATH_TO_KEY[relative_path]
     if relative_path == THREADS_PATH:
         return THREADS_KEY
-    if relative_path == STYLE_QUANT_PATH:
-        return STYLE_QUANT_KEY
     if relative_path == BOOK_PREFS_PATH:
         return BOOK_PREFS_KEY
     if relative_path == IMPORT_NOTICE_PATH:

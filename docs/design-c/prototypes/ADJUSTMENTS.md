@@ -2422,3 +2422,13 @@ boss 口径：「文案太 AI 了，要用大白话」。清一遍 #949/#955/#95
 - **与原型关系**：新增交互原型 `ai-fill-process.html`（文本/列表/数值三态可直接操作）；`genre-signup.html`、`book.html` 仅加引用注释，既有静态基线不加入动效，避免影响 `design:check` 像素矩阵。建书创建期流程不在本 change 范围。
 - **对象状态**：新增「AI 填充中」瞬态（info 语气，退出＝完成/失败/取消）；完成/失败/撤销沿用既有已采纳/回执/err，不新增语气词、胶囊形态或字号档。
 - **共享段**：零改动（不新增 token、不改 `base.css` 基础类；高亮为 C端 业务层类）。
+
+## 2026-12-07 · 文风面板单表单化：蒸馏退役＋起草文风 chip（c-style-quant-retire-draft-style）
+
+- **受影响屏/弹层**：设定·文风页（`style-settings.html` v2）；写作工作台章内「文风」页签随基线退役（工作台原型无此画布，实现侧删页签）；右栏助手 dock chips。
+- **改动（原型先行，本批回写 `style-settings.html`）**：①面板内页签（文字文风/量化参数）与三态徽标（未填/未改动/已自定义、未蒸馏/已蒸馏）退役——单表单平铺（三区＋禁用词/句式＋示范段）；②蒸馏全链画布移除（样本选择/三步进度/画像确认卡/粘贴样本弹窗/统计明细/评审切换器「蒸馏流程」态）；③例句组退役（few-shot 杠杆由示范段独占）；④右栏改画**现行对话式助手形态**（照《写作助手对话框》v2：胶囊能力盘 chips「起草文风／按题材填文风」→ 对话流内嵌 style_draft 产物卡（六组＋保留现值注记＋采纳·写入）→ 输入框；旧 rail-assist 行卡形态退役）；⑤禁用词组头摘要去「蒸馏学到的词自动并入」失真文案。
+- **词表移除映射**：基线族 `.dims/.dims-meta/.bx-row/.bx-head/.bx-name/.bx-dims/.bx-vals/.bx-note/.lock-btn/.five-bar/.fb-legend/.det-row` 与蒸馏族 `.sample-box/.sample-row/.s-name/.s-cnt/.s-check/.sample-total/.dist-step/.ds-no/.ds-b/.ds-ok/.portrait/.pz-head/.pz-note/.pz-ask/.pz-act/.fp-empty/.paste-meta/.pv-row/.demo-switch` 自 book.css 本地段与原型 style 块一并移除；锚定块/锚定链（`fblock`/`anchor-chain`）与页签机制（`ptabs/ptab`，供他面板复用）保留在册。
+- **对象状态**：无新增形态；退役「已蒸馏」徽标与锁定按钮（aria-pressed 口径随基线族移除）；语气沿用 info/ok/warn/err。
+- **复刻基线（boss 拍板：设计严格与实际界面一致）**：本稿外壳整层重照**真机 v0.49.16** 复刻——应用栏 appbar-wb（logo/书名「我穿越到魔兽世界无限当术士」/游戏文 tag/当前主线定位「空书 · 第 1 章 待写 · ＋新增一卷」/MAX 会员胶囊）、modnav（设定 5/7 · 写作 0/0 章纲 · 预览 · 「设定·若干项，确认即作为 AI 上下文（可选）」）、左树 7 项＋模型设定工具（设定 5/7；文风 on 未填）、底部状态条（© 星纬 · v0.49.16）。旧稿的「返回工作台/客服/设置」假顶栏、8 项左树、novelbar 书名条全部退役。事实源＝NovelWorkspace.tsx appbar/modnav 段＋SettingsView SETTINGS_ITEMS＋StatusBar。
+- **共享段**：零改动（base.css 不动；book.css 本地段删类属业务层退役）。
+- **验收**：原型 JS 引用零缺失（脚本自检）；`design:check` 像素矩阵不含本屏（style-settings 原型非 parity 基线场景），实现侧以组件单测＋e2e 覆盖。

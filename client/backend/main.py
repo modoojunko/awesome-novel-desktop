@@ -67,7 +67,6 @@ from settings.hooks_router import router as hooks_router
 from settings.import_notice_router import router as import_notice_router
 from settings.router import router as settings_router
 from settings.status import router as settings_status_router
-from settings.style_quant_router import router as style_quant_router
 from story.router import router as story_router
 from update_check import router as update_check_router
 from volumes.ai_plan import router as volume_ai_plan_router
@@ -80,7 +79,6 @@ from write.plot_sim import router as plot_sim_router
 from write.router import router as write_router
 from write.router import scan_router as write_scan_router
 from write.seam_refill import router as seam_refill_router
-from write.style_shadow import router as style_shadow_router
 from zhuque.router import check_router as zhuque_check_router
 from zhuque.router import config_router as zhuque_config_router
 from zhuque.router import result_router as zhuque_result_router
@@ -656,7 +654,6 @@ app.include_router(settings_status_router)  # 先注册：GET /settings/status �
 app.include_router(characters_router)
 app.include_router(character_library_router)  # 角色端点同理：不能被 GET /settings/{type} 兜底吃掉
 app.include_router(hooks_router)  # 伏笔端点同理：不能被 GET /settings/{type} 兜底吃掉
-app.include_router(style_quant_router)  # style-quant 同理：专用端点不能被 /{type} 兜底吃掉
 app.include_router(book_prefs_router)  # book-prefs 同理：专用端点不能被 /{type} 兜底吃掉
 app.include_router(import_notice_router)  # 建书提示：同专用键先例（不进 PATH_TO_KEY）
 app.include_router(characters_ai_router)
@@ -679,7 +676,6 @@ app.include_router(ai_check_router)
 app.include_router(seam_refill_router)
 app.include_router(archive_router)
 app.include_router(archives_router)
-app.include_router(style_shadow_router)
 app.include_router(plot_sim_router)
 app.include_router(reconcile_router)
 app.include_router(dossier_router)

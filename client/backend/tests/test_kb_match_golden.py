@@ -7,7 +7,7 @@
   （有用率全 1.0）；角色插入序固定。
 - 断言：只钉 id 序列（不钉 score/reason/块文本）；零命中章断言 None；
   不变式：配额（手法≤6/场景定性≤4）、双跑确定性、预算≤3200 字符、
-  跨 run 影子泄漏=0（量化条目不出现在任何章的块里）。
+  （跨 run 影子泄漏 golden 随量化影子退役已删——c-style-quant-retire-draft-style）。
 - 重录：REGEN=1 pytest 本文件 → 重录 expected 并跑不变式自验证（防录进退化结果）。
 """
 
@@ -17,7 +17,6 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import select as sel
 from sqlalchemy import update as _upd
 
 from db import async_session
@@ -214,82 +213,3 @@ def test_golden_选集一致率与不变式():
     assert again == actual[ref]["ids"]
 
 
-def test_golden_跨run影子泄漏为零():
-    """C4 扩展（批E）：量化条目命中且书有基线时→转影子不进块；断言「同槽双写=0」
-    ＋跨 run 影子泄漏=0（素材变化后旧「知识库·」行被清，不残留注入）。"""
-    from models.chapter import Chapter as _Chapter
-    from write.write_block import _clear_kb_shadow_rows, _split_quantitative
-
-    uid = f"goldensh-{uuid.uuid4().hex[:8]}"
-
-    async def _seed():
-        from filesystem.paths import STYLE_QUANT_PATH
-        from filesystem.storage import get_storage
-        from kb.service import create_entry
-
-        async with async_session() as db:
-            db.add(User(id=uid, email=f"{uid}@t.local", password_hash="x"))
-            novel = Novel(
-                user_id=uid, name="影子golden", slug=f"gs{uuid.uuid4().hex[:10]}",
-                root_path=f"./data/gs{uuid.uuid4().hex[:10]}",
-                source="manual", current_phase="write",
-            )
-            db.add(novel)
-            await db.flush()
-            vol = Volume(project_id=novel.id, volume_no=1, title="卷")
-            db.add(vol)
-            await db.flush()
-            db.add(_Chapter(
-                project_id=novel.id, volume_id=vol.id, chapter_no=1, ref="gs-1",
-                title="打斗章", summary="与老祖正面交锋", primary_mood="燃",
-                plot_stage="高潮爆发",
-            ))
-            quant, _g, e1 = await create_entry(
-                db, user_id=uid, genre="", concept="文笔",
-                title="打斗句长", payload={"slot": "rule", "rule": "交手时句长不超过12字"},
-                instruction="交手时句长不超过12字", when_json={"scene": "打斗"},
-            )
-            assert quant is not None, str(e1)
-            await get_storage().write_yaml(
-                novel.root_path, STYLE_QUANT_PATH,
-                {"confidence": 80, "baseline": {"syntax": {"value": "约18字", "tolerance": 20}}},
-            )
-            await db.commit()
-            return novel.id, quant.id
-    novel_id, quant_id = _run(_seed())
-
-    async def _select_and_split():
-        async with async_session() as db:
-            signals = await extract_signals(db, novel_id=novel_id, chapter_ref="gs-1", genre="")
-            selr = await select_block(db, user_id=uid, signals=signals, genre="", now=NOW)
-            assert selr is not None and any(i.entry.id == quant_id for i in selr.items)
-            ch = await db.get(_Chapter, (await db.execute(
-                sel(_Chapter.id).where(_Chapter.project_id == novel_id)
-            )).scalar_one())
-            selr2 = await _split_quantitative(
-                db, chapter_id=ch.id, selection=selr,
-            )
-            await db.commit()
-            return [i.entry.id for i in selr2.items], ch.style_shadow
-    ids_after, shadow_raw = _run(_select_and_split())
-
-    # 冲突率=0：量化条目不进块
-    assert quant_id not in ids_after
-    # 影子行落位（知识库来源）
-    shadow = json.loads(shadow_raw or "{}")
-    rows = shadow.get("rows", {})
-    assert "syntax" in rows and rows["syntax"].get("source") == "kb"
-
-    # 跨 run 泄漏=0：清路径跑一遍（模拟停用/零命中）→「知识库·」行归零
-    async def _clear():
-        async with async_session() as db:
-            ch_id = (await db.execute(
-                sel(_Chapter.id).where(_Chapter.project_id == novel_id)
-            )).scalar_one()
-            await _clear_kb_shadow_rows(db, ch_id)
-            await db.commit()
-            ch = await db.get(_Chapter, ch_id)
-            return json.loads(ch.style_shadow or "{}")
-    after_clear = _run(_clear())
-    assert not [k for k, v in after_clear.get("rows", {}).items()
-                if str(v.get("reason") or "").startswith("知识库·")]
