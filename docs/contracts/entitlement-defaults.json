@@ -1,5 +1,5 @@
 {
-  "_comment": "套餐权益标准配置·双端单一对拍基准（v4，三档会员 2026-11-25 拍板）。S端 ENTITLEMENT_DEFAULTS 与 C端 STANDARD_FALLBACK 均须与本文件一致（两端各有对拍测试）。加新 key 六步 SOP：① specs 词汇表登记（tier-gating Feature capability registry）② 本文件与两端镜像同批改 ③ S端 tiers 行 entitlement JSON（生产库）按档发 key ④ C端 声明点挂 ai_feature(key) ⑤ 两端对拍测试同批绿 ⑥ e2e 锁点复查。feature key 事实源 = client/frontend/src/lib/features.ts。口径（2026-11-25）：free=标准（免费，空 features/1 本）；PRO=AI 写手（旧 standard AI keys + old pro keys + assistant-execute + kb-official）；MAX=写作秘书（PRO + image-generate/human-taste/assistant-diverge/ai-plot/style-quant/deconstruct-import）；trial=PRO（不含 MAX 独有键）；standard 仅存量 legacy（grandfathered，不再新售）。旧口径：正文导入免费；AI 拆书/查看/导出/收进本地库=deconstruct(PRO)；拆书一键建书=deconstruct-import(MAX)。",
+  "_comment": "style-quant/style-suggest 已随文风蒸馏退役（c-style-quant-retire-draft-style，2026-12-07）——两端镜像与对拍测试同批移除。套餐权益标准配置·双端单一对拍基准（v4，三档会员 2026-11-25 拍板）。S端 ENTITLEMENT_DEFAULTS 与 C端 STANDARD_FALLBACK 均须与本文件一致（两端各有对拍测试）。加新 key 六步 SOP：① specs 词汇表登记（tier-gating Feature capability registry）② 本文件与两端镜像同批改 ③ S端 tiers 行 entitlement JSON（生产库）按档发 key ④ C端 声明点挂 ai_feature(key) ⑤ 两端对拍测试同批绿 ⑥ e2e 锁点复查。feature key 事实源 = client/frontend/src/lib/features.ts。口径（2026-11-25）：free=标准（免费，空 features/1 本）；PRO=AI 写手（旧 standard AI keys + old pro keys + assistant-execute + kb-official）；MAX=写作秘书（PRO + image-generate/human-taste/assistant-diverge/ai-plot/deconstruct-import）；trial=PRO（不含 MAX 独有键）；standard 仅存量 legacy（grandfathered，不再新售）。旧口径：正文导入免费；AI 拆书/查看/导出/收进本地库=deconstruct(PRO)；拆书一键建书=deconstruct-import(MAX)。",
   "version": 4,
   "free_baseline": {
     "features": [],
@@ -25,7 +25,6 @@
         "ai-plan",
         "chapter-review",
         "settings-ai-fields",
-        "style-suggest",
         "outline-advanced-fields",
         "ai-model",
         "assistant-execute"
@@ -39,7 +38,6 @@
         "ai-plan",
         "chapter-review",
         "settings-ai-fields",
-        "style-suggest",
         "outline-advanced-fields",
         "ai-model",
         "assistant-execute",
@@ -58,7 +56,6 @@
         "ai-plan",
         "chapter-review",
         "settings-ai-fields",
-        "style-suggest",
         "outline-advanced-fields",
         "ai-model",
         "assistant-execute",
@@ -71,7 +68,6 @@
         "human-taste",
         "assistant-diverge",
         "ai-plot",
-        "style-quant",
         "deconstruct-import"
       ],
       "limits": {
@@ -83,7 +79,6 @@
         "ai-plan",
         "chapter-review",
         "settings-ai-fields",
-        "style-suggest",
         "outline-advanced-fields",
         "ai-model",
         "assistant-execute",

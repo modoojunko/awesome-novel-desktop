@@ -5,9 +5,6 @@
 前端/AI 保存为 list；depiction_techniques 模板为 {name/description/example}
 列表、旧数据/AI 生成为 {category: desc} dict。所有提示词组装统一经此模块
 收敛，容忍双态、缺省安全（不抛错、返回空串）。
-
-量化段（style-settings-v2）：BASELINE_ROWS/tolerance_for 单源在
-style_quant_model（渲染函数内延迟引用，避免模型↔渲染循环依赖）。
 """
 
 
@@ -18,14 +15,6 @@ def _as_str_list(v) -> list[str]:
     if isinstance(v, list):
         return [str(x).strip() for x in v if str(x).strip()]
     return []
-
-
-def _tolerance_for(confidence: int) -> int:
-    if confidence >= 70:
-        return 10
-    if confidence >= 50:
-        return 20
-    return 30
 
 
 def flatten_principles(core_principles) -> list[str]:
@@ -98,7 +87,6 @@ def _fmt_list(v) -> str:
 # ── 三区文风（style-settings-v2）──────────────────────────────────
 # 身份→红线→手法单一来源；possible_mistakes 行与「叙事基调」块退役
 # （通用反模式归文风硬约束区的禁用词/句式规则——banned-words-into-style，基调经 normalize_style 拆并）。
-# quant 段 confidence>0 才注入；容差分档 ≥70→±10% / ≥50→±20% / 其余→±30%。
 
 
 def style_section(style) -> str:
@@ -118,82 +106,6 @@ def style_section(style) -> str:
         lines.append("描写手法：")
         lines.append(craft_text)
     return "\n".join(lines)
-
-
-def _shadow_line(label: str, override: dict) -> str:
-    """影子覆盖行分源渲染（c-kb-write-block F6）：
-    - 知识库行（source=kb）：数值短语直陈＋场面条件面具——「约」只属于带 ±容差的
-      基线语义，覆盖行声明的是「本章值」不是「约值」（整句塞「约」槽是语法断裂）；
-    - 作者/AI 定性行：沿用「约 X（本章覆盖：reason）」旧形。"""
-    ov_value = str(override.get("value", "")).strip()
-    ov_reason = str(override.get("reason", "")).strip()
-    if str(override.get("source") or "") == "kb":
-        cond = str(override.get("condition") or "").strip()
-        mid = f"（{cond}场面适用；本章覆盖：{ov_reason}）" if cond else f"（本章覆盖：{ov_reason}）"
-        return f"- {label}：{ov_value}{mid}"
-    suffix = f"（本章覆盖：{ov_reason}）" if ov_reason else "（本章覆盖）"
-    return f"- {label}：约 {ov_value}{suffix}"
-
-
-def quant_section(quant, shadow: dict | None = None) -> str:
-    """量化基线段：六行「约 X（±容差%）」＋章级自调指令。未蒸馏/缺失 → ""。
-
-    shadow（chapter-style-shadow）：{dim: {value, reason}}——命中的行渲染为
-    「约 {value}（本章覆盖：{reason}）」，替换基线值。"""
-    shadow = shadow if isinstance(shadow, dict) else {}
-    if not isinstance(quant, dict):
-        return ""
-    try:
-        confidence = int(quant.get("confidence") or 0)
-    except (TypeError, ValueError):
-        confidence = 0
-    if confidence <= 0:
-        return ""
-    tolerance = _tolerance_for(confidence)
-    baseline = quant.get("baseline") if isinstance(quant.get("baseline"), dict) else {}
-    lines = [
-        f"【量化文风基线（以下按「约 X（±{tolerance}%）」执行，可按本章剧情在容差内自行调节）】"
-    ]
-    emitted = False
-    from settings.style_quant_model import BASELINE_ROWS
-
-    for key, label in BASELINE_ROWS:
-        item = baseline.get(key)
-        value = str(item.get("value", "") or "").strip() if isinstance(item, dict) else ""
-        if not value:
-            continue
-        override = shadow.get(key) if isinstance(shadow.get(key), dict) else None
-        if isinstance(override, dict) and str(override.get("value", "")).strip():
-            lines.append(_shadow_line(label, override))
-            emitted = True
-            continue
-        row_tol = item.get("tolerance", tolerance)
-        lines.append(f"- {label}：约 {value}（±{row_tol}%）")
-        emitted = True
-    return "\n".join(lines) if emitted else ""
-
-
-def shadow_override_lines(quant, shadow: dict | None = None) -> list[str]:
-    """章级文风影子命中行（c-write-prompt-layering）：与 quant_section 同一数据源，
-    只返回被影子覆盖的维度行「- {label}：约 {value}（本章覆盖：{reason}）」。
-
-    写正文分层后：量化基线（书级）进 system 恒定层，影子命中行进 user 层覆盖块——
-    保证有影子的章 system 仍逐章一致。"""
-    shadow = shadow if isinstance(shadow, dict) else {}
-    if not isinstance(quant, dict):
-        return []
-    baseline = quant.get("baseline") if isinstance(quant.get("baseline"), dict) else {}
-    from settings.style_quant_model import BASELINE_ROWS
-
-    out: list[str] = []
-    for key, label in BASELINE_ROWS:
-        override = shadow.get(key) if isinstance(shadow.get(key), dict) else None
-        if not (isinstance(override, dict) and str(override.get("value", "")).strip()):
-            continue
-        if not (isinstance(baseline.get(key), dict) and str(baseline[key].get("value", "")).strip()):
-            continue  # 基线没这一行，影子无从覆盖（与 quant_section 同口径只动基线已有行）
-        out.append(_shadow_line(label, override))
-    return out
 
 
 def build_tone_section(style) -> str:  # noqa: ARG001 — 退役占位（style-settings-v2）

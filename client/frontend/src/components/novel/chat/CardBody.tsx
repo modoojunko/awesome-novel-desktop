@@ -205,6 +205,68 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
       </div>
     );
   }
+  // 文风起草卡（draft_style，c-style-quant-retire-draft-style）：六组候选逐组渲染；
+  // keep 标记组＝作者已写，卡面标注「保留现值」——采纳只补空区，不覆盖已有内容。
+  if (kind === "style_draft") {
+    const keep = (data.keep ?? {}) as Record<string, unknown>;
+    const rules = Array.isArray(data.rules) ? (data.rules as unknown[]).map(String).filter((x) => x.trim()) : [];
+    const craft = Array.isArray(data.craft) ? (data.craft as unknown[]).map(String).filter((x) => x.trim()) : [];
+    const banned = Array.isArray(data.banned) ? (data.banned as unknown[]).map(String).filter((x) => x.trim()) : [];
+    const tics = Array.isArray(data.tics) ? (data.tics as Array<Record<string, unknown>>) : [];
+    const samples = Array.isArray(data.samples) ? (data.samples as unknown[]).map(String).filter((x) => x.trim()) : [];
+    const role = String(data.role ?? "").trim();
+    return (
+      <div className="cd-draft" data-testid="style-draft-card">
+        {role && (
+          <div className="cd-draft-row">
+            <b>叙事身份{keep.role ? "（保留现值）" : ""}</b>
+            <span>{role}</span>
+          </div>
+        )}
+        {rules.length > 0 && (
+          <div className="cd-draft-row">
+            <b>硬约束{keep.rules ? "（保留现值）" : ""}</b>
+            <span>{rules.map((r, i) => `${i + 1}. ${r}`).join("  ")}</span>
+          </div>
+        )}
+        {craft.length > 0 && (
+          <div className="cd-draft-row">
+            <b>描写手法{keep.craft ? "（保留现值）" : ""}</b>
+            <span>{craft.map((r, i) => `${i + 1}. ${r}`).join("  ")}</span>
+          </div>
+        )}
+        {banned.length > 0 && (
+          <div className="cd-draft-row">
+            <b>禁用词</b>
+            <span>{banned.join("、")}</span>
+          </div>
+        )}
+        {tics.length > 0 && (
+          <div className="cd-draft-row">
+            <b>句式规则</b>
+            <span>
+              {tics
+                .map((t) => {
+                  const o = t ?? {};
+                  const name = String(o.name ?? "").trim();
+                  const pattern = String(o.pattern ?? "").trim();
+                  return name ? `${name}：${pattern}` : pattern;
+                })
+                .filter(Boolean)
+                .join("  ")}
+            </span>
+          </div>
+        )}
+        {samples.length > 0 && (
+          <div className="cd-draft-row">
+            <b>示范段（只学笔法，专名禁入）</b>
+            <span>{samples.map((t, i) => `〔${i + 1}〕${_clip(t, 80)}`).join("  ")}</span>
+          </div>
+        )}
+        <p className="cd-dim">采纳只补空区——你已写的内容不覆盖；觉得哪条不对，在对话里说我重出。</p>
+      </div>
+    );
+  }
   // 角色草案确认卡（draft_character）：字段化＋确认·建卡（作家点确认才调建卡）
   if (data.character_draft) {
     const d = data.character_draft as Record<string, string>;

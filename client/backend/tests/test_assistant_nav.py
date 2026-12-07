@@ -16,7 +16,7 @@ from assistant.router import nav_prime_hint
 from assistant.scopes import discipline_of_thread, tools_for_thread
 from assistant.tools import ToolContext, get_tool, run_tool
 
-CH_THREADS = ["ch:og", "ch:prose", "ch:settings", "ch:relations", "ch:hooks", "ch:actions", "ch:style"]
+CH_THREADS = ["ch:og", "ch:prose", "ch:settings", "ch:relations", "ch:hooks", "ch:actions"]  # ch:style 随章级影子退役
 
 
 def test_switch_tab_visible_only_in_chapter_domains():

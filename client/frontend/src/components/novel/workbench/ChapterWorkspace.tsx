@@ -29,7 +29,6 @@ import SimModal from "./SimModal";
 import { useNavigate } from "react-router-dom";
 import { charactersApi } from "@/lib/charactersApi";
 import type { CastInfo } from "./CastHover";
-import { StyleShadowPane } from "./StyleShadowPane";
 import { SettingsChangelogPane } from "./SettingsChangelogPane";
 import { HooksPane } from "./HooksPane";
 import { RelationsGraphPane } from "./RelationsGraphPane";
@@ -110,7 +109,7 @@ type OutlineApi = ReturnType<typeof useOutline>;
 type WorkbenchApi = ReturnType<typeof useWorkbench>;
 
 /** 章内页签键（页签行渲染与 chTab 状态共用；c-chtab-confirm-bubbles 起徽标带 title/testid） */
-type ChTabKey = "og" | "prose" | "settings" | "relations" | "hooks" | "actions" | "style";
+type ChTabKey = "og" | "prose" | "settings" | "relations" | "hooks" | "actions"; // style 页签随章级文风影子退役（c-style-quant-retire-draft-style）
 /** 页签徽标：既有 .cnt 文本计数，或 .pill 家族计数泡泡（count role × tone） */
 interface ChTabCnt {
   text: string;
@@ -358,7 +357,7 @@ export default function ChapterWorkspace({
   // 语义——不进编辑态不聚焦，只翻页）；tab 七值白名单防御性校验，坏值忽略
   useEffect(() => {
     if (!chatNavSeq || !chatNavTab) return;
-    const valid: ChTabKey[] = ["og", "prose", "settings", "relations", "hooks", "actions", "style"];
+    const valid: ChTabKey[] = ["og", "prose", "settings", "relations", "hooks", "actions"];
     if (!(valid as string[]).includes(chatNavTab)) return;
     setChTab(chatNavTab as ChTabKey);
   }, [chatNavSeq, chatNavTab]);
@@ -1334,7 +1333,6 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
         castReview.state.phase === "reviewing" ||
         castReview.state.phase === "drawing" ||
         castReview.state.writing,
-      onStyleSuggest: () => setStyleSuggestSignal((n) => n + 1),
       onFillGaps: () => void handleFillGaps(),
       gapsLoading,
       onAiCheck: setAiCheckKind,
@@ -1345,10 +1343,6 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     // dirty 里的保存态/章纲编辑态：autosave 翻转时字数不变，漏这两项＝页面态永远
     // 停在「正文未保存」（真机：状态栏已「已自动保存」，助手仍劝作者先保存）
     saveState, ogEditing]);
-
-  // ── 文风建议信号（右栏 AI 助手触发 → StyleShadowPane 内执行拉取；2026-09-20
-  //    AI 入口收口右栏：页签 body 不再设 AI 按钮，建议结果仍在页签内逐项采纳） ──
-  const [styleSuggestSignal, setStyleSuggestSignal] = useState(0);
 
   // ── 页签徽标（状态机：起草→确认→正文→归档；归档＝终态，章纲徽不再报阶段态） ──
   const ogCnt = archived
@@ -1458,7 +1452,6 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
             ["og", "章纲", ogCnt],
             ["prose", "正文", proseCnt],
             ["settings", "设定", settingsBubble],
-            ["style", "文风", CH_TAB_EMPTY_CNT],
             ["relations", "角色关系", relationsBubble],
             ["hooks", "伏笔", hooksBubble],
             ["actions", "操作", CH_TAB_EMPTY_CNT],
@@ -1545,17 +1538,6 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
           <SettingsChangelogPane
             projectId={projectId}
             chapterRef={chapterRef}
-          />
-        </div>
-      )}
-
-      {chTab === "style" && (
-        <div className="style-pane" data-od-id="style-pane">
-          <StyleShadowPane
-            projectId={projectId}
-            chapterRef={chapterRef}
-            archived={archived}
-            suggestSignal={styleSuggestSignal}
           />
         </div>
       )}

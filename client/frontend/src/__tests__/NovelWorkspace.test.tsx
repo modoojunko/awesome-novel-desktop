@@ -76,7 +76,7 @@ function TierProvider({ tier, children }: { tier: string; children: ReactNode })
     // 兜底落静态注册表，PRO 用例的抽卡弹层不再出现。
     entitlement: isMember
       ? { v: 2, features: ["ai-plan", "chapter-review", "settings-ai-fields",
-          "style-suggest", "outline-advanced-fields", "ai-model",
+"outline-advanced-fields", "ai-model",
           "ai-generate", "prompt-panel", "ai-detect"],
           limits: { max_projects: null } }
       : null,
@@ -410,10 +410,11 @@ describe("免费态：选中章 → 章对象工作台", () => {
     renderWorkspace("none");
     await selectFirstChapter();
     // 页签（章纲默认选中；提示词子 label PRO-only：免费隐藏 ai-prompt-crafting）
-    // c-chapter-dossier IA 对齐（09-28）：无独立变化页签 → 免费 7 个
-    // （章纲/正文/设定/文风/角色关系/伏笔/操作）
+    // c-chapter-dossier IA 对齐（09-28）＋文风页签随章级影子退役
+    // （c-style-quant-retire-draft-style）→ 免费 6 个
+    // （章纲/正文/设定/角色关系/伏笔/操作）
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.length).toBe(7);
+    expect(tabs.length).toBe(6);
     expect(screen.queryByRole("tab", { name: /^章档/ })).toBeNull();
     const ogTab = screen.getByRole("tab", { name: /^章纲/ });
     expect(ogTab.getAttribute("aria-selected")).toBe("true");

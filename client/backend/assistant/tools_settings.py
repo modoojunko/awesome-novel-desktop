@@ -738,6 +738,89 @@ def _make_draft_character_tool() -> Tool:
 
 
 DRAFT_CHARACTER_TOOL = _make_draft_character_tool()
+
+# ── 文风起草（c-style-quant-retire-draft-style）────────────────────
+_STYLE_DRAFT_FIELDS = ("role", "rules", "craft", "banned", "tics", "samples")
+
+
+def _style_draft_digest(result: dict) -> str:
+    """起草卡摘要：六组逐组一行（组名＋条数/首条），有值组标「保留现值」。"""
+    keep = result.get("keep") or {}
+    lines: list[str] = []
+    role = str(result.get("role") or "").strip()
+    if role:
+        suffix = "（保留现值，不覆盖）" if keep.get("role") else ""
+        lines.append(f"叙事身份：{role}{suffix}")
+    for key, label, cap in (
+        ("rules", "硬约束", 3),
+        ("craft", "描写手法", 3),
+    ):
+        items = [str(x).strip() for x in (result.get(key) or []) if str(x).strip()]
+        if items:
+            suffix = "（保留现值，不覆盖）" if keep.get(key) else ""
+            head = "；".join(items[:cap])
+            more = f" 等 {len(items)} 条" if len(items) > cap else ""
+            lines.append(f"{label}：{head}{more}{suffix}")
+    banned = result.get("banned") or []
+    tics = result.get("tics") or []
+    samples = result.get("samples") or []
+    if banned:
+        lines.append(f"禁用词：{len(banned)} 条候选（知识库）")
+    if tics:
+        lines.append(f"句式规则：{len(tics)} 条候选（知识库）")
+    if samples:
+        lines.append(f"示范段：{len(samples)} 段（知识库·拆书原文，只学笔法）")
+    empty = [lbl for lbl, has in (
+        ("禁用词", banned), ("句式规则", tics), ("示范段", samples)) if not has]
+    if empty:
+        lines.append("知识库暂无：" + "、".join(empty) + "——可后补，不挡采纳")
+    return "\n".join(lines)
+
+
+async def _draft_style(ctx: ToolContext) -> ToolResult:
+    """文风起草（助手卡）：书情＋知识库同题材条目 → 六组候选，产物卡过目采纳。
+
+    三区有值只补空组（keep 标记随卡下发，采纳端不覆盖作家已写内容）；
+    禁用词/句式/示范段取知识库原条目，模型只起草三区。免发提示词包
+    （模板复用提示词仓 settings_style；原生 FC，registry schema 即契约）。"""
+    if not await _project_ok(ctx):
+        return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
+    from settings.ai_router import draft_style_core
+
+    try:
+        async with async_session() as db:
+            result = await draft_style_core(ctx.novel_id, {"id": ctx.user_id}, db)
+    except LookupError:
+        return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
+    except HTTPException as e:
+        return ToolResult(ok=False, summary=str(e.detail))
+
+    summary = _style_draft_digest(result)
+    if "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
+        summary = (
+            "（文风页有没保存的改动——AI 读的是已保存值；先保存再起草更准。）\n" + summary
+        )
+    return ToolResult(
+        ok=True,
+        summary=summary,
+        card={"kind": "style_draft", "payload": {"stype": "style", **result}},
+    )
+
+
+DRAFT_STYLE_TOOL = Tool(
+    name="draft_style",
+    kind="card",
+    feature_key="settings-ai-fields",
+    parameters={"type": "object", "properties": {}, "required": []},
+    description=(
+        "文风起草：综合题材/简介/主线＋知识库同题材写法，起草叙事身份/硬约束/"
+        "描写手法三区候选，并附知识库的禁用词/句式规则/示范段候选。"
+        "作家在文风面板说「起草文风/帮我起草文风」时调；产物卡过目后作家点采纳"
+        "才写进文风页（空区才填，已写的内容不覆盖）。不用先读设定——工具自带书情。"
+    ),
+    fn=_draft_style,
+)
+
 SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
     DRAFT_CHARACTER_TOOL,
     OG_FILL_TOOL,
@@ -865,4 +948,5 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
         ),
         fn=_settings_intro,
     ),
+    DRAFT_STYLE_TOOL,
 )

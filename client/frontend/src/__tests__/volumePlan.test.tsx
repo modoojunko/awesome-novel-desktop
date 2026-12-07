@@ -20,9 +20,9 @@ function seedTierPlan() {
     is_member: true,
     entitlement: {
       v: 2,
-      features: ["ai-plan", "chapter-review", "settings-ai-fields", "style-suggest",
+      features: ["ai-plan", "chapter-review", "settings-ai-fields",
                  "outline-advanced-fields", "ai-model", "ai-generate", "prompt-panel",
-                 "ai-detect", "ai-plot", "ai-polish", "style-quant"],
+                 "ai-detect", "ai-plot",],
       limits: { max_projects: null },
     },
   });

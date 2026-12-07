@@ -8,8 +8,7 @@ import { resetVerifyCache, setVerifyCache } from "@/lib/licenseCache";
 import type { FeatureKey } from "@/lib/features";
 
 // 权益快照（useFeature 走缓存兜底）＋档位上下文（ownRank 判定用）
-const V2_PRO = ["ai-plan", "chapter-review", "settings-ai-fields", "style-suggest",
-  "outline-advanced-fields", "ai-model", "ai-generate", "prompt-panel", "ai-detect"];
+const V2_PRO = ["ai-plan", "chapter-review", "settings-ai-fields",   "outline-advanced-fields", "ai-model", "ai-generate", "prompt-panel", "ai-detect"];
 
 function seed(features: string[], tier = features.length ? "pro" : "free") {
   setVerifyCache({

@@ -39,7 +39,6 @@ function mockGet(style: Record<string, unknown>, kb: StyleKbDraft | Error = DRAF
       return kb instanceof Error ? Promise.reject(kb) : Promise.resolve(kb);
     }
     if (url.endsWith("/settings/style")) return Promise.resolve(style);
-    if (url.endsWith("/settings/style-quant")) return Promise.resolve({});
     return Promise.reject(new Error(`unexpected GET ${url}`));
   });
 }

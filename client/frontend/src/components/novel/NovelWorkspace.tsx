@@ -229,6 +229,9 @@ export default function NovelWorkspace() {
   //   重复点当前页签也回默认（不是无操作）；任一路径先过守卫，取消则留在原位。
   const [settingsHomeSeq, setSettingsHomeSeq] = useState(0);
   const [previewHomeSeq, setPreviewHomeSeq] = useState(0);
+  // 文风面板 AI 分发信号（c-style-dock-chips）：dock open 芯片 → SettingsView
+  // 按 seq 派发到面板句柄 runAi（kb=按题材填文风勾选卡 / distill=量化向导）
+  const [styleAi, setStyleAi] = useState({ seq: 0, key: "" });
   const goTab = useCallback(
     (next: "workbench" | "advanced-settings" | "archives") => {
       const leavingSettings = view === "advanced-settings" && next !== "advanced-settings";
@@ -405,6 +408,18 @@ export default function NovelWorkspace() {
       const target = visibleTarget(projectId, "settings", stype, field);
       if (!registry.has(target)) return null;
       return await registry.apply(target, value, { label, auto });
+    },
+    [projectId],
+  );
+
+  /** 文风批量可见写回（c-style-quant-retire-draft-style）：draft_style 卡采纳链。
+   *  文风面板开着＝目标已注册（逐组可见填入）；未开返回 null 回落后台写回。 */
+  const streamStyleFields = useCallback(
+    async (fields: Record<string, unknown>) => {
+      const registry = visibleRegistryRef.current;
+      const target = visibleTarget(projectId, "settings", "style", "fields");
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, fields);
     },
     [projectId],
   );
@@ -1545,6 +1560,7 @@ export default function NovelWorkspace() {
           refreshNote={settingsRefreshNote}
           onRefreshNoteSeen={() => setSettingsRefreshNote(false)}
           visibleRegistry={visibleRegistryRef.current}
+          styleAi={styleAi}
         />
       )}
       {/* 预览：三栏阅读器（preview-reader，c-preview-reader） */}
@@ -1596,9 +1612,15 @@ export default function NovelWorkspace() {
               if (action === "conflict_check") rd?.onAiCheck?.("volume_conflict");
               if (action === "renwei") proseRef.current?.openRenweiCheck?.();
               if (action === "seam") proseRef.current?.openSeamWizard?.();
+              if (action === "style_kb_fill") {
+                // 文风面板富交互入口（c-style-dock-chips）：知识库勾选卡是面板内
+                // 既有 UI——seq 信号下发 SettingsView，句柄 runAi 分发
+                setStyleAi((n) => ({ seq: n.seq + 1, key: "kb" }));
+              }
             }}
             onProsePlanStart={handleProsePlanStart}
             streamSettingsField={streamSettingsField}
+            streamStyleFields={streamStyleFields}
             streamChapterFields={streamChapterFields}
             streamVolumeFields={streamVolumeFields}
             onStreamingChange={(v) => {
@@ -1635,7 +1657,7 @@ export default function NovelWorkspace() {
               if (ef.action !== "navigate" || ef.domain !== "ui" || !ef.target) return;
               const target = String(ef.target);
               const TAB_KEYS = new Set([
-                "og", "prose", "settings", "relations", "hooks", "actions", "style",
+                "og", "prose", "settings", "relations", "hooks", "actions",
               ]);
               if (TAB_KEYS.has(target)) {
                 if (view !== "workbench" || !chapterRef) return;

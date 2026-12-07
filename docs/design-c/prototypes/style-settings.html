@@ -11,42 +11,26 @@
   家族）、.settings-v .sec-label/.sl-tag 共享化、已撤并入口词表不入库
   （src-card/genre-grid/badge.done/badge.acc 为稿内演示残留，实现不落）。
 
+  【v2 改版（2026-12-07，c-style-quant-retire-draft-style）】蒸馏/量化参数退役：
+  · 页签（文字文风/量化参数）与三态徽标退役——面板为单表单（三区＋禁用词/句式＋
+    示范段平铺）；基线族（dims/bx-*/lock-btn/five-bar）与蒸馏族（sample-*/dist-step/
+    portrait/pz-*）词表随实现 book.css 一并移除（ADJUSTMENTS 登记移除映射）。
+  · 例句组退役——与示范段同为 few-shot 素材且粒度更弱，示范段独占该杠杆。
+  · 右栏 chips 终态＝两颗：「起草文风」（agent 出卡六组候选，产物卡过目采纳）＋
+    「按题材填文风」（知识库勾选卡，免费）。蒸馏/润色/锚定体检/例句提炼四行下线。
+  · 分层口径：设定·文风＝全书文风基础（提示词系统层，逐章一致）；知识库场景文笔/
+    笔法＝user 层按章取材。提示词文风段＝身份＋红线＋手法＋禁用词句＋示范段。
+
   裁定：文风设定＝现有设定页选中「文风」节点后，col-middle＋col-ai 两栏的内容设计（改版稿）。
-    上部（novelbar 书名/类型/PRO ＋ modnav 设定 N/8 · 写作 · 预览）与左侧设定树
-    ＝现有设定页原样复刻，零改动、非本稿范围。与《ai-novel-c端-角色设定.html》同外壳同词表。
+    外壳（应用栏 appbar-wb · modnav 设定 N/7 · 左侧设定树 7 项＋模型设定工具 · 底部状态条）
+    ＝**严格复刻真机 v0.49.16**（NovelWorkspace.tsx/SettingsView.tsx 真代码取数；boss 拍板：
+    设计必须与现在实际界面一致），零改动、非本稿范围。与《写作助手对话框》v2 同复刻纪律。
 
-  领域事实源＝awesome-novel 文风蒸馏工作流（style-distiller / writing-style.md /
-    distilled-style-spec），取其四字段锚定与三阶段 13 模板蒸馏，翻译成产品界面：
-
-  ① 结构拍板（用户 2026-09-15）：文风设定只两部分，不再选题材——题材在「题材」步已定。
-     · 第一部分「文字文风」（免费）：继承所选题材的文字文风蓝图，三区——叙事身份（必填
-       一句：镜头距离＋态度）/ 硬约束（红线，风格特有禁令也写这里）/ 描写手法（题材预填，
-       删改即可）＋例句 1–3（选填，可由蒸馏/提炼代劳）；蒸馏之前 AI 只按这部分写。
-     · 第二部分「量化参数」（会员）：蒸馏功能——交 3,000–10,000 字认可的案例，
-       AI 学出六行基线（九维合并视图）；
-       作者画像确认才落卡（A3）。蒸馏产出只读＋行级锁定；机器写的章永不回写，
-       重蒸馏仅作者触发，版本快照可查。
-  ② 全局 vs 章节（用户 2026-09-15 拍板）：基线＝全书一套基本不动；章节的量化变化
-     不做场景卡——交给写章的 AI 按本章剧情在容差内自行调节（±容差＝章级调节的
-     法定空间，超容差的需求回到重蒸馏）；调节结果在章纲确认/写作现场可见（N7
-     可预期，属工作台设计，另立一稿）。
-  ③ 免费/会员分界（用户拍板）：文字文风＝免费完整可用；蒸馏（量化参数）＝会员功能，
-     入口可见＋锁定，点击走后端 403 → MemberBlockPrompt（§11 首选策略）。
-  ④ 三处收编：题材预设库/换题材入口删除（题材已在上游设定）；「从空白开始」删除
-     （文字文风继承默认、随时可改，无需单独模式）；focal_character 移出文风卡
-     （归角色卡/主线）。锚定体检保留（查文字文风三区自洽）。
-  ⑤ 文字文风再收敛（用户 2026-09-15）：AI 易犯错误块撤销——通用反模式归「禁用词句」
-     面板（拦截职责唯一），风格特有禁令改写成可检查的硬约束；叙事基调组撤销——
-     叙事者角色/视角并入叙事身份、技法并入手法、氛围归题材蓝图（视角此前四处重复、
-     情绪外化三处重复，全部归一）。作者必填只剩：身份一句＋红线几条。
-     提示词文风段＝身份＋红线＋手法＋例句＋禁用词句＋量化基线，每个信息单一来源。
-  ⑥ 禁用词收编（用户 2026-09-16 拍板，banned-words-into-style）：「禁用词句」独立
-     面板退役，其内容收编为本卡硬约束区的两个折叠组——禁用词（词表，≤100 条）与
-     句式规则（正则＋阈值，≤20 条）；提示词「原则与禁忌」段与程序化体检改从本卡
-     单源取数。折叠默认收起、组头摘要位常显「N 条」（设计语言高密度表单口径）。
-
-  右下角「评审切换器」为非基线演示元素（同 home.html 先例，parity 截图排除），
-  用于在三个状态间切换：文风卡（默认）／蒸馏流程／预设库。
+  【v1 历史拍板存档】领域事实源曾＝awesome-novel 文风蒸馏工作流；①两部分结构/
+  ②全局 vs 章节/③免费会员分界/④三处收编/⑤文字文风再收敛（AI 易犯错误块与
+  叙事基调组撤销，作者必填只剩身份一句＋红线几条）/⑥禁用词收编（禁用词与句式
+  两个折叠组，提示词与体检单源取数）——其中三区收敛与禁用词收编口径继续有效，
+  蒸馏相关部分随 v2 退役。评审切换器（非基线演示元素）随蒸馏状态一并移除。
 
   规范：tokens 与 client/frontend/src/design/{base,book}.css 逐字同源；交互模块全部
     挂 data-od-id（kebab-case）；零外部资源、零裸色、零 emoji。
@@ -109,11 +93,23 @@
   .novelbar { height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 20px; background: var(--bg); border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
   .novelbar .nb-title { font-family: var(--font-display); font-size: 13.5px; color: var(--fg); font-weight: 600; }
   .novelbar .nb-sep { width: 1px; height: 16px; background: var(--border); }
-  .modnav { display: flex; gap: 4px; padding: 10px 16px 0; border-bottom: 1px solid var(--border); background: var(--bg); }
-  .modnav span { display: inline-flex; padding: 8px 14px 9px; font-size: 13px; color: var(--muted); }
-  .modnav span.on { color: var(--fg); font-weight: 500; border-bottom: 2px solid var(--accent); }
+  .modnav { display: flex; align-items: center; gap: 4px; padding: 10px 16px 0; border-bottom: 1px solid var(--border); background: var(--bg); font-size: 13px; color: var(--muted); }
+  .modnav > span { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px 9px; }
+  .modnav > span.on { color: var(--fg); font-weight: 500; border-bottom: 2px solid var(--accent); }
+  .modnav .cnt { color: var(--muted); }
+  .novel-title { font-size: 14px; }
+  .genre-tag { font-size: 11.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; }
+  .bar-here { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+  .bar-here .bh-t { color: var(--fg); }
+  .bar-here .bh-sep { width: 1px; height: 14px; background: var(--border); }
+  .bar-here .bh-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+  .acct-chip { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px 4px 5px; font-size: 12px; color: var(--fg); background: var(--surface); }
+  .acct-chip .acct-ava { width: 20px; height: 20px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); display: grid; place-items: center; font-size: 11px; font-weight: 600; }
   /* ── 设定页三栏：设定树(230) ｜ 文风面板(1fr) ｜ AI 栏(236) ── */
-  .view.three-col.settings-v { display: grid; grid-template-columns: 230px minmax(0, 1fr) 236px; align-items: start; }
+  .win { --col-left: 280px; } /* 列宽事实源＝真机 .wb --col-left；原型窗容器即 .win */
+  .wb-split { flex: 1; min-height: 0; display: flex; }
+  .wb-split .wb-main { flex: 1; min-width: 0; display: flex; }
+  .view.three-col.settings-v { display: grid; grid-template-columns: var(--col-left) minmax(0, 1fr); align-items: start; } /* 设定视图网格只剩 tree+main：col-ai 提到壳层常驻 */
   .col-middle { min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
   .col-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 18px 20px; }
   .panel.sub-fill { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px 14px; overflow: hidden; }
@@ -148,11 +144,11 @@
   .s-item .defer-tag { font-size: 10px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
   .s-item .spacer { flex: 1; }
   .tree-foot { border-top: 1px dashed var(--border); margin-top: 8px; padding: 8px 8px 0; }
-  .col-ai { border-left: 1px solid var(--border); padding: 16px; background: var(--bg); overflow-y: auto; }
+  .wb-split > .col-ai { width: clamp(300px, 28vw, 400px); flex: none; min-height: 0; overflow-y: auto; border-left: 1px solid var(--border); padding: 16px; background: var(--bg); }
   @media (min-width: 861px) {
     .col-ai { position: sticky; top: 12px; max-height: calc(100vh - 24px); }
   }
-  @media (max-width: 1080px) { .view.three-col.settings-v { grid-template-columns: 208px minmax(0, 1fr) 222px; } }
+  @media (max-width: 1024px) { .wb { --col-left: 230px; } }
   @media (max-width: 900px) {
     .view.three-col.settings-v { grid-template-columns: minmax(0, 1fr); }
     .col-tree { border-right: 0; border-bottom: 1px solid var(--border); }
@@ -246,33 +242,6 @@
   .det-row .dk { width: 150px; flex: none; color: var(--muted); font-weight: 600; }
   .det-row .dv2 { flex: 1; min-width: 0; color: var(--fg); }
 
-  /* ── 蒸馏空态（基线未生成时） ── */
-  .fp-empty { border: 1px dashed var(--border); border-radius: 10px; background: var(--surface); padding: 16px; text-align: center; }
-  .fp-empty .se-t { font-size: 13px; font-weight: 600; }
-  .fp-empty .se-s { font-size: 12px; color: var(--muted); margin: 4px 0 12px; line-height: 1.7; }
-
-  /* ── 蒸馏面板（状态 B） ── */
-  .dist-step { display: flex; gap: 10px; padding: 9px 0; border-bottom: 1px dashed var(--border); align-items: flex-start; }
-  .dist-step:last-of-type { border-bottom: none; }
-  .dist-step .ds-no { flex: none; width: 22px; height: 22px; border-radius: 999px; background: var(--ok-soft); color: var(--ok); display: grid; place-items: center; font-family: var(--font-mono); font-size: 11px; }
-  .dist-step .ds-b { flex: 1; min-width: 0; }
-  .dist-step .ds-b b { display: block; font-size: 12.5px; font-weight: 600; }
-  .dist-step .ds-b i { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 1px; line-height: 1.6; }
-  .dist-step .ds-ok { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--ok); }
-  .sample-box { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 12px 14px; }
-  .sample-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 12.5px; }
-  .sample-row .s-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sample-row .s-cnt { color: var(--muted); font-size: 11.5px; flex: none; }
-  .sample-row .s-check { flex: none; color: var(--ok); display: inline-flex; }
-  .sample-total { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding-top: 9px; border-top: 1px dashed var(--border); font-size: 12.5px; flex-wrap: wrap; }
-  .portrait { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 14px 16px; }
-  .portrait .pz-head { font-size: 11px; font-weight: 600; letter-spacing: .05em; color: var(--accent); margin-bottom: 6px; }
-  .portrait .pz-note { font-size: 12px; color: var(--muted); line-height: 1.8; border-left: 2px solid color-mix(in oklch, var(--accent) 40%, transparent); padding-left: 10px; margin-bottom: 10px; }
-  .portrait h4 { font-size: 12.5px; font-weight: 600; margin: 10px 0 4px; }
-  .portrait p, .portrait li { font-size: 12.5px; line-height: 1.8; }
-  .portrait ul { margin-left: 18px; }
-  .portrait .pz-ask { margin-top: 12px; padding: 9px 12px; border-radius: 9px; background: var(--accent-soft); font-size: 12.5px; }
-  .portrait .pz-act { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 
   /* ── 粘贴样本弹窗（c-style-paste-distill；词表同 preview.html 弹窗底座，打开态不入 parity 基线场景） ── */
   .modal { position: fixed; inset: 0; z-index: 60; display: none; }
@@ -283,15 +252,7 @@
   .sheet h2 .plan-badge { font-family: var(--font-mono); font-size: 10px; letter-spacing: .06em; padding: 3px 9px; border-radius: 999px; background: var(--accent); color: oklch(100% 0 0); margin-left: 8px; vertical-align: 2px; }
   .modal-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; align-items: center; flex-wrap: wrap; }
   .modal-foot .note { margin-right: auto; font-size: 12px; color: var(--muted); }
-  .paste-meta { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-  .paste-meta .warn { color: var(--warn); }
-  .paste-meta .ok { color: var(--ok); }
 
-  /* ── 落卡基线预览（确认卡内，与 quant-baseline 同构只读） ── */
-  .pv-row { padding: 8px 0; border-bottom: 1px dashed var(--border); }
-  .pv-row:last-child { border-bottom: none; }
-  .pv-row .bx-head { gap: 8px; }
-  .pv-row .bx-vals { margin-top: 3px; }
 
   /* ── 预设库（状态 C） ── */
   .genre-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
@@ -329,20 +290,41 @@
   .text-btn.gray:hover { color: var(--fg); }
 
   /* ─── 右栏 AI 轨（与角色稿同构） ─── */
-  .rail-assist { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 12px; }
-  .rail-assist .ra-head { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; }
-  .rail-assist .ra-head .plan-badge { font-family: var(--font-mono); font-size: 10px; letter-spacing: .06em; padding: 3px 9px; border-radius: 999px; background: var(--accent); color: oklch(100% 0 0); flex: none; }
-  .rail-assist .ra-head .rh-t b { display: block; font-size: 13px; font-weight: 600; }
-  .rail-assist .ra-head .rh-t span { display: block; font-size: 11px; color: var(--muted); margin-top: 1px; }
-  .rail-assist .ra-row { margin-bottom: 8px; }
-  .rail-assist .ra-step { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; padding: 9px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--fg); cursor: pointer; font: inherit; }
-  .rail-assist .ra-step:hover { border-color: var(--accent); }
-  .rail-assist .ra-body { min-width: 0; flex: 1; }
-  .rail-assist .ra-body b { display: block; font-size: 12.5px; font-weight: 600; }
-  .rail-assist .ra-body i { display: block; font-style: normal; font-size: 11px; color: var(--muted); line-height: 1.6; margin-top: 2px; }
-  .rail-assist .ra-arrow { color: var(--muted); flex: none; }
-  .rail-assist .ra-foot { margin-top: 9px; font-size: 11px; color: var(--muted); line-height: 1.7; }
-  .rail-assist .ra-foot b { color: var(--fg); font-weight: 500; }
+  /* ── 右栏对话式写作助手：DOM/类名/CSS 全部照 Aui2Dock.tsx＋chat.css 真实现逐字复刻 ── */
+  .chatdock { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 13px; }
+  .chatdock-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .chatdock-avatar { width: 26px; height: 26px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); display: inline-grid; place-items: center; font-weight: 600; }
+  .cd-mode-head { margin: 2px 6px 6px; font-size: 10.5px; color: var(--muted); display: flex; gap: 6px; }
+  .cd-btn { padding: 5px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
+  .chatdock-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .chatchip { padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
+  .chatchip:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+  .chatdock.aui2 .chatdock-chips { flex: none; }
+  .chatdock.aui2 .chatdock-chips .chatchip { flex: none; white-space: nowrap; font-size: 12px; padding: 4px 10px; }
+  .chatdock-tierhint { font-size: 11px; color: var(--muted); align-self: center; }
+  .aui-viewport { flex: 1; overflow-y: auto; padding: 6px 2px; }
+  .aui-msg { margin: 10px 0; }
+  .aui-user { display: flex; justify-content: flex-end; }
+  .aui-user-text { max-width: 78%; background: color-mix(in oklch, var(--accent) 14%, transparent); border: 1px solid color-mix(in oklch, var(--accent) 26%, transparent); border-radius: 12px; padding: 8px 12px; font-weight: 500; }
+  .aui-assistant .aui-text { line-height: 1.6; font-size: 13.5px; white-space: pre-wrap; }
+  .cd-card { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); overflow: hidden; max-width: 100%; margin-top: 8px; }
+  .cd-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .cd-badge { padding: 1px 8px; border-radius: 999px; font-size: 11px; background: color-mix(in oklch, var(--fg) 6%, transparent); color: var(--muted); }
+  .cd-card-foot { padding: 8px 12px; border-top: 1px solid var(--border); display: flex; gap: 8px; align-items: center; font-size: 12px; }
+  .cd-footbar { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; min-width: 0; }
+  .cd-auth-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: none; background: transparent; border-radius: 999px; font-size: 12px; color: #4a5a4d; cursor: pointer; }
+  .cd-auth-pill:hover { background: rgba(0, 0, 0, 0.06); }
+  .cd-auth-ico { font-size: 13px; line-height: 1; }
+  .cd-auth-caret { font-size: 10px; opacity: 0.7; }
+  .cd-footbar .cd-auth-pill { padding: 3px 6px; gap: 4px; font-size: 11.5px; }
+  .cd-footbar .cd-model-pill { max-width: 112px; padding: 3px 4px; font-size: 11px; }
+  .cd-think-dot { width: 7px; height: 7px; border-radius: 999px; background: color-mix(in oklch, var(--fg) 22%, transparent); }
+  .cd-think-pill.on .cd-think-dot { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklch, var(--accent) 14%, transparent); }
+  /* 输入框本体＝agentscope antd 组件（ChatAnywhere）——静态原型用结构替身，
+     底栏 pill 词汇（cd-footbar/cd-auth-pill 族）为真类真值；发送钮为替身 */
+  .composer-standin { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 8px 10px 6px; }
+  .composer-standin .fake-line { height: 1px; background: var(--border); margin: 6px 2px 4px; }
+  .composer-standin .send { margin-left: auto; width: 26px; height: 26px; border-radius: 999px; background: var(--accent); color: oklch(100% 0 0); display: grid; place-items: center; font-size: 13px; }
 
   /* ── AI 结果区与回执 ── */
   .ai-sink { margin: 10px 0 0; background: var(--fg-soft); border-radius: 10px; padding: 12px 16px; font-size: 12.5px; line-height: 1.8; color: var(--fg); }
@@ -373,9 +355,6 @@
   .panel-foot .warnline { font-size: 12px; color: var(--warn); margin-right: auto; }
 
   /* ── 评审切换器（非基线演示元素，parity 截图排除——同 home.html 先例） ── */
-  .demo-switch { position: fixed; right: 20px; bottom: 20px; z-index: 98; display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-card); font-size: 11.5px; color: var(--muted); }
-  .demo-switch button { border: none; background: transparent; color: var(--muted); font: inherit; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; cursor: pointer; }
-  .demo-switch button.on { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
 
   /* ── 结论 ─── */
   .rec-box { border: 1px solid color-mix(in oklch, var(--accent) 35%, var(--border)); border-radius: var(--radius); background: var(--accent-soft); padding: 16px 20px; font-size: 13.5px; line-height: 1.8; }
@@ -399,56 +378,68 @@
 <body>
 <div class="wrap">
 
-  <div class="draft-banner"><b>设计稿（改版）</b>文风设定＝选中「文风」后的中/右两栏；上部与左树为现有设定页外壳，零改动。面板内两页签（文字文风／量化参数）；右下角「评审切换器」可在文风卡与蒸馏流程两个状态间切换（非基线演示元素）。</div>
-  <h1>文风设定 · 文字文风＋量化参数（双页签）<span class="ver">DRAFT v1</span></h1>
-  <p class="sub">结构拍板：文风＝两部分——①<b>文字文风</b>（免费，继承题材的文字文风蓝图，进页已填好、可改）②<b>量化参数</b>（会员，蒸馏 3,000–10,000 字案例生成六行基线）。</p>
+  <div class="draft-banner"><b>设计稿（改版）</b>文风设定＝选中「文风」后的中/右两栏；上部与左树为现有设定页外壳，零改动。量化参数（蒸馏）退役——面板为<b>单表单</b>（文字文风全量平铺），无页签；右栏助手两颗 chip：起草文风＋按题材填文风。</div>
+  <h1>文风设定 · 全书文风基础（单表单）<span class="ver">DRAFT v2</span></h1>
+  <p class="sub">定位拍板：<b>设定·文风＝全书文风基础</b>（进正文提示词系统层，逐章一致）；知识库的场景文笔/笔法＝user 层按章取材。量化基线无回验闭环、AI 执行不了数字约束——蒸馏退役，文风起草改由助手 agent 出卡。</p>
   <ul class="caliber">
-    <li><b>两部分，不选题材</b>：题材早就选完了——文字文风进页即按题材填好（免费，可改）；量化参数只来自蒸馏（会员）。</li>
-    <li><b>蒸馏＝3,000–10,000 字案例</b>：AI 三步学出「作者画像」＋六行基线；画像确认才落卡，基线只读＋行级锁定。</li>
-    <li><b>基线设完不动，章节交给 AI</b>：章节的量化变化不做场景卡——写章的 AI 按本章剧情在 ±10% 容差内自行调节，调节过程在章纲确认/写作现场可见。</li>
-    <li><b>免费/会员分界</b>：免费＝文字文风完整写作能力；会员＝蒸馏量化参数——同一界面，入口可见＋锁定。</li>
-    <li><b>作者只需动笔两处</b>：身份一句＋红线几条；手法题材预填删改即可，例句选填。AI 易犯错误块与叙事基调组已撤并——通用反模式归「禁用词句」面板（拦截职责唯一；banned-words-into-style 起该职责并入本卡硬约束区的禁用词/句式规则两组），视角/基调/氛围拆进身份、手法与题材，提示词每个信息单一来源。</li>
+    <li><b>单表单，无页签</b>：三区（叙事身份/硬约束/描写手法）＋禁用词/句式＋示范段一页平铺；页签与徽标（未填/未改动/已自定义、未蒸馏/已蒸馏）退役。</li>
+    <li><b>例句组退役</b>：与示范段同为 few-shot 素材且粒度更弱，唯一产线（例句提炼）本就是死入口——few-shot 杠杆由示范段独占。</li>
+    <li><b>两个 AI 来源，各管一路</b>：「起草文风」＝AI 综合题材/简介/世界/主线＋知识库同题材条目起草六组候选，产物卡过目、采纳才写回（挂 settings-ai-fields 门）；「按题材填文风」＝知识库直取勾选卡（免费，不调模型）。</li>
+    <li><b>禁用词/句式仍是唯一有牙的拦截层</b>：写完的章按条体检——出现在正文即拦、超阈值点名；蒸馏并入词表的来源随蒸馏消失，文案改口径。</li>
+    <li><b>作者只需动笔两处</b>：身份一句＋红线几条；手法题材预填删改即可。AI 易犯错误块与叙事基调组已撤并——通用反模式归禁用词/句式两组拦（同一处管体检），提示词每个信息单一来源。</li>
   </ul>
 
   <div class="win" id="winStyle">
 
-    <div class="win-titlebar"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span class="win-title">残卷听澜 — 爱小说</span></div>
+    <div class="win-titlebar"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span class="win-title">爱小说 · 设定 · 文风（复刻基线＝真机 v0.49.16）</span></div>
+    <!-- 应用栏（NovelWorkspace appbar-wb 复刻）：logo 即返回 · 书名 · 题材 · 当前主线定位 · 账户胶囊 -->
     <div class="appbar">
       <span class="logo"><span class="logo-mark">爱</span>爱小说</span>
       <span class="sep"></span>
-      <button class="back" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14"><path d="m15 18-6-6 6-6"/></svg>返回工作台</button>
+      <span class="novel-title serif" style="font-weight:600;">我穿越到魔兽世界无限当术士</span>
+      <span class="genre-tag">游戏文</span>
+      <span class="sep"></span>
+      <div class="bar-here">
+        <span class="bh-t">空书</span>
+        <span class="bh-sep"></span>
+        <span class="bh-t">第 1 章</span>
+        <span class="bh-tag">待写</span>
+        <span class="opt">还没有卷与章节</span>
+        <button class="btn btn-secondary btn-sm" type="button" data-od-id="home-add-volume">＋ 新增一卷</button>
+      </div>
       <span class="spacer"></span>
-      <button class="back" type="button">客服</button>
-      <button class="back" type="button">设置</button>
+      <div class="acct-chip"><span class="acct-ava">m</span>MAX会员 <span>▾</span></div>
     </div>
-    <div class="novelbar">
-      <span class="nb-title">《残卷听澜》</span>
-      <span class="nb-sep"></span>
-      <span>仙侠/修真 · 凡人流</span>
-      <span class="spacer" style="flex:1;"></span>
-      <span class="badge acc">PRO</span>
+    <!-- 模块导航（modnav 复刻）：设定 5/7 · 写作 0/0 章纲 · 预览 -->
+    <div class="modnav">
+      <span class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> 设定 <span class="cnt num">5/7</span></span>
+      <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14"><path d="M4 6h16M4 12h16M4 18h10"/></svg> 写作 <span class="cnt num">0/0 章纲</span></span>
+      <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></svg> 预览</span>
+      <span style="margin-left:auto;">设定 · 若干项，确认即作为 AI 上下文（可选）</span>
     </div>
 
+    <div class="wb-split">
+    <div class="wb-main">
     <div class="view three-col on settings-v">
 
-    <!-- ═══ 左栏 · 设定树＝现有设定页原样复刻（不动） ═══ -->
+    <!-- ═══ 左栏 · 设定树＝真机复刻（SettingsView SETTINGS_ITEMS：7 项 + 模型设定工具） ═══ -->
     <aside class="col-tree">
-      <div class="tree-head"><span class="t">设定 · <b>8</b> 项 + 1 工具</span></div>
+      <div class="tree-head"><span class="t">设定 · <b>7</b> 项 + 1 工具</span></div>
       <div class="settings-progress">
-        <span class="pl num">设定 <b>6</b>/8</span>
-        <div class="pbar"><i style="width: 75%;"></i></div>
+        <span class="pl num">设定 <b>5</b>/7</span>
+        <div class="pbar"><i style="width: 71%;"></i></div>
       </div>
       <div class="settings-nav-wrap">
         <div class="s-item"><span class="nm">模型设定</span><span class="defer-tag">工具</span><span class="spacer"></span><span class="badge empty">不参与进度</span></div>
-        <div class="s-item"><span class="nm">简介</span><span class="spacer"></span><span class="badge done">已确认</span></div>
         <div class="s-item"><span class="nm">题材</span><span class="spacer"></span><span class="badge done">已确认</span></div>
+        <div class="s-item"><span class="nm">简介</span><span class="spacer"></span><span class="badge done">已确认</span></div>
         <div class="s-item"><span class="nm">世界</span><span class="spacer"></span><span class="badge done">已确认</span></div>
         <div class="s-item"><span class="nm">角色</span><span class="spacer"></span><span class="badge done">已确认</span></div>
         <div class="s-item"><span class="nm">主线</span><span class="spacer"></span><span class="badge done">已确认</span></div>
-        <div class="s-item on"><span class="nm">文风</span><span class="spacer"></span><span class="badge warn">进行中</span></div>
+        <div class="s-item on"><span class="nm">文风</span><span class="spacer"></span><span class="badge empty">未填</span></div>
         <div class="s-item"><span class="nm">伏笔</span><span class="defer-tag">可后补</span><span class="spacer"></span><span class="badge empty">未填</span></div>
       </div>
-      <div class="tree-foot"><span style="font-size: 12px; color: var(--muted); line-height: 1.7;">可后补项确认后计入设定进度 · 确认即前进到下一项</span></div>
+      <div class="tree-foot"><span style="font-size: 12px; color: var(--muted); line-height: 1.7;">2 项未填 · 均可后补</span></div>
     </aside>
 
     <main class="col-middle">
@@ -457,18 +448,13 @@
        <div class="panel-head">
         <h2>文风</h2>
        </div>
-       <p class="desc">写章时两层一起生效：<b>文字文风</b>管身份与红线（免费，继承题材），<b>量化参数</b>管数字手感（会员 · 蒸馏 3,000–10,000 字案例）。</p>
-       <div class="ptabs" data-od-id="style-tabs">
-        <button class="ptab on" type="button" data-tab="text">文字文风<span class="badge empty" id="badgeStyle">未填</span></button>
-        <button class="ptab" type="button" data-tab="quant">量化参数<span class="sc-badge">PRO</span><span class="badge acc">已蒸馏</span></button>
-       </div>
+       <p class="desc">全书文风基础：<b>身份＋红线＋手法</b>定调，<b>禁用词/句式</b>拦 AI 腔——写章时整体进提示词系统层，逐章一致；知识库的场景文笔按章在 user 层取材。</p>
        <div class="panel-scroll">
 
-        <!-- ═══════════ 文风卡（默认视图）＝两个页签：文字文风 / 量化参数 ═══════════ -->
+        <!-- ═══════════ 文风单表单（页签退役） ═══════════ -->
         <div id="viewCard">
 
-          <div id="tabText">
-          <p class="opt" style="margin:-2px 0 12px;">文风由你定：先写一句叙事身份，再给 3–5 条能检查的硬约束和几条描写手法。三区空着时，可从右侧「按题材填文风」取一份同题材的起点。</p>
+          <p class="opt" style="margin:-2px 0 12px;">文风由你定：先写一句叙事身份，再给 3–5 条能检查的硬约束和几条描写手法。三区空着时，可从右侧「起草文风」让 AI 起草，或「按题材填文风」取一份同题材的起点。</p>
 
           <div class="anchor-chain" data-od-id="chain-anchor">
             <button class="ac-node" type="button" data-goto="fRole">叙事身份</button>
@@ -495,7 +481,7 @@
           <div class="cfg" id="cfgBanned" data-od-id="group-banned-words">
             <button class="cfg-head" type="button" id="cfgBannedHead">
               <b>禁用词</b><span class="tag">≤100 条</span>
-              <span class="sum">已填 <span class="num" id="bannedCount">37</span> 条 · 出现在正文即拦；蒸馏学到的词自动并入去重</span>
+              <span class="sum">已填 <span class="num" id="bannedCount">37</span> 条 · 出现在正文即拦；「按题材填文风」勾中的词合并去重</span>
               <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="13" height="13"><path d="m6 9 6 6 6-6"/></svg></span>
             </button>
             <div class="cfg-body" id="cfgBannedBody" hidden>
@@ -523,19 +509,6 @@
             <p class="fb-diff" id="diffNote" hidden></p>
           </div>
 
-          <!-- 折叠组：文风例句 -->
-          <div class="cfg open" id="cfgShots" data-od-id="group-fewshots">
-            <button class="cfg-head" type="button" id="cfgShotsHead">
-              <b>文风例句</b><span class="tag">1–3 条</span>
-              <span class="sum">最能代表目标文风的完整句子，AI 写章时照着这个手感写</span>
-              <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="13" height="13"><path d="m6 9 6 6 6-6"/></svg></span>
-            </button>
-            <div class="cfg-body" id="cfgShotsBody">
-              <div id="leShots" data-od-id="list-fewshots"></div>
-              <p class="opt" style="margin-top:6px;">将作为案例段透传进整章写作提示词；没有也可以——蒸馏会替你从正文里挑。</p>
-            </div>
-          </div>
-
           <!-- 折叠组：文风示范段（c-deconstruct-style-transfer；拆书导入才出现，只读＋可删） -->
           <div class="cfg" id="cfgSamples" data-od-id="group-style-samples" hidden>
             <button class="cfg-head" type="button" id="cfgSamplesHead">
@@ -552,138 +525,10 @@
             </div>
           </div>
 
-          </div><!-- /tabText -->
-
-          <div id="tabQuant" hidden>
-          <div id="fpReady" data-od-id="quant-panel">
-            <div class="dims-meta">主卡 general · <span class="num">v2</span> · 2026-09-14 · 样本 <span class="num">7,214</span> 字<span class="spacer"></span><span>全书一套基线；写章时 AI 按剧情在 ±10% 容差内自行调节，不用逐章设</span><span class="spacer"></span><button class="text-btn" id="btnRedistill" type="button" data-od-id="btn-redistill">重新蒸馏</button><button class="text-btn gray" id="btnFpHistory" type="button" data-od-id="btn-fp-history">查看历史（v1 · v2）</button></div>
-            <div class="dims" id="baseBox" data-od-id="style-baseline"></div>
-            <div class="cfg" id="cfgDetail" style="margin-top:10px;">
-              <button class="cfg-head" type="button" id="cfgDetailHead">
-                <b>统计明细</b><span class="tag">九维全量</span>
-                <span class="sum">蒸馏的原始账，只读——界面只常用上面 6 行，账本留给校准与争议</span>
-                <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="13" height="13"><path d="m6 9 6 6 6-6"/></svg></span>
-              </button>
-              <div class="cfg-body" id="cfgDetailBody" hidden data-od-id="quant-details"></div>
-            </div>
-            <p class="opt" style="margin-top:10px;">章节的量化变化不在这里设——写章的 AI 按本章剧情自行调节，容差就是它的法定空间；调节结果在章纲确认与写作现场可见（属工作台设计，另立一稿）。</p>
-          </div>
-          <!-- 免费版 / 未蒸馏（confidence=0）：量化参数不生成，AI 只按文字文风写 -->
-          <div class="fp-empty" id="fpEmpty" hidden data-od-id="quant-empty">
-            <p class="se-t">还没有量化参数</p>
-            <p class="se-s">只用上面的「文字文风」就能写出合格的一章。<br />蒸馏是会员功能：交 3,000–10,000 字你认可的案例，AI 学出六行基线。</p>
-            <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
-              <button class="btn btn-primary btn-sm" id="fpEmptyPaste" type="button" data-od-id="btn-open-paste">粘贴文本蒸馏</button>
-              <button class="btn btn-secondary btn-sm" id="fpEmptyGo" type="button" data-od-id="btn-open-distill">从文件/章节选样本</button>
-            </div>
-          </div>
-          </div><!-- /tabQuant -->
-
           <!-- AI 结果落点（编辑区无 AI 按钮） -->
 <!-- <div class="ai-sink" id="sinkCheck" hidden data-od-id="sink-style-check"></div> 已退役→AI 出卡确认弹窗（c-settings-ai-confirm-modal，见文件头标记） -->
         </div><!-- /viewCard -->
 
-        <!-- ═══════════ 状态 B · 蒸馏流程（A3 组装审阅形：画像确认才落卡） ═══════════ -->
-        <div id="viewDistill" hidden data-od-id="distill-panel">
-          <div class="sec-label"><span class="sl-no">①</span>样本<span class="badge ok">共 <span class="num">7,214</span> 字 · 在 3,000–10,000 区间</span></div>
-          <div class="sample-box" data-od-id="distill-samples">
-            <div style="display:flex; justify-content:flex-end;"><button class="text-btn" id="btnOpenPaste" type="button" data-od-id="btn-open-paste">直接粘贴文本</button></div>
-            <div class="sample-row"><span class="s-name">novel-samples/第一卷定稿摘选.md</span><span class="s-cnt num">4,102 字</span><span class="s-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="13" height="13"><path d="M5 13l4 4L19 7"/></svg></span></div>
-            <div class="sample-row"><span class="s-name">已归档章节：第 09 章 · 第 11 章 · 第 12 章</span><span class="s-cnt num">3,112 字</span><span class="s-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="13" height="13"><path d="M5 13l4 4L19 7"/></svg></span></div>
-            <div class="sample-total">
-              <span>把认可的文章放进项目 <b>novel-samples/</b> 文件夹，或勾选已归档章节——两路都算。</span>
-              <span class="spacer"></span>
-              <span class="opt">少于 3,000 字统计噪声大，AI 会建议再补；超过 10,000 字会建议挑最有代表性的几章。</span>
-            </div>
-          </div>
-
-          <div class="sec-label"><span class="sl-no">②</span>AI 学你的写法（三步）<span class="badge done">已完成 · 用时 1 分 40 秒</span></div>
-          <div class="sample-box" data-od-id="distill-steps">
-            <div class="dist-step"><span class="ds-no">1</span><span class="ds-b"><b>读样本，逐段标注写法</b><i>哪段在叙述、哪段在对话、情绪藏在动作里还是说出口——先看懂你怎么写</i></span><span class="ds-ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><path d="M5 13l4 4L19 7"/></svg>完成</span></div>
-            <div class="dist-step"><span class="ds-no">2</span><span class="ds-b"><b>统计写法习惯</b><i>句长、对话占比、爱用的词、情绪怎么外化——拿数字说话</i></span><span class="ds-ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><path d="M5 13l4 4L19 7"/></svg>完成</span></div>
-            <div class="dist-step"><span class="ds-no">3</span><span class="ds-b"><b>归纳成九维参数和画像</b><i>数字归九维参数（写章按「约 X（±容差）」执行），人话归画像（下面这张，等你确认）</i></span><span class="ds-ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><path d="M5 13l4 4L19 7"/></svg>完成</span></div>
-          </div>
-
-          <div class="sec-label"><span class="sl-no">③</span>作者画像 · 你确认后才落卡</div>
-          <div class="portrait" data-od-id="author-portrait">
-            <div class="pz-head">作者画像</div>
-            <p class="pz-note">以下是你文风在 AI 眼里的理解——不是文学评价，AI 会照着这个写。哪里不对直接说。</p>
-            <h4>你的写作特点</h4>
-            <p>一个冷静但不冷漠的讲述者：贴着林拾写，读者只知道他知道的事；情绪不直说，藏在动作和细节里。</p>
-            <h4>你定的规矩</h4>
-            <ul>
-              <li>每章结尾必须有钩子，不平铺直叙收尾</li>
-              <li>不在对话里插旁白解释感情——让读者自己品</li>
-              <li>「突然／猛然／瞬间」每章不超过 4 次</li>
-            </ul>
-            <h4>AI 学到的量化感觉</h4>
-            <ul>
-              <li>短句为主，大多 20 字以内；对话约占一半</li>
-              <li>白描为主、修辞克制；爱用「残卷、账、记性」</li>
-              <li>章尾必留钩子——收束句短，紧跟新信息</li>
-            </ul>
-            <h4>你的典型句子</h4>
-            <ul>
-              <li>雨点砸在铁皮棚上，他没有抬头。</li>
-              <li>等声音停下来，他的左臂已经不自然地垂在身侧。</li>
-            </ul>
-            <p class="pz-ask">读起来像你的写法吗？不像 → 直接说「不像」，我会再学一次。</p>
-            <h4>落卡基线预览 <span class="opt" style="font-weight:400;">（确认后原样写入量化参数；带标记的行保留你的锁定，不更新）</span></h4>
-            <div data-od-id="portrait-baseline-preview">
-              <div class="pv-row">
-                <div class="bx-head"><span class="bx-name">镜头与人称</span></div>
-                <div class="bx-vals">约 第三人称限知 · 紧贴林拾（±10%）</div>
-              </div>
-              <div class="pv-row">
-                <div class="bx-head"><span class="bx-name">篇幅配比（五层）</span><span class="badge empty">保留上一版</span></div>
-                <div class="bx-vals">约 对话 52% 动作 22% 叙述 16% 环境 7% 内心独白 3%（±10%）</div>
-              </div>
-              <div class="pv-row">
-                <div class="bx-head"><span class="bx-name">句子与段落</span></div>
-                <div class="bx-vals">约 平均句长 14.6 字 · 单句段 31%（±10%）</div>
-              </div>
-              <div class="pv-row">
-                <div class="bx-head"><span class="bx-name">修饰密度</span></div>
-                <div class="bx-vals">约 修饰词 8.1/百字 · 比喻 0.8（±10%）</div>
-              </div>
-              <div class="pv-row">
-                <div class="bx-head"><span class="bx-name">情绪外化</span></div>
-                <div class="bx-vals">约 主通道：动作生理 58%（±10%）</div>
-              </div>
-              <div class="pv-row">
-                <div class="bx-head"><span class="bx-name">对话与动词质感</span></div>
-                <div class="bx-vals">约 对话 18 字/轮 · 动词力度 strong（±10%）</div>
-              </div>
-            </div>
-            <!-- 文风草稿（c-style-distill-full）：step4 提取，分段采纳、未勾零写回 -->
-            <div data-od-id="learn-text-layer" style="margin-top:14px;">
-              <h4>文风草稿 <span class="opt" style="font-weight:400;">（从样本里学来的文风——可直接改；只写勾选采纳的段）</span></h4>
-              <label class="opt" style="display:flex;align-items:center;gap:6px;"><input type="checkbox" checked data-od-id="learn-adopt-rules" /> 把身份、硬约束和手法换成草稿里的</label>
-              <div style="margin:6px 0 0 24px;">
-                <input class="input" value="第三人称限知，紧贴林拾；冷静克制，不替读者下判断。" readonly />
-                <ul style="margin:6px 0 0;">
-                  <li>对峙段用短句收拍，节奏先紧后松</li>
-                  <li><span style="color:var(--muted)">避免</span>全知点评——不替人物下判断</li>
-                  <li>情绪靠动作外化，不写「他很紧张」</li>
-                </ul>
-              </div>
-              <label class="opt" style="display:flex;align-items:center;gap:6px;margin-top:8px;"><input type="checkbox" checked data-od-id="learn-adopt-samples" /> 带上示范段（替换现有的）——写正文时 AI 照着这个腔调写</label>
-              <div class="ss-list" style="margin:6px 0 0 24px;" data-od-id="learn-samples">
-                <div class="ss-row"><p class="ss-txt">他把账本合上，往桌上一拍，屋里人都静了。没人问他亏了多少，问也是白问。</p><button class="btn btn-ghost btn-sm" type="button">删除</button></div>
-                <div class="ss-row"><p class="ss-txt">夜里落了雪。他把炉门推开一条缝，火光照在他半边脸上，另半边留在黑暗里。</p><button class="btn btn-ghost btn-sm" type="button">删除</button></div>
-              </div>
-              <div class="pz-act" style="margin-top:10px;">
-                <button class="btn btn-primary" type="button" data-od-id="btn-learn-adopt">写进文风设定</button>
-                <button class="btn btn-ghost" type="button" data-od-id="btn-learn-reextract">重新提取</button>
-              </div>
-            </div>
-            <div class="pz-act">
-              <button class="btn btn-primary" id="btnPortraitKeep" type="button" data-od-id="btn-portrait-keep">就是这样，落卡</button>
-              <button class="btn btn-ghost" id="btnPortraitRetry" type="button" data-od-id="btn-portrait-retry">不像，再学一次</button>
-              <button class="btn btn-ghost" id="btnPortraitLater" type="button" data-od-id="btn-portrait-later">取消，稍后再说</button>
-            </div>
-          </div>
-        </div><!-- /viewDistill -->
 
        </div><!-- /panel-scroll -->
 
@@ -704,91 +549,83 @@
       </div><!-- /panel.sub-fill -->
      </div><!-- /col-panel -->
     </main><!-- /col-middle -->
+    </div><!-- /view.three-col -->
+    </div><!-- /wb-main -->
 
-    <!-- ═══ 右栏 · AI 助手（现有 col-ai 位置，内容＝本稿设计） ═══ -->
+    <!-- ═══ 右栏 · 壳层常驻 aside.col-ai（真机：clamp(300,28vw,400)）挂 Aui2Dock——DOM/类名照真实现逐字复刻 ═══ -->
     <aside class="col-ai">
-      <div class="rail-assist" id="railStyle">
-        <div class="ra-head">
-          <span class="plan-badge">PRO</span>
-          <div class="rh-t"><b>AI 写作助手</b><span>已解锁 · 包含在你的 PRO 套餐（Max 同享）· 只学你的，不代写</span></div>
+      <div class="chatdock aui2" data-testid="aui2-dock">
+        <div class="chatdock-head">
+          <span class="chatdock-avatar">助</span>
+          <b>写作助手</b>
+          <div class="cd-mode-head" style="margin: 0 0 0 auto;">
+            <button class="cd-btn" type="button" data-testid="chat-copy-all">复制对话</button>
+          </div>
         </div>
-        <div class="ra-row">
-          <button class="ra-step" type="button" id="btnKbFill" data-od-id="ai-style-kb">
-            <span class="ra-body"><b>按题材填文风</b><i>这本书是悬疑，库里有 11 条同题材的写法。点开挑一挑，采纳就填进文风页。</i></span>
-            <svg class="ra-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="14" height="14"><path d="m9 6 6 6-6 6"/></svg>
-          </button>
+        <div class="chatdock-chips" data-testid="aui2-chips">
+          <button class="chatchip" type="button" id="btnDraftStyle" data-testid="aui2-chip-draft_style" title="综合题材/简介/世界/主线＋知识库同题材写法起草六组候选">起草文风</button>
+          <button class="chatchip" type="button" id="btnKbFill" data-testid="aui2-chip-style_kb_fill" title="读知识库，不调模型">按题材填文风</button>
+          <span class="chatdock-tierhint">发散类需 MAX · 起草类需 PRO</span>
         </div>
-        <div class="ra-row">
-          <button class="ra-step" type="button" data-aiask="s1" data-od-id="ai-distill">
-            <span class="ra-body"><b>蒸馏我的文风</b><i>交 3,000–10,000 字案例 → 出「作者画像」给你确认 → 六行基线落卡 · 输入：粘贴文本、novel-samples 或已归档章节</i></span>
-            <svg class="ra-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="14" height="14"><path d="m9 6 6 6-6 6"/></svg>
-          </button>
+        <div class="aui-viewport">
+          <div class="aui-msg">
+            <div class="aui-user"><div class="aui-user-text">帮我起草全书文风。</div></div>
+          </div>
+          <div class="aui-msg aui-assistant">
+            <div class="aui-text">读完了题材、简介、主线和库里同题材的写法——六组候选在这张卡上，勾不上直接说，我重出。</div>
+            <div class="cd-card" data-testid="style-draft-card">
+              <div class="cd-card-head"><b>产物 · 文风草案</b><span class="cd-badge">草稿</span></div>
+              <div style="padding: 10px 12px; font-size: 12.5px; line-height: 1.7;">
+                <div style="display:flex; gap:8px; padding:3px 0;"><b style="flex:none; width:72px; color:var(--muted); font-weight:500;">叙事身份</b><span style="min-width:0;">一个冷静但不冷漠的叙事者——客观描述角色行动和环境，不替角色感受。</span></div>
+                <div style="display:flex; gap:8px; padding:3px 0;"><b style="flex:none; width:72px; color:var(--muted); font-weight:500;">硬约束</b><span style="min-width:0;">1. 每章结尾必须有钩子，不平铺直叙收尾　2. 不在对话里插旁白解释感情　3. 「突然／猛然」每章不超过 4 次</span></div>
+                <div style="display:flex; gap:8px; padding:3px 0;"><b style="flex:none; width:72px; color:var(--muted); font-weight:500;">描写手法</b><span style="min-width:0;">1. 情绪通过动作表达：紧张时抠指甲　2. 环境感知融入行动：焦虑时看到的是出口和窗</span></div>
+                <div style="display:flex; gap:8px; padding:3px 0;"><b style="flex:none; width:72px; color:var(--muted); font-weight:500;">禁用词/句式</b><span style="min-width:0;">与此同时、他感到（知识库 2 词）｜不是…而是 ≤3 次/章</span></div>
+                <div style="display:flex; gap:8px; padding:3px 0;"><b style="flex:none; width:72px; color:var(--muted); font-weight:500;">示范段</b><span style="min-width:0;">知识库暂无——可后补，不挡采纳</span></div>
+                <p style="margin:6px 0 0; font-size:11px; color:var(--muted);">三区已有内容的组标「保留现值」——采纳只补空区，不覆盖你写的。</p>
+              </div>
+              <div class="cd-card-foot">
+                <button class="cd-btn" type="button" style="background: var(--accent); border-color: var(--accent); color: oklch(100% 0 0);">采纳 · 写入</button>
+                <button class="cd-btn" type="button">换一版</button>
+              </div>
+            </div>
+          </div>
+          <div class="aui-msg aui-assistant">
+            <div class="aui-text" style="color: var(--muted); font-size: 12px;">已写进文风 6 条并保存——可继续改。</div>
+          </div>
         </div>
-        <div class="ra-row">
-          <button class="ra-step" type="button" data-aiask="s2" data-od-id="ai-draft-style">
-            <span class="ra-body"><b>润色文字文风</b><i>按题材文字文风＋简介起草或润色四字段，采纳才写回 · 输入：题材＋简介</i></span>
-            <svg class="ra-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="14" height="14"><path d="m9 6 6 6-6 6"/></svg>
-          </button>
+        <!-- 输入框本体＝agentscope antd（ChatAnywhere）；底栏 pill 族为真类真值，发送钮为静态替身 -->
+        <div class="composer-standin">
+          <div style="min-height: 34px;"></div>
+          <div class="fake-line"></div>
+          <div class="cd-footbar" data-testid="aui2-footbar">
+            <button class="cd-auth-pill cd-model-pill" type="button">deepseek-flash ▾</button>
+            <button class="cd-auth-pill cd-think-pill on" type="button" data-testid="aui2-think-pill"><span class="cd-think-dot"></span>深度思考</button>
+            <div class="cd-authwrap" data-testid="aui2-authbar">
+              <button class="cd-auth-pill" type="button" data-testid="aui2-auth-pill"><span class="cd-auth-ico">🛡️</span>每写必确认<span class="cd-auth-caret">▾</span></button>
+            </div>
+            <span class="send">↑</span>
+          </div>
         </div>
-        <div class="ra-row">
-          <button class="ra-step" type="button" data-aiask="s3" data-od-id="ai-anchor-check">
-            <span class="ra-body"><b>锚定体检</b><i>文字文风三区锚定自检：身份/红线/手法是否自洽，并与禁用词/句式规则同源对齐 · 只提醒不拦确认</i></span>
-            <svg class="ra-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="14" height="14"><path d="m9 6 6 6-6 6"/></svg>
-          </button>
-        </div>
-        <div class="ra-row">
-          <button class="ra-step" type="button" data-aiask="s4" data-od-id="ai-fewshot-mine">
-            <span class="ra-body"><b>例句提炼</b><i>从已归档正文里挑 1–3 条最能代表文风的句子 · 输入：已归档章节</i></span>
-            <svg class="ra-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="14" height="14"><path d="m9 6 6 6-6 6"/></svg>
-          </button>
-        </div>
-        <p class="ra-foot">蒸馏学到的禁用词会自动并入②硬约束下方的「禁用词」组并去重；机器写的章<b>永不回写文风卡</b>——重蒸馏只由你触发，每次蒸馏都有版本快照；要保住的基线行<b>锁定</b>即可，重蒸馏跳过。<b>所有 AI 辅助功能都在本栏</b>；免费版用文字文风写作，蒸馏卡可见＋锁定（会员功能）。</p>
       </div>
-
-      <p class="opt" style="margin-top:12px;">未配置模型？去左侧「AI 模型」。</p>
     </aside>
     </div><!-- /view.three-col -->
+
+    <!-- 底部状态条（StatusBar 复刻） -->
+    <div class="statusbar">© 2026 星纬（海口）投资有限公司 · 爱小说<span style="flex:1;"></span>v0.49.16</div>
   </div><!-- /winStyle -->
 
   <div class="rec-box">
-    <b>结论 · 本稿裁定与增量</b>
+    <b>结论 · 本稿裁定与增量（v2：蒸馏退役）</b>
     <ol>
-      <li><b>结构拍板（本稿核心修正）：两部分，不选题材</b>——题材在「题材」步已定。①文字文风（免费）＝继承题材蓝图的三区：叙事身份（必填一句）/硬约束（红线，含风格特有禁令）/描写手法（题材预填删改）＋例句选填，蒸馏之前 AI 只按这部分写；②量化参数（会员）＝蒸馏 3,000–10,000 字认可的案例，出六行基线，作者画像确认才落卡。</li>
-      <li><b>基线六行与合并（沿用上轮裁定）</b>：镜头人称／篇幅配比五层／句子段落／修饰密度＋词表／情绪外化／对话动词质感——九维按语义合并，全量字段收「统计明细」折叠只读备查；基线只读＋行级锁定（locked，重蒸馏跳过）。</li>
-      <li><b>全局 vs 章节（用户拍板）</b>：基线＝全书一套基本不动；章节的量化变化不做场景卡——写章的 AI 按本章剧情在 ±容差内自行调节（容差＝章级调节的法定空间，超容差回重蒸馏）；调节结果在章纲确认/写作现场可见（属工作台设计，另立一稿）；focal_character 归角色卡/主线。</li>
-      <li><b>免费/会员分界</b>：免费＝文字文风完整可用；蒸馏＝会员功能，入口可见＋锁定，点击走后端 403 → MemberBlockPrompt（§11）。删掉的入口：题材预设库/换题材（上游已定）、从空白开始（继承默认即可改，无需单独模式）。</li>
-      <li><b>数据映射（立项时对齐）</b>：文字文风＝现行 style KV 收敛为三区（叙事身份/硬约束/描写手法；possible_mistakes 撤并——通用反模式入「禁用词句」面板、风格特有禁令改写进硬约束）＋tone 五项拆并（叙事者角色/视角→叙事身份、技法→手法、氛围→题材蓝图）＋题材蓝图作预填源；基线＝frontmatter 九维合并视图（存储仍逐字段）；场景卡不落地（章节量化变化由写作期 AI 在容差内调节，不建 style-profiles）；画像＝analysis 作者画像节；新增蒸馏任务与样本管理（novel-samples/已归档章节，3,000–10,000 字区间校验）。</li>
-      <li><b>验收口径</b>：本稿先入原型并登记 ADJUSTMENTS，再改实现——design:check 全绿（&lt;0.2%）＋ settings-forms / StyleSettingForm.fewShots e2e 更新后全过。</li>
+      <li><b>量化参数（蒸馏）整体退役</b>：六行基线注入提示词后无回验闭环、AI 执行不了数字约束——设定面板去页签条变单表单，蒸馏向导/画像确认卡/粘贴样本弹窗全部移除；已蒸馏书的基线数据留存不读。</li>
+      <li><b>例句组退役</b>：与示范段同为 few-shot 素材且粒度更弱、唯一产线（例句提炼）早已无入口——示范段独占该杠杆。</li>
+      <li><b>右栏 chips 终态＝两颗</b>：「起草文风」（AI 综合书情＋知识库起草六组候选，产物卡过目采纳，挂 settings-ai-fields 门）＋「按题材填文风」（知识库直取勾选卡，免费）。原蒸馏/润色/锚定体检/例句提炼四行能力下线。</li>
+      <li><b>分层口径钉死</b>：设定·文风＝全书文风基础（提示词系统层，逐章一致）；知识库场景文笔/笔法＝user 层按章取材——按章变化的东西不进系统层。</li>
+      <li><b>拦截职责唯一</b>：禁用词/句式仍是唯一有回验的执行层（写完的章按条体检）；「蒸馏学到的词自动并入」文案随蒸馏来源消失改口径。</li>
+      <li><b>验收口径</b>：本稿先入原型并登记 ADJUSTMENTS，再改实现——design:check 全绿＋ settings-forms e2e 更新后全过。</li>
     </ol>
   </div>
 
-</div>
-
-<!-- 评审切换器（非基线演示元素，parity 截图排除） -->
-<div class="demo-switch" id="demoSwitch">
-  <span>评审切换</span>
-  <button type="button" data-view="card" class="on">文风卡</button>
-  <button type="button" data-view="distill">蒸馏流程</button>
-</div>
-
-<!-- ═══ 粘贴文风样本弹窗（c-style-paste-distill；演示打开态，不入 parity 基线场景） ═══ -->
-<div class="modal" id="pasteModal" data-od-id="paste-modal">
-  <div class="backdrop" id="pasteBackdrop"></div>
-  <div class="sheet">
-    <h2>粘贴文风样本<span class="plan-badge">PRO</span></h2>
-    <p class="opt" style="margin:8px 0 10px;">把你认可的文字直接贴进来——小说正文、散文都行，越像你平时的写法越好。交 3,000–10,000 字，AI 学出六行基线。</p>
-    <textarea class="textarea" id="pasteText" data-od-id="input-paste-sample" rows="12" placeholder="粘贴你最满意的文章……"></textarea>
-    <div class="paste-meta">
-      <span>已贴 <b class="num" id="pasteCount">0</b> 字（不含空白）</span>
-      <span class="spacer"></span>
-      <span id="pasteHint">需 3,000–10,000 字</span>
-    </div>
-    <div class="modal-foot">
-      <span class="note">样本只用于这一次蒸馏；之后可随时「重新蒸馏」换掉。</span>
-      <button class="btn btn-secondary" id="pasteCancel" type="button" data-od-id="btn-paste-cancel">取消</button>
-      <button class="btn btn-primary" id="pasteStart" type="button" data-od-id="btn-paste-start" disabled>开始蒸馏</button>
-    </div>
-  </div>
 </div>
 
 <!-- ═══ 按题材填文风 · 知识库勾选卡（c-style-kb-fill；演示打开态，不入 parity 基线场景） ═══ -->
@@ -942,10 +779,8 @@
     syncBadge();
   }
   function syncBadge() {
+    /* 页签徽标（未填/未改动/已自定义）随页签退役——只留差异提示与确认门槛 */
     const n = (edited.role ? 1 : 0) + edited.rules.length + edited.craft.length;
-    const badge = $('#tabBadgeStyle');
-    if (n > 0) { badge.textContent = '已自定义 · ' + n + ' 处'; badge.className = 'badge warn'; }
-    else { badge.textContent = '未改动'; badge.className = 'badge ok'; }
     const diff = $('#diffNote');
     if (n > 0) {
       diff.hidden = false;
@@ -966,29 +801,6 @@
   }
   $('#fRole').addEventListener('input', () => { edited.role = true; syncBadge(); });
 
-  /* ═══ 页签（文字文风 / 量化参数）与视图切换（文风卡 / 蒸馏流程） ═══ */
-  let curTab = 'text';
-  function setTab(t) {
-    curTab = t;
-    $('#tabText').hidden = t !== 'text';
-    $('#tabQuant').hidden = t !== 'quant';
-    $$('.ptab').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
-  }
-  $$('.ptab').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
-  function setView(v) {
-    const card = v === 'card';
-    $('#viewDistill').hidden = v !== 'distill';
-    $('.ptabs').hidden = !card;
-    $('#tabText').hidden = !card || curTab !== 'text';
-    $('#tabQuant').hidden = !card || curTab !== 'quant';
-    $$('#demoSwitch button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
-    try { $('#winStyle').scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { /* jsdom 无实现 */ }
-  }
-  $$('#demoSwitch button').forEach(b => b.addEventListener('click', () => {
-    setView(b.dataset.view);
-    if (b.dataset.view === 'card') renderAll();
-  }));
-
   /* ═══ 折叠组 ═══ */
   function bindCfg(headSel, bodySel, groupSel) {
     $(headSel).addEventListener('click', () => {
@@ -996,7 +808,6 @@
       $(bodySel).hidden = !open;
     });
   }
-  bindCfg('#cfgShotsHead', '#cfgShotsBody', '#cfgShots');
   bindCfg('#cfgSamplesHead', '#cfgSamplesBody', '#cfgSamples');
   // 示范段（c-deconstruct-style-transfer）：拆书导入后出现——原型给「显示示例」演示态
   $('#cfgSamples').hidden = false;
@@ -1008,44 +819,6 @@
   }));
 
   /* ═══ 文风示范段（拆书导入，只读＋可删） ═══ */
-
-  /* ═══ 文风例句（1–3 条） ═══ */
-  let shots = ['雨点砸在铁皮棚上，他没有抬头。', '等声音停下来，他的左臂已经不自然地垂在身侧。', ''];
-  function renderShots() {
-    const box = $('#leShots');
-    box.innerHTML = '';
-    shots.forEach((v, i) => {
-      const row = document.createElement('div');
-      row.className = 'le-row';
-      const no = document.createElement('span');
-      no.className = 'le-no num'; no.textContent = String(i + 1);
-      const input = document.createElement('input');
-      input.className = 'input'; input.value = v;
-      input.placeholder = '如：雨点砸在铁皮棚上，他没有抬头。';
-      input.addEventListener('input', () => { shots[i] = input.value; });
-      const tools = document.createElement('span');
-      tools.className = 'le-tools';
-      const del = document.createElement('button');
-      del.type = 'button'; del.className = 'icon-btn'; del.title = '删掉这条';
-      del.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="12" height="12"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>';
-      del.addEventListener('click', () => { shots.splice(i, 1); renderShots(); });
-      tools.appendChild(del);
-      row.appendChild(no); row.appendChild(input); row.appendChild(tools);
-      box.appendChild(row);
-    });
-    if (shots.length < 3) {
-      const add = document.createElement('button');
-      add.type = 'button'; add.className = 'text-btn le-add';
-      add.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M12 5v14M5 12h14"/></svg>加一条';
-      add.addEventListener('click', () => { shots.push(''); renderShots(); });
-      box.appendChild(add);
-    }
-    const cnt = document.createElement('p');
-    cnt.className = 'le-cnt num';
-    cnt.textContent = shots.filter(s => s.trim()).length + '/3 条';
-    box.appendChild(cnt);
-  }
-  renderShots();
 
   /* ═══ 禁用词＋句式规则（banned-words-into-style 收编组，折叠默认收起） ═══ */
   let banned = ['本章讲述了', '接下来', '与此同时', '他感到', '他意识到', '综上所述', '显而易见', '深吸一口气', '眼中闪过一丝', '阳光透过树叶', '微风拂过', '夜幕降临', '由此可见', '不仅如此', '似乎', '仿佛', '宛如'];
@@ -1117,64 +890,6 @@
   renderBanned();
   renderTics();
 
-  /* ═══ 全局基线（六行主参数，合并自九维；蒸馏产出只读＋行级锁定） ═══ */
-  const BASE = [
-    { name: '镜头与人称', grp: 'narrative', dims: 'narrative', vals: '第三人称限知 · 紧贴林拾', note: '独白直入叙事流，不写「他心想」；全知片段每卷不超过一次' },
-    { name: '篇幅配比（五层）', grp: 'rhythm', dims: 'rhythm', bar: [48, 24, 15, 7, 6], legend: ['对话', '动作', '叙述', '环境', '内心独白'], note: '写章按「约 X（±10%）」执行——这段容差就是章级即兴的空间' },
-    { name: '句子与段落', grp: 'syntax', dims: 'syntax · cohesion', vals: '平均句长 14.6 字（短 41 · 中 38 · 长 16 · 超长 5）', note: '单句段 31% · 段桥：动作与场景切换，少用「与此同时」' },
-    { name: '修饰密度', grp: 'lexicon', dims: 'lexicon · rhetoric', vals: '修饰词 8.1/百字（形容 4.2 · 副词 1.8 · 四字短语 2.1）· 比喻 0.8', note: '偏好词：残卷 / 账 / 记性 ｜ 禁用：突然 ≤4 次/章（并入「禁用词」组去重）' },
-    { name: '情绪外化', grp: 'emotion', dims: 'emotion_expression', vals: '主通道：动作生理 58%（直接陈述压到 12%）', note: '配套写法：紧张＝抠指甲，愤怒＝轻声细语——不写「他很紧张」' },
-    { name: '对话与动词质感', grp: 'dialogue_verb', dims: 'dialogue · verb', vals: '对话 18 字/轮 · 标签动作主导 · 动词力度 strong', note: '少用「他说她说」；「按、攥、掀」类高频' }
-  ];
-  const lockedSet = new Set(['rhythm']);
-  function renderBase() {
-    const box = $('#baseBox');
-    box.innerHTML = '';
-    BASE.forEach(b => {
-      const el = document.createElement('div');
-      el.className = 'bx-row';
-      let mid;
-      if (b.bar) {
-        const op = [100, 78, 56, 34, 18];
-        mid = '<div class="five-bar">' + b.bar.map((v, i) =>
-          '<i style="width:' + v + '%;background:color-mix(in oklch, var(--accent) ' + op[i] + '%, transparent);"></i>').join('') + '</div>' +
-          '<div class="fb-legend">' + b.legend.map((l, i) => '<span>' + esc(l) + ' <span class="num">' + b.bar[i] + '%</span></span>').join('') + '</div>';
-      } else {
-        mid = '<div class="bx-vals">' + esc(b.vals) + '</div>';
-      }
-      const isLocked = lockedSet.has(b.grp);
-      el.innerHTML = '<div class="bx-head"><span class="bx-name">' + esc(b.name) + '</span>' +
-        '<span class="bx-dims">' + esc(b.dims) + '</span>' +
-        '<button class="lock-btn' + (isLocked ? ' on' : '') + '" type="button" data-lock="' + esc(b.grp) + '">' +
-        (isLocked ? '已锁定 · 重蒸馏跳过' : '锁定') + '</button></div>' +
-        mid + '<div class="bx-note">' + esc(b.note) + '</div>';
-      box.appendChild(el);
-    });
-  }
-  renderBase();
-  $('#baseBox').addEventListener('click', e => {
-    const btn = e.target.closest('[data-lock]'); if (!btn) return;
-    const k = btn.dataset.lock;
-    if (lockedSet.has(k)) { lockedSet.delete(k); toast('已解锁——重蒸馏会重新统计覆盖'); }
-    else { lockedSet.add(k); toast('已锁定——重蒸馏保持这组基线'); }
-    renderBase();
-  });
-
-  /* 统计明细（九维全量只读——账本不丢，界面只留常用） */
-  const DETAILS = [
-    ['词法 lexicon', '形容 4.2/百字 · 副词 1.8/百字 · 四字短语 2.1/百字 · 名代比 1:2.3 · 偏好词 3 个 · 禁用词 1 个'],
-    ['句法 syntax', '平均句长 14.6 字 · 单句段 31% · 每段平均 2.4 句 · 疑问句 6.2% · 感叹句 1.1% · 句长分布 41/38/16/5'],
-    ['节奏 rhythm', '对话 48 · 动作 24 · 叙述 15 · 环境 7 · 内心独白 6（和＝100）'],
-    ['修辞 rhetoric', '比喻 0.8/百字 · 偏好白描 · 五感分布 听 40 / 触 30 / 视 20 / 嗅味 10'],
-    ['情绪表达 emotion', '直接陈述 12 · 动作生理 58 · 环境映射 22 · 内心独白 8（和＝100）'],
-    ['叙事 narrative', '视角第三人称限知 · 焦点角色 林拾（随主线走，不入卡） · 独白直入叙事流'],
-    ['对话 dialogue', '平均 18 字 · 打断 3.2 次/百字 · 潜台词 35% · 标签动作主导'],
-    ['衔接 cohesion', '连词 1.4/百字 · 过渡句 8% · 段桥动作与场景切换'],
-    ['动词 verb', '动作 52 · 心理 18 · 状态 30（和＝100） · 力度 strong']
-  ];
-  $('#cfgDetailBody').innerHTML = DETAILS.map(d =>
-    '<div class="det-row"><span class="dk">' + esc(d[0]) + '</span><span class="dv2">' + esc(d[1]) + '</span></div>').join('');
-  bindCfg('#cfgDetailHead', '#cfgDetailBody', '#cfgDetail');
 
   /* ═══ 按题材填文风（知识库勾选卡；c-style-kb-fill） ═══ */
   const kbModal = $('#kbModal');
@@ -1187,133 +902,37 @@
     toast('已经填进文风页了，别忘了保存。');
   });
 
-  /* ═══ 蒸馏流程（状态 B） ═══ */
-  $('#btnPortraitKeep').addEventListener('click', () => {
-    showReceipt('已落卡：文风指纹更新到 v3 · 画像已并入文风卡（可在字段里逐条改）', () => toast('已撤销（演示）：回退到落卡前'));
-    toast('画像已确认——六行基线更新了，写章时生效');
-    setView('card');
-    setTab('quant');
-  });
-  $('#btnPortraitRetry').addEventListener('click', () => {
-    toast('好——把不像的地方直接说出来（或再补几段样本），我重新学一次');
-  });
-  $('#btnRedistill').addEventListener('click', () => setView('distill'));
-  $('#fpEmptyGo').addEventListener('click', () => setView('distill'));
-  $('#btnFpHistory').addEventListener('click', () => toast('版本快照：v1 · 2026-09-02（首蒸 5,900 字）｜v2 · 2026-09-14（补样 7,214 字）——快照只读，可对照不可回写'));
-  $('#btnPortraitLater').addEventListener('click', () => {
-    setView('card');
-    toast('好——画像先留着，随时回来「重新蒸馏」继续确认');
-  });
-
-  /* ═══ 粘贴样本弹窗（c-style-paste-distill）：字数去空白、区间外禁提交 ═══ */
-  const pasteModal = $('#pasteModal');
-  const pasteText = $('#pasteText');
-  function openPaste() { pasteModal.classList.add('on'); updatePasteMeta(); pasteText.focus(); }
-  function closePaste() { pasteModal.classList.remove('on'); }
-  $('#fpEmptyPaste').addEventListener('click', openPaste);
-  $('#btnOpenPaste').addEventListener('click', openPaste);
-  $('#pasteCancel').addEventListener('click', closePaste);
-  $('#pasteBackdrop').addEventListener('click', closePaste);
-  function pasteChars(t) { return Array.from(t.replace(/\s/g, '')).length; }
-  function updatePasteMeta() {
-    const n = pasteChars(pasteText.value);
-    $('#pasteCount').textContent = n.toLocaleString();
-    const hint = $('#pasteHint');
-    const start = $('#pasteStart');
-    if (n === 0) { hint.textContent = '需 3,000–10,000 字'; hint.className = ''; start.disabled = true; }
-    else if (n < 3000) { hint.textContent = '还差 ' + (3000 - n).toLocaleString() + ' 字——再补一些你认可的文章'; hint.className = 'warn'; start.disabled = true; }
-    else if (n <= 10000) { hint.textContent = '区间内，可以开始蒸馏'; hint.className = 'ok'; start.disabled = false; }
-    else { hint.textContent = '超过 10,000 字——挑最有代表性的几章'; hint.className = 'warn'; start.disabled = true; }
-  }
-  pasteText.addEventListener('input', updatePasteMeta);
-  $('#pasteStart').addEventListener('click', () => {
-    const n = $('#pasteCount').textContent;
-    closePaste();
-    setView('distill');
-    toast('蒸馏中——按你粘贴的 ' + n + ' 字样本学，三步完成后出画像给你确认');
-  });
-
-  /* ═══ 回执条 ═══ */
-  let pendingUndo = null;
-  function showReceipt(text, undoFn) {
-    pendingUndo = undoFn;
-    $('#receiptText').textContent = text;
-    $('#receiptBar').hidden = false;
-  }
-  $('#receiptUndo').addEventListener('click', () => {
-    if (pendingUndo) pendingUndo();
-    $('#receiptBar').hidden = true; pendingUndo = null;
-  });
-
-  /* ═══ 右栏 AI 行（结果落中栏 sink；采纳才写回） ═══ */
-<!-- 已退役：$('#sinkCheck').hidden = true; -->
-  function renderCheck() {
-    const box = $('#sinkCheckFoot');
-    if (!box) return; // 演示节点已退役（AI 出卡确认弹窗）
-    box.innerHTML = '<div class="aiz-head">AI 体检 · 三区锚定 × 禁用词（同源）</div>' +
-      '<div class="chk-line"><span class="chk-name">身份 × 约束</span><span class="chk-res ok">达标</span><span class="chk-note">「不替角色感受」＋「不插旁白解释情感」——两条都在守同一条边界</span></div>' +
-      '<div class="chk-line"><span class="chk-name">身份 × 手法</span><span class="chk-res ok">达标</span><span class="chk-note">情绪外化手法与「冷静不冷漠」的身份一致</span></div>' +
-      '<div class="chk-line"><span class="chk-name">约束 × 手法</span><span class="chk-res warn">风险</span><span class="chk-note">「对话为主」＋「对话不超三回合」同时生效时，修真称谓传情的手法容易没空间——建议给称谓传情留一处例外</span></div>' +
-      '<div class="chk-line"><span class="chk-name">红线 × 禁用词</span><span class="chk-res ok">同源</span><span class="chk-note">「突然 ≤4 次/章」与禁用词组同一数据源——通用词句只在禁用词一处拦</span></div>' +
-      '<p style="margin:8px 0 0;font-size:11.5px;color:var(--muted);">只提醒不拦确认；点对应字段可去改。</p>' +
-      '<div class="ans-act"><button class="primary" type="button">重跑</button></div>';
-    box.hidden = false;
-    box.querySelector('.ans-act button').addEventListener('click', () => toast('已重跑 · 按当前四字段重新体检'));
-    try { box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) { /* jsdom 无实现 */ }
-  }
-
-  $$('[data-aiask]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const key = btn.dataset.aiask;
-      if (key === 's1') { setView('distill'); toast('蒸馏在左栏进行：交样本 → 画像确认 → 落卡'); return; }
-      if (key === 's3') { renderCheck(); return; }
-      if (key === 's4') {
-        const snapshot = JSON.stringify(shots);
-        shots = ['雨点砸在铁皮棚上，他没有抬头。', '等声音停下来，他的左臂已经不自然地垂在身侧。', '他把账合上，像合上一口棺材。'];
-        renderShots();
-        showReceipt('已提炼 3 条例句（来自第 09 / 11 / 12 章已归档正文）', () => {
-          shots = JSON.parse(snapshot); renderShots();
-          toast('已撤销，恢复提炼前例句');
-        });
-        toast('已从已归档正文提炼 3 条——不满意可在例句行里直接改');
-        return;
-      }
-      if (key === 's2') {
-        const snapshot = JSON.stringify({ style, edited });
-        style = {
-          role: '一个冷静但不冷漠的叙事者——贴着主角写，读者只知道他知道的事；情绪不直说，藏在动作与细节里。',
-          rules: [
-            '每章结尾必须有钩子，不能平铺直叙收尾',
-            '不在对话中插入旁白解释角色情感——修真语境里以气机与称谓传情',
-            '「突然」「猛然」「瞬间」每章不超过 4 次',
-            '不写无意义的日常——每个场景必须有冲突或信息推进'
-          ],
-          craft: [
-            '情绪通过动作表达：紧张时抠指甲、愤怒时反而轻声细语',
-            '环境感知融入角色行动：焦虑时看到的不是房间全貌，是出口、窗户、能当武器的东西',
-            '战斗用结果和后果描写代替过程：「等声音停下来，他的左臂已经不自然地垂在身侧」'
-          ]
-        };
-        edited = { role: false, rules: [], craft: [] };
-        renderAll();
-        setView('card');
-        showReceipt('已采纳「润色文字文风」：三区按题材文字文风＋简介重写（覆盖原内容，可撤销）', () => {
-          const s0 = JSON.parse(snapshot);
-          style = s0.style; edited = s0.edited;
-          renderAll();
-          toast('已撤销，恢复采纳前内容');
-        });
-        toast('已起草文字文风三区——每条都能改，锚定体检建议跑一遍');
-      }
+  /* ═══ 右栏 chips（起草文风＝助手出卡演示；按题材填文风＝知识库勾选卡） ═══ */
+  $('#btnDraftStyle').addEventListener('click', () => {
+    const snapshot = JSON.stringify({ style, edited });
+    style = {
+      role: '一个冷静但不冷漠的叙事者——贴着主角写，读者只知道他知道的事；情绪不直说，藏在动作与细节里。',
+      rules: [
+        '每章结尾必须有钩子，不能平铺直叙收尾',
+        '不在对话中插入旁白解释角色情感——修真语境里以气机与称谓传情',
+        '「突然」「猛然」「瞬间」每章不超过 4 次'
+      ],
+      craft: [
+        '情绪通过动作表达：紧张时抠指甲、愤怒时反而轻声细语',
+        '环境感知融入角色行动：焦虑时看到的不是房间全貌，是出口、窗户、能当武器的东西'
+      ]
+    };
+    edited = { role: false, rules: [], craft: [] };
+    renderAll();
+    showReceipt('已采纳「起草文风」：空区按书情补齐，你已写的内容不覆盖（可撤销）', () => {
+      const s0 = JSON.parse(snapshot);
+      style = s0.style; edited = s0.edited;
+      renderAll();
+      toast('已撤销，恢复采纳前内容');
     });
+    toast('已起草文风候选——每条都能改；三区有值时起草只补空区');
   });
+
 
   /* ═══ 底部动作 ═══ */
   $('#btnDraft').addEventListener('click', () => toast('「文风」已存草稿 · 未计入设定进度，随时回来继续'));
   $('#btnConfirm').addEventListener('click', () => {
     if ($('#fRole').value.trim().length === 0) { toast('先写叙事身份：一句话说清镜头多近、什么态度——这是每一章的地基'); return; }
-    $('#tabBadgeStyle').textContent = '已确认';
-    $('#tabBadgeStyle').className = 'badge done';
     toast('已确认「文风」· 设定树里下一项：伏笔');
   });
 
@@ -1321,7 +940,6 @@
   $$('.appbar .back').forEach(b => b.addEventListener('click', () => toast('演示稿：上部为现有设定页外壳——本稿只设计「文风」的中/右两栏')));
 
   renderAll();
-  setTab('text');
 })();
 </script>
 </body>

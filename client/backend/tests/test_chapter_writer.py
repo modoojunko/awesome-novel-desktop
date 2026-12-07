@@ -110,7 +110,8 @@ class TestUserMaterial:
         assert "世界铁律见指令恒定层" in prompt
 
     def test_shadow_override_block_in_user_not_system(self):
-        """章级文风影子：基线恒定层不动，命中行进 user 覆盖块并声明优先级。"""
+        """章级文风影子随蒸馏退役（c-style-quant-retire-draft-style）：存量
+        style_quant/style_shadow 数据留存不读——user 层无覆盖块、system 层无基线。"""
         ctx = ChapterContext()
         ctx.style_quant = {
             "confidence": 8,
@@ -123,12 +124,11 @@ class TestUserMaterial:
             "syntax": {"value": "平均句长8字", "reason": "回退章节奏加快"},
         }
         user = ctx.to_user_material()
-        assert "## 本章文风覆盖" in user
-        assert "覆盖指令恒定层中的文风基线" in user
-        assert "约 平均句长8字（本章覆盖：回退章节奏加快）" in user
+        assert "## 本章文风覆盖" not in user
+        assert "平均句长8字" not in user
         system = ctx.build_system_prompt()
         assert "本章覆盖" not in system
-        assert "约 平均句长13.2字" in system  # 基线原值保持
+        assert "平均句长13.2字" not in system  # 量化基线不再注入
 
     def test_no_shadow_no_override_block(self):
         ctx = ChapterContext()
@@ -340,14 +340,16 @@ class TestSystemPrompt:
         }
         a = ChapterContext()
         b = ChapterContext()
-        a.style_quant = base_quant
         a.characters = [{"name": "张三", "state": "调查中"}]
         a.previous_chapter_recap = "上章结尾……"
         a.required_changes = ["张三黑化"]
-        # 同一书级基线＋章级影子：影子只进 user 层，system 不动
+        # 存量量化/影子数据留存不读（蒸馏退役）——两层都不再出现，system 逐章一致
+        a.style_quant = base_quant
         b.style_quant = base_quant
         b.style_shadow = {"syntax": {"value": "平均句长8字", "reason": "支线章"}}
         assert a.build_system_prompt() == b.build_system_prompt()
+        assert "平均句长13字" not in a.build_system_prompt()
+        assert "平均句长8字" not in b.to_user_material()
 
     def test_new_character_changes_system_once_user_carries_appearance(self):
         """c-cast-user-only：新增配角 system 逐字节不变；出场角色走 user 层。

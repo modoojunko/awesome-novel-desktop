@@ -153,14 +153,13 @@ def _snapshot_complete(ent) -> bool:
 _TIER_ALIAS = {"monthly": "pro", "quarterly": "pro", "yearly": "pro", "lifetime": "pro"}
 # v2（tier-plan-four-tiers，2026-10-05 拍板）——与 docs/contracts/entitlement-defaults.json
 # 逐键对拍（tests/test_entitlement_sync.py 3.6）。trial=pro 同权含朱雀（ai-detect 留 PRO）；
-# style-suggest（文风建议，标准）/style-quant（文风蒸馏，MAX）已拆 key。
+# style-suggest/style-quant 已随蒸馏退役（c-style-quant-retire-draft-style）。
 STANDARD_FALLBACK = {
     "none":     {"features": [], "limits": {"max_projects": 1}},
     "free":     {"features": [], "limits": {"max_projects": 1}},
     "standard": {"features": ["ai-plan",
                             "chapter-review",
                             "settings-ai-fields",
-                            "style-suggest",
                             "outline-advanced-fields",
                             "ai-model",
                             "assistant-execute"],
@@ -168,7 +167,6 @@ STANDARD_FALLBACK = {
     "pro":      {"features": ["ai-plan",
                             "chapter-review",
                             "settings-ai-fields",
-                            "style-suggest",
                             "outline-advanced-fields",
                             "ai-model",
                             "assistant-execute",
@@ -181,7 +179,6 @@ STANDARD_FALLBACK = {
     "max":      {"features": ["ai-plan",
                             "chapter-review",
                             "settings-ai-fields",
-                            "style-suggest",
                             "outline-advanced-fields",
                             "ai-model",
                             "assistant-execute",
@@ -194,13 +191,11 @@ STANDARD_FALLBACK = {
                             "human-taste",
                             "assistant-diverge",
                             "ai-plot",
-                            "style-quant",
                             "deconstruct-import"],
                  "limits": {"max_projects": None}},
     "trial":    {"features": ["ai-plan",
                             "chapter-review",
                             "settings-ai-fields",
-                            "style-suggest",
                             "outline-advanced-fields",
                             "ai-model",
                             "assistant-execute",

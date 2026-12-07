@@ -136,13 +136,10 @@ def _material(kind: str, chapter: dict, ctx) -> str:
         if story:
             blocks.append(story)
     if kind in ("style_consistency", "style_deviations"):
-        from settings.render import quant_section, style_section
+        from settings.render import style_section
 
         style_lines = [style_section(ctx.style_setting)]
-        q = quant_section(ctx.style_quant, ctx.style_shadow)
-        if q:
-            style_lines.append(q)
-        blocks.append("【全书文风基线】\n" + "\n".join(x for x in style_lines if x))
+        blocks.append("【全书文风】\n" + "\n".join(x for x in style_lines if x))
     return "\n\n".join(blocks)
 
 

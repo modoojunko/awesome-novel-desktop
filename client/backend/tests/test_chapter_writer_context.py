@@ -407,10 +407,12 @@ def test_material_markdown_skeleton():
         "【角色初始状态】",
         "【活跃伏笔】",
         "【约束红线（最高优先级，任何压缩不得删改）】",
-        "【文风例句（案例段原料）】",
         "【文风示范段（本书原文摘录）】",
     ):
         assert label in md
+    # 例句段随例句字段退役、量化段随蒸馏退役（c-style-quant-retire-draft-style）
+    assert "【文风例句" not in md
+    assert "量化文风基线" not in md
     # 场景原材料块随场景卡退役（c-og-slim-v2）
     assert "【场景原材料】" not in md
     assert "字数要求：写故事至少 1800 字" in md

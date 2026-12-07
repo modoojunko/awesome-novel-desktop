@@ -28,8 +28,6 @@ export type FeatureKey =
   | "outline-advanced-fields"
   | "ai-plan"
   | "chapter-review"
-  | "style-suggest"
-  | "style-quant"
   | "ai-generate"
   | "prompt-panel"
   | "ai-model"
@@ -61,7 +59,6 @@ export const FEATURES: Record<FeatureKey, { minTier: TierKey }> = {
   "outline-advanced-fields": { minTier: "pro" },
   "ai-plan": { minTier: "pro" },
   "chapter-review": { minTier: "pro" },
-  "style-suggest": { minTier: "pro" },
   "ai-generate": { minTier: "pro" },
   "prompt-panel": { minTier: "pro" },
   "ai-detect": { minTier: "pro" },
@@ -73,7 +70,6 @@ export const FEATURES: Record<FeatureKey, { minTier: TierKey }> = {
   "human-taste": { minTier: "max" },
   "ai-plot": { minTier: "max" },
   "assistant-diverge": { minTier: "max" },
-  "style-quant": { minTier: "max" },
   "deconstruct-import": { minTier: "max" },
 };
 

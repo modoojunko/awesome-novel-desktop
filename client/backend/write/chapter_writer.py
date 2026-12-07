@@ -43,8 +43,6 @@ from settings.character_model import (
     WRITE_STATE_KEYS as _WRITE_STATE_KEYS,
 )
 from settings.render import (
-    quant_section,
-    shadow_override_lines,
     style_section,
 )
 from settings.world_model import render_red_lines
@@ -557,9 +555,6 @@ class ChapterContext:
         self.story_arc = ""
         self.world_setting = {}
         self.style_setting = {}
-        self.style_quant = {}
-        # 本章文风影子（chapter-style-shadow）：命中行覆盖基线渲染；直建 ctx 默认空
-        self.style_shadow: dict = {}
         self.hooks = []
         # 全书角色档案（c-write-prompt-layering 装、c-cast-split-user-layer 拆、
         # c-cast-user-only 收尾）：system 层零人物档案，主角卡进「本章视点角色」、
@@ -630,12 +625,6 @@ class ChapterContext:
         style_sec = style_section(self.style_setting)
         if style_sec:
             blocks.append(f"【文风】\n{style_sec}")
-        quant = quant_section(self.style_quant, self.style_shadow)
-        if quant:
-            blocks.append(quant)
-        few_shot = self._few_shot_examples()
-        if few_shot:
-            blocks.append("【文风例句（案例段原料）】\n" + "\n".join(f"- {s}" for s in few_shot))
         samples = self._style_samples()
         if samples:
             blocks.append(
@@ -737,14 +726,6 @@ class ChapterContext:
 
         return "\n\n".join(blocks)
 
-    def _few_shot_examples(self) -> list[str]:
-        raw = self.style_setting.get("few_shot_examples")
-        if isinstance(raw, str):
-            raw = [raw]
-        if not isinstance(raw, list):
-            return []
-        return [str(s).strip() for s in raw if str(s).strip()][:3]
-
     def _style_samples(self) -> list[str]:
         # 成段示范段（c-deconstruct-style-transfer）：拆书原文摘录，正文笔法最高依据；
         # 取前 3 条保 system 恒定层逐章一致（缓存生命线），不轮换。
@@ -801,10 +782,9 @@ class ChapterContext:
         """写正文 system 恒定层：由本书设定组装，逐章字节一致（缓存生命线）。
 
         恒定承诺的失效源只有设定变更/换卷（c-cast-user-only 后任意角色增改
-        都不改本层字节）；章级差异（出场状态、角色档案、文风影子、前情）一律经
+        都不改本层字节）；章级差异（出场状态、角色档案、前情）一律经
         to_user_material 传递。空段整节跳过——恒定层不出空节；
         世界观走全量通道（势力/历史/细节不裁剪、无「另有 N 条从略」）；
-        文风影子 SHALL NOT 进本层（user 层覆盖块承接）。
         """
         from prompt.context import render_template
         from prompts import load_layers
@@ -816,15 +796,6 @@ class ChapterContext:
         style_sec = style_section(self.style_setting)
         if style_sec:
             style_rows.append(style_sec)
-        # 量化基线不带影子（影子命中行走 user 层覆盖块，见 to_user_material）
-        quant = quant_section(self.style_quant)
-        if quant:
-            style_rows.append(quant)
-        few_shot = self._few_shot_examples()
-        if few_shot:
-            style_rows.append(
-                "文风例句（参考语感）：\n" + "\n".join(f"- {s}" for s in few_shot)
-            )
         samples = self._style_samples()
         if samples:
             # F-1 分源（c-kb-book-scope）：kb-genre 来源＝题材示例（只学笔法、专名禁入）；
@@ -989,15 +960,6 @@ class ChapterContext:
         if supporting:
             lines.append("## 本章出场角色")
             lines.append(supporting)
-            lines.append("")
-
-        # 章级文风影子覆盖块（chapter-style-shadow）：基线恒定层不动，命中行在此
-        # 覆盖并声明优先级；无影子章整块缺省，system 逐章一致不受影响。
-        shadow_hits = shadow_override_lines(self.style_quant, self.style_shadow)
-        if shadow_hits:
-            lines.append("## 本章文风覆盖")
-            lines.append("以下维度以本章值为准，覆盖指令恒定层中的文风基线：")
-            lines.extend(shadow_hits)
             lines.append("")
 
         # Active hooks（[编号]＋优先级前缀，与素材包渲染器同口径）
@@ -1172,9 +1134,6 @@ async def build_chapter_context(
     from settings.style_model import read_style_migrated
 
     ctx.style_setting = await read_style_migrated(root_path)
-    from filesystem.paths import STYLE_QUANT_PATH
-
-    ctx.style_quant = await get_storage().read_yaml(root_path, STYLE_QUANT_PATH) or {}
     ctx.world_setting = (
         await get_storage().read_yaml(root_path, "settings/world-setting.yaml") or {}
     )
@@ -1198,10 +1157,6 @@ async def build_chapter_context(
     from workflow.engine import load_chapter
 
     chapter = await load_chapter(root_path, chapter_ref) or {}
-    # 本章文风影子（chapter-style-shadow）：章 YAML 的 style_shadow（回退/支线同款直出）
-    ctx.style_shadow = chapter.get("style_shadow") or {}
-    if not isinstance(ctx.style_shadow, dict):
-        ctx.style_shadow = {}
     ctx.chapter_outline = chapter.get("outline", {})
     if not isinstance(ctx.chapter_outline, dict):
         ctx.chapter_outline = {}

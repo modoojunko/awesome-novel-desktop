@@ -622,7 +622,7 @@ async def _stream_chat(
         # 档位闸（三档：标准免费只读；PRO=AI 写手；MAX=写作秘书）
         _MAX_ONLY = {
             "human-taste", "image-generate", "assistant-diverge",
-            "ai-plot", "style-quant", "deconstruct-import",
+            "ai-plot", "deconstruct-import",
         }
         tier_required = "max" if tool.feature_key in _MAX_ONLY else "pro"
         if tool.feature_key and not ai_access_granted(tool.feature_key):

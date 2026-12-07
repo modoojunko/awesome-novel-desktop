@@ -26,21 +26,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auth_local.service import STANDARD_FALLBACK  # noqa: E402
 from main import app  # noqa: E402
 
-# 关键档位 key：各须有 ≥1 个端点消费点（免费键不设——ai-model 等免费能力无端点门）
-REQUIRED_CONSUMERS = (
+# 关键档位 key：各须有 ≥1 个端点消费点（免费键不设——ai-model 等免费能力无端点门；
+# style-quant/style-suggest 已随蒸馏退役，c-style-quant-retire-draft-style）
+REQUIRED_CONSUMERS = {
     "ai-plan",
     "chapter-review",
-    "settings-ai-fields",
-    "style-suggest",
-    "style-quant",
     "ai-generate",
     "prompt-panel",
     "ai-plot",
     "ai-detect",
-    "image-generate",
+    "settings-ai-fields",
     "deconstruct",
     "deconstruct-import",
-)
+}
 
 
 def _iter_api_routes(routes):
