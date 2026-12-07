@@ -4,7 +4,6 @@
 - 存量 anti-ai KV 惰性迁移（齐全/幂等/删词不回灌/原键保留可回滚/新书无感）
 - 双源去重（幽灵键 fatigue_words ＋ anti-ai 同批）
 - 注入与体检单源（未进设定页直接体检不假通过）
-- append_banned_words（NFKC 去重/满表静默丢弃/返回新增数）
 - put_style 两键读写回路与 tic dict 专用归一
 """
 
@@ -14,7 +13,6 @@ import pytest
 from filesystem.storage import get_storage
 from settings.style_model import (
     BANNED_MIGRATED_KEY,
-    append_banned_words,
     normalize_style,
     put_style,
     read_style,
@@ -155,42 +153,6 @@ class TestSingleSourceConsumers:
         assert tics["over_threshold"].get("不是而是句式") == 4
 
 
-# ── append_banned_words（蒸馏改目标）────────────────────────────────────
-
-
-class TestAppendBannedWords:
-    def test_append_dedupe_and_count(self):
-        root = _tmp_root()
-        _run_async(
-            get_storage().write_yaml(
-                root, "settings/writing-style.yaml", {"role": "r", "banned_words": ["突然"]}
-            )
-        )
-        added = _run_async(append_banned_words(root, ["突然", "ｓｕｄｄｅｎ", "眸子"]))
-        assert added == 2
-        doc = read_style(_run_async(get_storage().read_yaml(root, "settings/writing-style.yaml")))
-        assert doc["banned_words"] == ["突然", "ｓｕｄｄｅｎ", "眸子"]
-
-    def test_full_table_silent_drop(self):
-        root = _tmp_root()
-        words = [f"词{i:03d}" for i in range(100)]
-        _run_async(
-            get_storage().write_yaml(
-                root, "settings/writing-style.yaml", {"role": "r", "banned_words": words}
-            )
-        )
-        added = _run_async(append_banned_words(root, ["新词甲", "新词乙"]))
-        assert added == 0
-        doc = _run_async(read_style_migrated(root))
-        assert len(doc["banned_words"]) == 100
-        assert "新词甲" not in doc["banned_words"]
-
-    def test_bad_input_returns_zero(self):
-        root = _tmp_root()
-        assert _run_async(append_banned_words(root, [])) == 0
-        assert _run_async(append_banned_words(root, None)) == 0
-        assert _run_async(append_banned_words(root, ["", "  "])) == 0
-
 
 # ── 评审修复回归（P1-1/P1-2/P1-3）────────────────────────────────────
 
@@ -208,10 +170,15 @@ class TestReviewFixes:
             )
         )
         _run_async(s.write_yaml(root, "settings/anti-ai.yaml", ANTI_AI_DOC))
-        # 迁移前：蒸馏 commit append 两个词（无标记位）
-        added = _run_async(append_banned_words(root, ["蒸馏词甲", "蒸馏词乙"]))
-        assert added == 2
-        # 之后任意迁移感知读：anti 模板词并入，蒸馏词仍在
+        # 迁移前：风格 KV 已带两个词（旧蒸馏并入来源已退役——直写等价种子）
+        _run_async(
+            s.write_yaml(
+                root,
+                "settings/writing-style.yaml",
+                {"role": "r", "banned_words": ["蒸馏词甲", "蒸馏词乙"]},
+            )
+        )
+        # 之后任意迁移感知读：anti 模板词并入，已有词仍在
         doc = _run_async(read_style_migrated(root))
         assert "蒸馏词甲" in doc["banned_words"]
         assert "蒸馏词乙" in doc["banned_words"]
