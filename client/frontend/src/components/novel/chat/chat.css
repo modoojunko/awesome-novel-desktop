@@ -1051,8 +1051,12 @@ aside.col-ai:not(.as-drawer) {
   overflow: hidden;
 }
 
-/* Aui2Dock chips：换行布局＋横向滚动兜底（防撑爆右栏） */
-.chatdock.aui2 .chatdock-chips {
+/* Aui2Dock chips：换行布局＋横向滚动兜底（防撑爆右栏）
+   双类提权（同 cd-ctx 手法）：chips 在 agentscope ConfigProvider 的 ant-app
+   包裹层内，是 .chatdock-head + div > *（0,3,1）的直系目标——单类 flex:none
+   (0,3,0) 压不过它的 flex:1，行被撑到 max-height 96，按钮 align-stretch 成
+   77px 高＋999px 圆角＝椭圆巨钮（12-07 boss 截图＋活页实测 flex 1 1 0% 实锤）。 */
+.chatdock.aui2 .chatdock-chips.chatdock-chips {
   flex: none;
   display: flex;
   flex-wrap: wrap;

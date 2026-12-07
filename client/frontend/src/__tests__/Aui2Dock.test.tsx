@@ -557,11 +557,12 @@ describe("Aui2Dock tool_hint 一次性（c-agent-writing-flow-context）", () =>
     );
     await screen.findByTestId("aui2-dock");
     const sse = captureStream();
-    // 第一次：chip 触发（铺这一卷）→ tool_hint 随本次发送携带
-    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    // 第一次：chip 触发（卷纲体检——零必填工具照旧 prime；铺这一卷已改 no_prime
+    // 不发 hint，见「chips tool_hint 契约」组）→ tool_hint 随本次发送携带
+    fireEvent.click(screen.getByTestId("aui2-chip-check_consistency"));
     await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalledTimes(1));
     expect(chatApiState.streamAssistantChat.mock.calls[0][1]).toMatchObject({
-      tool_hint: { tool: "draft_volume_expand" },
+      tool_hint: { tool: "check_consistency" },
     });
     sse.done();
     await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull());
@@ -1301,6 +1302,45 @@ describe("Aui2Dock 过程进度行与工具参数（c-agent-process-progress）"
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// chips tool_hint 契约（12-07 boss 实锤：起草主线空参 prime，draft_arc 必填
+// action 被校验打回产「参数不符合格式」错误卡）：必填参数随 hint 走；no_prime
+// 的 chips 不发 hint（参数要模型按书情现想），指令照发。
+describe("Aui2Dock chips tool_hint 契约", () => {
+  const ARC_SCOPE: ChatPageScope = {
+    view: "advanced-settings",
+    chapterRef: null,
+    volumeSelId: null,
+    emptyBook: false,
+    settingPanel: "arc",
+  };
+
+  it("起草主线 chip：hint 带 tool=draft_arc＋args.action=draft", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const sse = captureStream();
+    render(<Aui2Dock projectId="p1" page="设定 · 主线" scope={ARC_SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_arc"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    const body = chatApiState.streamAssistantChat.mock.calls[0][1] as Record<string, unknown>;
+    expect(body.tool_hint).toEqual({ tool: "draft_arc", args: { action: "draft" } });
+    expect(body.message).toBe("帮我起草主线。");
+    sse.done();
+  });
+
+  it("铺这一卷 chip（no_prime）：不发 hint，指令照发", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    const sse = captureStream();
+    render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    const body = chatApiState.streamAssistantChat.mock.calls[0][1] as Record<string, unknown>;
+    expect(body.tool_hint).toBeUndefined();
+    expect(body.message).toBe("帮我铺这一卷的卷纲。");
+    sse.done();
   });
 });
 

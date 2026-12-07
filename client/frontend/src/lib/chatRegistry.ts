@@ -14,6 +14,10 @@ export interface ChatChip {
   /** 结构化触发参数（c-tool-flow 批2 tool_hint）：点击时随指令 prime 首步——
    *  flash 弱模型从话术猜参数不可靠（实锤 draft_worldbuilding 空参被校验打回） */
   args?: Record<string, unknown>;
+  /** true＝不发 tool_hint：必填参数得靠模型按书情现想的工具（铺卷的 line、
+   *  起名的 kind 等）——空参 prime 必被参数校验打回，白吃一步还产「参数不符
+   *  合格式，未执行」错误卡（12-07 boss 实锤 draft_arc 缺 action）。 */
+  no_prime?: boolean;
   /** 富交互入口（AiModal/抽卡/推演等既有弹窗）：点 chip 由宿主开弹窗，不发指令 */
   open?: string;
   /** 行级门控（features.ts key；无＝免费可用/读类） */
@@ -101,7 +105,9 @@ const REGISTRATIONS: ChatPageRegistration[] = [
         ? "第一卷还空着，说说你的目标，我来铺。"
         : "这一卷想从哪里开始、到哪里收住？给我一句话，我来铺结构。",
     chips: () => [
-      { key: "draft_volume_expand", label: "铺这一卷", command: "帮我铺这一卷的卷纲。" },
+      // 铺这一卷不发 hint：draft_volume_expand 必填 line（这一卷的目标句），
+      // chip 点下去没有这句话——得模型按设定现想（no_prime 口径，见 ChatChip）
+      { key: "draft_volume_expand", label: "铺这一卷", command: "帮我铺这一卷的卷纲。", no_prime: true },
       { key: "draft_chapter_split", label: "拆下一章", command: "照卷纲拆下一章。" },
       { key: "check_consistency", label: "卷纲体检", command: "给这一卷做个体检。" },
     ],
@@ -113,7 +119,7 @@ const REGISTRATIONS: ChatPageRegistration[] = [
     greeting: () =>
       "这本书记录里的主线还差一句「主角最终变成什么样」。补上后起草的角色会更贴；现在也可以先起草，要我试试吗。",
     chips: () => [
-      { key: "draft_arc", label: "起草主线", command: "帮我起草主线。" },
+      { key: "draft_arc", label: "起草主线", command: "帮我起草主线。", args: { action: "draft" } },
       { key: "check_consistency", label: "一致性体检", command: "做一次一致性体检。" },
     ],
   },
@@ -128,7 +134,8 @@ const REGISTRATIONS: ChatPageRegistration[] = [
       const byTab: Record<string, ChatChip[]> = {
         og: [
           { key: "draft_chapter_split", label: "拆下一章", command: "照卷纲拆下一章。" },
-          { key: "draft_chapter_plot", label: "本章剧情", command: "给本章出三版剧情清单。" },
+          // 章级注册只在 chapterRef 非空时命中——ref 直接随 hint 走（必填参数）
+          { key: "draft_chapter_plot", label: "本章剧情", command: "给本章出三版剧情清单。", args: { chapter_ref: s.chapterRef ?? "" } },
           { key: "check_consistency", label: "体检", command: "给本章做一次体检。" },
           { key: "simulate_plot", label: "剧情推演", command: "给我这一章做剧情推演。" },
           { key: "draw_plot_cards", label: "剧情抽卡", command: "给我抽三张剧情提案卡。" },
@@ -208,14 +215,14 @@ export const SETTINGS_PANEL_CHIPS: Record<string, ChatChip[]> = {
     { key: "settings_genre_battlefield", label: "定对手", command: "全书主要斗的是什么？给对抗物候选。" },
   ],
   intro: [
-    { key: "settings_intro", label: "起草简介", command: "按三问帮我起草简介，出三条候选。" },
+    { key: "settings_intro", label: "起草简介", command: "按三问帮我起草简介，出三条候选。", args: { action: "draft" } },
   ],
   foreshadow: [
     { key: "settings_hooks_draft", label: "起草伏笔", command: "按我的简介＋题材＋世界，起草几条伏笔候选，配收束章。" },
     { key: "settings_hooks_check", label: "埋坑体检", command: "扫一遍活跃伏笔和已写章纲，埋了没还的点名。" },
   ],
   arc: [
-    { key: "draft_arc", label: "起草主线", command: "帮我起草主线。" },
+    { key: "draft_arc", label: "起草主线", command: "帮我起草主线。", args: { action: "draft" } },
     { key: "check_consistency", label: "主线自检", command: "做一次主线自检。" },
   ],
   world: (
@@ -230,13 +237,14 @@ export const SETTINGS_PANEL_CHIPS: Record<string, ChatChip[]> = {
     args: { topic: label },
   })),
   chars: [
-    { key: "draft_character", label: "捏个角色", command: "按现有角色和主线，出一个新角色草案。" },
-    { key: "diverge_character_group", label: "来群角色", command: "发散一群角色草案给我挑。" },
-    { key: "draft_names", label: "起名字", command: "给我出几个角色名候选。" },
+    // 三颗都不发 hint：fields/premise/kind 要模型按现有角色和主线现想（no_prime）
+    { key: "draft_character", label: "捏个角色", command: "按现有角色和主线，出一个新角色草案。", no_prime: true },
+    { key: "diverge_character_group", label: "来群角色", command: "发散一群角色草案给我挑。", no_prime: true },
+    { key: "draft_names", label: "起名字", command: "给我出几个角色名候选。", no_prime: true },
     { key: "check_consistency", label: "一致性体检", command: "做一次一致性体检。" },
   ],
   default: [
-    { key: "draft_arc", label: "起草主线", command: "帮我起草主线。" },
+    { key: "draft_arc", label: "起草主线", command: "帮我起草主线。", args: { action: "draft" } },
     { key: "check_consistency", label: "主线自检", command: "做一次主线自检。" },
   ],
 };
