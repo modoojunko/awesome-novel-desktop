@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { matchRegistration, registrationsForTest, threadKeyOf, validateRegistrations, type ChatPageRegistration } from "@/lib/chatRegistry";
+import { SETTINGS_PANEL_CHIPS, matchRegistration, registrationsForTest, threadKeyOf, validateRegistrations, type ChatChip, type ChatPageRegistration, type ChatPageScope } from "@/lib/chatRegistry";
 
 describe("chatRegistry 每页注册制", () => {
   it("工作台卷页命中 workbench.volume（卷页与书主页共用）", () => {
@@ -161,5 +161,110 @@ describe("chatRegistry 兜底分支（同上补面）", () => {
       } as unknown as ChatPageRegistration,
     ];
     expect(() => validateRegistrations(bad)).toThrow(/未登记的能力/);
+  });
+});
+
+
+// =========================================================================
+// chips×工具必填参数护栏（12-07 boss 实锤：点「起草主线」chips 空参 prime，
+// draft_arc 必填 action 被参数校验打回——白吃一步还产「参数不符合格式，未
+// 执行」错误卡，随后模型才自救重调）。全量 command chips 对着必填表盘一遍：
+// 要么 args 带齐必填参数，要么 no_prime（参数要模型按书情现想，不 prime）。
+// ⚠ REQUIRED 表是后端 assistant/tools_*.py parameters.required 的镜像——
+// 后端给工具加/改必填参数时必须同步这里，否则本护栏拦不住新漂移。
+// =========================================================================
+describe("chatRegistry chips×工具必填参数护栏", () => {
+  const REQUIRED: Record<string, readonly string[]> = {
+    draft_arc: ["action"],
+    settings_intro: ["action"],
+    draft_chapter_plot: ["chapter_ref"],
+    draft_volume_expand: ["line"],
+    diverge_character_group: ["premise"],
+    draft_names: ["kind"],
+    draft_character: ["fields"],
+    draft_worldbuilding: ["topic"],
+    // 零必填工具——显式列出，防新 chip key 漏登记悄悄溜过
+    check_consistency: [],
+    draft_chapter_split: [],
+    settings_og_fill: [],
+    simulate_plot: [],
+    draw_plot_cards: [],
+    review_cast: [],
+    kb_search: [],
+    ai_write: [],
+    settings_genre_core_promise: [],
+    settings_genre_forbidden_list: [],
+    settings_genre_cost_ratio: [],
+    settings_genre_battlefield: [],
+    settings_hooks_draft: [],
+    settings_hooks_check: [],
+  };
+
+  /** 全量收集 command 型 chip（open 型由宿主开弹窗，不走工具，跳过） */
+  function allCommandChips(): Array<{ chip: ChatChip; from: string }> {
+    const base = { chapterRef: null, volumeSelId: null, emptyBook: false };
+    const scopes: Array<[string, ChatPageScope]> = [
+      ["workbench.volume", { view: "workbench", ...base }],
+      ["archives.preview", { view: "archives", ...base }],
+      ["workbench.chapter/og", { view: "workbench", chapterRef: "vol-1-ch-1", volumeSelId: null, emptyBook: false, chapterTab: "og" }],
+      ...(["prose", "settings", "style", "relations", "hooks", "actions"] as const).map(
+        (t): [string, ChatPageScope] => [
+          `workbench.chapter/${t}`,
+          { view: "workbench", chapterRef: "vol-1-ch-1", volumeSelId: null, emptyBook: false, chapterTab: t },
+        ],
+      ),
+      ...(["genre", "intro", "foreshadow", "arc", "world", "chars", "style", "unknown-panel"] as const).map(
+        (p): [string, ChatPageScope] => [
+          `advanced-settings/${p}`,
+          { view: "advanced-settings", ...base, settingPanel: p },
+        ],
+      ),
+    ];
+    const out: Array<{ chip: ChatChip; from: string }> = [];
+    for (const [from, scope] of scopes) {
+      const reg = matchRegistration(scope);
+      for (const chip of reg?.chips(scope) ?? []) {
+        if (!chip.open && chip.command) out.push({ chip, from });
+      }
+    }
+    // 面板按钮单一文案源（autoAsk 纯文本不发 hint）也盘一遍：同一份对象若被
+    // 挪去当 dock chips，必填契约不能丢
+    for (const [panel, chips] of Object.entries(SETTINGS_PANEL_CHIPS)) {
+      for (const chip of chips) {
+        if (!chip.open && chip.command) out.push({ chip, from: `panel:${panel}` });
+      }
+    }
+    return out;
+  }
+
+  it("每颗 command chip：key 必须已登记；必填参数要么带齐要么 no_prime", () => {
+    const chips = allCommandChips();
+    expect(chips.length).toBeGreaterThan(10);
+    for (const { chip, from } of chips) {
+      const required = REQUIRED[chip.key];
+      expect(required, `chip ${chip.key}（${from}）未登记进必填表——后端加了新工具/新 chip 要同步这张表`).toBeDefined();
+      if (chip.no_prime) continue;
+      for (const key of required) {
+        expect(
+          chip.args != null && key in chip.args,
+          `chip ${chip.key}（${from}）缺必填参数 ${key}——空参 prime 会被校验打回产「参数不符合格式」错误卡`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("起草主线 chips 全带 action=draft；四颗现想型 chips 声明 no_prime", () => {
+    const arcs = allCommandChips().filter(({ chip }) => chip.key === "draft_arc");
+    expect(arcs.length).toBeGreaterThanOrEqual(3); // chars 注册＋arc/default 面板（含单一源重复面）
+    for (const { chip, from } of arcs) {
+      expect(chip.args, `draft_arc（${from}）`).toEqual({ action: "draft" });
+    }
+    const noPrime = allCommandChips().filter(({ chip }) => chip.no_prime).map(({ chip }) => chip.key);
+    expect([...new Set(noPrime)].sort()).toEqual([
+      "diverge_character_group", // d-i < d-r：字典序 diverge 在 draft 前
+      "draft_character",
+      "draft_names",
+      "draft_volume_expand",
+    ]);
   });
 });
