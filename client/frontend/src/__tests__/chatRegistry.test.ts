@@ -183,6 +183,7 @@ describe("chatRegistry chips×工具必填参数护栏", () => {
     draft_names: ["kind"],
     draft_character: ["fields"],
     draft_worldbuilding: ["topic"],
+    draft_style: [], // 零参数——书情与知识库参考由核自取（免发提示词包）
     // 零必填工具——显式列出，防新 chip key 漏登记悄悄溜过
     check_consistency: [],
     draft_chapter_split: [],
