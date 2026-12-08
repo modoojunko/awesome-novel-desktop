@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page, type Request, type APIRequestContext } from "@playwright/test";
-import { cleanupSessionNovels, stableClick } from "./helpers";
+import {  cleanupSessionNovels, stableClick, e2eDataPath } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================
@@ -21,14 +21,7 @@ import { entitlementFor } from "./tier-features";
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19000/api/web";
 const ORIGIN = process.env.E2E_BASE_URL || "http://localhost:5174";
 // docker C端 后端的 config.json（bind mount .docker-data/client → /app/data）
-const CONFIG_PATH = path.join(
-  process.cwd(),
-  "..",
-  "..",
-  ".docker-data",
-  "client",
-  "config.json",
-);
+const CONFIG_PATH = e2eDataPath("client", "config.json");
 
 /** S端 注册并登录，返回 JWT。 */
 async function sRegisterAndLogin() {
@@ -93,6 +86,10 @@ async function setupSession(
   const { token, username } = await sRegisterAndLogin();
   const restore = await writeOAuthSession(token, username, tier);
   await page.addInitScript((t) => localStorage.setItem("auth_token", t), token);
+  // 独立栈首访免扰（c-boot-splash-white-flash-fix 判例）：写作能力卡不拦「新建作品」
+  await page.addInitScript(() =>
+    localStorage.setItem("pack-modal-dismissed", JSON.stringify({ install: true })),
+  );
   await page.route("**/api/auth/check-auth", (r) =>
     r.fulfill({ json: { code: 0, data: { token, username, tier } } }),
   );
@@ -160,6 +157,8 @@ async function openHooks(
       title: "火场遗页",
     });
   }
+  // 左栏树在挂载时取卷章树——备料（本函数或用例自建）都发生在挂载后，一律 reload 重取
+  await page.reload();
   await page.locator(".col-tree .ch").first().click();
   const listLoaded = page.waitForResponse(
     (r) => r.request().method() === "GET" && r.url().includes("/hooks"),
@@ -441,13 +440,14 @@ test.describe.serial("伏笔台账（真表 novel_hooks · 写作台维护区）
       const pid = await createNovel(page, `伏笔空${Date.now() % 100000}`);
       await openHooks(page, request, token, pid);
 
-      // 空态：主出口 + AI 旁路（「编辑区零 AI 按钮」唯一例外）；指引指向本页签维护区
+      // 空态两层：投影区空态文案指向本页签维护区（不再「到设定·伏笔里登记」）；
+      // 维护区卡＝主出口 + AI 旁路（「编辑区零 AI 按钮」唯一例外）
+      await expect(
+        page.getByText("还没有伏笔条目。在下方台账里添加第一条，或让 AI 起草。"),
+      ).toBeVisible();
       await expect(page.locator('[data-od-id="empty-hooks"]')).toBeVisible();
       await expect(page.locator('[data-od-id="btn-empty-add"]')).toBeVisible();
       await expect(page.locator('[data-od-id="btn-empty-ai"]')).toBeVisible();
-      await expect(page.locator('[data-od-id="empty-hooks"]')).toContainText(
-        "在下方台账里添加第一条",
-      );
 
       // 徽标三态之一：还没有伏笔（empty）
       await expect(page.locator('[data-od-id="badge-hooks-state"]')).toHaveText(

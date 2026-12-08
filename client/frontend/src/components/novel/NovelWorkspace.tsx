@@ -43,7 +43,7 @@ import { useWorkbench } from "@/hooks/useWorkbench";
 import { useOutline } from "@/hooks/useOutline";
 import { useProject } from "@/hooks/useProject";
 import { useNovelState } from "@/hooks/useNovelState";
-import { useOnboarding } from "@/hooks/useOnboarding";
+import {  useOnboarding, SETTINGS_TOTAL } from "@/hooks/useOnboarding";
 import { GENRE_PENDING_LABEL } from "@/lib/genreVocab";
 import { useTier, useFeature } from "@/hooks/useTier";
 import type { FeatureKey } from "@/lib/features";
@@ -64,7 +64,7 @@ import { chapterNoOf, nextVolNo as nextVolumeNo, parseChapterRef, volNoOf } from
 // ---------------------------------------------------------------------------
 // NovelWorkspace — book.html 复刻（PR 3：壳 + 大纲树 + 章对象工作台）
 //   appbar（行头归一：logo 即返回 · 书名双击改名 · 题材 · 当前主线定位 · 账户胶囊）
-//   modnav（设定 N/7 · 写作 N/N 章纲 · 预览，默认写作视图）
+//   modnav（设定 N/6 · 写作 N/N 章纲 · 预览，默认写作视图）
 //   写作 = three-col（树 / 中栏 / 右栏）常驻挂载（.view.on 切换保正文脏状态）
 //   设定 = two-col（SettingsView，PR 4 复刻 #viewSettings）
 //   预览 = 只读树 + 只读排版（PR 4 复刻 #viewPreview）
@@ -1258,7 +1258,7 @@ export default function NovelWorkspace() {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" width="15" height="15">
             <path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z" />
           </svg>
-          设定 <span className="cnt">{settingsDone}/7</span>
+          设定 <span className="cnt">{settingsDone}/{SETTINGS_TOTAL}</span>
         </button>
         <button
           className={`mtab${view === "workbench" ? " on" : ""}`}
@@ -1420,7 +1420,7 @@ export default function NovelWorkspace() {
               {volumes.length === 0 ? (
                 /* 空书起手卡（作家口径）：自己动手双入口；AI 入口只在右栏 */
                 <div className="e-empty" data-od-id="book-empty">
-                  <p className="be-mark">设定 {settingsDone}/7 已确认</p>
+                  <p className="be-mark">设定 {settingsDone}/{SETTINGS_TOTAL} 已确认</p>
                   <p className="be-k">这本书怎么开始？</p>
                   <p className="be-t">
                     自己动手：先建一卷、排上第一章就能开写；想让 AI

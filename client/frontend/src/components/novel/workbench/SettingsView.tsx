@@ -1,8 +1,8 @@
 // 设定视图（book.html #viewSettings 复刻，PR4）：
-//   two-col = 左栏（tree-head 设定·7 项 + settings-progress n/7 进度条
+//   two-col = 左栏（tree-head 设定·6 项 + settings-progress n/6 进度条
 //   + 8 导航项 done/empty 两态徽标 + 可后补 tag + tree-foot 口径注）
 //   + 右面板（panel-head/badge/desc/panelBody + panel-foot 确认完成）。
-// 七项计数与后端 READINESS_KEYS 同源（synopsis=简介 / hooks=伏笔）；
+// 六项计数与后端 READINESS_KEYS 同源（c-hooks-out-of-settings 起伏笔出列）；
 // 模型设定为**第 00 项工具项**（用户 2026-09-10 指定排在最前）：恒 done、无确认按钮、
 // 不参与进度（ADJUSTMENTS #4）。
 // 产品扩展（ADJUSTMENTS #9）：已确认面板的按钮转「保存修改」——设计稿 done 态
@@ -410,7 +410,7 @@ export default function SettingsView({
 
   // ── 进度（两态口径：done/empty；readiness 拉取失败按 0 计，与 modnav 一致）──
   const total = SETTINGS_ITEMS.length;
-  // 设定完成入口（settings-done-entry 用户拍板）：N/7 数的是「已确认」——
+  // 设定完成入口（settings-done-entry 用户拍板）：N/N 数的是「已确认」——
   // 内容齐了但没点确认不算完成；已填与否仍看 settingsStatus（每项徽标）
   const done = confirmedStatus
     ? SETTINGS_ITEMS.filter((i) => confirmedStatus[i.settingsKey]).length

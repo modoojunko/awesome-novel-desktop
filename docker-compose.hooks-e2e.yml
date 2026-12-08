@@ -1,0 +1,23 @@
+# c-hooks-out-of-settings 会话独立 e2e 栈（per-session 立规）：
+# 容器名/宿主端口/数据目录全独立（19002/8002/5176 + .docker-data-hooks-e2e/），
+# 与 demo 栈、e2e-iso 栈（19001/8001/5175）零共享。S端 未被本改触碰——
+# 复用现成 novel-demo-server-backend 镜像免构建（--no-build 起 server-backend）。
+services:
+  server-backend:
+    container_name: hooks-e2e-server-backend
+    image: novel-demo-server-backend
+    ports: !override ["19002:19000"]
+    volumes: !override
+      - /Users/modoojunko/Desktop/coding/ai-novel/.docker-data-hooks-e2e/server:/app/data
+  client-backend:
+    container_name: hooks-e2e-client-backend
+    ports: !override ["8002:8000"]
+    environment:
+      SERVER_API_BASE: "http://hooks-e2e-server-backend:19000/api"
+    volumes: !override
+      - /Users/modoojunko/Desktop/coding/ai-novel/.docker-data-hooks-e2e/client:/app/data
+      - /Users/modoojunko/Desktop/coding/ai-novel/.docker-data-hooks-e2e/client/machine-id:/etc/machine-id:ro
+      - /Users/modoojunko/Desktop/coding/awesome-novel-prompts/prompts:/app/prompt_templates:ro
+  client-frontend:
+    container_name: hooks-e2e-client-frontend
+    ports: !override ["5176:80"]

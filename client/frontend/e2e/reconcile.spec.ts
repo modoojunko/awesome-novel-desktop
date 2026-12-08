@@ -3,7 +3,7 @@ import http from "http";
 import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page } from "@playwright/test";
-import { cleanupSessionNovels, stableClick } from "./helpers";
+import {  cleanupSessionNovels, stableClick, e2eDataPath } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================
@@ -19,14 +19,7 @@ import { entitlementFor } from "./tier-features";
 
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19000/api/web";
 const ORIGIN = process.env.E2E_BASE_URL || "http://localhost:5174";
-const CONFIG_PATH = path.join(
-  process.cwd(),
-  "..",
-  "..",
-  ".docker-data",
-  "client",
-  "config.json",
-);
+const CONFIG_PATH = e2eDataPath("client", "config.json");
 const TEST_PASSWORD = ["TestPass", "789!"].join("");
 const STUB_PORT = 45871;
 const STUB_BASE = `http://host.docker.internal:${STUB_PORT}/v1`;

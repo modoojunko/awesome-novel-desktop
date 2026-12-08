@@ -14,6 +14,9 @@ export default defineConfig({
     // 默认连 docker 生产前端（nginx 托管 dist + /api 代理到 client-backend:8000）。
     // 本地 dev 可 E2E_BASE_URL=http://localhost:5173 覆盖。
     baseURL: process.env.E2E_BASE_URL || "http://localhost:5174/",
+    // 独立栈首访免扰（c-boot-splash 判例）：E2E_STORAGE_STATE 注入 pack-modal-dismissed
+    // 等 localStorage 种子——CI 不设该 env 即不受影响
+    storageState: process.env.E2E_STORAGE_STATE || undefined,
     trace: "on-first-retry",
     screenshot: "only-on-failure",
   },
