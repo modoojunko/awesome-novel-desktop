@@ -1777,3 +1777,67 @@ describe("Aui2Dock 世界描述稿卡", () => {
     expect(screen.queryByTestId("chat-adopt")).toBeNull();
   });
 });
+
+// 宿主回灌通知（c-dock-gen-error-feedback）：正文生成失败等宿主侧问题以错误卡
+// 进当前线程（toast 一闪而过退役）；seq 记账防 effect 重跑重复落卡。
+describe("Aui2Dock 宿主回灌通知（c-dock-gen-error-feedback）", () => {
+  const HOST_ERR = "正文生成失败：模型返回为空";
+
+  it("seq 变更即落 ⚠ 错误卡；同 seq 重渲染不重复落", async () => {
+    const { rerender } = render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    expect(screen.queryByTestId("chat-error")).toBeNull();
+
+    rerender(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        hostNotice={{ seq: 1, message: HOST_ERR }}
+      />,
+    );
+    // ErrorCard 气泡＝「⚠ 」＋消息两个文本节点，按 testid＋textContent 断言
+    await screen.findByTestId("chat-error");
+    expect(screen.getByTestId("chat-error").textContent).toContain(HOST_ERR);
+    expect(screen.getAllByTestId("chat-error")).toHaveLength(1);
+
+    // 宿主其它 state 翻转带来同 seq 重渲染：消费过即记账，不重复落卡
+    rerender(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        hostNotice={{ seq: 1, message: HOST_ERR }}
+      />,
+    );
+    expect(screen.getAllByTestId("chat-error")).toHaveLength(1);
+
+    // 新 seq＝新事件，落新卡
+    rerender(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        hostNotice={{ seq: 2, message: "正文生成失败：连接中断" }}
+      />,
+    );
+    await screen.findByText(/正文生成失败：连接中断/);
+    expect(screen.getAllByTestId("chat-error")).toHaveLength(2);
+  });
+
+  it("空消息不落卡（守卫同 autoAsk）", async () => {
+    const { rerender } = render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    rerender(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        hostNotice={{ seq: 1, message: "   " }}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("chat-error")).toBeNull();
+    });
+  });
+});

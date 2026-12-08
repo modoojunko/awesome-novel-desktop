@@ -116,6 +116,9 @@ interface ProsePaneProps {
   locked?: { reason: string };
   /** 写作进度上抛（顶栏 bar-here 跟随显示上次写到的章） */
   onWriteProgress?: (session: { ref: string; scroll: number; ts: number }) => void;
+  /** 生成失败上抛（c-dock-gen-error-feedback）：整章生成/文末补足的流式 onError
+   *  → 宿主转 dock hostNotice 落错误卡（toast 一闪而过退役；超时另有超时卡不走此） */
+  onProseError?: (message: string) => void;
   /** 导入历史章：滚动不主动写 last_write（输入仍写），避免打开原文就把续写拽回历史章 */
   historical?: boolean;
   /** 查看/编辑两态（c-prose-edit-gate，对齐卷纲口径）：false＝只读阅读（默认），
@@ -171,7 +174,7 @@ function replaceDocNoHistory(editor: Editor, doc: JSONContent) {
 }
 
 const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
-  { projectId, chapterRef, fs, lh, hidden, onAIStateChange, resumeScroll, onWriteProgress, historical, locked, editing, onStartEdit, onEndEdit },
+  { projectId, chapterRef, fs, lh, hidden, onAIStateChange, resumeScroll, onWriteProgress, onProseError, historical, locked, editing, onStartEdit, onEndEdit },
   ref,
 ) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -815,7 +818,9 @@ const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
             finishStream(streamReceivedRef.current, false);
             return;
           }
-          toast.error(e);
+          // 失败反馈进对话窗口（c-dock-gen-error-feedback）：宿主转 dock 错误卡，
+          // 常驻可查——toast 3 秒即焚，方案卡还停在「已开始生成」无从对账
+          onProseError?.(`正文生成失败：${e}`);
           finishStream(streamReceivedRef.current, false);
         },
         // c-prose-gen-phases：服务端真实阶段（assemble|prompt|model）；未知值不渲染
@@ -854,7 +859,7 @@ const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
         extras,
       );
     },
-    [projectId, chapterRef, archived, editor, appendChunk, finishStream, scrollInsertIntoView, onAIStateChange, store],
+    [projectId, chapterRef, archived, editor, appendChunk, finishStream, scrollInsertIntoView, onAIStateChange, onProseError, store],
   );
 
   /** 字数不足一键续写（c-shortfall-refill）：不删旧文、在文末开流式区间，
@@ -924,7 +929,8 @@ const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
       onDone: (full: string, meta?: StreamDoneMeta) =>
         finishStream(full, true, meta, { refill: true }),
       onError: (e: string) => {
-        toast.error(e);
+        // 失败反馈进对话窗口（c-dock-gen-error-feedback），同整章生成口径
+        onProseError?.(`正文生成失败：${e}`);
         finishStream(streamReceivedRef.current, false, undefined, {
           refill: true,
         });
@@ -945,6 +951,7 @@ const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
     scrollInsertIntoView,
     startStream,
     onAIStateChange,
+    onProseError,
     store,
   ]);
 

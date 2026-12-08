@@ -364,6 +364,17 @@ export default function NovelWorkspace() {
     setAssistantOpen(true); // 窄屏抽屉态拉起
     setAutoAsk((n) => ({ seq: n.seq + 1, message }));
   }, []);
+  // 正文生成失败回灌对话窗口（c-dock-gen-error-feedback）：ProsePane 生成流
+  // onError 上抛 → dock hostNotice 落错误卡（toast 一闪而过退役）；窄屏抽屉
+  // 关着时顺手拉起（桌面 dock 恒开不受影响）
+  const [genNotice, setGenNotice] = useState<{ seq: number; message: string }>({
+    seq: 0,
+    message: "",
+  });
+  const pushProseError = useCallback((message: string) => {
+    setAssistantOpen(true);
+    setGenNotice((n) => ({ seq: n.seq + 1, message }));
+  }, []);
   // 采纳写回后的面板刷新（dirty 守卫在 onEffects 分派侧）；提示条状态给 SettingsView
   const [settingsRefreshSeq, setSettingsRefreshSeq] = useState(0);
   const [settingsRefreshNote, setSettingsRefreshNote] = useState(false);
@@ -1384,6 +1395,7 @@ export default function NovelWorkspace() {
               aiWriteSignal={aiWriteSignal}
               chatNavSeq={chatNav.seq}
               chatNavTab={chatNav.tab}
+              onProseError={pushProseError}
               visibleRegistry={visibleRegistryRef.current}
             />
           ) : volumeSelId ? (
@@ -1704,6 +1716,7 @@ export default function NovelWorkspace() {
               }
             }}
             autoAsk={autoAsk}
+            hostNotice={genNotice}
           />
           </AuiErrorBoundary>
         </aside>
