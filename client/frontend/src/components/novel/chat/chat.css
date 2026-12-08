@@ -587,6 +587,11 @@
 .cd-draft .cd-md-list, .cd-settings .cd-md-list, .cd-pre .cd-md-list {
   margin: 2px 0 0; padding-left: 18px;
 }
+/* tailwind preflight（index.css @tailwind base）全局 ol,ul { list-style:none } 把
+   卡面列表标记剥掉——真机 0.49.19 实锤：编号全没＝ol 退化成平段落。元素选择器
+   (0,0,1) 夺回须 ≥(0,1,1)，直接钉类选择器。 */
+ol.cd-md-list { list-style: decimal; }
+ul.cd-md-list { list-style: disc; }
 .cd-draft .cd-md-list li {
   margin: 5px 0; font-size: 12.5px; line-height: 1.65;
   word-break: break-word; padding-left: 2px;
