@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page, type Request, type APIRequestContext } from "@playwright/test";
-import {  cleanupSessionNovels, stableClick, e2eDataPath } from "./helpers";
+import { cleanupSessionNovels, stableClick, e2eDataPath } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================

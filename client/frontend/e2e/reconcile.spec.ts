@@ -3,7 +3,7 @@ import http from "http";
 import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page } from "@playwright/test";
-import {  cleanupSessionNovels, stableClick, e2eDataPath } from "./helpers";
+import { cleanupSessionNovels, stableClick, e2eDataPath } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================
