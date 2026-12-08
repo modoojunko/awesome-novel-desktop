@@ -32,13 +32,11 @@ import {
   typeLabel,
 } from "@/lib/hooksModel";
 import { aiBlockReason } from "@/lib/ai";
-import { useModelStatus } from "@/hooks/useModelStatus";
 import { toast } from "@/lib/toast";
 import { flashField } from "@/lib/assistantFill";
 import { nodeLabel } from "@/lib/nodeTitle";
 import { Ico, P } from "@/components/icons";
 import AiCardModal from "@/components/novel/settings/AiCardModal";
-import type { AiState } from "@/types/api-config";
 
 interface Props {
   projectId: string;
@@ -133,24 +131,6 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
   { projectId },
   ref,
 ) {
-  // D13 门控自持（设定页曾由右栏下发）：AI 行点击预检——no_key 去 /config，
-  // missing_model/invalid 指路模型配置，member_required 走全局统一升级出口（N7 收益描述）
-  const { aiState } = useModelStatus(projectId);
-  const handleAiBlocked = useCallback((reason: AiState) => {
-    if (reason === "no_key") {
-      window.location.hash = "/config";
-      return;
-    }
-    if (reason === "member_required") {
-      window.dispatchEvent(
-        new CustomEvent("member-block", {
-          detail: { message: "伏笔 AI 是会员功能——开通后可起草候选、拟收束方案与埋坑体检" },
-        }),
-      );
-      return;
-    }
-    toast.info("先去「模型配置」选择本书要用的模型");
-  }, []);
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<HookEntry[]>([]);
   const [vols, setVols] = useState<VolumeTreeEntry[]>([]);
@@ -541,14 +521,27 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
         setVersions((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
       } catch (e) {
         const reason = aiBlockReason(e);
+        // N7 门控出口（SettingsView.handleAiBlocked 同口径）：免费＝统一升级出口
+        // （member-block 全局事件），未配 Key＝跳模型配置，缺模型＝指路
+        if (reason === "member_required") {
+          window.dispatchEvent(
+            new CustomEvent("member-block", {
+              detail: {
+                message:
+                  (e as Error).message ||
+                  "伏笔 AI 是会员功能——开通后可起草候选、拟收束方案与埋坑体检",
+              },
+            }),
+          );
+        } else if (reason === "no_key") {
+          window.location.hash = "/config";
+        }
         const msg =
-          reason === "member_required"
-            ? (e as Error).message || "这是会员功能——开通后可用；标准（免费）写作能力完整"
-            : reason === "no_key"
-              ? (e as Error).message || "先去「模型配置」添加 API Key"
-              : reason === "missing_model" || reason === "invalid"
-                ? "先在本书选择模型"
-                : (e as Error).message || "生成失败，请重试";
+          reason === "no_key"
+            ? "先去「模型配置」添加 API Key"
+            : reason === "missing_model" || reason === "invalid"
+              ? "先在本书选择模型"
+              : (e as Error).message || "生成失败，请重试";
         // 有缓存（regen 路径）：留卡＋错误条（对齐 Genre/World）；无缓存首跑失败：关门+toast
         const hasCache =
           (key === "h1" && !!draftSinks) ||
@@ -570,10 +563,6 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
 
   const runAi = useCallback(
     async (key: string) => {
-      if (aiState && aiState !== "ready") {
-        handleAiBlocked(aiState);
-        return;
-      }
       if (aiBusyRef.current) return; // 已有在途请求：忽略重复触发
       if (key !== "h1" && key !== "h2" && key !== "h3" && key !== "h4") return;
       const hasCache =
@@ -591,7 +580,7 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
       }
       await runRequest(key);
     },
-    [aiState, draftSinks, payoffSink, auditSinks, checkSink, runRequest],
+    [draftSinks, payoffSink, auditSinks, checkSink, runRequest],
   );
 
   /** 采纳所选候选：走批1 乐观行队列建行（保留「POST 回踩清本地输入」竞态修复语义） */
