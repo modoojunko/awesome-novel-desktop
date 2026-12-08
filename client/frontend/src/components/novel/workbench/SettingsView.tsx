@@ -1,8 +1,8 @@
 // 设定视图（book.html #viewSettings 复刻，PR4）：
-//   two-col = 左栏（tree-head 设定·7 项 + settings-progress n/7 进度条
+//   two-col = 左栏（tree-head 设定·6 项 + settings-progress n/6 进度条
 //   + 8 导航项 done/empty 两态徽标 + 可后补 tag + tree-foot 口径注）
 //   + 右面板（panel-head/badge/desc/panelBody + panel-foot 确认完成）。
-// 七项计数与后端 READINESS_KEYS 同源（synopsis=简介 / hooks=伏笔）；
+// 六项计数与后端 READINESS_KEYS 同源（c-hooks-out-of-settings 起伏笔出列）；
 // 模型设定为**第 00 项工具项**（用户 2026-09-10 指定排在最前）：恒 done、无确认按钮、
 // 不参与进度（ADJUSTMENTS #4）。
 // 产品扩展（ADJUSTMENTS #9）：已确认面板的按钮转「保存修改」——设计稿 done 态
@@ -30,7 +30,6 @@ import BookScopeStrip from "@/components/novel/settings/BookScopeStrip";
 import ImportChoiceModal from "@/components/novel/settings/ImportChoiceModal";
 import { kbApi } from "@/lib/kbApi";
 import KbSourceStrip from "@/components/novel/settings/KbSourceStrip";
-import HooksSettingForm, { type HookSaveState } from "@/components/novel/settings/HooksSettingForm";
 import { type CharAiCtx } from "@/lib/characterModel";
 import CharacterManager, { type CharGateHint } from "@/components/novel/settings/CharacterManager";
 import { charactersApi } from "@/lib/charactersApi";
@@ -58,9 +57,11 @@ import { introAi, aiBlockReason, type IntroAiAction, type DraftAnswers } from "@
 // ── 面板注册表（顺序/命名与原型 navItems 一致；settingsKey 对后端口径）──
 // 顺序＝用户 2026-10-26 拍板「作家写小说，先定题材，才想如何写简介」：00 模型设定
 // （工具项，见下方树内单列）→ 01 题材 → 02 简介 → 03 世界 → 04 角色 → 05 主线 →
-// 06 文风 → 07 伏笔（翻转 2026-09-10 的简介在前；c-genre-first-order）。
+// 06 文风（翻转 2026-09-10 的简介在前；c-genre-first-order）。
 // 这一序同时决定「确认即前进」的推进顺序（nextPanel 按本数组取下一项）；
 // banned-words-into-style：08 禁用词句退役——禁用词/句式规则并入文风硬约束区。
+// c-hooks-out-of-settings：07 伏笔退役——卡整体迁写作台章内「伏笔」页签
+// （HooksLedgerPanel），开书不再催填；readiness/确认集随单一来源收窄 6 项。
 const SETTINGS_ITEMS = [
   { k: "genre", name: "题材", settingsKey: "genre", canDefer: false },
   { k: "intro", name: "简介", settingsKey: "synopsis", canDefer: false },
@@ -68,7 +69,6 @@ const SETTINGS_ITEMS = [
   { k: "chars", name: "角色", settingsKey: "characters", canDefer: true },
   { k: "arc", name: "主线", settingsKey: "story-arc", canDefer: true },
   { k: "style", name: "文风", settingsKey: "style", canDefer: false },
-  { k: "foreshadow", name: "伏笔", settingsKey: "hooks", canDefer: true },
 ] as const;
 
 const DESCS: Record<string, string> = {
@@ -77,8 +77,6 @@ const DESCS: Record<string, string> = {
   arc: "比简介更全地说清这本书从头到尾讲什么、结局是什么——不填也不拦写作，直接开写都行。",
   world: "世界是 AI 写章时的物理法则——能做什么、不能做什么、付什么代价，都从这里读。",
   style: "文字文风管身份与红线（免费，继承题材），量化参数管数字手感（会员·蒸馏）。",
-  foreshadow:
-    "先埋下的，后面要还（「收束」＝把坑填了）。每条伏笔记三件事：在哪埋、打算哪章还、还了没——章节从卷章树里选，AI 写到那章会照着还。改动即自动保存；设定期想到就记一条，写正文时回来埋也一样。",
   chars:
     "AI 写每一章，都要靠这里知道「谁在场、谁想干什么」。主角必立——从称呼和一句话人设写起；配角、反派把认知内核填全，路人只留基础档案。人物关系只记「他怎么看别人」：一段一句，同一对方一条。",
 };
@@ -87,8 +85,9 @@ const BADGE_DONE = "ok";
 const BADGE_EMPTY = "empty";
 const CHECK_PATH = "M5 13l4 4L19 7";
 /** 自动保存制面板（c-chars-confirm-scope）：字段改动即时落库，「保存」对它名不副实——
- *  已确认态的主按钮做的是重新跑门禁/前移指纹基线，故文案走「重新确认」；表单制面板不变。 */
-const AUTO_SAVE_PANELS = new Set(["chars", "foreshadow"]);
+ *  已确认态的主按钮做的是重新跑门禁，故文案走「重新确认」；表单制面板不变。
+ *  （foreshadow 退役：维护区随卡迁出设定域，见 HooksLedgerPanel。） */
+const AUTO_SAVE_PANELS = new Set(["chars"]);
 
 function BadgeIcon({ ok }: { ok?: boolean }) {
   return (
@@ -137,7 +136,7 @@ function normalizePanel(v: string | undefined): string {
   const map: Record<string, string> = {
     genre: "genre", synopsis: "intro", intro: "intro", "story-arc": "arc", arc: "arc",
     world: "world", style: "style", "anti-ai": "style",
-    hooks: "foreshadow", characters: "chars", "ai-model": "aiModel",
+    characters: "chars", "ai-model": "aiModel",
   };
   return (v && map[v]) || "genre";
 }
@@ -344,19 +343,6 @@ export default function SettingsView({
   }, [panel]);
   /** 角色整项确认缺口（c-chars-confirm-scope）：CharacterManager 上抛，页脚提示按档位取用 */
   const [charGateHint, setCharGateHint] = useState<CharGateHint | null>(null);
-  // 伏笔面板（foreshadow-settings-v2）：徽标五态 / 保存四态 / 选中条目 ctx 的上报落点。
-  // 不在 [panel] 变化时重置——伏笔面板挂载即重新上报（挂载 effect 先于父层 effect 跑，
-  // 任何「先清后报」的时序都会把刚上报的状态抹掉）；徽标按 isForeshadow 取用，天然隔离。
-  const [hookPanelState, setHookPanelState] = useState<{
-    cls: string;
-    label: string;
-    ok: boolean;
-    empty: boolean;
-    /** 内容有变（c-chars-stale-reconfirm）：页脚让位判据的第二来源 */
-    stale: boolean;
-  } | null>(null);
-  const [hookSaveState, setHookSaveState] = useState<HookSaveState>("saved");
-  const [hookCtx, setHookCtx] = useState<{ id: string; code: string; desc: string } | null>(null);
   const handleAiBlocked = useCallback((reason: AiState) => {
     if (reason === "no_key") {
       window.location.hash = "/config";
@@ -424,7 +410,7 @@ export default function SettingsView({
 
   // ── 进度（两态口径：done/empty；readiness 拉取失败按 0 计，与 modnav 一致）──
   const total = SETTINGS_ITEMS.length;
-  // 设定完成入口（settings-done-entry 用户拍板）：N/7 数的是「已确认」——
+  // 设定完成入口（settings-done-entry 用户拍板）：N/N 数的是「已确认」——
   // 内容齐了但没点确认不算完成；已填与否仍看 settingsStatus（每项徽标）
   const done = confirmedStatus
     ? SETTINGS_ITEMS.filter((i) => confirmedStatus[i.settingsKey]).length
@@ -475,12 +461,6 @@ export default function SettingsView({
       const handle = currentHandle();
       const saved = await handle?.save();
       if (saved !== true) return;
-      // 伏笔确认门禁（提示性预检）：≥1 条描述非空（任意状态）——按钮恒可点不 disable，
-      // 这里只提示性拦下；后端 confirm 400 兜底（同「伏笔不能为空…先跳过」口径）
-      if (panel === "foreshadow" && handle?.canConfirm?.() === false) {
-        toast.info("伏笔不能为空：先埋一条——写一句描述就行；或先跳过，写作期回来补");
-        return;
-      }
       if (panel === "style" && handle?.canConfirm?.() === false) {
         toast.info("先写叙事身份：一句话说清镜头多近、什么态度——这是每一章的地基");
         return;
@@ -500,10 +480,9 @@ export default function SettingsView({
       }
       if (confirmed) {
         handle?.clearAi?.();
-        // 已确认态再点＝重新确认：内容指纹基线随之前移（伏笔徽标恢复「已确认」系）
+        // 已确认态再点＝重新确认：内容指纹基线随之前移
         handle?.markConfirmed?.();
         // 角色：存档被重盖过 → 立刻重取确认存档状态，徽标与页脚当场从「内容有变」恢复
-        // （伏笔的基线在面板本地，markConfirmed 已即时生效，不需要重取）
         if (panel === "chars") onRefreshConfirmState?.();
         toast.success(
           AUTO_SAVE_PANELS.has(panel) ? `「${item.name}」已重新确认` : `「${item.name}」已保存`,
@@ -512,7 +491,6 @@ export default function SettingsView({
         const ok = await confirmSetting(item.settingsKey);
         if (ok) {
           handle?.clearAi?.();
-          // 伏笔：确认成功＝快照内容指纹（之后内容有变→徽标降级「内容有变 · 待重新确认」）
           handle?.markConfirmed?.();
           toast.success(`「${item.name}」已确认`);
           // 确认即前进：切到 SETTINGS_ITEMS 的数组顺序下一项（末项不动；
@@ -542,40 +520,31 @@ export default function SettingsView({
   };
   const modelBadge = MODEL_BADGE[aiState] ?? MODEL_BADGE.no_key;
   const isChars = panel === "chars";
-  const isForeshadow = panel === "foreshadow";
   // 角色第三态（character-settings-v2）：确认过但内容指纹变了 → 「内容有变 · 待重新确认」
   // （文案刻意不含「已确认」，守 §5「已确认→ok 绿」硬规则）
   const charsStaleBadge = isChars && confirmed && charStale;
-  // 伏笔徽标五态（foreshadow-settings-v2）：由 HooksSettingForm 按台账内容＋确认态上报——
-  // 还没有伏笔=empty／N 条待收束=warn／已确认 · N 条待收束=done／全部收束=ok／内容有变=warn（最高优先）
-  const hookBadge = isForeshadow ? hookPanelState : null;
   const badgeCls = isModel
     ? modelBadge.cls
-    : hookBadge
-      ? hookBadge.cls
-      : charsStaleBadge
-        ? "warn"
-        : confirmed
-          ? BADGE_DONE
-          : filled
-            ? "warn"
-            : BADGE_EMPTY;
+    : charsStaleBadge
+      ? "warn"
+      : confirmed
+        ? BADGE_DONE
+        : filled
+          ? "warn"
+          : BADGE_EMPTY;
   const badgeLabel = isModel
     ? modelBadge.label
-    : hookBadge
-      ? hookBadge.label
-      : charsStaleBadge
-        ? "内容有变 · 待重新确认"
-        : confirmed
-          ? "已确认"
-          : filled
-            ? "已填"
-            : "未填";
-  const badgeOk = isModel ? modelBadge.ok : hookBadge ? hookBadge.ok : badgeCls === BADGE_DONE;
-  const hookEmpty = isForeshadow && !!hookPanelState?.empty;
-  // 内容有变（c-chars-stale-reconfirm）：角色＝服务端确认存档过期；伏笔＝面板本地指纹快照。
+    : charsStaleBadge
+      ? "内容有变 · 待重新确认"
+      : confirmed
+        ? "已确认"
+        : filled
+          ? "已填"
+          : "未填";
+  const badgeOk = isModel ? modelBadge.ok : badgeCls === BADGE_DONE;
+  // 内容有变（c-chars-stale-reconfirm）：角色＝服务端确认存档过期。
   // 让位口径——stale 期间页脚不以「已确认」表述、不渲染绿色已确认标注（warn 只由徽标给一次）。
-  const panelStale = (isChars && !!charStale) || (isForeshadow && !!hookPanelState?.stale);
+  const panelStale = isChars && !!charStale;
   // 角色面板页脚提示（c-chars-confirm-scope）：讲的是**整项**（书内所有角色卡）而不是当前选中卡，
   // 且按这次点击将要适用的档位出摘要——未确认＝第一次确认档只查主角，已确认＝此后档点名首卡。
   // 缺口来自列表响应（CharacterManager 上抛），此处只负责措辞与语气。
@@ -618,17 +587,11 @@ export default function SettingsView({
     : (DESCS[panel] ?? "");
   const panelNote = isModel
     ? "工具项 · 不参与设定进度"
-    : isForeshadow
-      ? hookPanelState?.stale
-        ? "内容改过了——点「重新确认」即可，改动已自动保存"
-        : confirmed
-          ? "已确认 · 可随时回来修改并重新确认"
-          : "改动自动保存 · 确认后停留本格（已是最后一项）"
-      : confirmed
-        ? "已确认 · 可随时回来修改并重新确认"
-        : item?.canDefer
-          ? "高级项可后补 · 确认即计入进度"
-          : "确认后计入设定进度";
+    : confirmed
+      ? "已确认 · 可随时回来修改并重新确认"
+      : item?.canDefer
+        ? "高级项可后补 · 确认即计入进度"
+        : "确认后计入设定进度";
 
   return (
     <div className="view three-col on settings-v">
@@ -726,7 +689,7 @@ export default function SettingsView({
           {/* 建书提示条（c-deconstruct-import-async 8.1）：建书时的降级集中在页顶说一次 */}
           <ImportNotice projectId={projectId} />
         <div
-          className={`panel${panel === "chars" || panel === "foreshadow" ? " sub-fill" : ""}`}
+          className={`panel${panel === "chars" ? " sub-fill" : ""}`}
         >
           <div className="panel-head">
             <h2>{panelTitle}</h2>
@@ -743,7 +706,7 @@ export default function SettingsView({
               采纳写回刷新照常过渡；进书 boot 窗口内的首次挂载并进 page-enter 单波 */}
           <DataEnter
             key={`panel-${panel}-${refreshSeq}`}
-            className={panel === "chars" || panel === "foreshadow" ? "sub-wrap" : undefined}
+            className={panel === "chars" ? "sub-wrap" : undefined}
           >
             {panel === "genre" && (
               <>
@@ -819,23 +782,6 @@ export default function SettingsView({
                 />
               </>
             )}
-            {panel === "foreshadow" && (
-              <HooksSettingForm
-                ref={(h) => {
-                  (formRef as React.MutableRefObject<SettingSaveHandle | null>).current = h;
-                }}
-                projectId={projectId}
-                settingKey="hooks"
-                onAskAssistant={onAskAssistant}
-                onDirtyChange={handleDirtyChange}
-                onSaveStateChange={setHookSaveState}
-                onPanelState={setHookPanelState}
-                onCtxChange={setHookCtx}
-                aiState={aiState}
-                onBlocked={handleAiBlocked}
-                confirmed={!!confirmedStatus?.hooks}
-              />
-            )}
             {panel === "chars" && (
               <CharacterManager
                 ref={formRef}
@@ -864,18 +810,12 @@ export default function SettingsView({
           </DataEnter>
 
           <div className="panel-foot">
-            {/* 伏笔空表：warnline 取代 note（常驻信号，非 toast；门禁的提示性预检口径） */}
-            {hookEmpty && (
-              <span className="warnline" data-od-id="hook-hint" style={{ marginRight: "auto" }}>
-                确认「伏笔」至少要埋一条——写一句描述就行；也可以先跳过，写作期回来补
-              </span>
-            )}
-            {!hookEmpty && charsGateNote?.warn && (
+            {charsGateNote?.warn && (
               <span className="warnline" data-od-id="chars-gate-hint" style={{ marginRight: "auto" }}>
                 {charsGateNote.text}
               </span>
             )}
-            {!hookEmpty && !charsGateNote?.warn && (
+            {!charsGateNote?.warn && (
               <span className="note" style={{ marginRight: "auto" }}>
                 {charsGateNote ? charsGateNote.text : panelNote}
               </span>
@@ -890,8 +830,7 @@ export default function SettingsView({
                 已确认
               </span>
             )}
-            {/* 「存草稿」对伏笔隐藏（自动保存制——草稿态＝已落库未确认，foreshadow-settings-v2） */}
-            {!isModel && !confirmed && panel !== "chars" && panel !== "foreshadow" && (
+            {!isModel && !confirmed && panel !== "chars" && (
               <button
                 className="btn btn-secondary"
                 onClick={() => void handleSaveDraft()}
@@ -900,15 +839,6 @@ export default function SettingsView({
               >
                 存草稿
               </button>
-            )}
-            {/* 伏笔面板脚保存态（自动保存制；「存草稿」对伏笔隐藏——草稿态＝已落库未确认） */}
-            {isForeshadow && (
-              <span className={`save-state ${hookSaveState}`} data-od-id="save-state">
-                {hookSaveState === "saving" && "保存中…"}
-                {hookSaveState === "saved" && "已自动保存"}
-                {hookSaveState === "dirty" && "有未保存修改"}
-                {hookSaveState === "failed" && "保存失败 · 请重试"}
-              </span>
             )}
             {!isModel && (
               <button

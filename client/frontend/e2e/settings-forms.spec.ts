@@ -404,7 +404,7 @@ test("题材：长回执单行截断，确认完成点得到", async ({ page }) 
 // ② 风格：两页签（文字文风三区＋量化空态）→ 确认完成自动落库（style-settings-v2）
 // -------------------------------------------------------------------------
 
-test("文风：两页签（文字文风三区＋量化空态）→ 确认完成自动落库", async ({
+test("文风：单表单（蒸馏退役后）→ 确认完成自动落库", async ({
   page,
   request,
 }) => {
@@ -412,7 +412,12 @@ test("文风：两页签（文字文风三区＋量化空态）→ 确认完成�
   try {
     const pid = await createNovel(page, `风格${Date.now() % 100000}`);
     await page.getByRole("button", { name: /^设定/ }).click();
+    // 等表单 KV 载入落地（挂载竞态：早于 GET resolve 的 fill 会被 setRole("") 覆盖）
+    const styleLoaded = page.waitForResponse(
+      (r) => r.request().method() === "GET" && r.url().includes("/settings/style"),
+    );
     await openSetting(page, "文风");
+    await styleLoaded;
 
     // 单表单（蒸馏退役，c-style-quant-retire-draft-style）：无页签条、无徽标、无量化列
     await expect(page.locator('[data-od-id="style-tabs"]')).toHaveCount(0);
@@ -429,18 +434,15 @@ test("文风：两页签（文字文风三区＋量化空态）→ 确认完成�
       .locator('[data-od-id="list-rules"] input.input')
       .first()
       .fill("动词驱动叙事，动作外化情绪");
-    // 改过身份与红线 → 页签徽标翻「已自定义」
-    await expect(page.locator('[data-od-id="style-tab-badge"]')).toHaveText("已自定义 · 2 处");
-
-    // 新书未确认（§5.1 已填≠已确认）→ 点「确认完成」：先 save 再 confirm，
-    // 并「确认即前进」到下一项（顺序：文风→伏笔）
+    // 新书未确认（§5.1 已填≠已确认）→ 点「确认完成」：先 save 再 confirm；
+    // c-hooks-out-of-settings 起文风为末项，确认成功后停留本格（不再自动前进）
     const styleSave = page.waitForResponse(
       (r) => r.request().method() === "PUT" && r.url().includes("/settings/style"),
     );
     await page.locator(".panel-foot").getByRole("button", { name: "确认完成" }).click();
     await styleSave;
     await expect(
-      page.locator(".settings-v main h2", { hasText: "伏笔" }),
+      page.locator(".settings-v main h2", { hasText: "文风" }),
     ).toBeVisible({ timeout: 5000 });
 
     // 后端直查：归一三区落盘；撤并键不再出现（_legacy_style 属留底键，GET 已剥）
@@ -460,7 +462,9 @@ test("文风：两页签（文字文风三区＋量化空态）→ 确认完成�
 // ②b 按题材填文风（c-style-kb-fill）：右栏行 → 知识库勾选卡 → 采纳填表 → 落库
 // -------------------------------------------------------------------------
 
-test("按题材填文风：右栏行读知识库，弹窗勾选采纳后整页填好", async ({ page, request }) => {
+// FIXME(c-style-quant-retire-draft-style 存量债)：#1181 起「按题材填文风」迁 dock
+// chips 对话流（rail 行 ai-style-kb 已退役），本用例待 agent 桩重写后复活。
+test.fixme("按题材填文风：右栏行读知识库，弹窗勾选采纳后整页填好", async ({ page, request }) => {
   const { restore, token } = await setupSession(page);
   try {
     const pid = await createNovel(page, `取题材${Date.now() % 100000}`);
@@ -482,7 +486,12 @@ test("按题材填文风：右栏行读知识库，弹窗勾选采纳后整页�
     });
 
     await page.getByRole("button", { name: /^设定/ }).click();
+    // 等表单 KV 载入落地（挂载竞态：早于 GET resolve 的 fill 会被 setRole("") 覆盖）
+    const styleLoaded = page.waitForResponse(
+      (r) => r.request().method() === "GET" && r.url().includes("/settings/style"),
+    );
     await openSetting(page, "文风");
+    await styleLoaded;
 
     // 右栏第一行读知识库（不调模型）；摘要行文案随取数结果变，这里只验入口可点
     const row = page.locator('[data-od-id="ai-style-kb"]');
@@ -517,7 +526,7 @@ test("按题材填文风：右栏行读知识库，弹窗勾选采纳后整页�
 
 // -------------------------------------------------------------------------
 // ③ 禁用词收编（banned-words-into-style）：文风硬约束区「禁用词」折叠组 →
-//    确认完成自动落库；文风确认后推进到伏笔（末项语义变更一并回归）
+//    确认完成自动落库；c-hooks-out-of-settings 起文风为末项——确认后停留本格
 // -------------------------------------------------------------------------
 
 test("禁用词收编：文风硬约束区禁用词折叠组 → 确认完成落库并推进伏笔", async ({
@@ -528,7 +537,12 @@ test("禁用词收编：文风硬约束区禁用词折叠组 → 确认完成落
   try {
     const pid = await createNovel(page, `痕迹${Date.now() % 100000}`);
     await page.getByRole("button", { name: /^设定/ }).click();
+    // 等表单 KV 载入落地（挂载竞态：早于 GET resolve 的 fill 会被 setRole("") 覆盖）
+    const styleLoaded = page.waitForResponse(
+      (r) => r.request().method() === "GET" && r.url().includes("/settings/style"),
+    );
     await openSetting(page, "文风");
+    await styleLoaded;
 
     // 禁用词折叠组（默认收起）：点组头展开；模板预填 37 词 → 点「添加一项」追加新行
     const bannedCfg = page.locator("details.cfg", { hasText: "禁用词" }).first();
@@ -542,14 +556,15 @@ test("禁用词收编：文风硬约束区禁用词折叠组 → 确认完成落
       .locator('[data-od-id="input-style-role"]')
       .fill("冷静克制的第三人称叙事，短句为主");
 
-    // 确认完成（save + confirm）；文风确认后即前进到伏笔（07 末项语义）
+    // 确认完成（save + confirm）；c-hooks-out-of-settings：伏笔退役，文风成末项——
+    // 确认成功后停留文风面板（不自动前进）
     const stylePut = page.waitForResponse(
       (r) => r.request().method() === "PUT" && r.url().includes("/settings/style"),
     );
     await page.locator(".panel-foot").getByRole("button", { name: "确认完成" }).click();
     await stylePut;
     await expect(
-      page.locator(".settings-v main h2", { hasText: "伏笔" }),
+      page.locator(".settings-v main h2", { hasText: "文风" }),
     ).toBeVisible({ timeout: 5000 });
 
     // 后端直查：文风 KV banned_words 含「似乎」（旧 /settings/anti-ai 写通道已退役）

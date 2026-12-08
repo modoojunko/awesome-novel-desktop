@@ -26,7 +26,8 @@ WINDOW_BUDGET_CHARS = 120_000
 
 
 async def _settings_fill_line(novel: Any) -> str:
-    """设定填报真值行（c-agent-settings-fill-truth）：已填 N/7＋名单。
+    """设定填报真值行（c-agent-settings-fill-truth）：已填 N/M＋名单（M 随 readiness
+    判定集——c-hooks-out-of-settings 起 6 项，伏笔不在设定完成度内）。
 
     内容判据单源＝workflow/readiness（与左栏「已填」徽章同一套 checker）。
     只注填报状态，不注字段值——值仍走 read_page_fields 按需读（字段不进提示词，
@@ -48,7 +49,7 @@ async def _settings_fill_line(novel: Any) -> str:
     if missing:
         line += f"；未填：{'、'.join(x for x in labels if x in missing)}"
     else:
-        line += "；七项齐了"
+        line += f"；{len(labels)} 项齐了"
     return line
 
 

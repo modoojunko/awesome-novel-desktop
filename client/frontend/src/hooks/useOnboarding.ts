@@ -5,7 +5,11 @@ import { toast } from "@/lib/toast";
 // 完成判定 7 项（PRD 3.4 + story-arc-planning；banned-words-into-style：anti-ai
 // 检查项退役，禁用词归文风面板）：与后端 READINESS_KEYS 一致。
 // ai-model 不参与判定（模型配置不是创作设定），派生时恒绿。
-const SETTINGS_TYPES = ["synopsis", "story-arc", "genre", "world", "style", "hooks", "characters"];
+// c-hooks-out-of-settings：hooks 退出设定完成度（readiness 6 项单一来源；
+// modnav「设定 N/N」与 allConfirmed 分母随本表）
+const SETTINGS_TYPES = ["synopsis", "story-arc", "genre", "world", "style", "characters"];
+/** 设定完成度分母（modnav/完成卡共用；随 SETTINGS_TYPES） */
+export const SETTINGS_TOTAL = SETTINGS_TYPES.length;
 
 export function useOnboarding(projectId: string | undefined, volumes: any[]) {
   const [settingsStatus, setSettingsStatus] = useState<Record<string, boolean> | null>(null);

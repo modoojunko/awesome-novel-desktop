@@ -83,7 +83,8 @@ def test_multi_file_setting_keys():
 
 
 def test_status_valid_types_derivation():
-    """settings/status.py VALID_TYPES = readiness 集（D15/O-18 起 ai-model 不再可确认）。"""
+    """settings/status.py VALID_TYPES = readiness 集（D15/O-18 起 ai-model 不再可确认；
+    c-hooks-out-of-settings 起 hooks 退役，6 项）。"""
     from settings.status import VALID_TYPES
     from workflow.readiness import READINESS_KEYS
 
@@ -94,10 +95,9 @@ def test_status_valid_types_derivation():
         "genre",
         "world",
         "style",
-        "hooks",
         "characters",
     }
-    # banned-words-into-style：anti-ai 检查项退役，不再可确认
+    assert "hooks" not in VALID_TYPES
 
 
 # ── DatabaseFileBackend KV ─────────────────────────────────────────────────

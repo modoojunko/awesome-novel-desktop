@@ -244,7 +244,7 @@ describe("默认落写作视图（免费）", () => {
     renderWorkspace("none");
     // 中栏空书起手卡（volume-plan-ai 作家口径）：眉标＋标题＋说明句
     expect(await screen.findByText("这本书怎么开始？")).toBeVisible();
-    expect(screen.getByText("设定 0/7 已确认")).toBeVisible();
+    expect(screen.getByText("设定 0/6 已确认")).toBeVisible();
     expect(
       screen.getByText(
         "自己动手：先建一卷、排上第一章就能开写；想让 AI 按主线拆分卷，用右侧的 AI 助手。",
@@ -472,13 +472,15 @@ describe("设定视图懒挂载 / 离开卸载", () => {
     await waitFor(() => expect(threeColClass()).toContain("on"));
 
     fireEvent.click(screen.getByRole("button", { name: /^设定/ }));
+    // c-hooks-out-of-settings：设定树末项＝文风（伏笔节点已退役）
     await waitFor(() =>
-      expect(screen.getAllByText("伏笔").length).toBeGreaterThan(0),
+      expect(screen.getAllByText("文风").length).toBeGreaterThan(0),
     );
     // 写作视图常驻挂载：仅摘掉 on class（jsdom 断言 class 而非可见性）
     expect(threeColClass()).not.toContain("on");
 
     fireEvent.click(screen.getByRole("button", { name: /^写作/ }));
+    // 退役钉（c-hooks-out-of-settings）：设定页无伏笔节点，回到写作视图后更不应有
     await waitFor(() =>
       expect(screen.queryAllByText("伏笔").length).toBe(0),
     );
@@ -506,7 +508,7 @@ describe("写作视图常驻挂载：切到设定编辑器不卸载（点「写�
     // 切到设定：three-col 只摘 on class，编辑器仍在 DOM（jsdom 无 CSS → 断言 class 与节点）
     fireEvent.click(screen.getByRole("button", { name: /^设定/ }));
     await waitFor(() =>
-      expect(screen.getAllByText("伏笔").length).toBeGreaterThan(0),
+      expect(screen.getAllByText("文风").length).toBeGreaterThan(0),
     );
     expect(threeColClass()).not.toContain("on");
     expect(document.querySelector(".editor")?.textContent).toBe("我在专注写作");

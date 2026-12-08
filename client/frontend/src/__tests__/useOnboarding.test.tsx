@@ -17,12 +17,13 @@ const toastState = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => ({ api: apiState }));
 vi.mock("@/lib/toast", () => ({ toast: toastState }));
 
-const READINESS_KEYS = ["synopsis", "genre", "world", "story-arc", "style", "hooks", "characters"];
+// c-hooks-out-of-settings：hooks 退出设定完成度（与 useOnboarding.SETTINGS_TYPES 同步）
+const READINESS_KEYS = ["synopsis", "genre", "world", "story-arc", "style", "characters"];
 
 const EMPTY_READINESS = {
   complete: false,
   missing: READINESS_KEYS.map((k) => ({ key: k, label: k, jump: k })),
-  warning: "还差 7 项设定",
+  warning: "还差 6 项设定",
 };
 
 const COMPLETE_READINESS = {
@@ -75,14 +76,14 @@ describe("isNew 判定", () => {
       complete: false,
       missing: [
         { key: "world", label: "世界设定", jump: "world" },
-        { key: "hooks", label: "伏笔管理", jump: "hooks" },
+        { key: "story-arc", label: "主线规划", jump: "story-arc" },
       ],
       warning: "还差 2 项设定",
     });
     const { result } = await mountHook();
     expect(result.current.settingsStatus).toMatchObject({
       world: false,
-      hooks: false,
+      "story-arc": false,
       synopsis: true,
       genre: true,
       "ai-model": true,

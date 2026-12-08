@@ -2,32 +2,26 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { test, expect, type Page, type Request, type APIRequestContext } from "@playwright/test";
-import { cleanupSessionNovels, stableClick } from "./helpers";
+import { cleanupSessionNovels, stableClick, e2eDataPath } from "./helpers";
 import { entitlementFor } from "./tier-features";
 
 // =========================================================================
-// 伏笔设定 E2E（foreshadow-settings-v2 tasks 4.7）——真表 novel_hooks 面板流
+// 伏笔台账 E2E（c-hooks-out-of-settings：维护口自设定页迁章内「伏笔」页签）
 //   ① CRUD 刷新回读（字段级防抖 PATCH → reload 后台账/卡回读一致 + API 对拍）
 //   ② 搜索过滤＋空组不渲染（描述本地搜索；无条目的分组头不渲染）
 //   ③ 状态挪组选中跟随＋收束记录显隐（resolved→active 保留收束记录）
 //   ④ 章节选择存 chapter id（卷章选择器按卷 optgroup；API 回读断言）
 //   ⑤ 删除 8 秒内撤销按原 id 恢复（page.clock：install 先于 goto）
-//   ⑥ 空表确认指引（常驻 hook-hint 断言而非 toast；按钮恒可点）
-//   ⑦ 内容有变徽标（确认后改内容 → 降级；重新确认恢复）
+//   ⑥ 空台账三态徽标＋AI 四行（确认门禁/「已确认」系随设定确认流退役；
+//      settings/status 不再含 hooks 键＝退役钉）
+//   ⑦ 三态徽标切换（待收束 warn ↔ 全部收束 ok）；PUT status/hooks 400（不可确认）
 // 不 mock：token 由 S端 真实签发；hooks/volumes 走真实 C端 后端（docker 4 服务）。
 // =========================================================================
 
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19000/api/web";
 const ORIGIN = process.env.E2E_BASE_URL || "http://localhost:5174";
 // docker C端 后端的 config.json（bind mount .docker-data/client → /app/data）
-const CONFIG_PATH = path.join(
-  process.cwd(),
-  "..",
-  "..",
-  ".docker-data",
-  "client",
-  "config.json",
-);
+const CONFIG_PATH = e2eDataPath("client", "config.json");
 
 /** S端 注册并登录，返回 JWT。 */
 async function sRegisterAndLogin() {
@@ -92,6 +86,10 @@ async function setupSession(
   const { token, username } = await sRegisterAndLogin();
   const restore = await writeOAuthSession(token, username, tier);
   await page.addInitScript((t) => localStorage.setItem("auth_token", t), token);
+  // 独立栈首访免扰（c-boot-splash-white-flash-fix 判例）：写作能力卡不拦「新建作品」
+  await page.addInitScript(() =>
+    localStorage.setItem("pack-modal-dismissed", JSON.stringify({ install: true })),
+  );
   await page.route("**/api/auth/check-auth", (r) =>
     r.fulfill({ json: { code: 0, data: { token, username, tier } } }),
   );
@@ -143,17 +141,29 @@ async function apiPostJSON(
   return r.json();
 }
 
-/** 在设定左栏点一个导航项（精确匹配短名）。 */
-async function openSetting(page: Page, label: string) {
-  await page.locator(".settings-v .col-tree").getByText(label, { exact: true }).click();
-}
-
-/** 打开伏笔面板并等台账加载完成（hooks 列表 + .hk-tree 渲染）。 */
-async function openHooks(page: Page) {
+/** 进入章内「伏笔」页签并等维护区加载完成（hooks 列表 + .hk-tree 渲染）。
+ *  c-hooks-out-of-settings：维护区挂章内页签——无卷章先 API 备料（一卷一章），
+ *  有章则直接点左栏第一章进章对象工作台，再切「伏笔」页签。 */
+async function openHooks(
+  page: Page,
+  request: APIRequestContext,
+  token: string,
+  pid: string,
+) {
+  const vols = await apiGetJSON(request, token, `/novels/${pid}/volumes`);
+  if (!vols.length) {
+    await apiPostJSON(request, token, `/novels/${pid}/volumes`, { title: "凡尘" });
+    await apiPostJSON(request, token, `/novels/${pid}/volumes/vol-1/chapters`, {
+      title: "火场遗页",
+    });
+  }
+  // 左栏树在挂载时取卷章树——备料（本函数或用例自建）都发生在挂载后，一律 reload 重取
+  await page.reload();
+  await page.locator(".col-tree .ch").first().click();
   const listLoaded = page.waitForResponse(
     (r) => r.request().method() === "GET" && r.url().includes("/hooks"),
   );
-  await openSetting(page, "伏笔");
+  await page.getByRole("tab", { name: /^伏笔/ }).click();
   await listLoaded;
   await expect(page.locator(".hk-tree")).toBeVisible({ timeout: 10000 });
 }
@@ -185,14 +195,13 @@ async function waitDebounce(page: Page) {
   }
 }
 
-test.describe.serial("伏笔设定（真表 novel_hooks）", () => {
+test.describe.serial("伏笔台账（真表 novel_hooks · 写作台维护区）", () => {
   // ① CRUD 刷新回读：UI 建行 + 各字段编辑 → 刷新后回读一致 + API 对拍
   test("① CRUD：添加→编辑→自动保存→刷新回读一致", async ({ page, request }) => {
     const { restore, token } = await setupSession(page);
     try {
       const pid = await createNovel(page, `伏笔存${Date.now() % 100000}`);
-      await page.getByRole("button", { name: /^设定/ }).click();
-      await openHooks(page);
+      await openHooks(page, request, token, pid);
 
       // 添加（乐观行 → POST 真 id）→ 描述（必填）→ 类型/优先级/状态
       await page.locator('[data-od-id="btn-add-hook"]').click();
@@ -219,8 +228,7 @@ test.describe.serial("伏笔设定（真表 novel_hooks）", () => {
 
       // 刷新回读：台账与卡内容一致（无「未保存行」）
       await page.reload();
-      await page.getByRole("button", { name: /^设定/ }).click();
-      await openHooks(page);
+      await openHooks(page, request, token, pid);
       await expect(page.locator(".hk-item").first()).toContainText("半页残卷");
       await page.locator(".hk-item").first().click();
       await expect(desc).toHaveValue(/半页残卷/);
@@ -247,8 +255,7 @@ test.describe.serial("伏笔设定（真表 novel_hooks）", () => {
         description: "庙里的钟声半夜自己响",
         status: "resolved",
       });
-      await page.getByRole("button", { name: /^设定/ }).click();
-      await openHooks(page);
+      await openHooks(page, request, token, pid);
 
       // 全量：活跃 + 已收束两组渲染；废弃组无条目 → 分组头不渲染
       await expect(page.locator(".hk-group")).toHaveCount(2);
@@ -278,8 +285,7 @@ test.describe.serial("伏笔设定（真表 novel_hooks）", () => {
       await apiPostJSON(request, token, `/novels/${pid}/hooks`, {
         description: "听漏之耳的代价",
       });
-      await page.getByRole("button", { name: /^设定/ }).click();
-      await openHooks(page);
+      await openHooks(page, request, token, pid);
 
       // 初始：活跃组内 1 条且选中（卡展开）
       await expect(page.locator(".hk-group", { hasText: "活跃" })).toHaveCount(1);
@@ -349,8 +355,7 @@ test.describe.serial("伏笔设定（真表 novel_hooks）", () => {
       );
       expect(ch2?.id).toBeTruthy(); // 树响应补 chapter id（tasks 1.3）
 
-      await page.getByRole("button", { name: /^设定/ }).click();
-      await openHooks(page);
+      await openHooks(page, request, token, pid);
 
       // 按卷 optgroup + 「第 N 章 · 章名」选项；选第二章
       const inSel = page.locator('[data-od-id="select-hook-in"]');
@@ -369,8 +374,7 @@ test.describe.serial("伏笔设定（真表 novel_hooks）", () => {
 
       // 刷新回显
       await page.reload();
-      await page.getByRole("button", { name: /^设定/ }).click();
-      await openHooks(page);
+      await openHooks(page, request, token, pid);
       await expect(page.locator('[data-od-id="select-hook-in"]')).toHaveValue(ch2.id);
     } finally {
       await restore();
@@ -386,8 +390,7 @@ test.describe.serial("伏笔设定（真表 novel_hooks）", () => {
       const created = await apiPostJSON(request, token, `/novels/${pid}/hooks`, {
         description: "坊市传闻的夜半钟声",
       });
-      await page.getByRole("button", { name: /^设定/ }).click();
-      await openHooks(page);
+      await openHooks(page, request, token, pid);
 
       // 删除：即落库（DELETE）+ 回执条出现（面板内自管）
       await page.locator('[data-od-id="btn-del-hook"]').click();
@@ -426,96 +429,78 @@ test.describe.serial("伏笔设定（真表 novel_hooks）", () => {
     }
   });
 
-  // ⑥ 空表确认指引：常驻 hook-hint（非 toast）；按钮恒可点；后端 400 兜底
-  test("⑥ 空表确认：常驻指引 + 按钮恒可点，status 不落已确认", async ({ page, request }) => {
+  // ⑥ 空台账三态徽标＋AI 四行（c-hooks-out-of-settings）：
+  //    确认门禁/「已确认」系退役；settings/status 不含 hooks 键＝退役钉
+  test("⑥ 空台账：还没有伏笔徽标 + AI 四行可见，status 无 hooks 键", async ({
+    page,
+    request,
+  }) => {
     const { restore, token } = await setupSession(page);
     try {
       const pid = await createNovel(page, `伏笔空${Date.now() % 100000}`);
-      await page.getByRole("button", { name: /^设定/ }).click();
-      await openHooks(page);
+      await openHooks(page, request, token, pid);
 
-      // 空态：主出口 + AI 旁路（「编辑区零 AI 按钮」唯一例外）；warnline 常驻
+      // 空态两层：投影区空态文案指向本页签维护区（不再「到设定·伏笔里登记」）；
+      // 维护区卡＝主出口 + AI 旁路（「编辑区零 AI 按钮」唯一例外）
+      await expect(
+        page.getByText("还没有伏笔条目。在下方台账里添加第一条，或让 AI 起草。"),
+      ).toBeVisible();
       await expect(page.locator('[data-od-id="empty-hooks"]')).toBeVisible();
       await expect(page.locator('[data-od-id="btn-empty-add"]')).toBeVisible();
       await expect(page.locator('[data-od-id="btn-empty-ai"]')).toBeVisible();
-      const hint = page.locator('[data-od-id="hook-hint"]');
-      await expect(hint).toBeVisible();
-      await expect(hint).toContainText("至少要埋一条");
-      await expect(hint).toContainText("先跳过");
 
-      // 空表点「确认完成」：前端提示性预检（toast）+ 常驻指引仍在 + 后端 400 兜底
-      await page
-        .locator(".panel-foot")
-        .getByRole("button", { name: "确认完成" })
-        .click();
-      await expect(page.getByText(/伏笔不能为空/).first()).toBeVisible();
-      await expect(hint).toBeVisible(); // 指引是常驻信号，不随 toast 消失
+      // 徽标三态之一：还没有伏笔（empty）
+      await expect(page.locator('[data-od-id="badge-hooks-state"]')).toHaveText(
+        "还没有伏笔",
+      );
+
+      // AI 四行入口在 dock chips（写作页 AI 表面现役形态；编辑区零 AI 按钮纪律不变）——
+      // 面板内无 AI 按钮＝纪律钉；h1/h3 对话命令、h2/h4 open 直开弹窗
+      await expect(page.locator('[data-od-id="hooks-ai-row"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="aui2-chip-settings_hooks_draft"]')).toBeVisible();
+      await expect(page.locator('[data-testid="aui2-chip-settings_hooks_check"]')).toBeVisible();
+      await expect(page.locator('[data-testid="aui2-chip-hooks_payoff"]')).toBeVisible();
+      await expect(page.locator('[data-testid="aui2-chip-hooks_check_one"]')).toBeVisible();
+
+      // 退役钉：可确认类型集不再含 hooks（GET 响应无键；PUT 400）
       const status = await apiGetJSON(request, token, `/novels/${pid}/settings/status`);
-      expect(status.hooks).toBe(false);
-
-      // 埋一条（描述非空）→ 指引退场；全空格描述不算（门禁判 trim 非空）
-      await page.locator('[data-od-id="btn-add-hook"]').click();
-      await page.locator('[data-od-id="input-hook-desc"]').fill("   ");
-      await waitDebounce(page);
-      await expect(hint).toBeVisible();
-      await page.locator('[data-od-id="input-hook-desc"]').fill("真实的钩子");
-      await waitDebounce(page);
-      await expect(hint).toHaveCount(0);
+      expect(status.hooks).toBeUndefined();
+      const put = await request.put(`${ORIGIN}/api/novels/${pid}/settings/status/hooks`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(put.status()).toBe(400);
     } finally {
       await restore();
     }
   });
 
-  // ⑦ 内容有变徽标：确认后改内容 → 降级「内容有变 · 待重新确认」；重新确认恢复
-  test("⑦ 内容有变徽标：确认后改动降级，重新确认恢复", async ({ page, request }) => {
+  // ⑦ 三态徽标切换：待收束 warn ↔ 全部收束 ok（确认系退役后徽标只随内容态走）
+  test("⑦ 徽标三态：待收束 ↔ 全部收束，回切即时", async ({ page, request }) => {
     const { restore, token } = await setupSession(page);
     try {
       const pid = await createNovel(page, `伏笔徽${Date.now() % 100000}`);
-      await page.getByRole("button", { name: /^设定/ }).click();
-      await openHooks(page);
+      await openHooks(page, request, token, pid);
+      const badge = page.locator('[data-od-id="badge-hooks-state"]');
 
-      // 确认前：4→1 条待收束（warn）
+      // 添加 1 条（描述非空）→ 「1 条待收束」（warn）
       await page.locator('[data-od-id="btn-add-hook"]').click();
       await page.locator('[data-od-id="input-hook-desc"]').fill("柳掌柜替谁收账");
       await waitDebounce(page);
-      const badge = page.locator(".settings-v .panel-head .badge");
       await expect(badge).toHaveText(/1 条待收束/);
 
-      // 确认完成 → 伏笔已是末项，确认后停留本格（banned-words-into-style）；
-// 回伏笔 → 「已确认 · 1 条待收束」（done）
+      // 切「已收束」→ 全部收束（ok）；切回活跃 → 待收束（warn）
       await page
-        .locator(".panel-foot")
-        .getByRole("button", { name: "确认完成" })
+        .locator('[data-od-id="seg-hook-state"] .cap', { hasText: "已收束" })
         .click();
-      await expect(page.getByText(/「伏笔」已确认/)).toBeVisible({ timeout: 5000 });
-      await openSetting(page, "伏笔");
-      await expect(badge).toHaveText(/已确认 · 1 条待收束/);
-
-      // 改描述（自动保存落库）→ 内容指纹变化 → 徽标降级（warn，文案不含「已确认」）
+      await expect(badge).toHaveText("全部收束");
       await page
-        .locator('[data-od-id="input-hook-desc"]')
-        .fill("柳掌柜替丹阁收账");
-      await waitDebounce(page);
-      await expect(badge).toHaveText(/内容有变 · 待重新确认/);
-      // 页脚让位（c-chars-stale-reconfirm）：不再出现「已确认」表述与已确认标注
-      await expect(page.locator(".panel-foot .note")).toHaveText(
-        "内容改过了——点「重新确认」即可，改动已自动保存",
-      );
-      await expect(page.locator(".done-note")).toHaveCount(0);
-
-      // 重新确认（已确认态主按钮＝「重新确认」——自动保存制，c-chars-confirm-scope；
-      // 先 flush 再快照）→ 恢复「已确认」系徽标，页脚同口径恢复
-      await page
-        .locator(".panel-foot")
-        .getByRole("button", { name: "重新确认" })
+        .locator('[data-od-id="seg-hook-state"] .cap', { hasText: "活跃" })
         .click();
-      await expect(badge).toHaveText(/已确认 · 1 条待收束/, { timeout: 5000 });
-      await expect(page.locator(".panel-foot .note")).toHaveText(
-        "已确认 · 可随时回来修改并重新确认",
-      );
-      await expect(page.locator(".done-note")).toHaveCount(1);
+      await expect(badge).toHaveText(/1 条待收束/);
+
+      // 确认系退役钉：status 仍无 hooks 键（确认语义不回落）
       const status = await apiGetJSON(request, token, `/novels/${pid}/settings/status`);
-      expect(status.hooks).toBe(true);
+      expect(status.hooks).toBeUndefined();
     } finally {
       await restore();
     }

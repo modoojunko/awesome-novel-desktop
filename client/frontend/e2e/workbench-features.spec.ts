@@ -600,9 +600,13 @@ test("伏笔页签：台账投影渲染（空态文案与汇总）", async ({ pa
       timeout: 10000,
     });
     await expect(page.getByText("全书统一维护 · 记下埋点与回收章 · 本章条目高亮")).toBeVisible();
+    // c-hooks-out-of-settings：空态指引指向本页签维护区（不再「到设定·伏笔里登记」）；
+    // 维护区随页签挂载（hooks-manage），三态徽标落在维护区头
     await expect(
-      page.getByText("还没有伏笔条目。到「设定 · 伏笔」里登记第一条。"),
+      page.getByText("还没有伏笔条目。在下方台账里添加第一条，或让 AI 起草。"),
     ).toBeVisible();
+    await expect(page.locator('[data-od-id="hooks-manage"]')).toBeVisible();
+    await expect(page.locator('[data-od-id="badge-hooks-state"]')).toHaveText("还没有伏笔");
   } finally {
     await restore();
   }

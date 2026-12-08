@@ -316,7 +316,7 @@ async def _brief_parts_both(monkeypatch, info: dict, readiness: dict):
 
 def _readiness(filled_labels: list[str]) -> dict:
     all_labels = [
-        "题材类型", "故事简介", "世界设定", "角色管理", "主线规划", "文风", "伏笔管理",
+        "题材类型", "故事简介", "世界设定", "角色管理", "主线规划", "文风",
     ]
     return {
         "complete": not filled_labels,
@@ -339,22 +339,22 @@ async def test_book_brief_empty_book_scopes_kongshu_and_carries_fill_truth(monke
     assert "还没有章节" in dynamic
     assert "「空书」只指正文" in dynamic
     assert "进度：空书（还没有章节）" not in dynamic  # 旧措辞退役
-    assert "设定：已填 3/7（题材类型、故事简介、世界设定）" in dynamic
-    assert "未填：角色管理、主线规划、文风、伏笔管理" in dynamic
+    assert "设定：已填 3/6（题材类型、故事简介、世界设定）" in dynamic
+    assert "未填：角色管理、主线规划、文风" in dynamic
 
 
 @pytest.mark.asyncio
 async def test_book_brief_settings_fill_line_all_filled(monkeypatch):
-    """七项齐：报 7/7＋「七项齐了」，不再出「未填」名单。"""
+    """六项齐：报 6/6＋「6 项齐了」，不再出「未填」名单（分母随判定集）。"""
     _stable, dynamic = await _brief_parts_both(
         monkeypatch,
         {"chapters": [], "frontier": {}},
         _readiness([
-            "题材类型", "故事简介", "世界设定", "角色管理", "主线规划", "文风", "伏笔管理",
+            "题材类型", "故事简介", "世界设定", "角色管理", "主线规划", "文风",
         ]),
     )
-    assert "设定：已填 7/7" in dynamic
-    assert "七项齐了" in dynamic
+    assert "设定：已填 6/6" in dynamic
+    assert "6 项齐了" in dynamic
     assert "未填：" not in dynamic
 
 
@@ -779,7 +779,8 @@ def test_settings_tab_label_panels():
 
     assert settings_tab_label("set:genre") == "设定·题材"
     assert settings_tab_label("set:world") == "设定·世界"
-    assert settings_tab_label("set:foreshadow") == "设定·伏笔"
+    # set:foreshadow 退役（c-hooks-out-of-settings）：旧线程回退「设定」
+    assert settings_tab_label("set:foreshadow") == "设定"
     assert settings_tab_label("set:default") == "设定"
     assert settings_tab_label("set:mystery") == "设定"
     assert settings_tab_label("ch:og") == ""

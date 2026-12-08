@@ -249,7 +249,7 @@ export default function OgPane({
       hookHints.activeCount === 0
         ? "无——台账暂无悬置伏笔"
         : field === "mres"
-          ? `无——${hookHints.activeCount} 条悬置伏笔的计划收都不在本章（可在设定 · 伏笔里设计划收）`
+          ? `无——${hookHints.activeCount} 条悬置伏笔的计划收都不在本章（可在章内「伏笔」页签的台账里设计划收）`
           : "无——悬置伏笔均由本章埋设，维持约束自下一章起在此列出";
     return <p className="none">{reason}</p>;
   };

@@ -83,6 +83,8 @@ const CHIP_KEYS = [
   "settings_intro",
   "settings_hooks_draft",
   "settings_hooks_check",
+  "hooks_payoff",
+  "hooks_check_one",
   "draft_worldbuilding",
   "draft_character",
   // 文风面板（c-style-quant-retire-draft-style）：draft_style＝助手起草卡
@@ -174,7 +176,17 @@ const REGISTRATIONS: ChatPageRegistration[] = [
           { key: "cast_review", label: "人物盘点", command: "", open: "cast_review" },
         ],
         relations: [{ key: "cast_review", label: "人物盘点", command: "", open: "cast_review" }],
-        hooks: [{ key: "check_consistency", label: "体检", command: "给本章做一次体检。" }],
+        /* c-hooks-out-of-settings：伏笔 AI 四行落 dock chips（写作页 AI 入口的现役形态；
+           编辑区零 AI 按钮纪律不变）。h1/h3＝对话命令（settings_hooks_draft/check 现役
+           agent 工具）；h2/h4＝open 直开维护区 AiCardModal（经 onOpenAction→railData.
+           onHooksAi→handle.runAi，SettingsView 右栏派发架构移植；无 agent 工具故走直开） */
+        hooks: [
+          { key: "check_consistency", label: "体检", command: "给本章做一次体检。" },
+          { key: "settings_hooks_draft", label: "起草伏笔", command: "按我的简介＋题材＋世界，起草几条伏笔候选，配收束章。" },
+          { key: "settings_hooks_check", label: "埋坑体检", command: "扫一遍活跃伏笔和已写章纲，埋了没还的点名。" },
+          { key: "hooks_payoff", label: "拟收束方案", command: "", open: "hooks_payoff" },
+          { key: "hooks_check_one", label: "查一致性", command: "", open: "hooks_check" },
+        ],
         actions: [],
       };
       return byTab[s.chapterTab ?? "og"] ?? byTab.og;
@@ -220,10 +232,8 @@ export const SETTINGS_PANEL_CHIPS: Record<string, ChatChip[]> = {
   intro: [
     { key: "settings_intro", label: "起草简介", command: "按三问帮我起草简介，出三条候选。", args: { action: "draft" } },
   ],
-  foreshadow: [
-    { key: "settings_hooks_draft", label: "起草伏笔", command: "按我的简介＋题材＋世界，起草几条伏笔候选，配收束章。" },
-    { key: "settings_hooks_check", label: "埋坑体检", command: "扫一遍活跃伏笔和已写章纲，埋了没还的点名。" },
-  ],
+  /* foreshadow 面板退役（c-hooks-out-of-settings）：起草伏笔/埋坑体检两 chip 迁章内
+     hooks 页签组（见 workbench.chapter byTab.hooks）——维护口在写作台伏笔页签。 */
   arc: [
     { key: "draft_arc", label: "起草主线", command: "帮我起草主线。", args: { action: "draft" } },
     { key: "check_consistency", label: "主线自检", command: "做一次主线自检。" },
@@ -283,7 +293,7 @@ export function matchRegistration(scope: ChatPageScope): ChatPageRegistration | 
  *  设定级注册按面板全组扫（c-agent-panel-consolidate：收编面板 chips 全量过闸——
  *  此前只扫 fallback，面板组 chips 逃在校验外）。 */
 const CHAPTER_TAB_SWEEP = ["og", "prose", "settings", "relations", "hooks", "actions"]; // style 页签随章级文风影子退役
-const SETTINGS_PANEL_SWEEP = ["genre", "intro", "foreshadow", "arc", "world", "chars", "style", "default"];
+const SETTINGS_PANEL_SWEEP = ["genre", "intro", "arc", "world", "chars", "style", "default"];
 
 export function validateRegistrations(regs: readonly ChatPageRegistration[] = REGISTRATIONS): void {
   for (const r of regs) {

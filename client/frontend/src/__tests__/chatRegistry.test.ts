@@ -56,6 +56,11 @@ describe("chatRegistry 每页注册制", () => {
       "seam",
       "zhuque",
       "settings_og_fill",
+      // c-hooks-out-of-settings：伏笔页签承接原设定面板两 chip（h1/h3 对话＋h2/h4 open）
+      "settings_hooks_draft",
+      "settings_hooks_check",
+      "hooks_payoff",
+      "hooks_check_one",
     ];
     const TABS = ["og", "prose", "settings", "relations", "hooks", "actions", "style"];
     for (const key of registrationsForTest().flatMap((r) =>
