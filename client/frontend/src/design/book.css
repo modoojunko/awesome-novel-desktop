@@ -929,6 +929,9 @@ body.focus .editor-wrap { padding-inline: 8vw; }
    注意 `flex-wrap: nowrap` 只禁「项换行」，不禁「项内文本换行」——中文 min-content
    约一字宽，不加 nowrap 时提示会自己折成两行，脚部又变两行（2026-09-10 实测）。 */
 .settings-v .panel-foot .note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 角色确认缺口 warn 提示（c-chars-confirm-scope）：行内单行省略——
+   c-hooks-out-of-settings 曾误删（伏笔 warnline 随卡退役但角色侧仍在用） */
+.settings-v .panel-foot .warnline { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--warn); }
 .settings-v .receipt .rt { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-v .receipt .undo { flex: none; border: 0; background: transparent; color: var(--warn); font: inherit; font-size: 12.5px; text-decoration: underline; cursor: pointer; padding: 0; }
 /* 文本字段：失焦后的「已修改 · 恢复原文」（打字时不出现） */
