@@ -44,6 +44,25 @@ function genericLabel(k: string): string {
   return GENERIC_LABELS[k] ?? k;
 }
 
+/** 行内 markdown 渲染（12-08 boss：卡内文字无样式，按 markdown 渲染）。
+ *  只认 **粗体** 与 `行内码`，其余逐字保留——LLM 文风草稿正文里的轻量
+ *  强调语法照样式上屏。React 文本节点天然转义，不经 dangerouslySetInnerHTML，
+ *  卡面无 XSS 面。 */
+export function mdInline(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const out: React.ReactNode[] = [];
+  parts.forEach((part, i) => {
+    if (!part) return;
+    if (i % 2 === 1) {
+      if (part.startsWith("**")) out.push(<strong key={i}>{part.slice(2, -2)}</strong>);
+      else out.push(<code key={i}>{part.slice(1, -1)}</code>);
+    } else {
+      out.push(part);
+    }
+  });
+  return out;
+}
+
 function genericValue(v: unknown): string {
   if (v == null) return "";
   if (typeof v === "string") return v.trim();
@@ -207,6 +226,8 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
   }
   // 文风起草卡（draft_style，c-style-quant-retire-draft-style）：六组候选逐组渲染；
   // keep 标记组＝作者已写，卡面标注「保留现值」——采纳只补空区，不覆盖已有内容。
+  // 12-08 boss：条目正文按 markdown 渲染——rules/craft/tics/samples 逐条成行
+  // （真 ol/ul 列表，不再 join 成字墙），行内 **粗体**/`code` 走 mdInline。
   if (kind === "style_draft") {
     const keep = (data.keep ?? {}) as Record<string, unknown>;
     const rules = Array.isArray(data.rules) ? (data.rules as unknown[]).map(String).filter((x) => x.trim()) : [];
@@ -220,19 +241,27 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
         {role && (
           <div className="cd-draft-row">
             <b>叙事身份{keep.role ? "（保留现值）" : ""}</b>
-            <span>{role}</span>
+            <span>{mdInline(role)}</span>
           </div>
         )}
         {rules.length > 0 && (
           <div className="cd-draft-row">
             <b>硬约束{keep.rules ? "（保留现值）" : ""}</b>
-            <span>{rules.map((r, i) => `${i + 1}. ${r}`).join("  ")}</span>
+            <ol className="cd-md-list">
+              {rules.map((r, i) => (
+                <li key={i}>{mdInline(r.trim())}</li>
+              ))}
+            </ol>
           </div>
         )}
         {craft.length > 0 && (
           <div className="cd-draft-row">
             <b>描写手法{keep.craft ? "（保留现值）" : ""}</b>
-            <span>{craft.map((r, i) => `${i + 1}. ${r}`).join("  ")}</span>
+            <ol className="cd-md-list">
+              {craft.map((r, i) => (
+                <li key={i}>{mdInline(r.trim())}</li>
+              ))}
+            </ol>
           </div>
         )}
         {banned.length > 0 && (
@@ -244,23 +273,25 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
         {tics.length > 0 && (
           <div className="cd-draft-row">
             <b>句式规则</b>
-            <span>
-              {tics
-                .map((t) => {
-                  const o = t ?? {};
-                  const name = String(o.name ?? "").trim();
-                  const pattern = String(o.pattern ?? "").trim();
-                  return name ? `${name}：${pattern}` : pattern;
-                })
-                .filter(Boolean)
-                .join("  ")}
-            </span>
+            <ul className="cd-md-list">
+              {tics.map((t, i) => {
+                const o = t ?? {};
+                const name = String(o.name ?? "").trim();
+                const pattern = String(o.pattern ?? "").trim();
+                const text = name ? `${name}：${pattern}` : pattern;
+                return text ? <li key={i}>{mdInline(text)}</li> : null;
+              })}
+            </ul>
           </div>
         )}
         {samples.length > 0 && (
           <div className="cd-draft-row">
             <b>示范段（只学笔法，专名禁入）</b>
-            <span>{samples.map((t, i) => `〔${i + 1}〕${_clip(t, 80)}`).join("  ")}</span>
+            <ol className="cd-md-list cd-md-samples">
+              {samples.map((t, i) => (
+                <li key={i}>{mdInline(_clip(t.trim(), 80))}</li>
+              ))}
+            </ol>
           </div>
         )}
         <p className="cd-dim">采纳只补空区——你已写的内容不覆盖；觉得哪条不对，在对话里说我重出。</p>
