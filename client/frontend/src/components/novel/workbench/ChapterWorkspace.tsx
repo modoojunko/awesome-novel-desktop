@@ -142,6 +142,9 @@ interface ChapterWorkspaceProps {
   /** 助手导航信号（c-agent-nav）：agent switch_tab → 真实切页签（seq 递增触发、tab 定目标；缺省＝无信号） */
   chatNavSeq?: number;
   chatNavTab?: string;
+  /** 正文生成失败上抛（c-dock-gen-error-feedback）：ProsePane 生成流 onError →
+   *  宿主转 dock hostNotice 落错误卡（toast 一闪而过退役） */
+  onProseError?: (message: string) => void;
   /** agent 字段级写后的章数据刷新信号（c-agent-page-ops）：seq 递增触发 reload（isDirty 守卫不覆盖作家未保存内容） */
   chatRefreshSeq?: number;
   /** 续写恢复信号（顶栏 CTA）：n 递增触发，落正文页签并滚回上次位置 */
@@ -173,6 +176,7 @@ export default function ChapterWorkspace({
   aiWriteSignal,
   chatNavSeq,
   chatNavTab,
+  onProseError,
   chatRefreshSeq,
   resumeSignal,
   onWriteProgress,
@@ -1506,6 +1510,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
         onAIStateChange={onAIStateChange}
         resumeScroll={resumeScrollMemo}
         onWriteProgress={onWriteProgress}
+        onProseError={onProseError}
         historical={imported}
         editing={proseEditing}
         onStartEdit={() => {

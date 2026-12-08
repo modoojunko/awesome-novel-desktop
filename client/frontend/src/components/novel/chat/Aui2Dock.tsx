@@ -1414,6 +1414,7 @@ export function Aui2Dock({
   pageUnsaved,
   getPageProse,
   autoAsk,
+  hostNotice,
   onProsePlanStart,
   streamSettingsField,
   streamChapterFields,
@@ -1443,6 +1444,10 @@ export function Aui2Dock({
   /** 面板「让助手办」命令式触发（c-agent-panel-consolidate）：seq 变更即自动
    *  提交 message——与手输同一条 submit 链，键校验/域校验/授权梯度零绕过 */
   autoAsk?: { seq: number; message: string };
+  /** 宿主回灌通知（c-dock-gen-error-feedback）：seq 变更即往当前线程落一条
+   *  错误卡——正文生成失败等宿主侧问题反馈进对话窗口（替代一闪而过的 toast）；
+   *  镜像条目与 agent SSE 错误卡同语义（不落库，会话重载后消失） */
+  hostNotice?: { seq: number; message: string };
   /** 简介采纳流式写回（c-intro-stream-adopt）：宿主绑定当前简介面板；
    *  返回 null＝没开简介面板，卡面回落后台写回。 */
   streamSettingsField?: (
@@ -2580,6 +2585,23 @@ export function Aui2Dock({
     autoAskSeqRef.current = seq;
     void onSubmit({ query: message });
   }, [autoAsk, onSubmit]);
+
+  // 宿主回灌通知（c-dock-gen-error-feedback）：seq 消费一次即落卡（防 effect
+  // 重跑重落）；错误卡复用 agent SSE 同款（⚠ 气泡，进当前线程镜像）
+  const hostNoticeSeqRef = useRef(0);
+  useEffect(() => {
+    const seq = hostNotice?.seq ?? 0;
+    const message = (hostNotice?.message ?? "").trim();
+    if (!seq || seq === hostNoticeSeqRef.current || !message) return;
+    hostNoticeSeqRef.current = seq;
+    threadUp({
+      id: `hosterr-${seq}`,
+      role: "assistant",
+      content: "",
+      msgStatus: "finished",
+      cards: [{ code: "error", data: { message } }],
+    });
+  }, [hostNotice, threadUp]);
 
   const ctxPct = ctx ? Math.min(100, ctx.pct) : 0;
   const ctxHot = ctxPct >= 80;
