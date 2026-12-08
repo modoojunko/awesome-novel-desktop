@@ -116,12 +116,11 @@ export function HooksPane({
 
   // 页签徽标三态（c-hooks-out-of-settings，manage 态）：还没有伏笔(empty)／N 条待收束(warn)／
   // 全部收束(ok)——确认系随设定确认流退役，徽标只随内容态走；数据与投影同源（useHooksLedger）
-  const openCountAll = visible.filter((h) => h.status === "active").length;
   const badge =
     visible.length === 0
       ? { cls: "empty", label: "还没有伏笔" }
-      : openCountAll > 0
-        ? { cls: "warn", label: `${openCountAll} 条待收束` }
+      : openCount > 0
+        ? { cls: "warn", label: `${openCount} 条待收束` }
         : { cls: "ok", label: "全部收束" };
 
   return (

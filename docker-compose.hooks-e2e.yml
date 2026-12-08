@@ -8,16 +8,16 @@ services:
     image: novel-demo-server-backend
     ports: !override ["19002:19000"]
     volumes: !override
-      - /Users/modoojunko/Desktop/coding/ai-novel/.docker-data-hooks-e2e/server:/app/data
+      - ./.docker-data-hooks-e2e/server:/app/data
   client-backend:
     container_name: hooks-e2e-client-backend
     ports: !override ["8002:8000"]
     environment:
       SERVER_API_BASE: "http://hooks-e2e-server-backend:19000/api"
     volumes: !override
-      - /Users/modoojunko/Desktop/coding/ai-novel/.docker-data-hooks-e2e/client:/app/data
-      - /Users/modoojunko/Desktop/coding/ai-novel/.docker-data-hooks-e2e/client/machine-id:/etc/machine-id:ro
-      - /Users/modoojunko/Desktop/coding/awesome-novel-prompts/prompts:/app/prompt_templates:ro
+      - ./.docker-data-hooks-e2e/client:/app/data
+      - ./.docker-data-hooks-e2e/client/machine-id:/etc/machine-id:ro
+      - ${PROMPTS_DIR:-../awesome-novel-prompts/prompts}:/app/prompt_templates:ro
   client-frontend:
     container_name: hooks-e2e-client-frontend
     ports: !override ["5176:80"]
