@@ -579,6 +579,21 @@
 }
 .cd-draft-row span { font-size: 12.5px; line-height: 1.65; word-break: break-word; }
 
+/* style_draft 卡正文 markdown 化（12-08 boss：卡内文字无样式，按 markdown 渲染）：
+   rules/craft/tics/samples 逐条成行（真 ol/ul 列表，不再 join 成字墙），
+   行内 **粗体**/`code` 由 CardBody.mdInline 渲染。 */
+.cd-draft .cd-md-list { margin: 2px 0 0; padding-left: 18px; }
+.cd-draft .cd-md-list li {
+  margin: 5px 0; font-size: 12.5px; line-height: 1.65;
+  word-break: break-word; padding-left: 2px;
+}
+.cd-draft .cd-md-list li::marker { color: var(--muted); }
+.cd-draft .cd-md-list li code {
+  font-family: var(--font-mono, monospace); font-size: 11.5px;
+  background: rgba(0, 0, 0, .05); padding: 1px 5px; border-radius: 5px;
+}
+.cd-draft .cd-md-list.cd-md-samples li { color: var(--muted); }
+
 /* 脚部命令提示（coding agent 命令行习惯） */
 .cd-cmds { margin-left: auto; flex: none; }
 
