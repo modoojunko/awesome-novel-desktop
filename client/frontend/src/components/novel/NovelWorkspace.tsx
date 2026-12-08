@@ -43,7 +43,7 @@ import { useWorkbench } from "@/hooks/useWorkbench";
 import { useOutline } from "@/hooks/useOutline";
 import { useProject } from "@/hooks/useProject";
 import { useNovelState } from "@/hooks/useNovelState";
-import {  useOnboarding, SETTINGS_TOTAL } from "@/hooks/useOnboarding";
+import { useOnboarding, SETTINGS_TOTAL } from "@/hooks/useOnboarding";
 import { GENRE_PENDING_LABEL } from "@/lib/genreVocab";
 import { useTier, useFeature } from "@/hooks/useTier";
 import type { FeatureKey } from "@/lib/features";
