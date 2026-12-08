@@ -63,6 +63,65 @@ export function mdInline(text: string): React.ReactNode[] {
   return out;
 }
 
+/** 块级 markdown 渲染（12-08 P2：cd-settings/cd-pre 两分支的 LLM 长文本同款
+ *  「无样式」病）。空行分段；连续 `1.`／`1、` 开头行收进有序列表、`-`/`*`/`•`
+ *  开头行收进无序列表（标记要求后随空白，避免吃掉「1.1」这类小数）；其余整段
+ *  走 mdInline，段内换行靠容器 pre-wrap 保留。React 文本节点天然转义。 */
+export function mdBlocks(text: string): React.ReactNode[] {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const out: React.ReactNode[] = [];
+  let para: string[] = [];
+  let list: { ordered: boolean; items: string[] } | null = null;
+  const flushPara = () => {
+    if (para.length) {
+      out.push(<p key={`b${out.length}`}>{mdInline(para.join("\n"))}</p>);
+      para = [];
+    }
+  };
+  const flushList = () => {
+    if (!list) return;
+    const Tag = list.ordered ? "ol" : "ul";
+    out.push(
+      <Tag key={`b${out.length}`} className="cd-md-list">
+        {list.items.map((item, i) => (
+          <li key={i}>{mdInline(item)}</li>
+        ))}
+      </Tag>,
+    );
+    list = null;
+  };
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    // 「1. 」要求标记后显式空白（不吃 "1.1" 小数）；「1、」顿号无需空格
+    const ord = line.match(/^\d+\.\s+(.+)$/) ?? line.match(/^\d+、\s*(.+)$/);
+    const unord = line.match(/^[-*•]\s+(.+)$/);
+    if (ord) {
+      flushPara();
+      if (list && !list.ordered) flushList();
+      if (!list) list = { ordered: true, items: [] };
+      list.items.push(ord[1]);
+      continue;
+    }
+    if (unord) {
+      flushPara();
+      if (list && list.ordered) flushList();
+      if (!list) list = { ordered: false, items: [] };
+      list.items.push(unord[1]);
+      continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  flushPara();
+  flushList();
+  return out;
+}
+
 function genericValue(v: unknown): string {
   if (v == null) return "";
   if (typeof v === "string") return v.trim();
@@ -323,7 +382,10 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
       </div>
     );
   }
-  // 章纲补全卡（settings_og_fill）：fills 逐项字段化
+  // 章纲补全卡（settings_og_fill）：fills 逐项字段化。
+  // 12-08 P1（审计实锤）：后端 _sanitize_fills 把 characters/changes/prohibitions
+  // 收成列表——旧渲染 JSON.stringify 整串上卡＝裸 JSON（2026-11-16 红线同款漏网），
+  // 改逐条成行；标量键走 mdInline。
   if (data.fills && typeof data.fills === "object") {
     const fills = data.fills as Record<string, unknown>;
     const LABELS: Record<string, string> = {
@@ -332,12 +394,31 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
     };
     return (
       <div className="cd-draft">
-        {Object.entries(fills).map(([k, v]) => (
-          <div key={k} className="cd-draft-row">
-            <b>{LABELS[k] ?? k}</b>
-            <span>{typeof v === "string" ? v : JSON.stringify(v)}</span>
-          </div>
-        ))}
+        {Object.entries(fills).map(([k, v]) => {
+          const label = LABELS[k] ?? k;
+          if (Array.isArray(v)) {
+            const items = v.map((x) => String(x ?? "").trim()).filter(Boolean);
+            if (!items.length) return null;
+            return (
+              <div key={k} className="cd-draft-row">
+                <b>{label}</b>
+                <ol className="cd-md-list">
+                  {items.map((item, i) => (
+                    <li key={i}>{mdInline(item)}</li>
+                  ))}
+                </ol>
+              </div>
+            );
+          }
+          const text = typeof v === "string" ? v.trim() : "";
+          if (!text) return null;
+          return (
+            <div key={k} className="cd-draft-row">
+              <b>{label}</b>
+              <span>{mdInline(text)}</span>
+            </div>
+          );
+        })}
         <p className="cd-dim">采纳后写进章纲并保存；到章纲页核对。</p>
       </div>
     );
@@ -497,12 +578,14 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
       );
     }
   }
-  // 设定字段 AI 卡（settings_* 工具）：字符串值直渲染；对象值走通用人话渲染
+  // 设定字段 AI 卡（settings_* 工具）：字符串值走块级 markdown 渲染（12-08 P2，
+  // 类名 cd-md 渲染曾是纯文本——**粗体**/编号列表不上样式）；对象值走通用人话渲染
   // （禁 JSON.stringify 上对话框——boss 红线 2026-11-16，简介卡 result 曾整段裸 JSON）
   if (data.value != null || data.result != null) {
     const body = data.value != null ? data.value : data.result;
     if (typeof body === "string") {
-      return <div className="cd-md cd-settings">{body}</div>;
+      const blocks = mdBlocks(body);
+      return blocks.length ? <div className="cd-md cd-settings">{blocks}</div> : null;
     }
     const generic = renderGenericPayload(body as Record<string, unknown>);
     if (generic) {
@@ -548,9 +631,10 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
       </ol>
     );
   }
-  // 人话 draft（收编工具产卡：推演/抽卡/盘点）——禁裸 JSON 上对话（boss 红线）
+  // 人话 draft（收编工具产卡：推演/抽卡/盘点/伏笔）——禁裸 JSON 上对话（boss 红线）。
+  // 12-08 P2：走块级 markdown 渲染（推演/复盘是 "\n".join 行文本，列表/分段上样式）
   if (typeof data.draft === "string" && data.draft.trim()) {
-    return <p className="cd-pre">{_clip(data.draft, 1200)}</p>;
+    return <div className="cd-pre">{mdBlocks(_clip(data.draft, 1200))}</div>;
   }
   // 通用兜底：未知 payload 走结构化人话渲染（中文标签＋列表/条目展开），
   // 禁 JSON.stringify——程序文案不上对话框（boss 红线 2026-11-16）
