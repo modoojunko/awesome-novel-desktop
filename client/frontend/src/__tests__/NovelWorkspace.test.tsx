@@ -244,7 +244,7 @@ describe("默认落写作视图（免费）", () => {
     renderWorkspace("none");
     // 中栏空书起手卡（volume-plan-ai 作家口径）：眉标＋标题＋说明句
     expect(await screen.findByText("这本书怎么开始？")).toBeVisible();
-    expect(screen.getByText("设定 0/7 已确认")).toBeVisible();
+    expect(screen.getByText("设定 0/6 已确认")).toBeVisible();
     expect(
       screen.getByText(
         "自己动手：先建一卷、排上第一章就能开写；想让 AI 按主线拆分卷，用右侧的 AI 助手。",
