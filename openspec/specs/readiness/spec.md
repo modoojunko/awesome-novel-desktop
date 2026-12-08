@@ -8,9 +8,10 @@ TBD - created by archiving change settings-readiness. Update Purpose after archi
 ### Requirement: Unified readiness endpoint
 
 - GET /api/novels/{project_id}/readiness SHALL return {complete, missing:[{key,label,jump}], warning}.
-- complete SHALL be true when all 7 content-based checks pass (synopsis, genre, world, story-arc, style, hooks, characters).
+- complete SHALL be true when all 6 content-based checks pass (synopsis, genre, world, story-arc, style, characters).
 - ai-model SHALL NOT be part of the readiness check.
-- missing items SHALL use Chinese labels; jump SHALL map to the frontend settings tree node id (genre/world/characters/story-arc/style/hooks) or "synopsis" for the global synopsis card.
+- hooks SHALL NOT be part of the readiness check（c-hooks-out-of-settings：伏笔退出设定完成度域；台账维护口迁写作台伏笔页签，见 foreshadow-settings capability）。
+- missing items SHALL use Chinese labels; jump SHALL map to the frontend settings tree node id (genre/world/characters/story-arc/style) or "synopsis" for the global synopsis card.
 - warning SHALL be a human-readable Chinese message.
 
 #### Scenario: Readiness reflects content state on demand
@@ -19,12 +20,17 @@ TBD - created by archiving change settings-readiness. Update Purpose after archi
 - Then the result reflects actual content state (defaults count as content; user-filled content counts; both judged uniformly)
 
 #### Scenario: All filled becomes complete
-- Given a novel where synopsis, genre, world(details), style.role, story-arc, hooks and characters are all filled
+- Given a novel where synopsis, genre, world(details), style.role, story-arc and characters are all filled
 - When readiness is fetched
 - Then complete is true and warning is empty
 
+#### Scenario: 空台账不拦设定完成
+- Given a book with zero hook rows (or all descriptions whitespace-only) while every other setting is filled
+- When readiness is fetched
+- Then complete is true and the missing list contains no hooks entry
+
 #### Scenario: ai-model does not affect readiness
-- Given a novel with all 7 content checks passing
+- Given a novel with all 6 content checks passing
 - When the author selects or clears the AI model
 - Then readiness stays complete
 
@@ -32,6 +38,7 @@ TBD - created by archiving change settings-readiness. Update Purpose after archi
 - Given a novel whose banned words live in the style KV (post-migration) with everything else filled
 - When readiness is fetched
 - Then complete is true and the missing list contains no anti-ai entry
+
 
 ### Requirement: Judge on "complete setting" action (product decision)
 - The system SHALL NOT judge settings completion at novel creation time.
@@ -56,14 +63,14 @@ TBD - created by archiving change settings-readiness. Update Purpose after archi
 
 ### Requirement: Content-based checkers (single source of truth)
 
-- Each of the 7 items SHALL have a pure-function checker registered in one READINESS_CHECKERS table.
+- Each of the 6 items SHALL have a pure-function checker registered in one READINESS_CHECKERS table（判定表单一来源；确认集 VALID_TYPES 与助手「已填 N/6」真值行均由本表派生，不得各自维护名单）.
 - synopsis SHALL pass when story.yaml.synopsis is non-empty.
 - genre SHALL pass when settings/genre.yaml.genre_id is non-empty.
 - world SHALL pass when any of stage/power/cost is non-empty OR any entry in history/factions/constraints/extra carries a non-empty value (v2 shape; legacy v1 shapes SHALL be normalized at the read boundary before judging).
 - story-arc SHALL pass per the「arc 内容判据」requirement (fullstory or ending 三问任一非空；legacy premise 归一后判)——本 delta 不改其判据，仅随 anti-ai 退役并入清单计数。
 - style SHALL pass when role is non-empty (judged on the normalized style KV: legacy narrator_role/tone.pov SHALL be merged into role at the read boundary first, so legacy-filled books stay filled).
-- hooks SHALL pass when the foreshadow ledger (novel_hooks) has at least one row whose description is non-empty after trimming, regardless of status (active/resolved/abandoned all count —「任意状态」). The checker reads the ledger table, not settings KV; the judge threshold itself is unchanged by this change.
 - characters SHALL pass when the book has at least one character card whose 名称 is non-empty (unnamed placeholder cards count as empty). Readiness only judges 内容非空：确认门禁的两档要求（主角六项等）归 character-settings 的确认端点，readiness SHALL NOT 重复裁决，也 SHALL NOT 读确认记录。
+- hooks SHALL NOT have a checker in the table（伏笔检查项连同 `_check_hooks` 退役；novel_hooks 台账仍由写作期注入与归档对账消费，判据语义不随门禁退役）。
 - 禁用词内容 SHALL NOT 单独参与 readiness（收编后归文风面板，词表有无不影响门禁——禁用词面板原 canDefer 语义由文风面板继承）。
 
 #### Scenario: World v2 stage-only counts as filled
@@ -120,12 +127,16 @@ TBD - created by archiving change settings-readiness. Update Purpose after archi
 #### Scenario: hooks judge reads the ledger in any status
 - Given a book whose only non-empty hooks are all in resolved or abandoned status
 - When readiness is fetched
-- Then hooks is not reported missing
+- Then hooks is not in the readiness result at all（退役转注：判据随第 07 项退役——台账条目状态不再影响设定完成度，台账本身由写作期注入与归档对账继续消费）
 
 #### Scenario: hooks empty ledger still counts as missing
 - Given a book with zero hook rows (or all descriptions whitespace-only)
 - When readiness is fetched
-- Then hooks is reported missing
+- Then complete 只由其余 6 项决定，空台账不产生 missing 条目（退役转注：开书不再催填伏笔）
+
+#### Scenario: hooks 不在判定表
+- **WHEN** 检查 READINESS_CHECKERS 注册表
+- **THEN** 不存在 key 为 hooks 的条目；GET /settings/status 的可确认类型不含 hooks
 
 #### Scenario: 旧键老书文风不降级
 - **WHEN** 存量书 style KV 无 role、有 narrator_role「第三人称限知」
@@ -138,6 +149,7 @@ TBD - created by archiving change settings-readiness. Update Purpose after archi
 #### Scenario: 清空禁用词不退回未填
 - **WHEN** 作者清空文风面板禁用词与句式规则后重新拉 readiness
 - **THEN** style 判定不变（只看 role 非空），不因词表为空报缺失
+
 
 ### Requirement: Gate convergence
 - gate_settings_complete SHALL be refactored to call the same READINESS_CHECKERS subset for settings.
