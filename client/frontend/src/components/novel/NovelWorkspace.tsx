@@ -1622,6 +1622,9 @@ export default function NovelWorkspace() {
               if (action === "simulate") rd?.onSimulate?.();
               if (action === "fill_gaps") rd?.onFillGaps?.();
               if (action === "conflict_check") rd?.onAiCheck?.("volume_conflict");
+              // c-hooks-out-of-settings：伏笔 AI 四行在 dock chips——h2/h4 直开维护区弹窗
+              if (action === "hooks_payoff") rd?.onHooksAi?.("h2");
+              if (action === "hooks_check") rd?.onHooksAi?.("h4");
               if (action === "renwei") proseRef.current?.openRenweiCheck?.();
               if (action === "seam") proseRef.current?.openSeamWizard?.();
               if (action === "style_kb_fill") {

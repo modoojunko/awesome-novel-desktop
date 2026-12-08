@@ -162,27 +162,28 @@ class TestReadiness:
     def test_new_project_missing_defaults(self, client):
         """新项目：文风三区留空（c-style-kb-fill）→ 与其他空项一起进 missing。
 
-        banned-words-into-style：anti-ai 检查项退役（7 项），禁用词不再参与 readiness；
-        c-style-kb-fill：建书只播种禁用词/句式规则，role 不再有模板默认。
+        banned-words-into-style：anti-ai 检查项退役，禁用词不再参与 readiness；
+        c-style-kb-fill：建书只播种禁用词/句式规则，role 不再有模板默认；
+        c-hooks-out-of-settings：hooks 退出判定集（6 项），空台账不进 missing。
         """
         pid = _create_project(client)
         r = client.get(f"/api/novels/{pid}/readiness")
         assert r.status_code == 200
         data = r.json()
         keys = {m["key"] for m in data["missing"]}
-        # 七项全空（style 的 role 不再由模板播种）→ 全部 missing
-        assert keys == {"genre", "synopsis", "world", "characters", "story-arc", "style", "hooks"}
+        # 六项全空（style 的 role 不再由模板播种）→ 全部 missing；伏笔不在列
+        assert keys == {"genre", "synopsis", "world", "characters", "story-arc", "style"}
         assert not data["complete"]
         assert "还差" in data["warning"]
         # 中文 label + jump
         labels = {m["label"] for m in data["missing"]}
-        assert labels == {"题材类型", "故事简介", "世界设定", "角色管理", "主线规划", "文风", "伏笔管理"}
+        assert labels == {"题材类型", "故事简介", "世界设定", "角色管理", "主线规划", "文风"}
         for m in data["missing"]:
-            assert m["jump"] in {"genre", "synopsis", "world", "characters", "story-arc", "style", "hooks"}
+            assert m["jump"] in {"genre", "synopsis", "world", "characters", "story-arc", "style"}
         # missing 列表与设定左栏菜单同序（c-genre-first-order：题材第一、简介第二）
         order = [m["key"] for m in data["missing"]]
         assert order.index("genre") < order.index("synopsis")
-        assert order[-1] == "hooks"
+        assert order[-1] == "style"
 
     def test_all_filled_complete(self, client):
         pid = _create_project(client)
@@ -193,7 +194,7 @@ class TestReadiness:
         )
         client.put(f"/api/novels/{pid}/settings/genre", json={"core_promise": "以弱破强的痛快"})
         _fill_world(client, pid, filled=4)
-        _add_hook(client, pid, "一个钩子")
+        # 不种伏笔——c-hooks-out-of-settings：空台账不拦设定完成（开书不再催填）
         client.post(f"/api/novels/{pid}/characters", json={"name": "张三", "role": "主角"})
         # 文风三区不再有模板默认（c-style-kb-fill）——写一句身份才算有内容
         client.put(f"/api/novels/{pid}/settings/style", json={"role": "克制的第三人称叙事"})
@@ -312,50 +313,23 @@ class TestConfirmToggle:
         assert r.status_code == 200, r.text
         assert r.json()["confirmed"] is True
 
-    def test_confirm_hooks(self, client):
-        """空表（无行）不算已填 → 400；有效钩子（真表行）后可确认。"""
+    def test_confirm_hooks_retired_400(self, client):
+        """c-hooks-out-of-settings：hooks 退出可确认集（VALID_TYPES 单一来源收窄）→ 400。
+
+        台账数据与 CRUD 不动（POST /hooks 照常可用），退役的只是设定完成度语义。
+        """
         pid = _create_project(client)
-        r = client.put(f"/api/novels/{pid}/settings/status/hooks")
-        assert r.status_code == 400
         _add_hook(client, pid, "一个钩子")
         r = client.put(f"/api/novels/{pid}/settings/status/hooks")
-        assert r.status_code == 200, r.text
-        assert r.json()["confirmed"] is True
-
-    def test_confirm_hooks_all_resolved_passes(self, client):
-        """「任意状态」：全部 resolved（已收束）也算已填，可确认。"""
-        pid = _create_project(client)
-        _add_hook(client, pid, "已收束的钩子", status="resolved")
-        r = client.put(f"/api/novels/{pid}/settings/status/hooks")
-        assert r.status_code == 200, r.text
-
-    def test_confirm_hooks_all_abandoned_passes(self, client):
-        """「任意状态」：全部 abandoned（废弃）也算已填。"""
-        pid = _create_project(client)
-        _add_hook(client, pid, "废弃的钩子", status="abandoned")
-        assert client.put(f"/api/novels/{pid}/settings/status/hooks").status_code == 200
-
-    def test_confirm_hooks_resolved_without_payoff_passes(self, client):
-        """收束记录是软引导：resolved 无收束章节/怎么收的仍可确认（不硬拦）。"""
-        pid = _create_project(client)
-        _add_hook(client, pid, "收了但没写记录", status="resolved")
-        assert client.put(f"/api/novels/{pid}/settings/status/hooks").status_code == 200
-
-    def test_confirm_hooks_empty_ledger_rejected(self, client):
-        """空表（零行）确认 → 400 + 出路提示。"""
-        pid = _create_project(client)
-        r = client.put(f"/api/novels/{pid}/settings/status/hooks")
         assert r.status_code == 400
-        assert "还未填写" in r.json()["detail"]
+        assert "Invalid settings type" in r.json()["detail"]
 
-    def test_confirm_hooks_whitespace_only_rejected(self, client):
-        """全空格描述不算内容 → 400。"""
+    def test_status_keys_exclude_hooks(self, client):
+        """GET /settings/status 响应不再含 hooks 键（VALID_TYPES 投影）。"""
         pid = _create_project(client)
-        _add_hook(client, pid, "   ")
-        r = client.put(f"/api/novels/{pid}/settings/status/hooks")
-        assert r.status_code == 400
-        status = client.get(f"/api/novels/{pid}/readiness").json()
-        assert "hooks" in {m["key"] for m in status["missing"]}
+        status = client.get(f"/api/novels/{pid}/settings/status").json()
+        assert "hooks" not in status
+        assert set(status) == {"genre", "synopsis", "world", "characters", "story-arc", "style"}
 
 
 # ── Gate — settings 完成判定联动（PRD 3.4 AC-4.1）──────────────────────
@@ -405,12 +379,11 @@ class TestGateSettingsWarnings:
         )
         client.put(f"/api/novels/{pid}/settings/genre", json={"core_promise": "以弱破强的痛快"})
         _fill_world(client, pid, filled=4)
-        _add_hook(client, pid, "一个钩子")
         client.post(f"/api/novels/{pid}/characters", json={"name": "张三", "role": "主角"})
         # c-style-kb-fill：文风三区不再由模板播种，写一句身份才算有内容
         client.put(f"/api/novels/{pid}/settings/style", json={"role": "克制的第三人称叙事"})
-        # anti-ai 已退役（banned-words-into-style，7 项）
-        for t in ["synopsis", "story-arc", "genre", "world", "style", "hooks", "characters"]:
+        # anti-ai 已退役（banned-words-into-style）；hooks 退役（c-hooks-out-of-settings，6 项）
+        for t in ["synopsis", "story-arc", "genre", "world", "style", "characters"]:
             r = client.put(f"/api/novels/{pid}/settings/status/{t}")
             assert r.status_code == 200, f"confirm {t} failed: {r.text}"
         msgs = _settings_warnings(client, pid)

@@ -5,7 +5,6 @@ import pytest
 from assistant.page_context import (
     build_panel_fields,
     format_char_fields,
-    format_hook_fields,
     format_world_fields,
 )
 from assistant.scopes import tools_for_thread
@@ -124,27 +123,20 @@ async def test_style_fields_use_migrated_reader(monkeypatch):
     assert "禁用词（banned_words）＝很" in text
 
 
-def test_char_hook_lists_disclose_total_and_full_read():
+def test_char_lists_disclose_total_and_full_read():
     chars = [{"name": f"角色{i}", "role": "配角"} for i in range(15)]
     text = format_char_fields(chars)
     assert "共 15 人" in text and "显示前 12" in text
     assert "全文用 read_settings(cast)" in text
     assert "角色0" in text and "角色11" in text
     assert "角色12" not in text
-
-    hooks = [{"title": f"伏笔{i}"} for i in range(12)]
-    htext = format_hook_fields(hooks)
-    assert "共 12 条" in htext and "显示前 10" in htext
-    assert "全文用 read_settings(hooks)" in htext
-    assert "伏笔0" in htext and "伏笔9" in htext
-    assert "伏笔10" not in htext
+    # format_hook_fields 退役（c-hooks-out-of-settings）：设定页无伏笔面板，
+    # 伏笔全量走 read_settings(hooks) 分区（tools_settings 契约测试覆盖）。
 
 
 def test_short_lists_show_total_without_truncation_note():
     assert "共 2 人" in format_char_fields([{"name": "甲"}, {"name": "乙"}])
     assert "显示前" not in format_char_fields([{"name": "甲"}, {"name": "乙"}])
-    assert "共 2 条" in format_hook_fields([{"title": "甲"}, {"title": "乙"}])
-    assert "显示前" not in format_hook_fields([{"title": "甲"}, {"title": "乙"}])
 
 
 def test_read_page_fields_only_in_settings_scope():

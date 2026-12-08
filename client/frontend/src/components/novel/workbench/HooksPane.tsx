@@ -1,22 +1,32 @@
 /** 「伏笔」页签（第 8 个，storyline.html hooksHTML 复刻）：
- *  章内只读台账投影——全书统一维护的伏笔按埋点章展示，本章埋下/回收的条目高亮。
+ *  章内台账投影——全书统一维护的伏笔按埋点章展示，本章埋下/回收的条目高亮。
  *  volumeScope（卷选中态）：截至该卷末的台账投影，逐条标注本卷埋下/本卷回收/
  *  跨卷悬置（c-volume-view-storyline）。
+ *  manage（c-hooks-out-of-settings）：章内页签在投影下方挂「全书台账」维护区
+ *  （HooksLedgerPanel，原设定页伏笔卡迁入）——只在章内挂载（单活编辑器），
+ *  卷视图保持只读投影。
  *  数据源：useHooksLedger（真表 novel_hooks 投影＋卷章树 id→章号解析；
  *  c-og-hooks-projection 抽出共享，章纲页两格投影同源）。 */
-import { useMemo } from "react";
+import { useMemo, type Ref } from "react";
 import { chapterNoOf, parseChapterRef } from "@/lib/chapterRef";
 import { useHooksLedger, type HookRow } from "@/hooks/useHooksLedger";
+import HooksLedgerPanel, { type HooksLedgerHandle } from "@/components/novel/workbench/HooksLedgerPanel";
 
 export function HooksPane({
   projectId,
   chapterRef,
   volumeScope,
+  manage = false,
+  panelRef,
 }: {
   projectId: string;
   chapterRef?: string;
   /** 卷选中态：截至该卷末的台账投影（埋点卷号 > 该卷的条目不显示） */
   volumeScope?: number;
+  /** 章内页签挂维护区（c-hooks-out-of-settings）；卷视图不挂 */
+  manage?: boolean;
+  /** 维护区句柄上抛（dock chips 经 railData 回调派发 AI 四能力，SettingsView 右栏先例） */
+  panelRef?: Ref<HooksLedgerHandle>;
 }) {
   const { hooks, chapters, error } = useHooksLedger(projectId);
 
@@ -104,6 +114,16 @@ export function HooksPane({
 
   if (error) return <p className="vempty">{error}</p>;
 
+  // 页签徽标三态（c-hooks-out-of-settings，manage 态）：还没有伏笔(empty)／N 条待收束(warn)／
+  // 全部收束(ok)——确认系随设定确认流退役，徽标只随内容态走；数据与投影同源（useHooksLedger）
+  const openCountAll = visible.filter((h) => h.status === "active").length;
+  const badge =
+    visible.length === 0
+      ? { cls: "empty", label: "还没有伏笔" }
+      : openCountAll > 0
+        ? { cls: "warn", label: `${openCountAll} 条待收束` }
+        : { cls: "ok", label: "全部收束" };
+
   return (
     <div className="hooks-pane" data-od-id="hooks-pane">
       <p className="seg-title">
@@ -113,6 +133,15 @@ export function HooksPane({
             ? `截至第 ${volumeScope} 卷末 · 只读投影 · 本卷埋下/回收逐条标注`
             : "全书统一维护 · 记下埋点与回收章 · 本章条目高亮"}
         </span>
+        {manage && (
+          <span
+            className={`badge ${badge.cls}`}
+            data-testid="hooks-badge"
+            data-od-id="badge-hooks-state"
+          >
+            {badge.label}
+          </span>
+        )}
       </p>
       {volumeScope != null && scoped ? (
         <p className="hp-sum">
@@ -138,10 +167,17 @@ export function HooksPane({
         </p>
       )}
       {volumeScope != null && scoped && scoped.length === 0 && (
-        <p className="vempty">截至这一卷末，还没有关联的伏笔。</p>
+        <p className="vempty">
+          截至这一卷末，还没有关联的伏笔。
+          {manage ? "" : "在章内「伏笔」页签的台账里登记。"}
+        </p>
       )}
       {volumeScope == null && visible.length === 0 && (
-        <p className="vempty">还没有伏笔条目。到「设定 · 伏笔」里登记第一条。</p>
+        <p className="vempty">
+          {manage
+            ? "还没有伏笔条目。在下方台账里添加第一条，或让 AI 起草。"
+            : "还没有伏笔条目。在章内「伏笔」页签的台账里登记。"}
+        </p>
       )}
       {(volumeScope != null && scoped && scoped.length > 0
         ? true
@@ -192,8 +228,15 @@ export function HooksPane({
       )}
       {visible.length > 0 && (
         <p className="foot-note">
-          台账在「设定 · 伏笔」维护；归档时 AI 的伏笔登记提案在「伏笔」页签逐条确认。
+          {manage
+            ? "维护区在下方；归档时 AI 的伏笔登记提案在本页签逐条确认。"
+            : "台账在章内「伏笔」页签维护；归档时 AI 的登记提案也在该页签确认。"}
         </p>
+      )}
+      {manage && (
+        <div className="hooks-manage" data-od-id="hooks-manage">
+          <HooksLedgerPanel ref={panelRef} projectId={projectId} />
+        </div>
       )}
     </div>
   );

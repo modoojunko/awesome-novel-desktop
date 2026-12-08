@@ -32,8 +32,10 @@ _NAV_TAB_KEY = {v: k for k, v in _THREAD_TAB_ZH.items()}
 # 名此前只编码在 thread 键里、后端无人解析——模型不知道作家在题材页还是角色页。
 # default 与未知键回退空串（注入「设定」不带面板后缀）。
 _SET_PANEL_ZH = {
+    # foreshadow 退役（c-hooks-out-of-settings）：设定页无伏笔面板，set:foreshadow
+    # 旧线程回退「设定」；伏笔维护口在章内伏笔页签（ch 域可见性走 read_settings(hooks)）。
     "genre": "题材", "intro": "简介", "world": "世界", "chars": "角色",
-    "arc": "主线", "style": "文风", "foreshadow": "伏笔",
+    "arc": "主线", "style": "文风",
 }
 
 

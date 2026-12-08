@@ -20,7 +20,6 @@ PANEL_LABELS: dict[str, str] = {
     "chars": "角色",
     "arc": "主线",
     "style": "文风",
-    "foreshadow": "伏笔",
     "aiModel": "模型设定",
 }
 
@@ -122,19 +121,6 @@ def format_char_fields(items: list[dict[str, Any]]) -> str:
     return text
 
 
-def format_hook_fields(hooks: list[dict[str, Any]]) -> str:
-    """在途伏笔摘要：总数＋前 10 条；超量时明确指向 read_settings(hooks)。"""
-    total = len(hooks)
-    if not total:
-        return "伏笔＝（暂无在途）"
-    rows = [str(h.get("title") or h.get("name") or "") for h in hooks[:10]]
-    head = f"伏笔（共 {total} 条" + ("，显示前 10" if total > 10 else "") + "）＝"
-    text = head + "、".join(r for r in rows if r)
-    if total > 10:
-        text += "；全文用 read_settings(hooks)"
-    return text
-
-
 async def _chars_fields(novel_id: str) -> str:
     from db import async_session
     from settings.character_service import list_characters
@@ -142,12 +128,6 @@ async def _chars_fields(novel_id: str) -> str:
     async with async_session() as session:
         data = await list_characters(session, novel_id)
     return format_char_fields(data.get("items") or [])
-
-
-async def _hooks_fields(novel_id: str) -> str:
-    from prompt.context import load_active_hooks
-
-    return format_hook_fields(await load_active_hooks(novel_id))
 
 
 async def build_panel_fields(
@@ -195,7 +175,6 @@ async def build_panel_fields(
             "arc": _arc_fields,
             "style": _style_fields,
             "chars": _chars_fields,
-            "foreshadow": _hooks_fields,
         }.get(panel)
         if builder is None:
             return f"当前设定页：{label}（本页暂无可读字段）。"

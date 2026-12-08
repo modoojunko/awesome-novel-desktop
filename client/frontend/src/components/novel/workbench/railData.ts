@@ -48,4 +48,6 @@ export interface RailChapterData {
   gapsLoading?: boolean;
   /** 六类案头检查（就地弹窗） */
   onAiCheck?: (kind: AiCheckKind) => void;
+  /** 伏笔维护区 AI 直开（c-hooks-out-of-settings）：h2/h4 chips 经 onOpenAction 路由至 handle.runAi */
+  onHooksAi?: (action: "h2" | "h4") => void;
 }

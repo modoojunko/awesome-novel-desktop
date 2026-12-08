@@ -432,15 +432,15 @@ test("文风：两页签（文字文风三区＋量化空态）→ 确认完成�
     // 改过身份与红线 → 页签徽标翻「已自定义」
     await expect(page.locator('[data-od-id="style-tab-badge"]')).toHaveText("已自定义 · 2 处");
 
-    // 新书未确认（§5.1 已填≠已确认）→ 点「确认完成」：先 save 再 confirm，
-    // 并「确认即前进」到下一项（顺序：文风→伏笔）
+    // 新书未确认（§5.1 已填≠已确认）→ 点「确认完成」：先 save 再 confirm；
+    // c-hooks-out-of-settings 起文风为末项，确认成功后停留本格（不再自动前进）
     const styleSave = page.waitForResponse(
       (r) => r.request().method() === "PUT" && r.url().includes("/settings/style"),
     );
     await page.locator(".panel-foot").getByRole("button", { name: "确认完成" }).click();
     await styleSave;
     await expect(
-      page.locator(".settings-v main h2", { hasText: "伏笔" }),
+      page.locator(".settings-v main h2", { hasText: "文风" }),
     ).toBeVisible({ timeout: 5000 });
 
     // 后端直查：归一三区落盘；撤并键不再出现（_legacy_style 属留底键，GET 已剥）
@@ -517,7 +517,7 @@ test("按题材填文风：右栏行读知识库，弹窗勾选采纳后整页�
 
 // -------------------------------------------------------------------------
 // ③ 禁用词收编（banned-words-into-style）：文风硬约束区「禁用词」折叠组 →
-//    确认完成自动落库；文风确认后推进到伏笔（末项语义变更一并回归）
+//    确认完成自动落库；c-hooks-out-of-settings 起文风为末项——确认后停留本格
 // -------------------------------------------------------------------------
 
 test("禁用词收编：文风硬约束区禁用词折叠组 → 确认完成落库并推进伏笔", async ({
@@ -542,14 +542,15 @@ test("禁用词收编：文风硬约束区禁用词折叠组 → 确认完成落
       .locator('[data-od-id="input-style-role"]')
       .fill("冷静克制的第三人称叙事，短句为主");
 
-    // 确认完成（save + confirm）；文风确认后即前进到伏笔（07 末项语义）
+    // 确认完成（save + confirm）；c-hooks-out-of-settings：伏笔退役，文风成末项——
+    // 确认成功后停留文风面板（不自动前进）
     const stylePut = page.waitForResponse(
       (r) => r.request().method() === "PUT" && r.url().includes("/settings/style"),
     );
     await page.locator(".panel-foot").getByRole("button", { name: "确认完成" }).click();
     await stylePut;
     await expect(
-      page.locator(".settings-v main h2", { hasText: "伏笔" }),
+      page.locator(".settings-v main h2", { hasText: "文风" }),
     ).toBeVisible({ timeout: 5000 });
 
     // 后端直查：文风 KV banned_words 含「似乎」（旧 /settings/anti-ai 写通道已退役）

@@ -190,7 +190,7 @@ export const hooksApi = {
     ) as Promise<HooksAuditResult>,
 
   /** 拟收束方案（批3：对选中伏笔；body 传当前编辑值——后端不读库旧文）。
-   *  返回规范 ref 形建议；采纳走前端组合 PATCH（见 HooksSettingForm adoptPayoff）。 */
+   *  返回规范 ref 形建议；采纳走前端组合 PATCH（见 HooksLedgerPanel adoptPayoff）。 */
   payoffAi: (
     projectId: string,
     body: {

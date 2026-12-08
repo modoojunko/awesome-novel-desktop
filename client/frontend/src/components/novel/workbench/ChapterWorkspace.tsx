@@ -31,6 +31,7 @@ import { charactersApi } from "@/lib/charactersApi";
 import type { CastInfo } from "./CastHover";
 import { SettingsChangelogPane } from "./SettingsChangelogPane";
 import { HooksPane } from "./HooksPane";
+import type { HooksLedgerHandle } from "./HooksLedgerPanel";
 import { RelationsGraphPane } from "./RelationsGraphPane";
 import { DOSSIER_CHANGED_EVENT, dossierApi } from "@/lib/dossierApi";
 import {
@@ -1301,6 +1302,9 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
 
   // ── 右栏进度数据上抛（ref 防 effect 依赖抖动；切章/卸载置空） ──────────
   const onRailDataRef = useRef(onRailData);
+  /** 伏笔维护区 AI 句柄（c-hooks-out-of-settings）：dock chips 的 h2/h4 open 动作
+   *  经 railData 回调直开 AiCardModal（SettingsView 右栏 → handle.runAi 架构移植） */
+  const hooksAiRef = useRef<HooksLedgerHandle | null>(null);
   useEffect(() => {
     onRailDataRef.current = onRailData;
   }, [onRailData]);
@@ -1340,6 +1344,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
       onFillGaps: () => void handleFillGaps(),
       gapsLoading,
       onAiCheck: setAiCheckKind,
+      onHooksAi: (action) => hooksAiRef.current?.runAi(action),
     });
     return () => onRailDataRef.current(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1564,7 +1569,9 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
             archived={archived}
             kinds={["hooks"]}
           />
-          <HooksPane projectId={projectId} chapterRef={chapterRef} />
+          {/* c-hooks-out-of-settings：维护区随页签挂载（单活编辑器只在章内）；
+              AI 四行入口在 dock chips——h2/h4 经 railData.onHooksAi 直开弹窗（onAiCheck 先例） */}
+          <HooksPane projectId={projectId} chapterRef={chapterRef} manage panelRef={hooksAiRef} />
         </div>
       )}
 

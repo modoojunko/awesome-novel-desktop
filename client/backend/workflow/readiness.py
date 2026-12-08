@@ -61,29 +61,6 @@ async def _check_style(root_path: str, novel_id: str | None = None) -> bool:
     return bool(str(style.get("role", "")).strip())
 
 
-async def _check_hooks(root_path: str, novel_id: str | None = None) -> bool:
-    """伏笔就绪＝台账（novel_hooks）至少一条 trim 后非空描述，任意状态。
-
-    foreshadow-settings-v2：checker 数据源 KV YAML → 真表；判据口径不变
-    （≥1 条非空；active/resolved/abandoned 都算——「任意状态」）。
-    空 description 列（默认 ""）与全空格描述都不算已填。
-    """
-    if not novel_id:
-        return False
-    from models.hook import NovelHook
-
-    async with async_session() as session:
-        row = await session.scalar(
-            select(NovelHook.id)
-            .where(
-                NovelHook.novel_id == novel_id,
-                func.trim(NovelHook.description) != "",
-            )
-            .limit(1)
-        )
-        return row is not None
-
-
 async def _check_characters(root_path: str, novel_id: str | None = None) -> bool:
     """角色项「已填」= 真表里至少一张**名字非空**的卡（character-bootstrap-from-intro 收紧）。
 
@@ -121,8 +98,10 @@ async def _check_story_arc(root_path: str, novel_id: str | None = None) -> bool:
 # 判定表（单一来源）：key -> (label, jump, checker)
 READINESS_CHECKERS: list[tuple[str, str, str, object]] = [
     # 顺序与左栏菜单一致（c-genre-first-order 起＝用户 2026-10-26 拍板「先定题材、
-    # 再写简介」；banned-words-into-style 起为 7 项，禁用词句退役并入文风面板）：
-    # 01 题材 → 02 简介 → 03 世界 → 04 角色 → 05 主线 → 06 文风 → 07 伏笔
+    # 再写简介」；c-hooks-out-of-settings 起为 6 项——伏笔退出设定完成度域（开书不催填，
+    # 维护口迁写作台伏笔页签），_check_hooks 连同第 07 项退役；台账仍由写作期注入与
+    # 归档对账消费）：
+    # 01 题材 → 02 简介 → 03 世界 → 04 角色 → 05 主线 → 06 文风
     # （工具项「模型设定」不计入）
     ("genre", "题材类型", "genre", _check_genre),
     ("synopsis", "故事简介", "synopsis", _check_synopsis),
@@ -130,14 +109,13 @@ READINESS_CHECKERS: list[tuple[str, str, str, object]] = [
     ("characters", "角色管理", "characters", _check_characters),
     ("story-arc", "主线规划", "story-arc", _check_story_arc),
     ("style", "文风", "style", _check_style),
-    ("hooks", "伏笔管理", "hooks", _check_hooks),
 ]
 
 READINESS_KEYS = {key for key, _label, _jump, _check in READINESS_CHECKERS}
 
 
 async def compute_readiness(root_path: str, novel_id: str | None = None) -> dict:
-    """Compute the 7-item content readiness.
+    """Compute the 6-item content readiness.
 
     Returns {"complete": bool, "missing": [{key, label, jump}], "warning": str}.
     """

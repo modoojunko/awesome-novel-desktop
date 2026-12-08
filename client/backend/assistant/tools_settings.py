@@ -830,7 +830,7 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
         parameters={"type": "object", "properties": {}},
         description=(
             "读当前设定页的面板字段清单与已保存现值（题材五格/简介/世界八格/主线/文风/"
-            "角色/伏笔）。作家说「这个/这格/这里/这一项」没点名字段、要按现值改/补、"
+            "角色）。作家说「这个/这格/这里/这一项」没点名字段、要按现值改/补、"
             "问本页哪些填了哪些没填时，先调它。"
             "不返回别的面板/书、正文或章纲全文、未保存的输入、选中的文字、题材可选目录；"
             "这些用 read_settings/read_chapter/read_outline/read_genre_catalog。"

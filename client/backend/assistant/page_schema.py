@@ -169,7 +169,7 @@ _UNSUPPORTED = {
     "set:chars": "设定 · 角色",
     "set:arc": "设定 · 主线",
     "set:style": "设定 · 文风",
-    "set:foreshadow": "设定 · 伏笔",
+    # set:foreshadow 退役（c-hooks-out-of-settings）：伏笔面板随卡迁出设定域
     "set:aiModel": "设定 · 模型设定",
     "ch:prose": "正文",
     "ch:settings": "章节设定",

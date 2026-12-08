@@ -17,7 +17,7 @@ import { entitlementFor } from "./tier-features";
 // 前置条件：docker 4 服务已启动（S端 19000 + C端 前端 5174）。
 //
 // 设定完成判定（PRD 3.4）：7 项全确认 → /settings/status 全 true（013：断言机制
-// 由 GateBanner 消失改为后端状态直查）。world/hooks 走真实表单（回归 world/hooks
+// 由 GateBanner 消失改为后端状态直查）。world 走真实表单（回归 world/
 // readiness checker 与前端保存结构不一致的 bug），其余 5 项 API 注入内容 + UI 点「完成设定」。
 
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19000/api/web";
@@ -419,16 +419,7 @@ test("设定 8 项全确认（settings-status 全绿＋完成卡）", async ({ p
     await confirmPanel(page);
     await worldSave;
 
-    // ── hooks：真表流（foreshadow-settings-v2）——添加伏笔 → 填描述 → 自动保存
-    //    （字段级防抖 PATCH /hooks/{id}）→ 确认完成（gap3＝flush 后 confirm，PUT status）
-    await openSetting(page, "伏笔");
-    await page.locator('[data-od-id="btn-add-hook"]').click();
-    const hooksSave = page.waitForResponse(
-      (r) => r.request().method() === "PATCH" && r.url().includes("/hooks/"),
-    );
-    await page.locator('[data-od-id="input-hook-desc"]').fill("主角妹妹失踪的真相");
-    await hooksSave;
-    await confirmPanel(page);
+    // ── hooks 步退役（c-hooks-out-of-settings）：伏笔卡迁出设定域，建书确认流 6 项 ──
 
     // ── synopsis：简介面板真实表单 → 确认完成（PUT /story）
     await openSetting(page, "简介");
@@ -483,12 +474,13 @@ test("设定 8 项全确认（settings-status 全绿＋完成卡）", async ({ p
     ); // 防抖 PATCH 落库（条件轮询替代固定 sleep）
     await confirmPanel(page);
 
-    // 确认过的 6 键全 true（readiness 7 项键；story-arc 此时未确认不作断言，
-    // 下方主线确认后单独断言；banned-words-into-style 起 anti-ai 退役不复存在）
+    // 确认过的键全 true（c-hooks-out-of-settings 起 readiness 6 项键，无 hooks；
+    // story-arc 此时未确认不作断言，下方主线确认后单独断言；anti-ai 退役不复存在）
     const status = await apiGetJSON(request, token, `/novels/${pid}/settings/status`);
-    for (const k of ["synopsis", "genre", "world", "style", "hooks", "characters"]) {
+    for (const k of ["synopsis", "genre", "world", "style", "characters"]) {
       expect(status[k]).toBe(true);
     }
+    expect(status["hooks"]).toBeUndefined();
     expect(status["anti-ai"]).toBeUndefined();
 
     await openSetting(page, "主线");

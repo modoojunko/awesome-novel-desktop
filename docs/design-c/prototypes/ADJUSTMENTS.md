@@ -2432,3 +2432,13 @@ boss 口径：「文案太 AI 了，要用大白话」。清一遍 #949/#955/#95
 - **复刻基线（boss 拍板：设计严格与实际界面一致）**：本稿外壳整层重照**真机 v0.49.16** 复刻——应用栏 appbar-wb（logo/书名「我穿越到魔兽世界无限当术士」/游戏文 tag/当前主线定位「空书 · 第 1 章 待写 · ＋新增一卷」/MAX 会员胶囊）、modnav（设定 5/7 · 写作 0/0 章纲 · 预览 · 「设定·若干项，确认即作为 AI 上下文（可选）」）、左树 7 项＋模型设定工具（设定 5/7；文风 on 未填）、底部状态条（© 星纬 · v0.49.16）。旧稿的「返回工作台/客服/设置」假顶栏、8 项左树、novelbar 书名条全部退役。事实源＝NovelWorkspace.tsx appbar/modnav 段＋SettingsView SETTINGS_ITEMS＋StatusBar。
 - **共享段**：零改动（base.css 不动；book.css 本地段删类属业务层退役）。
 - **验收**：原型 JS 引用零缺失（脚本自检）；`design:check` 像素矩阵不含本屏（style-settings 原型非 parity 基线场景），实现侧以组件单测＋e2e 覆盖。
+## 2026-12-08 · 伏笔整卡迁出设定域——维护口落章内伏笔页签（c-hooks-out-of-settings）
+
+- **拍板**：开书不填伏笔——伏笔是正文里长出来的东西，设定期只能凭空填（用户 2026-12-08）。readiness 判定集 7→6，确认集随单一来源收窄；设定页「07 伏笔」整卡退役。
+- **受影响屏/弹层**：设定视图（摘「伏笔」树节点与面板挂载）；章工作台「伏笔」页签（投影段保留＋新增「全书台账」维护区＝原卡形态：台账三分组＋搜索＋添加置顶＋伏笔卡，无确认按钮/确认徽标系，徽标收敛三态「还没有伏笔／N 条待收束／全部收束」）；右栏新增伏笔 AI 四行卡（rail-assist ra-* 模版直用，随页签切换显隐）。卷视图伏笔页签保持只读投影（单活编辑器）。
+- **与原型关系**：`book.html` 伏笔页签由壳层惯性页签转为建模内容（`data-chtab="hooks"`：章内投影段照 app hooks-pane 口径＋维护区段移植 foreshadow-settings 卡体；右栏 `railHooks` 四行）；设定树演示数据摘 foreshadow 节点、进度分母改随项数（顺手修 /7 存量过期口径）；`foreshadow-settings.html` 头部登记宿主迁移、保留作形态事实源。实现照此两段结构落 HooksPane＋HooksLedgerPanel。
+- **parity**：design-parity-book 的 `settings-foreshadow` 场景随设定侧宿主退役（原为本自跳记录）；维护区在 book.html 属新增建模段，不进既有像素比对场景，视觉由 e2e＋真机走查覆盖。
+- **对象状态**：沿用台账三态点（活跃=warn／已收束=ok／废弃=muted）与「显示已废弃（N）」轻开关；退役「已确认／内容有变 · 待重新确认」系（确认流宿主消失）；无新增语气词/胶囊形态/字号档。
+- **文案**：「收束」维持唯一系统词；空态指引改指本页签维护区（不再「到设定·伏笔里登记」）；右栏 ra-foot 顺带清「最近 5 次可切回」存量过期口径（「最近 5 次」历史切换已在 foreshadow-settings spec 退役）。
+- **AI 四行宿主（设计裁决 2026-12-08，按线上实际收敛）**：写作台右栏已是助手 dock（旧式 rail 收编完毕）——AI 入口落 **dock chips（写作页 AI 表面的现役形态）**，维护区面板保持「编辑区零 AI 按钮」现行纪律不动。四行拆两路：h1 起草/h3 埋坑体检＝对话命令（settings_hooks_draft/check 现役 agent 工具）；h2 拟收束/h4 查一致性＝chip `open` 直开维护区 AiCardModal（onOpenAction→railData.onHooksAi→handle.runAi——SettingsView 右栏经 handle 派发的既有架构移植，该两能力无 agent 工具故不走对话）。免费态＝chips 可见，点击后端 403 → MemberBlockPrompt（N7 允许路径）；no_key/缺模型由面板 runAi 预检（useModelStatus 自持）走 /config 跳转与指路 toast——SettingsView.handleAiBlocked 同口径。徽标三态落页签 seg-title 行（badge 现役词汇）；面板脚保留保存态一行（panel-foot 词汇，无确认按钮）。
+- **共享段**：零改动（业务层 L3：hooks-pane/hk-*/tree-* 家族随组件落 book.css/组件样式；base.css 令牌与 pill/notice/sk/panel/f-err 未动，免 design-cross）。

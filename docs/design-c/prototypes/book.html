@@ -268,6 +268,83 @@
   .chtab .cnt.err { color: var(--err); }
   .prose-ctrls { display: inline-flex; align-items: center; gap: 8px; }
   .og-pane, .prompt-pane, .dossier-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 26px clamp(20px, 4vw, 48px) 60px; background: var(--bg); }
+
+  /* ─── 伏笔页签（c-hooks-out-of-settings）：投影段（hooks-pane 口径）＋全书台账维护区（原设定卡迁入） ─── */
+  .hooks-pane-wrap { flex: 1; min-height: 0; overflow-y: auto; padding: 26px clamp(20px, 4vw, 48px) 60px; background: var(--bg); display: flex; flex-direction: column; gap: 22px; }
+  .hooks-pane { display: flex; flex-direction: column; gap: 10px; }
+  .hp-sum { margin: 0; font-size: 13px; color: var(--muted); }
+  .hp-sum b { color: var(--fg); font-variant-numeric: tabular-nums; }
+  .hp-ledger { display: flex; flex-direction: column; gap: 6px; }
+  .hp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+  .hp-row.hit { border-color: color-mix(in oklch, var(--accent) 45%, transparent); background: var(--accent-soft); }
+  .hp-name { min-width: 0; font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+  .hp-code { font-style: normal; font-size: 11.5px; color: var(--muted); }
+  .hp-origin { font-style: normal; font-size: 11.5px; color: var(--muted); width: 100%; }
+  .hp-state { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .hp-state.open { color: var(--warn); }
+  .hp-due { font-style: normal; font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid color-mix(in oklch, var(--err) 38%, transparent); color: var(--err); white-space: nowrap; margin-left: 6px; }
+  .hk-note { font-size: 12px; color: var(--muted); font-family: var(--font-body); font-weight: 400; }
+  .hk-footnote { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+  .hk-manage { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 14px 18px 16px; }
+  .hk-manage-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+  .hk-manage-head .seg-title { margin: 0; }
+  .hk-save-note { margin: 10px 0 0; font-size: 11px; color: var(--muted); }
+  .hk-sub-wrap { display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 0 16px; align-items: start; }
+  .hook-tree { position: sticky; top: 0; align-self: start; display: flex; flex-direction: column; max-height: 520px; border-right: 1px solid var(--border); padding: 0 12px 10px 0; min-height: 0; }
+  .tree-top { display: flex; align-items: center; gap: 6px; padding: 2px 8px 8px; font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .04em; }
+  .tree-top .cnt { margin-left: auto; font-family: var(--font-mono); font-size: 10.5px; font-weight: 400; }
+  .tree-search { width: 100%; padding: 7px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg); font-size: 12.5px; margin-bottom: 8px; }
+  .tree-search:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  .tree-add { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 30px; margin-bottom: 8px; border: 1px dashed color-mix(in oklch, var(--accent) 40%, var(--border)); border-radius: 8px; background: var(--surface); color: var(--accent); font-size: 12.5px; font-weight: 500; cursor: pointer; flex: none; }
+  .tree-add:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .tree-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding-right: 2px; }
+  .sub-group-label { display: flex; align-items: center; gap: 6px; padding: 9px 8px 5px; font-size: 10.5px; font-weight: 600; color: var(--muted); letter-spacing: .05em; }
+  .sub-group-label .g-dot { width: 7px; height: 7px; border-radius: 999px; flex: none; }
+  .sub-group-label .g-dot.active { background: var(--warn); }
+  .sub-group-label .g-dot.resolved { background: var(--ok); }
+  .sub-group-label .g-cnt { margin-left: auto; font-family: var(--font-mono); font-weight: 400; }
+  .hk-item { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; padding: 7px 8px; border: none; background: transparent; border-radius: 8px; cursor: pointer; font: inherit; }
+  .hk-item:hover { background: var(--fg-soft); }
+  .hk-item.on { background: var(--accent-soft); }
+  .hk-dot { width: 8px; height: 8px; border-radius: 999px; flex: none; margin-top: 5px; }
+  .hk-dot.active { background: var(--warn); }
+  .hk-dot.resolved { background: var(--ok); }
+  .hk-b { min-width: 0; flex: 1; }
+  .hk-name { display: block; font-size: 12.5px; color: var(--fg); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hk-item.on .hk-name { color: var(--accent-strong); font-weight: 600; }
+  .hk-meta { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 10.5px; color: var(--muted); }
+  .hk-meta .hk-type { flex: none; border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
+  .hk-meta .hk-ch { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sec-label { font-family: var(--font-display); font-size: 14px; font-weight: 600; margin: 0 0 10px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .sec-label .sl-tag { font-family: var(--font-body); font-size: 11px; font-weight: 500; border-radius: 999px; padding: 2px 10px; background: var(--accent-soft); color: var(--accent-strong); }
+  .sl-tag.st-active { background: var(--warn-soft); color: var(--warn); }
+  .sl-tag.st-resolved { background: var(--ok-soft); color: var(--ok); }
+  .sl-tag.st-abandoned { background: var(--fg-soft); color: var(--muted); }
+  .hk-kv-static { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+  .hk-kv { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); overflow: hidden; }
+  .hk-kv-row { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px dashed var(--border); position: relative; }
+  .hk-kv-row:last-child { border-bottom: none; }
+  .hk-kv-row.span2 { align-items: flex-start; }
+  .hk-kv-k { width: 112px; flex: none; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .hk-kv-k .req { font-style: normal; color: var(--muted); font-size: 10px; margin-left: 4px; border: 1px solid var(--border); border-radius: 999px; padding: 0 5px; }
+  .hk-kv-row .input, .hk-kv-row .textarea { flex: 1; min-width: 0; border: none; background: transparent; padding: 2px 0; font-size: 12.5px; resize: vertical; }
+  .hk-kv-row .input:focus, .hk-kv-row .textarea:focus { outline: none; }
+  .hk-kv-row:focus-within { background: var(--accent-soft); }
+  .hk-kv-row select.input { appearance: auto; cursor: pointer; }
+  .hk-kv-hint { font-size: 11px; color: var(--muted); font-weight: 400; }
+  .cap { display: inline-flex; align-items: center; padding: 7px 14px; border: 1px solid var(--border); border-radius: 999px; font-size: 13px; color: var(--fg); background: var(--surface); cursor: pointer; user-select: none; }
+  .cap:hover { border-color: var(--muted); }
+  .cap.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+  .cap-sm { padding: 3px 11px; font-size: 12px; }
+  .cap-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .seg-note { flex-basis: 100%; font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .del-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+  .del-row .del-hint { font-size: 11px; color: var(--muted); }
+  .receipt-bar { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 8px 12px; border: 1px solid color-mix(in oklch, var(--accent) 30%, var(--border)); border-radius: 9px; background: var(--accent-soft); font-size: 12px; color: var(--fg); }
+  .receipt-bar[hidden] { display: none; }
+  .receipt-bar .rb-undo { margin-left: auto; flex: none; height: 24px; padding: 0 12px; font-size: 11.5px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); cursor: pointer; }
+  .receipt-bar .rb-undo:hover { border-color: var(--accent); color: var(--accent); }
+  /* ─── end 伏笔页签 ─── */
   /* ─── 章档页签（c-chapter-dossier）─── */
   .ds-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
   .ds-head h3 { margin:0; font-size:17px; }
@@ -1082,7 +1159,7 @@
         <button class="chtab" role="tab" aria-selected="false">设定 <span class="pill pill-count pill-accent" title="5 条本章变化待确认">5</span></button>
         <button class="chtab" role="tab" aria-selected="false">文风</button>
         <button class="chtab" role="tab" aria-selected="false">角色关系 <span class="pill pill-count pill-accent" title="3 条人物关系待确认">3</span></button>
-        <button class="chtab" role="tab" aria-selected="false">伏笔 <span class="pill pill-count pill-warn" title="2 条伏笔到了计划收束章">该收 2</span></button>
+        <button class="chtab" data-chtab="hooks" role="tab" aria-selected="false">伏笔 <span class="pill pill-count pill-warn" title="2 条伏笔到了计划收束章">该收 2</span></button>
         <button class="chtab" data-chtab="dossier" role="tab" aria-selected="false" data-od-id="tab-dossier">章档 <span class="cnt" id="tabDossierCnt">3 待确认</span></button>
         <button class="chtab" role="tab" aria-selected="false">操作</button>
         <span style="flex:1"></span>
@@ -1112,6 +1189,95 @@
       <div class="og-pane" id="ogPane" hidden></div>
       <div class="prompt-pane" id="promptPane" hidden></div>
       <div class="dossier-pane" id="dossierPane" hidden data-od-id="dossier-pane"></div>
+      <!-- ═══ 伏笔页签（c-hooks-out-of-settings）：上＝章内只读投影（hooks-pane 现状形态）；
+           下＝「全书台账」维护区——原设定页伏笔卡整体迁入（台账三分组＋搜索＋添加置顶＋伏笔卡，
+           无确认门禁/确认徽标系；右栏 AI 四行随迁）。卷视图保持只读投影，不挂维护区。 ═══ -->
+      <div class="hooks-pane-wrap" id="hooksPane" hidden data-od-id="hooks-pane">
+        <div class="hooks-pane">
+          <p class="seg-title">伏笔台账 <span class="hk-note">全书统一维护 · 记下埋点与回收章 · 本章条目高亮</span><span class="badge warn" data-od-id="badge-hooks-state">4 条待收束</span></p>
+          <p class="hp-sum"><b>7</b> 条 · <b>4</b> 条悬置 · 本章埋下 <b>1</b></p>
+          <div class="hp-ledger">
+            <div class="hp-row hit">
+              <span class="hp-name"><em class="hp-code">#H-0007</em>父亲失踪前塞给林拾的半页残卷——缺的半页在哪？<em class="hp-origin">埋于 第 09 章 · 通缉令 · 最近推进 第 11 章 · 计划收 第 12 章</em></span>
+              <span class="hp-state open">悬置<em class="hp-due">该收了</em></span>
+            </div>
+            <div class="hp-row">
+              <span class="hp-name"><em class="hp-code">#H-0004</em>老周口里的「水位线」从来不是防汛图上那条<em class="hp-origin">埋于 第 03 章 · 柳安坊夜话 · 计划收 第 10 章</em></span>
+              <span class="hp-state open">悬置</span>
+            </div>
+            <div class="hp-row">
+              <span class="hp-name"><em class="hp-code">#H-0001</em>陆知微日记里被撕走的第 7 页<em class="hp-origin">埋于 第 01 章 · 火场遗页</em></span>
+              <span class="hp-state">已收 · 第 06 章</span>
+            </div>
+          </div>
+          <p class="hk-footnote">维护区在下方；归档时 AI 的伏笔登记提案在本页签逐条确认。</p>
+        </div>
+        <div class="hk-manage">
+          <div class="hk-manage-head">
+            <p class="seg-title">全书台账 <span class="hk-note">维护口 · 增删改即时落库 · AI 入口在右侧助手 chips（起草/拟收束/体检/查一致性）</span></p>
+            <span class="badge warn" data-od-id="badge-hook-state">4 条待收束</span>
+          </div>
+          <div class="hk-sub-wrap">
+            <nav class="hook-tree" data-od-id="tree-hooks">
+              <div class="tree-top">伏笔<span class="cnt num">7</span></div>
+              <button class="tree-add" data-od-id="btn-add-hook" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13"><path d="M12 5v14M5 12h14"/></svg>添加伏笔</button>
+              <input class="tree-search" data-od-id="search-hook" type="search" placeholder="搜描述…" aria-label="搜索伏笔描述" />
+              <div class="tree-list" data-od-id="hook-list">
+                <p class="sub-group-label"><span class="g-dot active"></span>活跃<span class="g-cnt num">4</span></p>
+                <button class="hk-item on" type="button"><span class="hk-dot active"></span><span class="hk-b"><span class="hk-name">父亲失踪前塞给林拾的半页残卷——缺的半页在哪？</span><span class="hk-meta"><span class="hk-type">悬念</span><span class="hk-ch num">#H-0007</span></span></span></button>
+                <button class="hk-item" type="button"><span class="hk-dot active"></span><span class="hk-b"><span class="hk-name">老周口里的「水位线」从来不是防汛图上那条</span><span class="hk-meta"><span class="hk-type">线索</span><span class="hk-ch num">#H-0004</span></span></span></button>
+                <button class="hk-item" type="button"><span class="hk-dot active"></span><span class="hk-b"><span class="hk-name">丹阁戒律堂的禁书名单每季换一版——谁在换？</span><span class="hk-meta"><span class="hk-type">悬念</span><span class="hk-ch num">#H-0005</span></span></span></button>
+                <p class="sub-group-label"><span class="g-dot resolved"></span>已收束<span class="g-cnt num">3</span></p>
+                <button class="hk-item" type="button"><span class="hk-dot resolved"></span><span class="hk-b"><span class="hk-name">陆知微日记里被撕走的第 7 页</span><span class="hk-meta"><span class="hk-type">线索</span><span class="hk-ch num">#H-0001</span></span></span></button>
+              </div>
+            </nav>
+            <div class="hook-main">
+              <div data-od-id="hook-card">
+                <div class="sec-label">伏笔卡<span class="hk-kv-static num">#H-0007</span><span class="sl-tag st-active">活跃</span></div>
+                <div class="hk-kv" data-od-id="kv-hook">
+                  <div class="hk-kv-row span2">
+                    <span class="hk-kv-k">伏笔描述<i class="req">必填</i></span>
+                    <textarea class="textarea" rows="2" data-od-id="input-hook-desc" placeholder="埋了什么钩子、读者会记挂什么。">父亲失踪前塞给林拾的半页残卷——缺的半页在哪？</textarea>
+                  </div>
+                  <div class="hk-kv-row">
+                    <span class="hk-kv-k">引入章节</span>
+                    <select class="input" data-od-id="select-hook-in" aria-label="引入章节"><option>第 09 章 · 通缉令</option></select>
+                  </div>
+                  <div class="hk-kv-row">
+                    <span class="hk-kv-k">计划收束<span class="hk-kv-hint">章未建可先留空</span></span>
+                    <select class="input" data-od-id="select-hook-plan" aria-label="计划收束章节"><option>第 12 章 · 残页对账</option></select>
+                  </div>
+                  <div class="hk-kv-row">
+                    <span class="hk-kv-k">类型</span>
+                    <select class="input" data-od-id="select-hook-type" aria-label="伏笔类型"><option>悬念</option></select>
+                  </div>
+                  <div class="hk-kv-row">
+                    <span class="hk-kv-k">优先级</span>
+                    <div class="cap-row" data-od-id="seg-hook-priority" role="group" aria-label="优先级">
+                      <button class="cap cap-sm on" type="button">高</button><button class="cap cap-sm" type="button">中</button><button class="cap cap-sm" type="button">低</button>
+                    </div>
+                  </div>
+                  <div class="hk-kv-row">
+                    <span class="hk-kv-k">状态</span>
+                    <div style="flex:1; min-width:0;">
+                      <div class="cap-row" data-od-id="seg-hook-state" role="group" aria-label="状态">
+                        <button class="cap cap-sm on" type="button">活跃</button><button class="cap cap-sm" type="button">已收束</button><button class="cap cap-sm" type="button">废弃</button>
+                      </div>
+                      <p class="seg-note">切换后这条伏笔会移到对应分组；移错随时切回来（收束记录保留不清）。</p>
+                    </div>
+                  </div>
+                </div>
+                <div class="del-row">
+                  <button type="button" class="btn btn-secondary btn-sm" data-od-id="btn-del-hook"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="13" height="13"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>删除这条伏笔</button>
+                  <span class="del-hint">删除后 8 秒内可点撤销——按原编号原样找回。</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="receipt-bar" data-od-id="receipt-hooks" hidden><span></span><button class="rb-undo" type="button">撤销</button></div>
+          <p class="hk-save-note">改动自动保存 · 台账与写作期注入、归档对账共用同一份真表</p>
+        </div>
+      </div>
       <div class="editor-status" id="editorStatus">
         <span class="num" id="wordCount">0 字</span>
         <span class="right">
@@ -1903,7 +2069,7 @@ let ITEMS = {
   intro:   { name: '简介',   status: 'done', canDefer: false, value: '梗概已写' },
   world:   { name: '世界',   status: 'empty', canDefer: true, value: '' },
   style:   { name: '风格',   status: 'done', canDefer: false, value: '第三人称限知 · 克制冷静' },
-  foreshadow: { name: '伏笔', status: 'empty', canDefer: true, value: '' },
+  /* foreshadow 节点退役（c-hooks-out-of-settings）：伏笔卡迁出设定域，维护口在章内伏笔页签 */
   chars:   { name: '角色',   status: 'empty', canDefer: true, value: '' }
 };
 
@@ -2794,7 +2960,7 @@ function renderDossierPane() {
 function syncChTab() {
   // 七页签壳层（c-character-intro 0.2）：提示词页签退役；设定/文风/角色关系/伏笔/操作
   // 为壳层惯性页签（本原型不建模其内容），缺 data-chtab 的点击不动视图。
-  const t = (S.chTab === 'og' || S.chTab === 'prose' || S.chTab === 'dossier') ? S.chTab : 'og';
+  const t = (S.chTab === 'og' || S.chTab === 'prose' || S.chTab === 'dossier' || S.chTab === 'hooks') ? S.chTab : 'og';
   document.querySelectorAll('.chtab').forEach(b => {
     b.classList.toggle('on', b.dataset.chtab === t);
     b.setAttribute('aria-selected', b.dataset.chtab === t ? 'true' : 'false');
@@ -2803,6 +2969,7 @@ function syncChTab() {
   $('ogPane').hidden = t !== 'og';
   $('promptPane').hidden = true;
   $('dossierPane').hidden = t !== 'dossier';
+  $('hooksPane').hidden = t !== 'hooks'; /* c-hooks-out-of-settings：伏笔页签＝投影＋维护区 */
   if (t === 'dossier') renderDossierPane();
   $('readonlyBanner').hidden = t !== 'prose' || !isArchived(curCh());
   $('editorStatus').hidden = t !== 'prose';
@@ -3363,14 +3530,16 @@ function renderProgress() {
   const done = Object.values(ITEMS).filter(i => i.status === 'done').length;
   const prog = Object.values(ITEMS).filter(i => i.status === 'prog').length;
   $('stSettings').textContent = Object.keys(ITEMS).length;
-  $('progLabel').innerHTML = `设定 <b>${done}</b>/7`;
-  $('progLabel').classList.toggle('done', done === 7);
-  $('progBar').classList.toggle('done', done === 7);
-  $('progBar').querySelector('i').style.width = (done / 7 * 100) + '%';
+  /* c-hooks-out-of-settings：分母随设定树项数（确认集与 readiness 同源，本稿演示＝5 项＋工具项） */
+  const total = Object.keys(ITEMS).length;
+  $('progLabel').innerHTML = `设定 <b>${done}</b>/${total}`;
+  $('progLabel').classList.toggle('done', done === total);
+  $('progBar').classList.toggle('done', done === total);
+  $('progBar').querySelector('i').style.width = (done / total * 100) + '%';
   const notes = [];
-  if (done === 7) notes.push('七项全部确认');
+  if (done === total) notes.push('全部确认');
   if (prog) notes.push(`${prog} 项进行中`);
-  const empty = 7 - done - prog;
+  const empty = total - done - prog;
   if (empty) notes.push(`${empty} 项未填 · 均可后补`);
   $('progNote').textContent = notes.join(' · ') || '设定完成';
 }
