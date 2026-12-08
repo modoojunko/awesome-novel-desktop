@@ -161,4 +161,20 @@ describe("cd-settings/cd-pre 块级 markdown 渲染（P2）", () => {
     // <p>首段</p> ＋ <ol>甲乙</ol>（"- 丙" 换列表型：收 ol 开 ul）
     expect(blocks).toHaveLength(3);
   });
+
+  it("review finding 钉：非 1 起始序号保真——年份行不吞号（ol start）", () => {
+    const { container } = render(
+      <CardBody kind="text" payload={{ value: "1998、冬天的事\n1999、开春讨债" }} />,
+    );
+    const ol = container.querySelector("ol");
+    expect(ol).not.toBeNull();
+    expect(ol?.getAttribute("start")).toBe("1998");
+    expect(screen.getByText("冬天的事").closest("li")).not.toBeNull();
+    expect(screen.getByText("开春讨债").closest("li")).not.toBeNull();
+    // 非连续序号 3/4/5 也照原序渲染
+    const { container: c2 } = render(
+      <CardBody kind="text" payload={{ value: "3. 第三条\n4. 第四条" }} />,
+    );
+    expect(c2.querySelector("ol")?.getAttribute("start")).toBe("3");
+  });
 });

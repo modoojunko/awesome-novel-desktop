@@ -71,7 +71,7 @@ export function mdBlocks(text: string): React.ReactNode[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const out: React.ReactNode[] = [];
   let para: string[] = [];
-  let list: { ordered: boolean; items: string[] } | null = null;
+  let list: { ordered: boolean; items: string[]; start?: number } | null = null;
   const flushPara = () => {
     if (para.length) {
       out.push(<p key={`b${out.length}`}>{mdInline(para.join("\n"))}</p>);
@@ -81,8 +81,11 @@ export function mdBlocks(text: string): React.ReactNode[] {
   const flushList = () => {
     if (!list) return;
     const Tag = list.ordered ? "ol" : "ul";
+    // 保留原始起始编号（CommonMark 同款 start 属性）——「1998、冬天的事」
+    // 这类行不吃掉年份，连续 3/4/5 也照原序号渲染
+    const extra = list.ordered && list.start != null && list.start !== 1 ? { start: list.start } : {};
     out.push(
-      <Tag key={`b${out.length}`} className="cd-md-list">
+      <Tag key={`b${out.length}`} className="cd-md-list" {...extra}>
         {list.items.map((item, i) => (
           <li key={i}>{mdInline(item)}</li>
         ))}
@@ -98,13 +101,13 @@ export function mdBlocks(text: string): React.ReactNode[] {
       continue;
     }
     // 「1. 」要求标记后显式空白（不吃 "1.1" 小数）；「1、」顿号无需空格
-    const ord = line.match(/^\d+\.\s+(.+)$/) ?? line.match(/^\d+、\s*(.+)$/);
+    const ord = line.match(/^(\d+)\.\s+(.+)$/) ?? line.match(/^(\d+)、\s*(.+)$/);
     const unord = line.match(/^[-*•]\s+(.+)$/);
     if (ord) {
       flushPara();
       if (list && !list.ordered) flushList();
-      if (!list) list = { ordered: true, items: [] };
-      list.items.push(ord[1]);
+      if (!list) list = { ordered: true, items: [], start: Number(ord[1]) };
+      list.items.push(ord[2]);
       continue;
     }
     if (unord) {
