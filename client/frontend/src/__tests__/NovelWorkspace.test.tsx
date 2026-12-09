@@ -1185,9 +1185,9 @@ describe("页签待确认泡泡（c-chtab-confirm-bubbles）", () => {
     await selectFirstChapter();
     await waitFor(() => expect(screen.getByTestId("chtab-bubble-settings")).toBeTruthy());
 
-    // 走横幅「恢复编辑」实链：confirm → POST unarchive → chapter:archived → 树翻 draft
+    // 走横幅「恢复编辑」实链：confirm → POST unarchive → 数据总线 → 树翻 draft
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
-    chArchived = false; // 服务端已回退；树重取（chapter:archived 触发）拿到新态
+    chArchived = false; // 服务端已回退；树重取（数据总线触发）拿到新态
     fireEvent.click(screen.getByRole("button", { name: "恢复编辑" }));
     await waitFor(() =>
       expect(screen.queryByTestId("chtab-bubble-settings")).toBeNull(),

@@ -120,7 +120,7 @@ const DockCtx = createContext<{
   /** 采纳账登记（同目标新卡到货判 stale 的依据） */
   markAdopted: (cardId: string) => void;
   /** 采纳写回后的域刷新上抛（宿主走 dirty 守卫再重载面板） */
-  refreshDomain?: (domain: "settings" | "chapters") => void;
+  refreshDomain?: (domain: "settings" | "chapters" | "volumes") => void;
   /** 简介采纳的流式写回（c-intro-stream-adopt）：宿主把候选正文交给当前简介面板，
    *  面板流式填入输入框、填完再保存；返回落库回执。不在简介面板时返回 null
    *  （卡面回落后台写回+刷新，不阻塞采纳）。 */
@@ -547,9 +547,16 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
       ctx.up({ id, role: "assistant", content: "", msgStatus: "finished", cards: [{ code: "artifact", data: { ...data, status: "adopted" } }] });
       // 写回后按域刷新（c-agent-panel-consolidate）：settings 域走宿主 dirty 守卫；
       // 简介流式写回已由面板自己更新输入框并落库，不再重挂面板。
+      // 卷纲草案写回＝卷结构变化（c-volume-tree-refresh）→ 发 volumes 域（宿主
+      // 据此 refetchTree——0.49.21 真机实锤：0 卷采纳后发 chapters 只刷章数据，
+      // 左树/顶栏/空态全是旧快照）。
       if (!streamedToPanel) {
         ctx.refreshDomain?.(
-          isSettingsField || isWorldCard || isIntroDraft || isStyleDraft ? "settings" : "chapters",
+          isSettingsField || isWorldCard || isIntroDraft || isStyleDraft
+            ? "settings"
+            : isVolumeDraft
+              ? "volumes"
+              : "chapters",
         );
       }
       ctx.up({ id: `rcpt-${id}`, role: "assistant", content: receipt });
@@ -1651,7 +1658,7 @@ export function Aui2Dock({
     adoptedTargetsRef.current.add(cardId);
   }, []);
   const refreshDomain = useCallback(
-    (domain: "settings" | "chapters") => {
+    (domain: "settings" | "chapters" | "volumes") => {
       onEffects?.([{ action: "refresh", domain }]);
     },
     [onEffects],
