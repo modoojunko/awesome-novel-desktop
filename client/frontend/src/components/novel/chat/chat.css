@@ -581,9 +581,12 @@
 
 /* 卡体 markdown 化（12-08：#1184 style_draft 卡＋同日 P2 块级渲染）：
    rules/craft/tics/samples/fills 条目与 mdBlocks 分段列表逐条成行（真 ol/ul，
-   不再 join/JSON.stringify 成字墙），行内 **粗体**/`code` 由 CardBody.mdInline
+   不再 join/JSON.stringify 成字墙），行内粗体与行内码由 CardBody.mdInline
    渲染；三作用域＝cd-draft（草案卡）/cd-settings（设定字段 AI 卡）/cd-pre
-   （推演/抽卡/伏笔等行文本卡）。 */
+   （推演/抽卡/伏笔等行文本卡）。
+   ⚠本文件注释禁写 markdown 双星强调后紧跟斜杠的组合：该组合恰含注释闭合
+   符，注释提前闭合后剩余文本成垃圾选择器，紧随的规则被解析器整条吞掉
+   ——真机 0.49.20 实锤 padding 规则被吞＝缩进归零＋外侧标记被裁没。 */
 .cd-draft .cd-md-list, .cd-settings .cd-md-list, .cd-pre .cd-md-list {
   margin: 2px 0 0; padding-left: 18px;
 }
