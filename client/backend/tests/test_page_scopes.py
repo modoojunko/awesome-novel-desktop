@@ -79,10 +79,10 @@ def test_discipline_per_thread(monkeypatch):
     # 卷纲=入口分人＋问最后一幕＋三向核对＋结构提案兜底；章纲=备料四样＋底座
     # 校准＋差不多追问＋分工铁律＋「哪部分要调整」收尾。
     vol_disc = discipline_of_thread("vol")
-    for kw in ("最后一幕", "三向核对", "边走边看", "标「待定」", "add_volume", "draft_volume_expand"):
+    for kw in ("两条铁律", "严格按序", "最后一幕", "三向核对", "边走边看", "记「待定」", "add_volume", "draft_volume_expand"):
         assert kw in vol_disc, f"卷纲纪律缺特征串：{kw}"
     og_disc = discipline_of_thread("ch:og")
-    for kw in ("本章底座", "假设前提", "材料里没有的不编", "哪部分要调整", "钩子账本", "read_settings(hooks)"):
+    for kw in ("两条铁律", "本章底座", "假设前提", "材料里没有的不编", "哪部分要调整", "钩子账本", "read_settings(hooks)"):
         assert kw in og_disc, f"章纲纪律缺特征串：{kw}"
     # 设定顺序与简介访谈（c-agent-intro-interview）：前项是后项的输入，起草当前项
     # 不预读后面的项；简介先问三问再出卡，不在对话里直接写。
