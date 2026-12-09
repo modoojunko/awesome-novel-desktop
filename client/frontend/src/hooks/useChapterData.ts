@@ -4,6 +4,7 @@ import {
 } from "@/lib/chapterTarget";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { api } from "@/lib/api";
+import { notifyDataChanged } from "@/lib/dataBus";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -338,11 +339,7 @@ class ChapterStore {
       saveState: "saved",
       archiveJob: { state: "done", startedAt: Date.now() },
     });
-    window.dispatchEvent(
-      new CustomEvent("chapter:archived", {
-        detail: { projectId: this.projectId, ref: this.ref },
-      }),
-    );
+    notifyDataChanged(["chapters"]);
   };
 
   doSave = async (): Promise<void> => {
@@ -446,11 +443,7 @@ class ChapterStore {
         archiveJob: { state: "done", startedAt: Date.now() },
       });
       // 通知工作台树刷新 → 卷章列表 status 已置 archived → 📦 即时同步
-      window.dispatchEvent(
-        new CustomEvent("chapter:archived", {
-          detail: { projectId: this.projectId, ref: this.ref },
-        }),
-      );
+      notifyDataChanged(["chapters"]);
       return true;
     } catch (e: any) {
       this.update({ error: e.message || "归档失败", saveState: "failed" });
@@ -469,11 +462,7 @@ class ChapterStore {
         saveState: "saved",
         archiveJob: { state: "done", startedAt: Date.now() },
       });
-      window.dispatchEvent(
-        new CustomEvent("chapter:archived", {
-          detail: { projectId: this.projectId, ref: this.ref },
-        }),
-      );
+      notifyDataChanged(["chapters"]);
       return true;
     } catch (e: any) {
       this.update({ error: e.message || "跳过提取失败" });
@@ -505,11 +494,7 @@ class ChapterStore {
       // 服务端状态已回退（draft）→ 重拉章数据，store 与 initial 一并对齐
       await this.load();
       // 复用归档事件通道 → 工作台树 📦 同步撤下
-      window.dispatchEvent(
-        new CustomEvent("chapter:archived", {
-          detail: { projectId: this.projectId, ref: this.ref },
-        }),
-      );
+      notifyDataChanged(["chapters"]);
     } catch (e: any) {
       this.update({ error: e.message || "恢复失败" });
     }

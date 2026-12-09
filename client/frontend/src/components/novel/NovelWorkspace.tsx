@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "@/lib/api";
+import { onDataChanged, notifyDataChanged, type DataDomain } from "@/lib/dataBus";
 import ProContainer from "@/components/novel/ProContainer";
 import OnboardingCard from "@/components/novel/OnboardingCard";
 import OutlineTree from "@/components/novel/workbench/OutlineTree";
@@ -105,6 +106,32 @@ export default function NovelWorkspace() {
   const settingsDirtyRef = useRef(false);
   // dirty 镜像 state（ref 供守卫读，state 供页面态上行 pageUnsaved）
   const [settingsDirty, setSettingsDirty] = useState(false);
+
+  // 数据刷新总线订阅（c-volume-tree-refresh）：写侧 notifyDataChanged 只喊
+  // 「哪类数据变了」，各数据源在这里归位——两套卷章树（useWorkbench 树＝顶栏
+  // 「空书/卷章计数」；useOutline＝左树/章纲计数）、章数据 seq、设定面板
+  // （dirty 守卫：有未保存修改只出提示条不覆盖）、角色 stale。
+  // 0.49.21 真机实锤：0 卷采纳卷纲草案卷行落库成功，但 volumes 域此前只刷
+  // 角色 stale，两套树都没重载＝左树/顶栏/中栏空态全是旧快照。
+  const dataChangedRef = useRef<(domains: DataDomain[]) => void>(() => {});
+  dataChangedRef.current = (domains) => {
+    for (const d of domains) {
+      if (d === "chapters" || d === "volumes") {
+        refreshCharStale();
+        void outline.refetchTree();
+      }
+      if (d === "volumes") void refresh();
+      if (d === "chapters") setChatRefreshSeq((n) => n + 1);
+      if (d === "settings" && view === "advanced-settings") {
+        if (settingsDirtyRef.current) {
+          setSettingsRefreshNote(true);
+        } else {
+          setSettingsRefreshSeq((n) => n + 1);
+        }
+      }
+    }
+  };
+  useEffect(() => onDataChanged((domains) => dataChangedRef.current(domains)), []);
   const handleSettingsDirty = useCallback((v: boolean) => {
     settingsDirtyRef.current = v;
     setSettingsDirty(v);
@@ -552,7 +579,7 @@ export default function NovelWorkspace() {
   //    续写口径（用户拍板 09-16）＝「上次写到的章」优先（本机 last_write 会话），
   //    无记录回落「主线端点＝首个未归档章」（#383 frontier），再回落全归档的
   //    「待写」占位；卷面进度 = 该卷已归档/总章数。
-  //    数据源 wb.volumes（chapter:archived 事件即刷新）。
+  //    数据源 wb.volumes（数据总线 chapters/volumes 域即刷新）。
   const [lastWrite, setLastWrite] = useState<LastWriteSession | null>(() =>
     getLastWriteSession(id ?? ""),
   );
@@ -1644,26 +1671,10 @@ export default function NovelWorkspace() {
               setChatStreaming(v);
             }}
             onEffects={(effects) => {
-              // agent 写操作后的前端刷新——按域刷新已有数据
-              for (const e of effects) {
-                if (e.domain === "chapters" || e.domain === "volumes") {
-                  refreshCharStale();
-                }
-                // 字段级写落库后的章数据刷新（c-agent-page-ops）：ChapterWorkspace
-                // 以 seq 消费（isDirty 守卫，不覆盖作家未保存内容）
-                if (e.domain === "chapters") {
-                  setChatRefreshSeq((n) => n + 1);
-                }
-                // settings 域（c-agent-panel-consolidate 采纳写回）：dirty 守卫——
-                // 面板有未保存修改不重载（保作家版本），干净则重载显新内容
-                if (e.domain === "settings" && view === "advanced-settings") {
-                  if (settingsDirtyRef.current) {
-                    setSettingsRefreshNote(true);
-                  } else {
-                    setSettingsRefreshSeq((n) => n + 1);
-                  }
-                }
-              }
+              // agent 写操作后的前端刷新（c-volume-tree-refresh 统一总线）：写侧
+              // 只声明「哪类数据变了」，两套卷章树/章数据/设定面板/角色 stale
+              // 各自订阅自刷（见下方 onDataChanged 订阅）。
+              notifyDataChanged(effects.map((e) => e.domain as DataDomain));
             }}
             onEffect={(ef) => {
               // agent 导航：switch_tab＝章内页签（c-agent-nav 既有口径，守卫＝

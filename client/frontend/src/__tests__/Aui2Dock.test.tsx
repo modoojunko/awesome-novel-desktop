@@ -25,6 +25,7 @@ const modelState = vi.hoisted(() => ({
 
 const writeBackState = vi.hoisted(() => ({
   settings: vi.fn(),
+  volume: vi.fn(),
 }));
 
 vi.mock("@/lib/dockWriteBack", async (importOriginal) => {
@@ -32,6 +33,7 @@ vi.mock("@/lib/dockWriteBack", async (importOriginal) => {
   return {
     ...actual,
     writeBackSettingsField: writeBackState.settings,
+    writeBackVolume: writeBackState.volume,
   };
 });
 
@@ -98,6 +100,7 @@ beforeEach(() => {
   chatApiState.setPermissionTier.mockResolvedValue(undefined);
   chatApiState.approveGate.mockResolvedValue({ ok: true });
   writeBackState.settings.mockReset();
+  writeBackState.volume.mockReset();
   writeBackState.settings.mockResolvedValue("已写进设定并保存");
 });
 
@@ -1506,6 +1509,57 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     expect(onEffects).not.toHaveBeenCalled();
     deferred.resolve?.("已写进简介并保存。");
     await waitFor(() => expect(onEffects).toHaveBeenCalledTimes(1));
+  });
+
+  // c-volume-tree-refresh（0.49.21 真机实锤）：0 卷采纳卷纲草案＝卷结构变化，
+  // 写回后 MUST 发 volumes 域（宿主 refetchTree 重载左树/顶栏/空态）——
+  // 旧实现发 chapters 只刷章数据，卷行落库了 UI 仍是「卷 0·章 0／空书」旧快照。
+  it("0 卷采纳卷纲草案：写回后发 volumes 域刷新", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    chatApiState.streamAssistantChat.mockResolvedValue("铺好了，卡在下面。");
+    writeBackState.volume.mockResolvedValue("已写入第 1 卷的卷纲要点，可继续改。");
+    const onEffects = vi.fn();
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 卷纲"
+        scope={SCOPE}
+        onEffects={onEffects}
+      />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    // 先点「铺这一卷」chip 发送指令（captureStream 的 handlers 在发送后才挂载）
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-voldraft",
+      kind: "text",
+      payload: {
+        vol_no: 1,
+        draft: {
+          name: "死号开局",
+          summary: "接手被全服通缉的术士号",
+          conflict: "训练师堵在术士区",
+          ending: " 邮箱里骂帖还在，通缉状态没撤",
+          chapter_target: 40,
+        },
+      },
+    });
+    const btn = await screen.findByTestId("chat-adopt");
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(writeBackState.volume).toHaveBeenCalledWith(
+        "p1",
+        expect.objectContaining({ vol_no: 1 }),
+      ),
+    );
+    await waitFor(() =>
+      expect(onEffects).toHaveBeenCalledWith([{ action: "refresh", domain: "volumes" }]),
+    );
+    // 回执上屏（真回执，不是模型话术）
+    await waitFor(() => expect(screen.getByText(/已写入第 1 卷的卷纲要点/)).toBeTruthy());
   });
 
   it("卷纲工具裸数字 ref 归一后重放（entity/入参都是 vol-N）", async () => {

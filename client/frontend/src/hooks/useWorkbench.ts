@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { parseChapterRef } from "@/lib/chapterRef";
 import { api, errMessage } from "@/lib/api";
 import { toast } from "@/lib/toast";
+import { onDataChanged } from "@/lib/dataBus";
 import { useProject } from "@/hooks/useProject";
 import type { TreeNode } from "@/components/novel/StructureTree";
 
@@ -236,11 +237,13 @@ export function useWorkbench(): UseWorkbenchReturn {
     void refresh();
   }, [refresh]);
 
-  // 归档后树 📦 即时同步（useChapterData 归档成功 dispatch "chapter:archived"）
+  // 卷章数据变化即时同步（c-volume-tree-refresh 统一总线：useChapterData 归档、
+  // agent add_volume、dock 卷纲草案采纳等都经 notifyDataChanged("volumes"/"chapters")
+  // 喊一声，这里订阅自刷——替代旧「chapter:archived」特殊事件）
   useEffect(() => {
-    const onArchived = () => void refresh();
-    window.addEventListener("chapter:archived", onArchived);
-    return () => window.removeEventListener("chapter:archived", onArchived);
+    return onDataChanged((domains) => {
+      if (domains.includes("volumes") || domains.includes("chapters")) void refresh();
+    });
   }, [refresh]);
 
   // -----------------------------------------------------------------------
