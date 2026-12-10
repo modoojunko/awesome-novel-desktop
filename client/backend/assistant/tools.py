@@ -359,13 +359,28 @@ async def _read_outline(ctx: ToolContext, scope: str = "volume", ref: str = "") 
             vols = await volume_repo.list_by_project(session, ctx.novel_id)
         vols.sort(key=lambda v: v.volume_no)
         wanted = str(ref or "").strip()
+        # ref 兼容全系统标准格式 vol-N（read_book_structure/写回链路都用它），
+        # 兼容「第N卷」「N」与书名子串（c-read-outline-ref，0.49.22 真机实锤：
+        # 传 vol-1 匹配不上被误报「还没有任何卷」——卷明明在，是 ref 没对上）
+        import re as _re
+
+        digit = _re.search(r"(\d+)", wanted)
+        target_no = int(digit.group(1)) if digit else None
         picked = [
             v
             for v in vols
-            if not wanted or wanted in (str(v.volume_no), f"第{v.volume_no}卷", v.title or "")
+            if not wanted
+            or (target_no is not None and v.volume_no == target_no)
+            or wanted in (v.title or "")
         ]
         if not picked:
-            return ToolResult(ok=False, summary="还没有任何卷。")
+            if not vols:
+                return ToolResult(ok=False, summary="还没有任何卷。")
+            listing = "、".join(f"第{v.volume_no}卷「{v.title or '未命名'}」" for v in vols)
+            return ToolResult(
+                ok=False,
+                summary=f"没有找到 {wanted or '指定'} 对应的卷。现有：{listing}——用第N卷或 vol-N 再试。",
+            )
         labels = volume_field_labels()
         blocks: list[str] = []
         for v in picked:
