@@ -371,7 +371,7 @@ async def _read_outline(ctx: ToolContext, scope: str = "volume", ref: str = "") 
             for v in vols
             if not wanted
             or (target_no is not None and v.volume_no == target_no)
-            or (not digit and wanted in (v.title or ""))
+            or wanted in (v.title or "")
         ]
         if not picked:
             if not vols:

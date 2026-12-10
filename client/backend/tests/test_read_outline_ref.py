@@ -39,6 +39,23 @@ async def test_read_outline_accepts_canonical_vol_ref(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_read_outline_title_with_digits_still_matches_by_title(monkeypatch):
+    # 回归钉：书名含数字（卷 5 名「2人逃生」）传书名当 ref——书名子串兜底
+    # 不受卷号门限制（旧实现可中，修复不得让它漏）
+    vols = [_volume(1, "死号开局"), _volume(5, "2人逃生")]
+    monkeypatch.setattr("db.async_session", lambda: _FakeSession())
+
+    async def fake_list(session, novel_id):
+        return vols
+
+    monkeypatch.setattr("repositories.volume_repo.list_by_project", fake_list)
+    ctx = SimpleNamespace(novel_id="n1")
+    result = await assistant_tools._read_outline(ctx, scope="volume", ref="2人逃生")
+    assert result.ok
+    assert "2人逃生" in result.summary
+
+
+@pytest.mark.asyncio
 async def test_read_outline_ref_no_match_reports_honestly(monkeypatch):
     vols = [_volume(1, "死号开局")]
     monkeypatch.setattr("db.async_session", lambda: _FakeSession())
