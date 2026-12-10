@@ -1234,12 +1234,26 @@ async def _add_chapter(
 ):
     """新增一章（排到指定卷的下一章）。fields＝章纲字段（可选）：作家已确认的
     剧情一次落库（建壳＋写纲同一授权），agent 决策用什么写什么。"""
-    from assistant.caps.chapter import add_chapter_cap, write_chapter_fields_cap
+    from assistant.caps.chapter import (
+        CapabilityError,
+        add_chapter_cap,
+        write_chapter_fields_cap,
+    )
+
+    if fields is not None and not isinstance(fields, dict):
+        raise CapabilityError("fields 必须是章纲字段对象（键＝字段名，值＝内容），这次传的不是对象。")
 
     result = await add_chapter_cap(ctx.novel_id, ctx.user_id, str(volume_ref or "vol-1"), str(title or "").strip())
     ref = result.get("ref") or ""
     if isinstance(fields, dict) and fields:
-        applied = await write_chapter_fields_cap(ctx.novel_id, ref, ctx.user_id, fields)
+        try:
+            applied = await write_chapter_fields_cap(ctx.novel_id, ref, ctx.user_id, fields)
+        except CapabilityError as e:
+            # 壳已建、纲写入失败（超限长/校验不过等）——重试必须走写字段工具，
+            # 再 add_chapter 会重复建章（add_chapter 非幂等）
+            raise CapabilityError(
+                f"章壳已建（{ref}），但章纲写入失败：{e}——重试用 write_chapter_fields 补（别再 add_chapter，会重复建章）。"
+            ) from e
         keys = "、".join(c.get("label") or c.get("field", "") for c in applied.get("changes", []))
         return _struct_ok(f"已新增 {ref}《{title}》并写入章纲（{keys}）——章页面即见。")
     # 只建壳：回执不说「可以直接去写正文」这种跳过章纲的话——章纲还空着，
