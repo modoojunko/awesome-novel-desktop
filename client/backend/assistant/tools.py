@@ -1241,12 +1241,39 @@ async def _add_volume(ctx, title: str = ""):
     return _struct_ok(f"已新建 {vol.get('title') or '新卷'}，可以开始铺这一卷了。")
 
 
-async def _add_chapter(ctx, volume_ref: str = "vol-1", title: str = ""):
-    from assistant.caps.chapter import add_chapter_cap
+async def _add_chapter(
+    ctx,
+    volume_ref: str = "vol-1",
+    title: str = "",
+    fields: dict | None = None,
+):
+    """新增一章（排到指定卷的下一章）。fields＝章纲字段（可选）：作家已确认的
+    剧情一次落库（建壳＋写纲同一授权），agent 决策用什么写什么。"""
+    from assistant.caps.chapter import (
+        CapabilityError,
+        add_chapter_cap,
+        write_chapter_fields_cap,
+    )
+
+    if fields is not None and not isinstance(fields, dict):
+        raise CapabilityError("fields 必须是章纲字段对象（键＝字段名，值＝内容），这次传的不是对象。")
 
     result = await add_chapter_cap(ctx.novel_id, ctx.user_id, str(volume_ref or "vol-1"), str(title or "").strip())
     ref = result.get("ref") or ""
-    return _struct_ok(f"已排上新章 {ref}，可以直接去写正文。")
+    if isinstance(fields, dict) and fields:
+        try:
+            applied = await write_chapter_fields_cap(ctx.novel_id, ref, ctx.user_id, fields)
+        except CapabilityError as e:
+            # 壳已建、纲写入失败（超限长/校验不过等）——重试必须走写字段工具，
+            # 再 add_chapter 会重复建章（add_chapter 非幂等）
+            raise CapabilityError(
+                f"章壳已建（{ref}），但章纲写入失败：{e}——重试用 write_chapter_fields 补（别再 add_chapter，会重复建章）。"
+            ) from e
+        keys = "、".join(c.get("label") or c.get("field", "") for c in applied.get("changes", []))
+        return _struct_ok(f"已新增 {ref}《{title}》并写入章纲（{keys}）——章页面即见。")
+    # 只建壳：回执不说「可以直接去写正文」这种跳过章纲的话——章纲还空着，
+    # 下一步补纲由模型按对话里的剧情决策（write_chapter_fields 或继续讨论）。
+    return _struct_ok(f"已新增 {ref}《{title}》（章壳）。章纲还是空的——确认剧情后补进章纲，这章才算立起来。")
 
 
 # ── 世界观三件（读/产卡类，不写回）────────────────────────────────────
@@ -1573,8 +1600,8 @@ STRUCTURE_TOOLS: tuple = (
     ),
     Tool(
         name="add_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
-        parameters={"type": "object", "properties": {"volume_ref": {"type": "string", "description": "卷 ref（例：vol-1；缺省 vol-1）"}, "title": {"type": "string", "description": "章名（可空）"}}, "required": []},
-        description="新增一章（排到指定卷的下一章）。", fn=_add_chapter_fn,
+        parameters={"type": "object", "properties": {"volume_ref": {"type": "string", "description": "卷 ref（例：vol-1；缺省 vol-1）"}, "title": {"type": "string", "description": "章名（可空）"}, "fields": {"type": "object", "description": "章纲字段（可选，一次落库）：summary 概要／plot_items 剧情（字符串数组，一条一段场景描述）／required_changes 必须完成的变化（字符串数组）／prohibitions 禁止事项（字符串数组）／primary_mood 主情绪／characters 出场角色（角色名数组）。作家已确认的剧情就填这里——建壳＋写纲一次完成"}}, "required": []},
+        description="新增一章（排到指定卷的下一章）。作家已确认剧情时把章纲字段一并带上（fields），只有确认标题时也可只建壳。", fn=_add_chapter_fn,
     ),
 )
 
