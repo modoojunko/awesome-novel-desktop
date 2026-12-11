@@ -41,6 +41,10 @@ def test_chapter_schema_matches_outline_page():
     assert "禁止事项" in text and "prohibitions" in text
     assert "剧情" in text and "plot_items" in text and "≤12 条，每条≤200 字" in text
     assert "六档" in text and "plot_stage" in text
+    # 兑现与约束（c-hooks-agent-parity）：页面两格进说明书，别名挂「兑现/悬念」
+    assert "必须在本章回收" in text and "must_resolve" in text
+    assert "必须维持悬念" in text and "must_hold" in text
+    assert "兑现" in text and "悬念" in text
     assert "write_chapter_fields" in text
 
 
@@ -68,7 +72,11 @@ def test_read_chapter_renders_all_chapter_fields(monkeypatch):
         return {
             "title": "第2章",
             "outline": {"summary": "新概要", "characters": ["林野"]},
-            "memo": {"required_changes": ["必须变"], "prohibitions": ["别这样"]},
+            "memo": {
+                "required_changes": ["必须变"],
+                "prohibitions": ["别这样"],
+                "payoff_plan": {"must_resolve": ["收旧刀"], "must_hold": ["吊着真相"]},
+            },
             "emotional_design": {"primary_mood": "紧绷"},
             "challenge": "长挑战" * 40,
             "plot_stage": "冲突初现",
@@ -85,12 +93,15 @@ def test_read_chapter_renders_all_chapter_fields(monkeypatch):
     text = res.summary
     for label in (
         "章纲概要", "出场角色", "碰到的挑战", "阶段", "章末落点",
-        "剧情", "必须完成的变化", "禁止事项", "主情绪", "本章目标字数",
+        "剧情", "必须在本章回收", "必须维持悬念",
+        "必须完成的变化", "禁止事项", "主情绪", "本章目标字数",
     ):
         assert label in text, label
     assert "长挑战" * 40 in text  # 文本格 200 字预算：120 字不截
     assert "必须完成的变化：必须变" in text
     assert "禁止事项：别这样" in text
+    assert "必须在本章回收：收旧刀" in text
+    assert "必须维持悬念：吊着真相" in text
     assert "主情绪：紧绷" in text
     assert "本章目标字数：3000" in text
 

@@ -22,6 +22,7 @@ import {
   visibleTarget,
   type VisibleFieldRegistry,
 } from "@/lib/visibleFieldRegistry";
+import { revealAndFlashField } from "@/lib/fieldFocus";
 import { type SettingSaveHandle } from "@/components/novel/settings/FormField";
 import WorldSettingPanel from "@/components/novel/settings/world/WorldSettingPanel";
 import type { WorldPanelHandle } from "@/components/novel/settings/world/WorldSettingPanel";
@@ -256,6 +257,24 @@ export default function SettingsView({
     return () => offs.forEach((off) => off());
   }, [panel, projectId, visibleRegistry]);
 
+  // 圈字段（c-agent-field-point）：作家问「哪个没填/在哪」时 agent 调
+  // point_page_field，focus_field effect 按面板落到这里——滚动红框闪动。
+  // 面板没开（未注册）不闪，agent 话术兜底位置。sub_genre 与大类共用级联
+  // 选择器（与可见写回同映射）；core_promise 无直写格（采纳卡），不闪只回话。
+  useEffect(() => {
+    if (!visibleRegistry || panel !== "genre") return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "genre", "focus"),
+      async (value) => {
+        const key = String(value ?? "");
+        const el = document.querySelector(
+          `[data-ai-field="${key === "sub_genre" ? "theme" : key}"]`,
+        );
+        return revealAndFlashField(el) ? "ok" : null;
+      },
+    );
+  }, [panel, projectId, visibleRegistry]);
+
   // 角色面板：草案卡（draft_character）注册 target，面板可见时建卡/选中/逐字人设。
   useEffect(() => {
     if (!visibleRegistry || panel !== "chars") return;
@@ -298,6 +317,33 @@ export default function SettingsView({
       ),
     );
     return () => offs.forEach((off) => off());
+  }, [panel, projectId, visibleRegistry]);
+
+  // 圈字段：世界面板八格都有 data-ai-field，直接查询（与可见写回同解析）。
+  useEffect(() => {
+    if (!visibleRegistry || panel !== "world") return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "world", "focus"),
+      async (value) => {
+        const el = document.querySelector(`[data-ai-field="${String(value ?? "")}"]`);
+        return revealAndFlashField(el) ? "ok" : null;
+      },
+    );
+  }, [panel, projectId, visibleRegistry]);
+
+  // 圈字段：简介面板就一格 synopsis（textarea 自带 data-ai-field）。
+  useEffect(() => {
+    if (!visibleRegistry || panel !== "intro") return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "story", "focus"),
+      async (value) => {
+        if (String(value ?? "") !== "synopsis") return null;
+        const h = introRef.current;
+        if (!h || !h.isReady()) return null;
+        const el = document.querySelector('[data-ai-field="synopsis"]');
+        return revealAndFlashField(el) ? "ok" : null;
+      },
+    );
   }, [panel, projectId, visibleRegistry]);
 
   // 主线面板：arc 卡（起草/校准共用）注册 story:arc；applier 只应用卡里出现的字段。
@@ -1580,6 +1626,7 @@ const IntroPanel = forwardRef<
           <textarea
             ref={taRef}
             className="textarea intro-ta"
+            data-ai-field="synopsis"
             rows={4}
             maxLength={INTRO_MAX_LEN}
             placeholder="用几句话讲讲这个故事是关于什么的（主角、世界、核心冲突）"

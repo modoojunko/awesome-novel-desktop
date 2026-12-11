@@ -3,6 +3,9 @@
 // 翻转（unsaved → autosaving → saved）时字数不变；这份右栏数据的上抛依赖里漏了
 // saveState / ogEditing，旧快照就会一直挂在 page_state.unsaved 上进提示词。
 // 回归口径：保存落定后 / 退出章纲编辑后，dirty 必须重新上抛为空。
+// 真机 2026-12-11 同族第二锤：章纲已确认（确认只落库不收编辑态）、或章纲自动保存
+// 落库（只写 ref 不重渲）→「章纲编辑中」恒挂 page_state，agent 切到正文页签仍劝
+// 「先保存章纲」——章纲格改真值口径（编辑中且表单≠快照才报）＋落库重抛＋确认收编辑态。
 import { createRef } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -148,15 +151,63 @@ describe("右栏 dirty 随保存态重新上抛（page_state 真值）", () => {
     expect(railData()!.dirty).toEqual([]);
   });
 
-  it("退出章纲编辑后「章纲编辑中」退场", async () => {
+  it("退出章纲编辑后「章纲未保存」退场；编辑未改不报（真值口径）", async () => {
     const { railData } = mount();
     await act(async () => {});
     expect(railData()).not.toBeNull();
 
+    // 进编辑但没改动＝没有未保存——不得报（旧口径只看编辑态开关＝假阳）
     fireEvent.click(await screen.findByTestId("og-edit"));
-    expect(railData()!.dirty).toContain("章纲编辑中");
+    expect(railData()!.dirty).toEqual([]);
+
+    fireEvent.change(screen.getByPlaceholderText("一个必须发生的变化"), {
+      target: { value: "删号即真死" },
+    });
+    expect(railData()!.dirty).toContain("章纲未保存");
 
     fireEvent.click(screen.getByText("取消"));
     expect(railData()!.dirty).toEqual([]);
+  });
+
+  it("章纲自动保存落定后「章纲未保存」退场（落库只写 ref，需重抛）", async () => {
+    const { railData } = mount();
+    await act(async () => {});
+    expect(railData()).not.toBeNull();
+    // 初始加载先在真实时钟下落定（findBy 会等），fake 时钟只管 3s 防抖
+    await screen.findByTestId("og-edit");
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByTestId("og-edit"));
+    fireEvent.change(screen.getByPlaceholderText("一个必须发生的变化"), {
+      target: { value: "删号即真死" },
+    });
+    expect(railData()!.dirty).toContain("章纲未保存");
+
+    // 3s 防抖到期 → outline.saveChapter PUT → 快照回写＋重抛（ogCleanTick）
+    await act(async () => {
+      vi.advanceTimersByTime(3100);
+    });
+    expect(railData()!.dirty).toEqual([]);
+  });
+
+  it("确认章纲收编辑态：落库确认后 dirty 清空、回查看态", async () => {
+    const { railData } = mount();
+    await act(async () => {});
+
+    fireEvent.click(await screen.findByTestId("og-edit"));
+    // 清必填缺口（必须完成的变化＋主情绪）确认按钮才可用
+    fireEvent.change(screen.getByPlaceholderText("一个必须发生的变化"), {
+      target: { value: "删号即真死" },
+    });
+    fireEvent.change(document.querySelector("#wf-mood select")!, {
+      target: { value: "紧张" },
+    });
+    fireEvent.click(screen.getByText("确认章纲"));
+    await act(async () => {});
+
+    // 确认链＝saveOg 落库＋confirmChapter＋收编辑态——dirty 不得再挂「章纲未保存」
+    expect(railData()!.dirty).toEqual([]);
+    // 回查看态：编辑入口重新可见
+    expect(screen.getByTestId("og-edit")).toBeTruthy();
   });
 });

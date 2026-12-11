@@ -183,7 +183,11 @@ def _patch_chapter_store(monkeypatch, assembled: dict, saved: dict):
 def _assembled():
     return {
         "outline": {"summary": "旧概要", "characters": ["林野"]},
-        "memo": {"required_changes": ["旧变化"], "prohibitions": []},
+        "memo": {
+            "required_changes": ["旧变化"],
+            "prohibitions": [],
+            "payoff_plan": {"must_resolve": ["旧伏笔"], "must_hold": ["旧悬念"]},
+        },
         "emotional_design": {"primary_mood": "旧情绪"},
         "challenge": "旧挑战",
         "plot_stage": "铺垫",
@@ -265,6 +269,76 @@ def test_write_chapter_fields_cap_deep_merges_same_family(monkeypatch):
         "required_changes": ["新变化"],
         "prohibitions": ["不许圣母"],
     }
+
+
+def test_write_chapter_fields_cap_payoff_pair_completes_from_current(monkeypatch):
+    """兑现与约束：单键写补齐兄弟列表（payoff_items 整表替换合同，不清另一列）。"""
+    from assistant.caps.chapter import write_chapter_fields_cap
+
+    saved: dict = {}
+    _patch_chapter_store(monkeypatch, _assembled(), saved)
+
+    res = _run(
+        write_chapter_fields_cap("n1", "vol-1-ch-2", "u1", {"must_resolve": ["新回收"]})
+    )
+    assert saved["data"]["memo"]["payoff_plan"] == {
+        "must_resolve": ["新回收"],
+        "must_hold": ["旧悬念"],  # 兄弟列表取现值——不被整表替换清空
+    }
+    change = res["changes"][0]
+    assert change["field"] == "must_resolve"
+    assert change["label"] == "必须在本章回收"
+    assert change["before"] == ["旧伏笔"] and change["after"] == ["新回收"]
+
+    # 双键一次写：都落本次值，现值不渗入
+    saved.clear()
+    _patch_chapter_store(monkeypatch, _assembled(), saved)
+    _run(
+        write_chapter_fields_cap(
+            "n1", "vol-1-ch-2", "u1",
+            {"must_resolve": ["新回收"], "must_hold": ["新悬念"]},
+        )
+    )
+    assert saved["data"]["memo"]["payoff_plan"] == {
+        "must_resolve": ["新回收"], "must_hold": ["新悬念"],
+    }
+
+
+def test_write_chapter_fields_cap_payoff_shape_and_limit_gates(monkeypatch):
+    from assistant.caps.chapter import write_chapter_fields_cap
+
+    saved: dict = {}
+    _patch_chapter_store(monkeypatch, _assembled(), saved)
+
+    with pytest.raises(Exception) as ei:
+        _run(write_chapter_fields_cap("n1", "vol-1-ch-2", "u1", {"must_hold": "不是数组"}))
+    assert "字符串数组" in str(ei.value)
+    assert saved == {}
+
+    with pytest.raises(Exception) as ei:
+        _run(write_chapter_fields_cap(
+            "n1", "vol-1-ch-2", "u1", {"must_resolve": ["超" * 301]}
+        ))
+    assert "每条最多 300 字" in str(ei.value)
+    assert saved == {}
+
+
+def test_preview_write_chapter_fields_payoff_reads_current(monkeypatch):
+    """preview 的兑现与约束前后对比取现值（兄弟列表不冒充本次写入）。"""
+    from assistant.tools import get_tool
+
+    tool = get_tool("write_chapter_fields")
+    _patch_chapter_store(monkeypatch, _assembled(), {})
+    project = SimpleNamespace(id="n1", root_path="/tmp/page-ops-book")
+    pv = _run(
+        tool.preview_builder(
+            {"chapter_ref": "vol-1-ch-2", "fields": {"must_hold": ["新悬念"]}}, project,
+        )
+    )
+    change = pv["changes"][0]
+    assert change["field"] == "must_hold"
+    assert change["label"] == "必须维持悬念"
+    assert change["before"] == ["旧悬念"] and change["after"] == ["新悬念"]
 
 
 def test_write_chapter_fields_cap_rejects_unknown_key(monkeypatch):
@@ -747,6 +821,8 @@ def test_chapter_field_labels_match_outline_page():
     assert CHAPTER_FIELD_WRITE_KEYS["summary"] == "章纲概要"
     assert CHAPTER_FIELD_WRITE_KEYS["prohibitions"] == "禁止事项"
     assert CHAPTER_FIELD_WRITE_KEYS["plot_items"] == "剧情"
+    assert CHAPTER_FIELD_WRITE_KEYS["must_resolve"] == "必须在本章回收"
+    assert CHAPTER_FIELD_WRITE_KEYS["must_hold"] == "必须维持悬念"
 
 
 def test_write_tool_descriptions_document_page_shapes():
@@ -768,5 +844,65 @@ def test_write_tool_descriptions_document_page_shapes():
     assert "章纲概要" in chapter_desc
     assert "禁止事项" in chapter_desc
     assert "剧情(字符串数组)" in chapter_desc
+    assert "must_resolve=必须在本章回收(字符串数组)" in chapter_desc
+    assert "must_hold=必须维持悬念(字符串数组)" in chapter_desc
     assert "六档" in chapter_desc
 
+
+
+# ── 圈字段（c-agent-field-point）：point_page_field ─────────────────────────
+
+def test_point_page_field_resolves_key_and_alias():
+    """字段键/别名都能圈；summary 报页面格名。"""
+    from assistant.tools import ToolContext, get_tool
+
+    tool = get_tool("point_page_field")
+    assert tool is not None and tool.kind == "read"
+
+    ctx = ToolContext(novel_id="n1", root_path="/tmp/book", user_id="u1", thread="ch:og")
+    res = asyncio.run(tool.fn(ctx, "must_hold"))
+    assert res.ok and "必须维持悬念" in res.summary
+    # 别名也认（page_schema 别名表）
+    res = asyncio.run(tool.fn(ctx, "悬念"))
+    assert res.ok and "必须维持悬念" in res.summary
+
+    ctx = ToolContext(novel_id="n1", root_path="/tmp/book", user_id="u1", thread="set:world")
+    res = asyncio.run(tool.fn(ctx, "constraints"))
+    assert res.ok and "铁律" in res.summary
+
+
+def test_point_page_field_rejects_unknown_and_unsupported():
+    """本页没有的字段／没有字段格的页面：如实回话不圈。"""
+    from assistant.tools import ToolContext, get_tool
+
+    tool = get_tool("point_page_field")
+    ctx = ToolContext(novel_id="n1", root_path="/tmp/book", user_id="u1", thread="ch:og")
+    res = asyncio.run(tool.fn(ctx, "不存在的字段"))
+    assert not res.ok and "read_page_schema" in res.summary
+    res = asyncio.run(tool.fn(ctx, ""))
+    assert not res.ok
+
+    # 没有字段级入口的页面（正文）：不圈不猜
+    ctx = ToolContext(novel_id="n1", root_path="/tmp/book", user_id="u1", thread="ch:prose")
+    res = asyncio.run(tool.fn(ctx, "summary"))
+    assert not res.ok and "read_page_schema" in res.summary
+
+
+def test_point_page_field_declares_focus_effect():
+    """effect 声明＝navigate 同款即时支（focus_field）：ui 域、target 取 field。"""
+    from assistant.tools import get_tool
+
+    tool = get_tool("point_page_field")
+    assert tool.effect_action == "focus_field"
+    assert tool.effect_domain == "ui"
+    assert tool.effect_target_from == "field"
+
+
+def test_point_page_field_scoped_to_field_pages():
+    """只在五个字段页域内可见；正文/伏笔等域不配（如实回话路径也走不到）。"""
+    from assistant.scopes import tools_for_thread
+
+    for thread in ("ch:og", "vol", "set:genre", "set:intro", "set:world"):
+        assert "point_page_field" in tools_for_thread(thread), thread
+    assert "point_page_field" not in tools_for_thread("ch:prose")
+    assert "point_page_field" not in tools_for_thread("ch:hooks")
