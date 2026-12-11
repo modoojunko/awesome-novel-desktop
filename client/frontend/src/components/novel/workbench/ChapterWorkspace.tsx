@@ -695,15 +695,23 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     async (patch: Record<string, unknown>) => {
       clearOgAutoSave();
       ogSaveEpochRef.current++;
-      // 兑现与约束两键共用一张子表（整表替换）：单键写也要带上兄弟列表现值，
-      // 否则未提及的一列会被保存端清空（与 ogToPartial 整表回传同合同）。
-      const curForm = ogFormRef.current;
+      // 兑现与约束两键共用一张子表（整表替换）：单键写也要带上兄弟列出现值，
+      // 否则未提及的一列会被保存端清空。现值取快照（最近落库值）而非活表单——
+      // 作家在另一列的未保存编辑不得被 agent 的授权写代提交（AutoWriteSkipped
+      // 同口径：作家版本优先，留在表单里等它自己的自动保存）。
+      let snapOg: OgForm | null = null;
+      try {
+        snapOg = JSON.parse(ogSnapRef.current) as OgForm;
+      } catch {
+        /* 快照损坏退回活表单（整表合同优先于隔离） */
+      }
+      const curOg = snapOg ?? ogFormRef.current;
       const partial = chapterAssistantFieldsToPartial(patch, {
-        must_resolve: curForm.mres
+        must_resolve: curOg.mres
           .split("\n")
           .map((x) => x.trim())
           .filter(Boolean),
-        must_hold: curForm.mhold
+        must_hold: curOg.mhold
           .split("\n")
           .map((x) => x.trim())
           .filter(Boolean),
