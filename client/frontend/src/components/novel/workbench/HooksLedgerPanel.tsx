@@ -454,7 +454,8 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
           window.dispatchEvent(
             new CustomEvent(HOOKS_CHANGED_EVENT, { detail: { projectId } }),
           );
-          await reloadList();
+          // 重载失败不打断采纳回执：提案已写回真表，台账随下次动作/重挂自愈
+          await reloadList().catch(() => {});
         }
       } finally {
         setPropsBusy(null);
