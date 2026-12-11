@@ -893,9 +893,10 @@ async def _stream_chat(
             )
             # Effect 生成（c-agent-effects 收集＋c-agent-nav v2）：注册表声明了
             # effect_domain 且本步成功才触发（失败写不改数据，反馈＝假）。
-            # navigate＝前端动作 → 即时事件紧随 step_end（中途翻页），不入
-            # run_effects（不落库不进收尾汇总——历史回放不 teleport）；
-            # refresh＝数据域刷新 → 维持 run_end 批量（写步常连发，批量省抖动）。
+            # navigate/focus_field＝前端动作 → 即时事件紧随 step_end（中途翻页/
+            # 圈字段，c-agent-field-point），不入 run_effects（不落库不进收尾
+            # 汇总——历史回放不 teleport 不闪框）；refresh＝数据域刷新 → 维持
+            # run_end 批量（写步常连发，批量省抖动）。
             tool_meta = get_tool(str(event.get("tool") or ""))
             if event.get("ok") and tool_meta is not None and tool_meta.effect_domain:
                 action = str(getattr(tool_meta, "effect_action", "") or "refresh")
@@ -907,7 +908,7 @@ async def _stream_chat(
                 target_key = str(getattr(tool_meta, "effect_target_from", "") or "")
                 if target_key and isinstance(event.get("args"), dict):
                     effect["target"] = str(event["args"].get(target_key) or "")
-                if action == "navigate":
+                if action in ("navigate", "focus_field"):
                     return [{"type": "effect", **effect}]
                 run_effects.append(effect)
             return []

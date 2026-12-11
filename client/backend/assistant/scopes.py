@@ -59,6 +59,7 @@ _DOMAIN_TOOLS: dict[str, dict[str, frozenset[str]]] = {
                 "draw_plot_cards",
                 "review_cast",
                 "switch_tab",  # 页签切换（c-agent-nav）：章节七页签域内可见，共享集不加
+                "point_page_field",  # 圈字段（c-agent-field-point）：滚动＋红框闪动
             }
         ),
     },
@@ -95,6 +96,7 @@ _DOMAIN_TOOLS: dict[str, dict[str, frozenset[str]]] = {
                 "kb_create_entry",
                 "kb_update_entry",
                 "write_settings_field",  # 设定字段级写（c-agent-page-ops，kind=write 过授权闸）
+                "point_page_field",  # 圈字段（c-agent-field-point）；无字段格的面板如实回话
             }
         ),
     },
@@ -127,6 +129,7 @@ _DOMAIN_TOOLS: dict[str, dict[str, frozenset[str]]] = {
                 "draft_volume_expand",
                 "read_page_schema",  # 卷纲字段说明书（c-agent-field-write-parity）
                 "write_volume_fields",
+                "point_page_field",  # 圈字段（c-agent-field-point）：滚动＋红框闪动
                 "check_consistency",
                 "draft_names",
                 "draft_arc",

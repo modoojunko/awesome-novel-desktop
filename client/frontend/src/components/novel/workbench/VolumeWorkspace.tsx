@@ -23,6 +23,7 @@ import {
 } from "../volume/types";
 import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { revealAndFlashField } from "@/lib/fieldFocus";
 import { ResplitConfirmModal } from "./modals";
 import { RelationsGraphPane } from "./RelationsGraphPane";
 import { HooksPane } from "./HooksPane";
@@ -486,6 +487,20 @@ export default function VolumeWorkspace({
         await applyAssistantVolumeFields((value as Record<string, unknown>) ?? {}, meta),
     );
   }, [visibleRegistry, projectId, volumeRef, detail, applyAssistantVolumeFields]);
+
+  // 圈字段（c-agent-field-point）：滚动到该格红框闪动；卷面板没开（未注册）不闪，
+  // agent 话术兜底位置。
+  useEffect(() => {
+    if (!visibleRegistry || !detail) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "volume", volumeRef, "focus"),
+      async (value) => {
+        const field = String(value ?? "");
+        const el = document.getElementById(VOLUME_FIELD_IDS[field] ?? "");
+        return revealAndFlashField(el) ? "ok" : null;
+      },
+    );
+  }, [visibleRegistry, projectId, volumeRef, detail]);
 
   const label = detail ? nodeLabel("卷", detail.volume, detail.title) : "";
   const mainlineCount = detail?.chapters.length ?? 0;

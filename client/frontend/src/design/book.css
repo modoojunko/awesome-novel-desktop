@@ -2424,3 +2424,14 @@ button.dep-row:hover{background:var(--hl)}
 @media (prefers-reduced-motion: reduce) {
   .ai-fill-flash { animation: none; background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent-soft); }
 }
+
+/* c-agent-field-point：助手圈字段的红框闪动——滚动到格后红环脉冲两下；
+   只改轮廓/阴影不改尺寸布局；reduced-motion 退化为常亮红环（不闪）。 */
+.ai-field-flash { animation: ai-field-flash 1.2s ease-in-out 2; border-radius: 8px; }
+@keyframes ai-field-flash {
+  0%, 100% { outline: 2px solid transparent; outline-offset: 2px; box-shadow: 0 0 0 0 transparent; }
+  50% { outline: 2px solid var(--danger, #d64545); outline-offset: 2px; box-shadow: 0 0 0 4px rgba(214, 69, 69, 0.18); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-field-flash { animation: none; outline: 2px solid var(--danger, #d64545); outline-offset: 2px; }
+}

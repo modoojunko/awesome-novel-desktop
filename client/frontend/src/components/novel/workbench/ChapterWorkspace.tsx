@@ -68,6 +68,7 @@ import {
   useAssistantFieldFill,
 } from "@/hooks/useAssistantFieldFill";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { revealAndFlashField } from "@/lib/fieldFocus";
 import PlotDrawModal from "./PlotDrawModal";
 import AiCheckModal from "./AiCheckModal";
 import CastReviewModal from "./CastReviewModal";
@@ -478,6 +479,9 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
   // 防旧闭包在写入后 PUT 旧表单把新名字删掉；epoch 挡已插队的旧自动保存回写快照。
   const ogAutoSaveTimerRef = useRef<number | null>(null);
   const ogSaveEpochRef = useRef(0);
+  // 章纲落库重抛信号（真值 dirty）：自动保存只写 ref 不 setState，右栏
+  // railData.dirty 不重渲就会把「章纲未保存」卡成旧值进提示词。
+  const [ogCleanTick, setOgCleanTick] = useState(0);
   const clearOgAutoSave = useCallback(() => {
     if (ogAutoSaveTimerRef.current !== null) {
       clearTimeout(ogAutoSaveTimerRef.current);
@@ -610,6 +614,9 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
           if (ogSaveEpochRef.current === epoch) ogSnapRef.current = ogKey;
           consumeWarnings(res?.warnings); // warnings 存在才打扰
           notifyExitChange(beforeExit);
+          // 落库即重抛右栏 dirty：自动保存只改 ref 不触发渲染，railData 里
+          // 「章纲未保存」会卡旧值进提示词（agent 拿保存过的章纲劝作家先保存）
+          setOgCleanTick((n) => n + 1);
         })
         .catch(() => {
           /* 静默：失败不打扰，下一次输入重试 */
@@ -651,6 +658,8 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     characters: "wf-chars",
     challenge: "wf-challenge",
     plot_stage: "wf-stage",
+    must_resolve: "wf-mres",
+    must_hold: "wf-mhold",
     required_changes: "wf-changes",
     prohibitions: "wf-ban",
     primary_mood: "wf-mood",
@@ -668,6 +677,8 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
       plot_stage: f.stage,
       ladder_exit: f.ladder,
       plot_items: f.plots,
+      must_resolve: split(f.mres),
+      must_hold: split(f.mhold),
       required_changes: split(f.changes),
       prohibitions: split(f.ban),
       primary_mood: f.mood,
@@ -684,7 +695,19 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     async (patch: Record<string, unknown>) => {
       clearOgAutoSave();
       ogSaveEpochRef.current++;
-      const partial = chapterAssistantFieldsToPartial(patch);
+      // 兑现与约束两键共用一张子表（整表替换）：单键写也要带上兄弟列表现值，
+      // 否则未提及的一列会被保存端清空（与 ogToPartial 整表回传同合同）。
+      const curForm = ogFormRef.current;
+      const partial = chapterAssistantFieldsToPartial(patch, {
+        must_resolve: curForm.mres
+          .split("\n")
+          .map((x) => x.trim())
+          .filter(Boolean),
+        must_hold: curForm.mhold
+          .split("\n")
+          .map((x) => x.trim())
+          .filter(Boolean),
+      });
       await outline.saveChapterPatch(chapterRef, partial);
       const formPatch = chapterAssistantFieldsToOgForm(patch);
       let snap: Record<string, unknown> = {};
@@ -706,6 +729,8 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
       plot_stage: { kind: "enum" },
       ladder_exit: { kind: "text" },
       plot_items: { kind: "rows" },
+      must_resolve: { kind: "list" },
+      must_hold: { kind: "list" },
       required_changes: { kind: "list" },
       prohibitions: { kind: "list" },
       primary_mood: { kind: "enum" },
@@ -776,6 +801,25 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     );
   }, [visibleRegistry, chTab, archived, projectId, chapterRef, applyAssistantChapterFields]);
 
+  // 圈字段（c-agent-field-point）：作家问「哪个没填/在哪/指给我看」时 agent 调
+  // point_page_field，focus_field effect 落到这里——滚动到该格红框闪动。
+  // 编辑态闪控件（wf-* id），查看态闪整行（data-ai-field）；页签没开（本目标
+  // 未注册）时不闪，agent 话术里的位置描述兜底。
+  useEffect(() => {
+    if (!visibleRegistry || chTab !== "og" || archived) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "chapter", chapterRef, "focus"),
+      async (value) => {
+        const field = String(value ?? "");
+        const id = OG_FIELD_IDS[field];
+        const el =
+          (id && document.getElementById(id)) ||
+          document.querySelector(`.og-pane [data-ai-field="${field}"]`);
+        return revealAndFlashField(el) ? "ok" : null;
+      },
+    );
+  }, [visibleRegistry, chTab, archived, projectId, chapterRef]);
+
   /** 确认后以服务端为准回读 status（失败则徽标停在草稿）；返回最新 status */
   const reloadStatus = useCallback(async (): Promise<string> => {
     try {
@@ -811,6 +855,10 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     if (confirmed || gaps.length > 0) return;
     if (!(await saveOg())) return;
     await outline.confirmChapter(chapterRef);
+    // 确认＝定稿接管：收编辑态回查看（数据已落库）。编辑态挂着会让右栏
+    // page_state 恒带「章纲未保存」，agent 切到正文页签仍误报「先保存章纲」
+    // （真机 2026-12-11 实锤）。
+    setOgEditing(false);
     const st = await reloadStatus();
     if (st === "confirmed") toast.success(`《${label}》章纲已确认`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1318,7 +1366,15 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     const wtParsed = parseInt(ogForm.wt, 10);
     onRailDataRef.current({
       
-      dirty: [ogEditing ? "章纲编辑中" : "", saveState === "unsaved" ? "正文未保存" : "", saveState === "autosaving" ? "正文保存中" : ""].filter(Boolean),wordCount,
+      dirty: [
+        // 真值口径：只在「编辑中且表单≠快照（真有未保存改动）」才报。确认后未收
+        // 编辑态、或自动保存已落库，都不得误报——page_state 进提示词，agent 会拿
+        // 保存过的章纲劝作家「先保存」（真机 2026-12-11 实锤）。
+        ogEditing && ogKey !== ogSnapRef.current ? "章纲未保存" : "",
+        saveState === "unsaved" ? "正文未保存" : "",
+        saveState === "autosaving" ? "正文保存中" : "",
+      ].filter(Boolean),
+      wordCount,
       targetWords,
       setTargetWords,
       archived,
@@ -1349,9 +1405,10 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     return () => onRailDataRef.current(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wordCount, targetWords, setTargetWords, archived, bookWords, chTab, ogForm, chapterRef, gapsLoading, handleFillGaps, handlePlotDraw, openCastReview, castEmpty, castReview.state.phase, castReview.state.writing,
-    // dirty 里的保存态/章纲编辑态：autosave 翻转时字数不变，漏这两项＝页面态永远
-    // 停在「正文未保存」（真机：状态栏已「已自动保存」，助手仍劝作者先保存）
-    saveState, ogEditing]);
+    // dirty 里的保存态/章纲未保存：autosave 翻转时字数不变，漏这两项＝页面态永远
+    // 停在「正文未保存」（真机：状态栏已「已自动保存」，助手仍劝作者先保存）；
+    // ogCleanTick＝章纲自动保存落库的重抛信号（落库只写 ref，不 bump 不重渲）
+    saveState, ogEditing, ogCleanTick]);
 
   // ── 页签徽标（状态机：起草→确认→正文→归档；归档＝终态，章纲徽不再报阶段态） ──
   const ogCnt = archived

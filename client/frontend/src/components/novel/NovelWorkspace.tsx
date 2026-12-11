@@ -1666,6 +1666,28 @@ export default function NovelWorkspace() {
               }
             }}
             onEffect={(ef) => {
+              // 圈字段（c-agent-field-point）：滚动到该格红框闪动。target＝字段键
+              // （后端已按线程页面校过）；哪页开着由注册表裁决——三处 focus 目标
+              // 都只在该页可见时注册，全没注册（agent 指的是屏外页面）就静默不闪，
+              // agent 话术里的位置描述兜底。
+              if (ef.action === "focus_field" && ef.domain === "ui" && ef.target) {
+                const registry = visibleRegistryRef.current;
+                const field = String(ef.target);
+                const candidates = [
+                  chapterRef
+                    ? visibleTarget(projectId, "chapter", chapterRef, "focus")
+                    : "",
+                  volumeSelId
+                    ? visibleTarget(projectId, "volume", volumeSelId, "focus")
+                    : "",
+                  visibleTarget(projectId, "settings", "genre", "focus"),
+                  visibleTarget(projectId, "settings", "story", "focus"),
+                  visibleTarget(projectId, "settings", "world", "focus"),
+                ];
+                const hit = candidates.find((t) => t && registry.has(t));
+                if (hit) void registry.apply(hit, field, { action: "focus" });
+                return;
+              }
               // agent 导航：switch_tab＝章内页签（c-agent-nav 既有口径，守卫＝
               // 章节工作台内）；navigate＝跨视图/跨章（c-agent-page-ops）——
               // target「view[:章ref[:页签]]」，dirty 守卫照手点同语义。

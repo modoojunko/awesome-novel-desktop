@@ -1727,6 +1727,29 @@ async def _navigate(ctx, target: str = ""):
     return ToolResult(ok=True, summary=f"已切到{_VIEW_ZH[view]}" + ("（系统执行跳转）。"))
 
 
+async def _point_page_field(ctx, field: str = ""):
+    """把当前页面上的某个字段格圈给作家看（滚动＋红框闪动；c-agent-field-point）。
+
+    field 按键或别名匹配 read_page_schema 同一张字段表；本页没有字段级入口或
+    没有这个字段一律如实回话不圈。效果走 focus_field 即时 effect——页面没开
+    （注册表没注册）时前端静默不闪，话术照给位置，不谎报「已圈上」。"""
+    from assistant.page_schema import page_field_meta
+
+    meta = page_field_meta(getattr(ctx, "thread", ""), field)
+    if meta is None:
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"这一页没有「{str(field or '').strip() or '（空）'}」这个字段格——"
+                "先 read_page_schema 对一下本页字段键，再圈。"
+            ),
+        )
+    return ToolResult(
+        ok=True,
+        summary=f"已把「{meta.label}」这格圈在页面上——滚动过去红框闪烁的那格就是。",
+    )
+
+
 NAV_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="switch_tab", kind="read", risk_level="low",
@@ -1766,6 +1789,29 @@ NAV_TOOLS: tuple[Tool, ...] = (
             "页面有未保存修改时系统会照手点语义拦截，作家确认后才走。"
         ),
         fn=_navigate,
+    ),
+    # 圈字段（c-agent-field-point）：把页面上某格指给作家——滚动过去＋红框闪动。
+    # field 用 read_page_schema 字段键（别名也认）；后端只按线程页面校验键，
+    # 前端按「哪页开着」分派（未开的页不闪，话术兜底）。kind=read 免授权。
+    Tool(
+        name="point_page_field", kind="read", risk_level="low",
+        effect_action="focus_field", effect_domain="ui", effect_target_from="field",
+        parameters={
+            "type": "object",
+            "properties": {
+                "field": {
+                    "type": "string",
+                    "description": "字段键（read_page_schema 表里的 key，别名也认）",
+                }
+            },
+            "required": ["field"],
+        },
+        description=(
+            "把当前页面上的某个字段格圈给作家看：系统会滚动到那格并红框闪动"
+            "（作家说「在哪/指给我看/哪个没填」报完位置后，或作家找不到你说的格子时调）。"
+            "调用前的话术用进行时（「我圈给你看」）；字段不在本页就别调，如实说。"
+        ),
+        fn=_point_page_field,
     ),
 )
 TOOL_REGISTRY: tuple[Tool, ...] = TOOL_REGISTRY + NAV_TOOLS
@@ -1895,6 +1941,13 @@ async def _preview_write_chapter_fields(args: dict, project):
     current = await load_chapter(project_row.root_path, ref)
     if not current:
         raise PreviewRejected(f"没找到 {ref} 这一章——先确认章 ref 再来。")
+
+    cur_memo = current.get("memo") if isinstance(current.get("memo"), dict) else {}
+    current_payoff = (
+        cur_memo.get("payoff_plan") if isinstance(cur_memo.get("payoff_plan"), dict) else {}
+    )
+    # 与写核同源：payoff_plan 探针补齐兄弟列表（整表替换合同）
+    data = build_chapter_patch(fields, current_payoff)
 
     changes = [
         {
@@ -2032,6 +2085,8 @@ PAGE_OPS_TOOLS: tuple[Tool, ...] = (
                         "characters=出场角色(字符串数组)、challenge=碰到的挑战、plot_stage=阶段"
                         "（六档：开局铺垫/冲突初现/矛盾升级/重要转折/高潮爆发/卷末收束）、"
                         "ladder_exit=章末落点、plot_items=剧情(字符串数组)、"
+                        "must_resolve=必须在本章回收(字符串数组)、must_hold=必须维持悬念"
+                        "(字符串数组)、"
                         "required_changes=必须完成的变化(字符串数组)、prohibitions=禁止事项"
                         "(字符串数组)、primary_mood=主情绪、word_target=本章目标字数(数字)。"
                     ),

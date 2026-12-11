@@ -118,6 +118,12 @@ def _chapter_fields() -> list[FieldMeta]:
         FieldMeta("plot_items", labels["plot_items"], "字符串数组（一条一段场景）",
                   "≤12 条，每条≤200 字", "write_chapter_fields",
                   aliases=("剧情条目", "场景")),
+        FieldMeta("must_resolve", labels["must_resolve"], "字符串数组",
+                  "每条≤300 字", write="write_chapter_fields",
+                  aliases=("兑现", "回收", "伏笔回收", "本章回收")),
+        FieldMeta("must_hold", labels["must_hold"], "字符串数组",
+                  "每条≤300 字", write="write_chapter_fields",
+                  aliases=("悬念", "维持悬念")),
         FieldMeta("required_changes", labels["required_changes"], "字符串数组",
                   write="write_chapter_fields", aliases=("变化", "必须发生")),
         FieldMeta("prohibitions", labels["prohibitions"], "字符串数组",
@@ -153,6 +159,25 @@ def _volume_fields() -> list[FieldMeta]:
 def volume_field_labels() -> dict[str, str]:
     """卷纲字段键 → 页面名（授权卡/回执/读值共用同一份）。"""
     return {f.key: f.label for f in _volume_fields()}
+
+
+def page_field_meta(thread: str, field: str) -> FieldMeta | None:
+    """当前线程页面上的字段元数据（point_page_field 校验用）。
+
+    按字段键或别名匹配；本页没有字段级入口（正文/角色关系等）或没有这个字段
+    一律返回 None——调用方如实回话，不圈不猜。"""
+    page = _page_of_thread(thread)
+    entry = _PAGES.get(page)
+    if entry is None:
+        return None
+    _, builder = entry
+    field = str(field or "").strip()
+    if not field:
+        return None
+    for f in builder():
+        if f.key == field or field in f.aliases:
+            return f
+    return None
 
 
 _PAGES: dict[str, tuple[str, Callable[[], list[FieldMeta]]]] = {
@@ -217,5 +242,7 @@ def render_page_schema(thread: str) -> str:
         "匹配：先按页面说法精确匹配；别名/近义走语义匹配；仍不唯一就用字段名问一句，不猜。"
         "只写本表列出的字段；现值用 read_page_fields（设定）/read_chapter（章纲）/"
         "read_outline（卷纲）查。"
+        "作家找不到某格/要你指位置时，用 point_page_field 把那格圈出来（滚动＋红框闪动），"
+        "field 填本表字段键。"
     )
     return "\n".join(lines)

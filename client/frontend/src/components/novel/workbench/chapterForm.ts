@@ -165,7 +165,7 @@ export function ogFormIssues(
   return issues;
 }
 
-/** 助手可见写回：后端 10 字段 → OgForm 局部（只含本次字段）。 */
+/** 助手可见写回：后端 12 字段 → OgForm 局部（只含本次字段）。 */
 export function chapterAssistantFieldsToOgForm(
   fields: Record<string, unknown>,
 ): Partial<OgForm> {
@@ -177,6 +177,8 @@ export function chapterAssistantFieldsToOgForm(
   if ("challenge" in fields) out.challenge = str(fields.challenge);
   if ("plot_stage" in fields) out.stage = str(fields.plot_stage);
   if ("ladder_exit" in fields) out.ladder = str(fields.ladder_exit);
+  if ("must_resolve" in fields) out.mres = list(fields.must_resolve).join("\n");
+  if ("must_hold" in fields) out.mhold = list(fields.must_hold).join("\n");
   if ("plot_items" in fields) {
     out.plots = list(fields.plot_items)
       .map((x) => x.slice(0, PLOT_MAX_LEN))
@@ -189,9 +191,14 @@ export function chapterAssistantFieldsToOgForm(
   return out;
 }
 
-/** 助手可见写回：后端 10 字段 → PUT /chapters/{ref} 的 partial（只含本次字段）。 */
+/** 助手可见写回：后端 12 字段 → PUT /chapters/{ref} 的 partial（只含本次字段）。
+
+    currentPayoff＝当前表单的兑现与约束两列表：payoff_items 子表按
+    memo.payoff_plan 键 presence-gate **整表替换**，单键写也必须两键齐发
+    （兄弟列表取现值），否则另一列被清空——与 ogToPartial 整表回传同合同。 */
 export function chapterAssistantFieldsToPartial(
   fields: Record<string, unknown>,
+  currentPayoff?: { must_resolve?: unknown; must_hold?: unknown },
 ): Partial<ChapterData> {
   const outline: Record<string, unknown> = {};
   const memo: Record<string, unknown> = {};
@@ -208,6 +215,16 @@ export function chapterAssistantFieldsToPartial(
       .map((x) => x.slice(0, PLOT_MAX_LEN))
       .filter((x) => x.trim() !== "")
       .slice(0, PLOT_MAX_ITEMS);
+  }
+  if ("must_resolve" in fields || "must_hold" in fields) {
+    memo.payoff_plan = {
+      must_resolve: "must_resolve" in fields
+        ? list(fields.must_resolve)
+        : list(currentPayoff?.must_resolve),
+      must_hold: "must_hold" in fields
+        ? list(fields.must_hold)
+        : list(currentPayoff?.must_hold),
+    };
   }
   if ("required_changes" in fields) memo.required_changes = list(fields.required_changes);
   if ("prohibitions" in fields) memo.prohibitions = list(fields.prohibitions);
@@ -231,6 +248,8 @@ export function ogFormToAssistantFlat(form: OgForm): Record<string, unknown> {
     plot_stage: form.stage,
     ladder_exit: form.ladder,
     plot_items: form.plots,
+    must_resolve: lines(form.mres),
+    must_hold: lines(form.mhold),
     required_changes: lines(form.changes),
     prohibitions: lines(form.ban),
     primary_mood: form.mood,
