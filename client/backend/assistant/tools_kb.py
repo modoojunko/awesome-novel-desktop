@@ -339,11 +339,13 @@ async def _kb_search_craft(
     concept: str = "",
     limit: int = _CRAFT_LIMIT_DEFAULT,
 ) -> ToolResult:
-    """按剧情检索写法候选（题材内；写法块同源候选域；只读，零成本）。
+    """检索写法候选（题材内；写法块同源候选域；只读，零成本）。
 
     候选域与写法块同源（kb.match.digest_candidates：书级副本或账号库＋官方基线
     merged 视图）——这里返回的条目 id 才能进方案卡 picks 并被 write 链注入。
-    打分＝查询词与条目标题＋指令的 bigram 重合度×有用率×新鲜度（确定性平序）。"""
+    打分双轴：手法桶＝剧情词 bigram 重合度（0.6）＋章位加权（0.4，接
+    global_chapter_position 单源）；文笔/文风桶＝题材匹配＋条件命中（章位/场面/
+    情绪，剧情 bigram 不进此桶）；两桶都乘有用率×新鲜度（确定性平序）。"""
     from db import async_session
     from kb.match import digest_candidates
     from models.kb import KbBookEntry, KbKnowledge, KbPref
