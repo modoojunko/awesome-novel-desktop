@@ -179,6 +179,20 @@ def _when_zh(entry) -> str:
     return "；".join(parts)
 
 
+def _when_chapter_pos(entry) -> str:
+    """when_json.chapter_pos → 章位封闭值（开头/中段/卷末）；空/any/未命中＝""
+    （any 与「全书适用/判不出」同义——检索侧按中性处理，不降权）。"""
+    from kb.concepts import normalize_chapter_pos
+
+    try:
+        w = json.loads(entry.when_json or "{}")
+    except ValueError:
+        return ""
+    if not isinstance(w, dict):
+        return ""
+    return normalize_chapter_pos(str(w.get("chapter_pos") or ""))
+
+
 def _book_style_draft_lines(entries: list, *, theme: str, limit: int = 6) -> list[str]:
     """全书级文风/文笔草稿行（c-agent-prose-kb-picks）。
 
@@ -240,6 +254,84 @@ async def _book_base_style_entries(db, novel_id: str, genre: str) -> list:
     return out
 
 
+def _score_tech(rows_: list, q_terms: set, cur_pos: str, prefs: dict, now: float) -> list:
+    """手法桶：剧情 bigram 主轴（0.6）＋章位加权（0.4）——零重合不再丢弃
+    （保底沉底，开篇贴的条目在剧情命中不足时补位），章位不中降权带 ⚠ 可见。"""
+    from kb.match import _freshness, _usefulness
+
+    out = []
+    for e in rows_:
+        et = _craft_terms(
+            f"{getattr(e, 'title', '') or ''} {getattr(e, 'instruction', '') or ''}"
+        )
+        overlap = len(q_terms & et)
+        base = min(1.0, overlap / max(1, len(q_terms))) if overlap else 0.15
+        epos = _when_chapter_pos(e)
+        if not cur_pos or not epos or epos == "any":
+            pf, pos_tag = 0.5, ""
+        elif epos == cur_pos:
+            pf, pos_tag = 1.0, "｜✓本章"
+        else:
+            pf, pos_tag = 0.3, f"｜⚠非本章（本章＝{cur_pos}）"
+        score = (0.6 * base + 0.4 * pf) * _usefulness(prefs.get(e.id)) * _freshness(e, now)
+        out.append((score, pos_tag, e))
+    out.sort(
+        key=lambda t: (
+            -t[0],
+            str(getattr(t[2], "title", "") or ""),
+            str(getattr(t[2], "id", "")),
+        )
+    )
+    return out
+
+
+def _score_style(rows_: list, scene_sig: str, emo_sig: str, cur_pos: str, genre: str, prefs: dict, now: float) -> list:
+    """文风/文笔桶：剧情 bigram 彻底退出（腔调语感文本与剧情词天然零重合，
+    按剧情排＝反选）——排序轴＝题材匹配＋条件命中（章位/场面/情绪）＋有用率。"""
+    from kb.concepts import normalize_emotion as _norm_emo
+    from kb.concepts import normalize_scene as _norm_scene
+    from kb.match import _freshness, _usefulness
+
+    out = []
+    for e in rows_:
+        egenre = str(getattr(e, "genre", "") or "")
+        genre_fit = 1.0 if egenre == genre else (0.7 if not egenre else 0.5)
+        try:
+            w = json.loads(e.when_json or "{}")
+        except ValueError:
+            w = {}
+        w = w if isinstance(w, dict) else {}
+        hits = []
+        epos = _when_chapter_pos(e)
+        if cur_pos and epos and epos == cur_pos:
+            hits.append("章位")
+        escene = str(w.get("scene") or "")
+        if scene_sig and escene and _norm_scene(escene) == scene_sig:
+            hits.append("场面")
+        eemo = str(w.get("emotion") or "")
+        if emo_sig and eemo and _norm_emo(eemo) == emo_sig:
+            hits.append("情绪")
+        if hits:
+            cond_fit = min(1.0, 0.4 + 0.3 * len(hits))
+            cond_tag = "｜命中：" + "、".join(f"{h}✓" for h in hits)
+        elif w:
+            cond_fit = 0.3
+            cond_tag = "｜适用条件不匹配"
+        else:
+            cond_fit = 0.5
+            cond_tag = ""
+        score = (0.5 * genre_fit + 0.5 * cond_fit) * _usefulness(prefs.get(e.id)) * _freshness(e, now)
+        out.append((score, cond_tag, e))
+    out.sort(
+        key=lambda t: (
+            -t[0],
+            str(getattr(t[2], "title", "") or ""),
+            str(getattr(t[2], "id", "")),
+        )
+    )
+    return out
+
+
 async def _kb_search_craft(
     ctx: ToolContext,
     chapter_ref: str = "",
@@ -253,7 +345,7 @@ async def _kb_search_craft(
     merged 视图）——这里返回的条目 id 才能进方案卡 picks 并被 write 链注入。
     打分＝查询词与条目标题＋指令的 bigram 重合度×有用率×新鲜度（确定性平序）。"""
     from db import async_session
-    from kb.match import _freshness, _usefulness, digest_candidates
+    from kb.match import digest_candidates
     from models.kb import KbBookEntry, KbKnowledge, KbPref
 
     concept = str(concept or "").strip()
@@ -295,6 +387,7 @@ async def _kb_search_craft(
             book_scope = ctx.novel_id
 
         # 查询文本：显式 query 优先；缺省用本章素材（概要/剧情条目/挑战）
+        ch = None
         parts: list[str] = []
         if chapter_ref:
             from models.chapter import Chapter
@@ -322,6 +415,37 @@ async def _kb_search_craft(
                 ok=False,
                 summary="缺查询内容——给一段剧情描述，或指定 chapter_ref（我按本章概要与剧情条目匹配）。",
             )
+
+        # 章位推算（c-kb-craft-pos-style）：接单源 global_chapter_position——章位只
+        # 从 chapter_ref 解析（vol/ch 数字），不采信 query 自由文本。首章/黄金三章
+        # ＝开头；其余按本章剧情阶段（拆章六档→章位映射）归 中段/卷末；判不出＝
+        # 章位未定（条目章位不加权，不硬猜）。
+        cur_pos = ""
+        pos_label_txt = ""
+        import re as _re_mod
+
+        ref_m = _re_mod.match(r"vol-(\d+)-ch-(\d+)", chapter_ref)
+        if ref_m:
+            try:
+                from chapters.ai_plan import global_chapter_position, position_label
+
+                g_ch, pos_tags = await global_chapter_position(
+                    db, ctx.novel_id, int(ref_m.group(1)), int(ref_m.group(2))
+                )
+                pos_label_txt = position_label(g_ch, pos_tags)
+                if "ch1" in pos_tags or "golden3" in pos_tags:
+                    cur_pos = "开头"
+            except Exception:
+                cur_pos = ""
+        if not cur_pos and ch is not None:
+            from writing.write_block import _stage_to_pos
+
+            cur_pos = _stage_to_pos(str(getattr(ch, "plot_stage", "") or ""))
+        from kb.concepts import normalize_emotion as _norm_emo
+        from kb.concepts import normalize_scene as _norm_scene
+
+        scene_sig = _norm_scene(query_text)
+        emo_sig = _norm_emo(query_text)
 
         groups = await digest_candidates(
             db, user_id=ctx.user_id, genre=genre, book_scope=book_scope
@@ -393,62 +517,52 @@ async def _kb_search_craft(
     now = _dt.datetime.utcnow()
     q_terms = _craft_terms(query_text)
 
-    def _scored(rows_: list) -> list:
-        out = []
-        for e in rows_:
-            et = _craft_terms(
-                f"{getattr(e, 'title', '') or ''} {getattr(e, 'instruction', '') or ''}"
-            )
-            overlap = len(q_terms & et)
-            if overlap == 0:
-                continue  # 零重合＝纯噪声（不进候选——宁缺毋滥，未命中如实回话）
-            score = (
-                (overlap / max(1, len(q_terms)))
-                * _usefulness(prefs.get(e.id))
-                * _freshness(e, now)
-            )
-            out.append((score, e))
-        out.sort(
-            key=lambda t: (
-                -t[0],
-                str(getattr(t[1], "title", "") or ""),
-                str(getattr(t[1], "id", "")),
-            )
-        )
-        return out
 
-    # 分桶（c-agent-prose-kb-picks）：手法与场面级文笔/文风分开打分与呈现，
-    # 避免手法按剧情词天然霸榜后把文笔/文风整段挤掉。
-    tech_scored = _scored([e for e in rows if getattr(e, "concept", "") == "手法"])
-    style_scored = _scored(
-        [e for e in rows if getattr(e, "concept", "") in ("文风", "文笔")]
+
+    # 分桶（c-agent-prose-kb-picks）：手法与场面级文笔/文风分开打分与呈现——
+    # 手法＝剧情＋章位双轴；文笔/文风＝题材＋条件轴（剧情 bigram 彻底退出）。
+    tech_scored = _score_tech(
+        [e for e in rows if getattr(e, "concept", "") == "手法"],
+        q_terms,
+        cur_pos,
+        prefs,
+        now,
     )
-    if not tech_scored and not style_scored:
-        return ToolResult(
-            ok=True,
-            summary=(
-                "（写法候选里没有与这段剧情相关的条目——可直接出方案卡不带写法条目，"
-                "正文会按本书文风设定生成。）"
-            ),
-        )
+    style_scored = _score_style(
+        [e for e in rows if getattr(e, "concept", "") in ("文风", "文笔")],
+        scene_sig,
+        emo_sig,
+        cur_pos,
+        genre,
+        prefs,
+        now,
+    )
 
     def _fmt(scored: list) -> list[str]:
         # 每段上限 6：两段候选＋草稿合计要落进 2600 字回执预算，否则段头/草稿
         # 会被 _clip 从尾部截掉（分桶就白分了）。
         cap = min(limit, 6)
         out = []
-        for _score, e in scored[:cap]:
+        for _score, tag, e in scored[:cap]:
             when = _when_zh(e)
             line = f"- [{e.concept}] {e.title or e.id}（id: {e.id}）"
             line += f"｜{_clip(str(e.instruction or ''), 90)}"
             if when:
                 line += f"｜适用：{when}"
+            if tag:
+                line += tag
             out.append(line)
         return out
 
+    head_pos = (
+        f"｜本章＝{pos_label_txt}，开篇写法已加权"
+        if cur_pos == "开头" and pos_label_txt
+        else (f"｜本章＝{pos_label_txt}" if pos_label_txt else "｜本章＝章位未定（条目章位不加权）")
+    )
     lines = [
         (
-            f"写法候选（题材{genre or '书内副本'}，按与剧情重合度排序；"
+            f"写法候选（题材{genre or '书内副本'}{head_pos}；"
+            "手法按剧情重合度＋章位、文笔/文风按题材与章位场面排序；"
             "选中后在方案卡 picks 里给条目 id 与一句理由）："
         )
     ]
@@ -564,7 +678,7 @@ Tool(
             },
         },
         description=(
-            "按本章剧情检索知识库里的写法候选（题材内；返回条目 id 供方案卡 picks 用）。"
+            "检索写法候选：手法段按剧情词匹配；文笔/文风段自动按题材＋章位＋场面排序（开篇期章位加权）。返回条目 id 供方案卡 picks 用。"
             "结果分「手法候选」与「场面级文笔/文风候选」两段；全书级文笔/文风不进写章检索"
             "（走本书设定·文风三区），本书三区未配置时本工具会附全书级草稿提示（不进 picks）。"
             "生成正文前必调：先 read_chapter 看本章素材，再拿剧情调本工具；没命中会明说。"

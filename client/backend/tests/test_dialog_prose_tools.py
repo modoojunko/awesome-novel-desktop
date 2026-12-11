@@ -101,11 +101,12 @@ def test_kb_search_craft_按剧情重合排序_题材内():
     res = _run(_go())
     assert res.ok
     assert "体温计反转" in res.summary and f"id: {ids[0]}" in res.summary
-    # 无关条目（今昔对比塑军）与剧情零重合——不进候选（宁缺毋滥）
-    assert "今昔对比塑军" not in res.summary
+    # 章位接线（c-kb-craft-pos-style）：段头带本章章位与「开篇写法已加权」——
+    # 种子条目无章位 when，中性不打 ✓ 标（打标只在条目自带章位时出现）
+    assert "本章＝全书第 1 章（首章），开篇写法已加权" in res.summary
 
 
-def test_kb_search_craft_零重合明说未命中():
+def test_kb_search_craft_零重合沉底仍列出_开篇加权补位():
     _uid, _nid, ctx, _ids = _run(_seed())
 
     async def _go():
@@ -113,7 +114,10 @@ def test_kb_search_craft_零重合明说未命中():
 
     res = _run(_go())
     assert res.ok
-    assert "没有与这段剧情相关的条目" in res.summary
+    # 新语义（c-kb-craft-pos-style）：零剧情重合条目不再整段隐藏——保底沉底
+    # 仍列出（宁给候选给作者裁决），不再谎报「没有与这段剧情相关的条目」
+    assert "没有与这段剧情相关的条目" not in res.summary
+    assert "今昔对比塑军" in res.summary
 
 
 def test_kb_search_craft_无题材不硬检():
