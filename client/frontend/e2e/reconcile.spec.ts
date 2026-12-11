@@ -292,14 +292,18 @@ test("PRO：归档 → 后台收尾提案 → 采纳写回/驳回", async ({ pag
     const hit = flat.find((e: { key?: string }) => e.key === "临江渡口");
     expect(hit?.origin).toBe("vol-1-ch-1");
 
-    // 伏笔页签：驳回「伏笔登记」；旧右栏「登记新伏笔」随 #1134 退役
+    // 伏笔页签（真机拍板 12-11：提案并入维护区）——提案行在左列表，选中后卡内驳回；
+    // 留痕折叠沿用「已处理 N 条（点开留痕）」；旧右栏「登记新伏笔」随 #1134 退役
     await page.getByRole("tab", { name: /^伏笔/ }).click();
-    await expect(pane.getByText("归档收尾 · 伏笔登记提案")).toBeVisible();
-    const hookRow = pane.locator(".reconcile-row", { hasText: "伏笔登记" });
+    const propSec = page.locator('[data-od-id="hooks-proposals"]');
+    const hookRow = propSec.locator('[data-od-id^="reconcile-"]', { hasText: "伏笔登记" });
     await expect(hookRow).toBeVisible({ timeout: 25000 });
-    await hookRow.getByRole("button", { name: "驳回" }).click();
+    await hookRow.click();
+    const propCard = page.locator('[data-od-id="hook-proposal-card"]');
+    await expect(propCard).toBeVisible();
+    await propCard.getByRole("button", { name: "驳回" }).click();
     await expect(
-      pane.locator("details.rc-decided summary", { hasText: "已处理 1" }),
+      propSec.locator("details.rc-decided summary", { hasText: "已处理 1" }),
     ).toBeVisible({ timeout: 10000 });
 
     // 操作页签只留生命周期卡：无任何提案行；已归档章归档卡提供「重新归档」
@@ -355,11 +359,12 @@ test("免费档：归档后收尾区渲染（归档 AI 全家免费——tier-pl
     await page.reload();
     await page.locator(".mtab", { hasText: "写作" }).click();
     await page.locator(".col-tree .ch").first().click();
-    // 撤门后：收尾区在设定/伏笔页签渲染（操作页签无提案行口径不变）
-    for (const tab of [/^设定/, /^伏笔/]) {
-      await page.getByRole("tab", { name: tab }).click();
-      await expect(page.locator('[data-od-id="reconcile-pane"]')).toBeVisible({ timeout: 8000 });
-    }
+    // 撤门后：设定页签提案区（ReconcilePane）与伏笔页签维护区提案分组（并入拍板
+    // 12-11）都渲染；操作页签无提案行口径不变
+    await page.getByRole("tab", { name: /^设定/ }).click();
+    await expect(page.locator('[data-od-id="reconcile-pane"]')).toBeVisible({ timeout: 8000 });
+    await page.getByRole("tab", { name: /^伏笔/ }).click();
+    await expect(page.locator('[data-od-id="hooks-proposals"]')).toBeVisible({ timeout: 8000 });
   } finally {
     await restore();
   }

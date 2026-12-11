@@ -429,9 +429,9 @@ test.describe.serial("伏笔台账（真表 novel_hooks · 写作台维护区）
     }
   });
 
-  // ⑥ 空台账三态徽标＋AI 四行（c-hooks-out-of-settings）：
+  // ⑥ 空台账零 chrome＋AI 四行（c-hooks-out-of-settings；12-11 拍板徽标退役）：
   //    确认门禁/「已确认」系退役；settings/status 不含 hooks 键＝退役钉
-  test("⑥ 空台账：还没有伏笔徽标 + AI 四行可见，status 无 hooks 键", async ({
+  test("⑥ 空台账：零 chrome 维护区 + AI 四行可见，status 无 hooks 键", async ({
     page,
     request,
   }) => {
@@ -440,19 +440,18 @@ test.describe.serial("伏笔台账（真表 novel_hooks · 写作台维护区）
       const pid = await createNovel(page, `伏笔空${Date.now() % 100000}`);
       await openHooks(page, request, token, pid);
 
-      // 空态两层：投影区空态文案指向本页签维护区（不再「到设定·伏笔里登记」）；
-      // 维护区卡＝主出口 + AI 旁路（「编辑区零 AI 按钮」唯一例外）
+      // 空态单界面（真机反馈 2026-12-11）：投影区在章内整套退役——空态导航文案
+      // 「在下方台账里添加第一条」为退役钉；维护区卡＝唯一主出口 + AI 旁路
+      // （「编辑区零 AI 按钮」唯一例外）
       await expect(
         page.getByText("还没有伏笔条目。在下方台账里添加第一条，或让 AI 起草。"),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await expect(page.locator('[data-od-id="empty-hooks"]')).toBeVisible();
       await expect(page.locator('[data-od-id="btn-empty-add"]')).toBeVisible();
       await expect(page.locator('[data-od-id="btn-empty-ai"]')).toBeVisible();
 
-      // 徽标三态之一：还没有伏笔（empty）
-      await expect(page.locator('[data-od-id="badge-hooks-state"]')).toHaveText(
-        "还没有伏笔",
-      );
+      // 徽标随单界面收敛退役（12-11 拍板）：页签零 chrome，「还没有伏笔」由维护区空态自明
+      await expect(page.locator('[data-od-id="badge-hooks-state"]')).toHaveCount(0);
 
       // AI 四行入口在 dock chips（写作页 AI 表面现役形态；编辑区零 AI 按钮纪律不变）——
       // 面板内无 AI 按钮＝纪律钉；h1/h3 对话命令、h2/h4 open 直开弹窗
@@ -474,29 +473,37 @@ test.describe.serial("伏笔台账（真表 novel_hooks · 写作台维护区）
     }
   });
 
-  // ⑦ 三态徽标切换：待收束 warn ↔ 全部收束 ok（确认系退役后徽标只随内容态走）
-  test("⑦ 徽标三态：待收束 ↔ 全部收束，回切即时", async ({ page, request }) => {
+  // ⑦ 状态三档切换＝作家决策面（12-11 拍板：徽标退役，「待收束/全部收束」由分组
+  //    计数自明）——切换即移组、回切即时，行为钉改钉分组计数
+  test("⑦ 状态切换即移组：活跃 ↔ 已收束，计数即时", async ({ page, request }) => {
     const { restore, token } = await setupSession(page);
     try {
       const pid = await createNovel(page, `伏笔徽${Date.now() % 100000}`);
       await openHooks(page, request, token, pid);
-      const badge = page.locator('[data-od-id="badge-hooks-state"]');
+      // 分组计数行（活跃/已收束组头；空组不渲染）
+      const groupText = (label: string) =>
+        page
+          .locator(".hk-group")
+          .filter({ hasText: label })
+          .locator(".hk-g-cnt");
 
-      // 添加 1 条（描述非空）→ 「1 条待收束」（warn）
+      // 添加 1 条（描述非空）→ 活跃分组计数 1
       await page.locator('[data-od-id="btn-add-hook"]').click();
       await page.locator('[data-od-id="input-hook-desc"]').fill("柳掌柜替谁收账");
       await waitDebounce(page);
-      await expect(badge).toHaveText(/1 条待收束/);
+      await expect(groupText("活跃")).toHaveText(/1/);
 
-      // 切「已收束」→ 全部收束（ok）；切回活跃 → 待收束（warn）
+      // 切「已收束」→ 移入已收束组（活跃组空组不渲染）；切回活跃 → 回活跃组
       await page
         .locator('[data-od-id="seg-hook-state"] .cap', { hasText: "已收束" })
         .click();
-      await expect(badge).toHaveText("全部收束");
+      await expect(groupText("已收束")).toHaveText(/1/);
+      await expect(groupText("活跃")).toHaveCount(0);
       await page
         .locator('[data-od-id="seg-hook-state"] .cap', { hasText: "活跃" })
         .click();
-      await expect(badge).toHaveText(/1 条待收束/);
+      await expect(groupText("活跃")).toHaveText(/1/);
+      await expect(groupText("已收束")).toHaveCount(0);
 
       // 确认系退役钉：status 仍无 hooks 键（确认语义不回落）
       const status = await apiGetJSON(request, token, `/novels/${pid}/settings/status`);
