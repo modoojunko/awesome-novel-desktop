@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>原型 · 章内「伏笔」页签单界面收敛（真机反馈 2026-12-11）</title>
+<style>
+/* ═══ tokens：base.css 原文（默认 teal 主题） ═══ */
+:root {
+  --bg:      oklch(98% 0.004 240);
+  --surface: oklch(100% 0 0);
+  --fg:      oklch(20% 0.02 240);
+  --muted:   oklch(50% 0.018 240);
+  --border:  oklch(90% 0.006 240);
+  --accent: oklch(48% 0.11 170);
+  --accent-strong: oklch(41% 0.10 170);
+  --accent-soft:   color-mix(in oklch, var(--accent) 12%, transparent);
+  --ok:    oklch(52% 0.11 155);  --ok-soft:   color-mix(in oklch, var(--ok) 14%, transparent);
+  --warn:  oklch(50% 0.13 75);   --warn-soft: color-mix(in oklch, var(--warn) 16%, transparent);
+  --err:   oklch(50% 0.17 25);   --err-soft:  color-mix(in oklch, var(--err) 12%, transparent);
+  --fg-soft:   color-mix(in oklch, var(--fg) 5%, transparent);
+  --faint: color-mix(in oklch, var(--muted) 68%, transparent);
+  --on-accent: oklch(100% 0 0);
+  --shadow-card: 0 1px 2px color-mix(in oklch, var(--fg) 5%, transparent),
+                 0 12px 32px -12px color-mix(in oklch, var(--fg) 14%, transparent);
+  --font-display: 'Noto Serif SC', 'Songti SC', 'STSong', 'Iowan Old Style', Georgia, serif;
+  --font-body: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, 'JetBrains Mono', monospace;
+  --radius: 10px; --radius-lg: 16px;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+button { font: inherit; cursor: pointer; border: 0; background: none; color: inherit; padding: 0; }
+input, textarea, select { font: inherit; }
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.serif { font-family: var(--font-display); }
+
+/* ═══ 原型切换条（非产品 UI） ═══ */
+.proto-bar { position: sticky; top: 0; z-index: 99; display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: color-mix(in oklch, var(--fg) 92%, var(--surface)); color: #fff; font-size: 12px; }
+.proto-bar b { font-weight: 600; letter-spacing: 0.02em; }
+.proto-bar .sw { display: inline-flex; gap: 6px; margin-left: 6px; }
+.proto-bar .sw button { height: 26px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28); color: rgba(255,255,255,.85); font-size: 12px; }
+.proto-bar .sw button.on { background: #fff; color: var(--fg); border-color: #fff; font-weight: 600; }
+.proto-bar .hint { margin-left: auto; color: rgba(255,255,255,.62); font-size: 11.5px; }
+
+/* ═══ 工作台 chrome（写作台现役版式，样式值取自 book.css / 现役原型） ═══ */
+.wb { display: flex; flex-direction: column; min-height: calc(100vh - 42px); }
+.appbar { height: 48px; flex-shrink: 0; display: flex; align-items: center; padding: 0 16px; gap: 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.logo { display: inline-flex; align-items: center; gap: 9px; font-family: var(--font-display); font-size: 16px; font-weight: 600; letter-spacing: 0.08em; }
+.logo-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-family: var(--font-display); font-size: 14px; }
+.appbar .sep { width: 1px; height: 20px; background: var(--border); margin: 0 2px; flex: none; }
+.appbar .novel-title { font-family: var(--font-display); font-size: 15.5px; font-weight: 600; white-space: nowrap; flex: none; }
+.genre-tag { flex: none; font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; }
+.bar-here { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.bh-k { margin: 0; font-size: 11px; color: var(--faint); white-space: nowrap; }
+.bh-tag { flex: none; font-size: 10.5px; color: var(--warn); background: var(--warn-soft); border-radius: 999px; padding: 2px 8px; }
+.bh-prog { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bh-vol { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.prog-bar { width: 120px; height: 5px; border-radius: 999px; background: var(--fg-soft); overflow: hidden; }
+.prog-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.acct { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 8px; }
+.acct .who { font-size: 12px; color: var(--muted); }
+.avatar { width: 26px; height: 26px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
+.tier-tag { font-size: 11px; color: var(--accent-strong); background: var(--accent-soft); border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+
+.modnav { flex: none; display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.mtab { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 14px; border-radius: 9px; font-size: 13.5px; color: var(--muted); }
+.mtab:hover { color: var(--fg); background: var(--fg-soft); }
+.mtab.on { color: var(--accent); background: var(--accent-soft); font-weight: 500; }
+.mtab .cnt { font-family: var(--font-mono); font-size: 11px; letter-spacing: .02em; }
+.modnav .spacer { flex: 1; }
+.modnav .side { font-size: 12px; color: var(--muted); }
+
+.three-col { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr) 448px; background: var(--bg); }
+.col-tree { border-right: 1px solid var(--border); background: var(--surface); padding: 14px 12px; min-width: 0; }
+.tree-head { display: flex; align-items: center; gap: 8px; padding: 0 8px 10px; font-size: 12px; color: var(--muted); }
+.tree-head .t b { color: var(--fg); }
+.tree-head .icon-btn { margin-left: auto; }
+.icon-btn { width: 28px; height: 28px; display: inline-grid; place-items: center; border-radius: 8px; color: var(--muted); }
+.icon-btn:hover { color: var(--fg); background: var(--fg-soft); }
+.icon-btn svg { width: 15px; height: 15px; }
+.vol-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.vol-head .chev { width: 13px; height: 13px; color: var(--muted); transform: rotate(90deg); }
+.ch-list { margin: 2px 0 0 10px; }
+.ch { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 10px; border-radius: 9px; font-size: 13px; color: var(--fg); }
+.ch:hover { background: var(--fg-soft); }
+.ch.on { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+.ch .dot { width: 5px; height: 5px; border-radius: 999px; background: var(--ok); flex: none; }
+.ch .arch { margin-left: auto; font-size: 10px; color: var(--muted); background: var(--fg-soft); border-radius: 999px; padding: 1px 8px; font-weight: 400; }
+.ch.on .arch { background: transparent; color: var(--accent-strong); opacity: .75; }
+
+.col-middle { min-width: 0; display: flex; flex-direction: column; background: var(--surface); }
+.ch-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px 10px; }
+.ch-head h1 { margin: 0; font-family: var(--font-display); font-size: 21px; font-weight: 600; letter-spacing: 0.01em; }
+.ch-head .full { margin-left: auto; }
+.ch-pills { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 20px 12px; }
+.ch-pills .pill { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; background: var(--surface); }
+.ch-tabs { display: flex; flex-wrap: wrap; min-width: 0; padding: 0 14px; align-items: stretch; background: color-mix(in oklch, var(--bg) 55%, var(--surface)); border-bottom: 1px solid var(--border); }
+.chtab { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 11px 14px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.chtab:hover { color: var(--fg); }
+.chtab.on { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+.chtab .sub { font-size: 11px; color: var(--faint); margin-left: 5px; font-weight: 400; }
+.ch-tabs .push { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; padding: 11px 6px; font-size: 12px; color: var(--muted); }
+.ch-tabs .push .ver { color: var(--muted); opacity: .85; }
+
+/* ═══ 内容区：伏笔页签（组件样式＝book.css 原文） ═══ */
+.hooks-wrap { padding: 16px 20px 28px; }
+
+/* 归档收尾提案区（reconcile-pane，书.css 原文） */
+.reconcile-pane { display: flex; flex-direction: column; gap: 10px; padding: 16px 20px 0; }
+.reconcile-lead { margin: 0; font-family: var(--font-display); font-size: 15px; font-weight: 600; display: flex; align-items: baseline; gap: 10px; }
+.reconcile-count { font-family: var(--font-mono); font-size: 11px; color: var(--muted); font-weight: 400; }
+.reconcile-note { margin: 0; font-size: 12.5px; color: var(--muted); }
+.reconcile-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 8px 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.rc-status { flex: none; font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.05em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.rc-status.pending { color: var(--fg); border-color: color-mix(in oklch, var(--fg) 38%, transparent); }
+.rc-status.accepted { color: var(--ok); border-color: color-mix(in oklch, var(--ok) 38%, transparent); }
+.rc-status.failed { color: var(--err); border-color: color-mix(in oklch, var(--err) 38%, transparent); }
+.rc-kind { font-size: 12px; color: var(--muted); flex: none; }
+.rc-summary { min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rc-decided { margin-top: 4px; }
+.rc-decided > summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; list-style: none; }
+.rc-decided > summary::before { content: "▸ "; }
+.rc-decided[open] > summary::before { content: "▾ "; }
+.rc-decided > .reconcile-row { margin-top: 6px; opacity: 0.75; }
+
+/* hooks-pane / hp-*（book.css 原文） */
+.hooks-pane { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; }
+.seg-title { margin: 6px 0 2px; font-family: var(--font-display); font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+.seg-title .note { font-family: var(--font-body); font-size: 12px; color: var(--muted); font-weight: 400; }
+.badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; flex: none; border: 0; background: none; text-transform: none; }
+.badge.ok { background: var(--ok-soft); color: var(--ok); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+.badge.empty { background: var(--fg-soft); color: var(--muted); }
+.hp-sum { margin: 0; font-size: 13px; color: var(--muted); }
+.hp-sum b { color: var(--fg); font-variant-numeric: tabular-nums; }
+.hp-ledger { display: flex; flex-direction: column; gap: 6px; }
+.hp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.hp-row.hit { border-color: color-mix(in oklch, var(--accent) 45%, transparent); background: var(--accent-soft); }
+.hp-name { min-width: 0; font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.hp-code { font-style: normal; font-size: 11.5px; color: var(--muted); }
+.hp-origin { font-style: normal; font-size: 11.5px; color: var(--muted); width: 100%; }
+.hp-state { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.hp-state.open { color: var(--warn); }
+.hp-due, .hk-due { font-style: normal; font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid color-mix(in oklch, var(--err) 38%, transparent); color: var(--err); white-space: nowrap; }
+.hp-due { margin-left: 6px; }
+.vempty { margin: 0; font-size: 13px; color: var(--muted); }
+.foot-note { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+.text-btn { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--accent); opacity: .8; cursor: pointer; border: none; background: none; padding: 0; }
+.text-btn:hover { opacity: 1; }
+.opt { font-size: 12px; color: var(--muted); }
+
+/* 维护区（hooks-manage / hk-*，book.css 原文；单界面收敛后虚线分隔退役） */
+.hooks-manage { margin-top: 2px; }
+.hk-root { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.hk-sub { flex: 1; min-height: 0; display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 0 16px; align-items: start; }
+.hk-tree { position: sticky; top: 14px; align-self: start; max-height: calc(100vh - 56px); display: flex; flex-direction: column; border-right: 1px solid var(--border); padding: 0 12px 10px 0; min-height: 0; }
+.hk-tree-top { display: flex; align-items: center; gap: 6px; padding: 2px 8px 8px; font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; }
+.hk-tree-top .hk-cnt { margin-left: auto; font-size: 10.5px; font-weight: 400; }
+.hk-add { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 30px; margin-bottom: 8px; border: 1px dashed color-mix(in oklch, var(--accent) 40%, var(--border)); border-radius: 8px; background: var(--surface); color: var(--accent); font-size: 12.5px; font-weight: 500; cursor: pointer; flex: none; font-family: inherit; }
+.hk-add:hover { border-color: var(--accent); background: color-mix(in oklch, var(--accent) 12%, transparent); }
+.hk-add svg { flex: none; width: 12px; height: 12px; }
+.hk-search { width: 100%; padding: 7px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg); font-size: 12.5px; margin-bottom: 8px; flex: none; font-family: inherit; }
+.hk-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 2px; }
+.hk-group { display: flex; align-items: center; gap: 6px; padding: 9px 8px 5px; font-size: 10.5px; font-weight: 600; color: var(--muted); letter-spacing: 0.05em; }
+.hk-g-dot { width: 7px; height: 7px; border-radius: 999px; flex: none; }
+.hk-g-dot.active { background: var(--warn); }
+.hk-g-dot.resolved { background: var(--ok); }
+.hk-g-dot.prop { background: var(--accent); }
+.hk-g-cnt { margin-left: auto; font-weight: 400; }
+.hk-item { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; padding: 7px 8px; border: none; background: transparent; border-radius: 8px; cursor: pointer; font: inherit; }
+.hk-item:hover { background: var(--fg-soft); }
+.hk-item.on { background: var(--accent-soft); }
+.hk-dot { width: 8px; height: 8px; border-radius: 999px; flex: none; margin-top: 5px; }
+.hk-dot.active { background: var(--warn); }
+.hk-dot.resolved { background: var(--ok); }
+.hk-dot.prop { background: var(--accent); }
+.hk-dot.prop.accepted { background: var(--ok); }
+.hk-dot.prop.rejected { background: transparent; border: 1.5px solid var(--muted); }
+.hk-dot.prop.failed { background: var(--err); }
+.hk-b { min-width: 0; flex: 1; }
+.hk-name { display: block; font-size: 12.5px; color: var(--fg); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hk-item.on .hk-name { color: var(--accent-strong); font-weight: 600; }
+.hk-meta { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 10.5px; color: var(--muted); flex-wrap: wrap; }
+.hk-meta .hk-type { flex: none; border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
+.hk-meta .hk-ch { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hk-meta .hk-due { margin-left: 2px; flex: none; }
+
+.hk-sec-label { font-family: var(--font-display); font-size: 14px; font-weight: 600; margin: 0 0 10px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.hk-sl-tag { font-family: var(--font-body); font-size: 11px; font-weight: 500; border-radius: 999px; padding: 2px 10px; background: var(--accent-soft); color: var(--accent-strong); }
+.hk-sl-tag.st-active { background: var(--warn-soft); color: var(--warn); }
+.hk-sl-tag.st-resolved { background: var(--ok-soft); color: var(--ok); }
+.hk-kv-static { font-size: 12px; color: var(--muted); }
+.hk-kv { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); overflow: hidden; }
+.hk-kv-row { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px dashed var(--border); position: relative; }
+.hk-kv-row:last-child { border-bottom: none; }
+.hk-kv-row.hk-span2 { align-items: flex-start; }
+.hk-kv-k { width: 112px; flex: none; font-size: 12px; color: var(--muted); font-weight: 600; }
+.hk-kv-k .req { font-style: normal; color: var(--muted); font-size: 10px; margin-left: 4px; border: 1px solid var(--border); border-radius: 999px; padding: 0 5px; }
+.hk-kv-row .input, .hk-kv-row .textarea { flex: 1; min-width: 0; width: auto; border: none; background: transparent; padding: 2px 0; font-size: 12.5px; resize: vertical; border-radius: 0; color: var(--fg); }
+.hk-kv-row select.input { appearance: auto; cursor: pointer; }
+.hk-kv-hint { display: block; font-size: 11px; color: var(--muted); font-weight: 400; }
+.hk-cap-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.cap { display: inline-flex; align-items: center; padding: 7px 14px; border: 1px solid var(--border); border-radius: 999px; font-size: 13px; color: var(--fg); background: var(--surface); cursor: pointer; user-select: none; font-family: inherit; }
+.cap.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.hk-cap-row .cap-sm { padding: 3px 11px; font-size: 12px; }
+.hk-seg-note { font-size: 11px; color: var(--muted); margin: 2px 0 0; }
+.hk-del-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+.hk-del-row svg { flex: none; width: 13px; height: 13px; }
+.hk-del-hint { font-size: 11px; color: var(--muted); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 15px; border-radius: var(--radius); border: 1px solid transparent; font-size: 13.5px; font-weight: 500; letter-spacing: 0.01em; line-height: inherit; transition: background 0.15s ease, border-color 0.15s ease; }
+.btn-primary { background: var(--accent); color: var(--on-accent); }
+.btn-primary:hover { background: var(--accent-strong); }
+.btn-secondary { background: var(--surface); color: var(--fg); border-color: var(--border); }
+.btn-secondary:hover { border-color: var(--fg); }
+.btn-ghost { background: transparent; color: var(--muted); padding: 0 8px; }
+.btn-ghost:hover { color: var(--fg); background: var(--fg-soft); }
+.btn-sm { height: 28px; padding: 0 12px; font-size: 12.5px; border-radius: 8px; gap: 5px; }
+.btn svg { width: 15px; height: 15px; }
+.btn-sm svg { width: 13px; height: 13px; }
+.hk-empty { padding: 34px 20px; text-align: center; }
+.hk-empty .se-ico { display: block; margin: 0 auto 10px; color: var(--muted); opacity: 0.7; width: 34px; height: 34px; }
+.hk-empty .se-t { font-size: 13px; color: var(--fg); font-weight: 600; margin: 0; }
+.hk-empty .se-s { font-size: 12px; color: var(--muted); margin: 4px 0 14px; line-height: 1.7; }
+.hk-empty .btn { margin: 0 auto; }
+.hk-foot { display: flex; align-items: center; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); margin-top: 14px; }
+.hk-foot .note { font-size: 12px; color: var(--muted); margin-right: auto; }
+.hk-foot .save-state { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.hk-foot .save-state.saved { color: var(--ok); }
+
+/* ═══ 右栏助手 dock（现役 rail 版式） ═══ */
+.col-dock { border-left: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; padding: 14px 16px; min-width: 0; }
+.dock-head { display: flex; align-items: center; gap: 9px; }
+.dock-head .av { width: 26px; height: 26px; border-radius: 999px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
+.dock-head .t { font-family: var(--font-display); font-size: 14px; font-weight: 600; }
+.dock-head .copy { margin-left: auto; height: 26px; padding: 0 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 11.5px; color: var(--muted); }
+.dock-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); white-space: nowrap; }
+.chip:hover { border-color: color-mix(in oklch, var(--accent) 35%, var(--border)); color: var(--accent-strong); }
+.dock-tier { margin-top: 8px; font-size: 11px; color: var(--faint); }
+.dock-body { flex: 1; }
+.dock-input { margin-top: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-card); padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
+.dock-input .model { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+.dock-input .think { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; }
+.dock-input .think i { width: 7px; height: 7px; border-radius: 999px; background: var(--accent); }
+.dock-input .guard { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+.dock-input svg { width: 12px; height: 12px; color: var(--muted); }
+.dock-input .send { margin-left: auto; width: 28px; height: 28px; border-radius: 999px; display: grid; place-items: center; color: var(--muted); }
+.dock-input .send:hover { background: var(--fg-soft); color: var(--fg); }
+
+/* 修复前对照标注（仅原型） */
+.old-mark { position: relative; }
+.old-mark .mk { position: absolute; top: -4px; right: 8px; font-size: 10px; letter-spacing: .06em; color: var(--err); border: 1px dashed color-mix(in oklch, var(--err) 45%, transparent); border-radius: 999px; padding: 1px 8px; background: color-mix(in oklch, var(--err) 6%, transparent); }
+.old-note { margin: 10px 20px 0; padding: 8px 12px; border-radius: 9px; background: var(--err-soft); color: var(--fg); font-size: 12px; line-height: 1.7; }
+
+/* 窄窗口适配（原型查看用；真机版式以宽屏为准） */
+@media (max-width: 1500px) { .three-col { grid-template-columns: 262px minmax(0, 1fr) 372px; } .bh-prog { display: none; } }
+@media (max-width: 1180px) { .three-col { grid-template-columns: 244px minmax(0, 1fr); } .col-dock { display: none; } .genre-tag, .bh-k:first-of-type { display: none; } }
+</style>
+</head>
+<body>
+
+<!-- 原型切换条（非产品 UI） -->
+<div class="proto-bar">
+  <b>原型 · 伏笔页签单界面收敛</b>
+  <span class="sw">
+    <button class="on" data-view="a">修复后 · 空台账（你截图的场景）</button>
+    <button data-view="b">修复后 · 本章有埋／收</button>
+    <button data-view="d">修复后 · 提案选中</button>
+    <button data-view="old">修复前对照</button>
+  </span>
+  <span class="hint">版式基于现网 v0.49.24 截图与 book.css 现役组件样式 · 非真机</span>
+</div>
+
+<div class="wb">
+  <!-- ═══ 顶栏 ═══ -->
+  <header class="appbar">
+    <span class="logo"><span class="logo-mark">爱</span>爱小说</span>
+    <span class="sep"></span>
+    <span class="novel-title serif">我穿越到魔兽世界无限当术士</span>
+    <span class="genre-tag">游戏文</span>
+    <span class="sep"></span>
+    <div class="bar-here">
+      <p class="bh-k">当前主线</p>
+      <p class="bh-k serif" style="font-size:13px;color:var(--fg)">第 2 章</p>
+      <span class="bh-tag">待写</span>
+      <div class="bh-prog">
+        <span class="bh-vol">第一卷 · 1/1</span>
+        <span class="prog-bar"><span style="width:100%"></span></span>
+      </div>
+      <button class="btn btn-primary btn-sm">续写</button>
+    </div>
+    <span class="acct">
+      <span class="avatar">m</span>
+      <span class="tier-tag">MAX会员</span>
+    </span>
+  </header>
+
+  <!-- ═══ 模块导航 ═══ -->
+  <nav class="modnav">
+    <button class="mtab">设定 <span class="cnt">6/6</span></button>
+    <button class="mtab on">写作 <span class="cnt">1/1 章纲</span></button>
+    <button class="mtab">预览</button>
+    <span class="spacer"></span>
+    <span class="side">写作 · 卷有卷纲：点章即可配章纲、提示词并写正文</span>
+  </nav>
+
+  <div class="three-col">
+    <!-- ═══ 左栏 章树 ═══ -->
+    <aside class="col-tree">
+      <div class="tree-head">
+        <span class="t">大纲 · 卷 <b>1</b> · 章 <b>1</b></span>
+        <button class="icon-btn" title="新增一卷"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      </div>
+      <div class="vol-head"><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m9 6 6 6-6 6"/></svg><span>第一卷 · 死号开局</span></div>
+      <div class="ch-list">
+        <button class="ch on"><span class="dot"></span>第一章 · 死不起<span class="arch">已归档</span></button>
+      </div>
+    </aside>
+
+    <!-- ═══ 中栏 ═══ -->
+    <main class="col-middle">
+      <div class="ch-head">
+        <h1>第一章 · 死不起</h1>
+        <span class="full"></span>
+        <button class="icon-btn" title="专注"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg></button>
+      </div>
+      <div class="ch-pills">
+        <span class="pill">已归档</span>
+        <span class="pill num">3,163 字</span>
+        <span class="pill">归档门槛 <span class="num">2/2</span></span>
+        <span class="pill">剧情 <span class="num">8</span> 条</span>
+        <span class="pill">出场角色 <span class="num">4</span> 人</span>
+      </div>
+      <div class="ch-tabs">
+        <button class="chtab">章纲 <span class="sub">已归档</span></button>
+        <button class="chtab">正文 <span class="sub num">3,163 字</span></button>
+        <button class="chtab">设定</button>
+        <button class="chtab">角色关系</button>
+        <button class="chtab on">伏笔</button>
+        <button class="chtab">操作</button>
+        <span class="push"><span>完成度 <span class="num">100%</span> · 总字数 <span class="num">3,163</span></span><span class="ver">版本历史</span></span>
+      </div>
+
+      <!-- ══════════════════════════════════════════════════════════
+           视图 A：修复后 · 空台账（＝截图那本书的形态）
+           页签＝页签头徽标 → 维护区（唯一操作界面）
+           ══════════════════════════════════════════════════════════ -->
+      <section data-proto-view="a">
+        <div class="hooks-wrap">
+          <div class="hooks-pane" style="padding-top:0">
+            <!-- 页签零 chrome（拍板 12-11：直接复用维护区，状态三档让作家自决策）：
+                 提案留痕折叠在列表组尾（「提案与账合并」拍板）——无独立提案区 -->
+            <div class="hooks-manage" style="margin-top:0">
+              <div class="hk-root">
+                <div class="hk-sub">
+                  <nav class="hk-tree">
+                    <div class="hk-tree-top">伏笔<span class="hk-cnt num">0</span></div>
+                    <button type="button" class="hk-add"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> 添加伏笔</button>
+                    <input class="hk-search" type="search" placeholder="搜描述…" aria-label="搜索伏笔描述">
+                    <div class="hk-list">
+                      <div data-od-id="hooks-proposals">
+                        <details class="rc-decided" style="padding:2px 8px">
+                          <summary>已处理 1 条（点开留痕）</summary>
+                          <button class="hk-item"><span class="hk-dot prop accepted"></span><span class="hk-b"><span class="hk-name">埋下：系统补充说明中"灵魂归属……"被截断，暗示逾期另有隐秘条款…</span><span class="hk-meta"><span class="rc-status accepted">已采纳</span><span>伏笔登记</span></span></span></button>
+                        </details>
+                      </div>
+                    </div>
+                  </nav>
+                  <div class="hk-main">
+                    <div class="hk-empty">
+                      <svg class="se-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4.5"/><path d="M12 16h.01"/></svg>
+                      <p class="se-t">还没有伏笔</p>
+                      <p class="se-s">想到就记一条：埋了什么、打算哪章还。<br>写正文时回来埋一样算数；归档时 AI 也会帮你登记新埋的钩子。</p>
+                      <button type="button" class="btn btn-secondary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> 添加伏笔</button>
+                      <p class="opt" style="margin-top:10px">或者 <button type="button" class="text-btn">让 AI 从简介＋主线起草几条候选</button>。</p>
+                    </div>
+                  </div>
+                </div>
+                <div class="hk-foot">
+                  <span class="note">改动自动保存 · AI 入口在右侧助手（起草/拟收束/体检/查一致性）</span>
+                  <span class="save-state saved">已自动保存</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════
+           视图 B：修复后 · 本章有埋／收（上下文块出现，全书列表只在维护区）
+           ══════════════════════════════════════════════════════════ -->
+      <section data-proto-view="b" hidden>
+        <div class="hooks-wrap">
+          <div class="hooks-pane" style="padding-top:0">
+            <!-- 页签零 chrome：同一条伏笔全页只出现一次（列表行＋选中卡），
+                 状态三档（活跃/已收束/废弃）＋该收了标＝作家的决策面；
+                 归档提案并入列表顶部「归档提案」分组（提案与账合并拍板） -->
+            <div class="hooks-manage" style="margin-top:0">
+              <div class="hk-root">
+                <div class="hk-sub">
+                  <nav class="hk-tree">
+                    <div class="hk-tree-top">伏笔<span class="hk-cnt num">3</span></div>
+                    <button type="button" class="hk-add"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> 添加伏笔</button>
+                    <input class="hk-search" type="search" placeholder="搜描述…" aria-label="搜索伏笔描述">
+                    <div class="hk-list">
+                      <div data-od-id="hooks-proposals">
+                        <div class="hk-group"><span class="hk-g-dot prop"></span>归档提案<span class="hk-g-cnt num">1</span></div>
+                        <button class="hk-item"><span class="hk-dot prop"></span><span class="hk-b"><span class="hk-name">埋下：守夜人交班时的口哨暗号</span><span class="hk-meta"><span class="rc-status pending">待确认</span><span>伏笔登记</span></span></span></button>
+                        <details class="rc-decided" style="padding:2px 8px">
+                          <summary>已处理 1 条（点开留痕）</summary>
+                          <button class="hk-item"><span class="hk-dot prop accepted"></span><span class="hk-b"><span class="hk-name">埋下：灵魂归属另有隐秘条款（逾期者债主栏除名）</span><span class="hk-meta"><span class="rc-status accepted">已采纳</span><span>伏笔登记</span></span></span></button>
+                        </details>
+                      </div>
+                      <div>
+                        <div class="hk-group"><span class="hk-g-dot active"></span>活跃<span class="hk-g-cnt num">2</span></div>
+                        <button class="hk-item on">
+                          <span class="hk-dot active"></span>
+                          <span class="hk-b">
+                            <span class="hk-name">守夜人名册上被划掉的名字</span>
+                            <span class="hk-meta"><span class="hk-type">悬念</span><span>中</span><span class="hk-ch">埋于 第 01 章 · 死不起</span></span>
+                          </span>
+                        </button>
+                        <button class="hk-item">
+                          <span class="hk-dot active"></span>
+                          <span class="hk-b">
+                            <span class="hk-name">训练师册子债主栏第三个未划掉的名字</span>
+                            <span class="hk-meta"><span class="hk-type">悬念</span><span>中</span><span class="hk-ch">未记章</span><span class="hk-due">该收了</span></span>
+                          </span>
+                        </button>
+                      </div>
+                      <div>
+                        <div class="hk-group"><span class="hk-g-dot resolved"></span>已收束<span class="hk-g-cnt num">1</span></div>
+                        <button class="hk-item">
+                          <span class="hk-dot resolved"></span>
+                          <span class="hk-b">
+                            <span class="hk-name">死牢门槛下埋的铜哨</span>
+                            <span class="hk-meta"><span class="hk-type">线索</span><span>低</span><span class="hk-ch">收于 第 01 章 · 死不起</span></span>
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </nav>
+                  <div class="hk-main">
+                    <div>
+                      <div class="hk-sec-label" style="margin-top:0">伏笔卡
+                        <span class="hk-kv-static num">#H-0001</span>
+                        <span class="hk-sl-tag st-active">活跃</span>
+                      </div>
+                      <div class="hk-kv">
+                        <div class="hk-kv-row hk-span2">
+                          <span class="hk-kv-k">伏笔描述<i class="req">必填</i></span>
+                          <textarea class="textarea" rows="2">守夜人交班时点名册上有个名字被划掉——划痕是新的，人却再没出现过。</textarea>
+                        </div>
+                        <div class="hk-kv-row">
+                          <span class="hk-kv-k">引入章节</span>
+                          <select class="input"><option>第 01 章 · 死不起</option></select>
+                        </div>
+                        <div class="hk-kv-row">
+                          <span class="hk-kv-k">计划收束<span class="hk-kv-hint">章未建可先留空</span></span>
+                          <select class="input"><option>选章节（章未建可先留空）</option><option>第 03 章</option></select>
+                        </div>
+                        <div class="hk-kv-row">
+                          <span class="hk-kv-k">类型</span>
+                          <select class="input"><option>悬念</option></select>
+                        </div>
+                        <div class="hk-kv-row">
+                          <span class="hk-kv-k">优先级</span>
+                          <div class="hk-cap-row">
+                            <button class="cap cap-sm">高</button>
+                            <button class="cap cap-sm on">中</button>
+                            <button class="cap cap-sm">低</button>
+                          </div>
+                        </div>
+                        <div class="hk-kv-row">
+                          <span class="hk-kv-k">状态</span>
+                          <div style="flex:1;min-width:0">
+                            <div class="hk-cap-row">
+                              <button class="cap cap-sm on">活跃</button>
+                              <button class="cap cap-sm">已收束</button>
+                              <button class="cap cap-sm">废弃</button>
+                            </div>
+                            <p class="hk-seg-note">切换后这条伏笔会移到对应分组；移错随时切回来（收束记录保留不清）。</p>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="hk-del-row">
+                        <button type="button" class="btn btn-secondary btn-sm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14"/></svg> 删除这条伏笔</button>
+                        <span class="hk-del-hint">删除后 8 秒内可点撤销——按原编号原样找回。</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="hk-foot">
+                  <span class="note">改动自动保存 · AI 入口在右侧助手（起草/拟收束/体检/查一致性）</span>
+                  <span class="save-state saved">已自动保存</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════
+           视图 D：提案选中——提案卡接管卡位（采纳/驳回在卡内，提案不与伏笔卡同屏）
+           ══════════════════════════════════════════════════════════ -->
+      <section data-proto-view="d" hidden>
+        <div class="hooks-wrap">
+          <div class="hooks-pane" style="padding-top:0">
+            <div class="hooks-manage" style="margin-top:0">
+              <div class="hk-root">
+                <div class="hk-sub">
+                  <nav class="hk-tree">
+                    <div class="hk-tree-top">伏笔<span class="hk-cnt num">3</span></div>
+                    <button type="button" class="hk-add"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> 添加伏笔</button>
+                    <input class="hk-search" type="search" placeholder="搜描述…" aria-label="搜索伏笔描述">
+                    <div class="hk-list">
+                      <div data-od-id="hooks-proposals">
+                        <div class="hk-group"><span class="hk-g-dot prop"></span>归档提案<span class="hk-g-cnt num">1</span></div>
+                        <button class="hk-item on"><span class="hk-dot prop"></span><span class="hk-b"><span class="hk-name">埋下：守夜人交班时的口哨暗号</span><span class="hk-meta"><span class="rc-status pending">待确认</span><span>伏笔登记</span></span></span></button>
+                        <details class="rc-decided" style="padding:2px 8px">
+                          <summary>已处理 1 条（点开留痕）</summary>
+                          <button class="hk-item"><span class="hk-dot prop accepted"></span><span class="hk-b"><span class="hk-name">埋下：灵魂归属另有隐秘条款（逾期者债主栏除名）</span><span class="hk-meta"><span class="rc-status accepted">已采纳</span><span>伏笔登记</span></span></span></button>
+                        </details>
+                      </div>
+                      <div>
+                        <div class="hk-group"><span class="hk-g-dot active"></span>活跃<span class="hk-g-cnt num">2</span></div>
+                        <button class="hk-item">
+                          <span class="hk-dot active"></span>
+                          <span class="hk-b">
+                            <span class="hk-name">守夜人名册上被划掉的名字</span>
+                            <span class="hk-meta"><span class="hk-type">悬念</span><span>中</span><span class="hk-ch">埋于 第 01 章 · 死不起</span></span>
+                          </span>
+                        </button>
+                        <button class="hk-item">
+                          <span class="hk-dot active"></span>
+                          <span class="hk-b">
+                            <span class="hk-name">训练师册子债主栏第三个未划掉的名字</span>
+                            <span class="hk-meta"><span class="hk-type">悬念</span><span>中</span><span class="hk-ch">未记章</span><span class="hk-due">该收了</span></span>
+                          </span>
+                        </button>
+                      </div>
+                      <div>
+                        <div class="hk-group"><span class="hk-g-dot resolved"></span>已收束<span class="hk-g-cnt num">1</span></div>
+                        <button class="hk-item">
+                          <span class="hk-dot resolved"></span>
+                          <span class="hk-b">
+                            <span class="hk-name">死牢门槛下埋的铜哨</span>
+                            <span class="hk-meta"><span class="hk-type">线索</span><span>低</span><span class="hk-ch">收于 第 01 章 · 死不起</span></span>
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </nav>
+                  <div class="hk-main">
+                    <div data-od-id="hook-proposal-card">
+                      <div class="hk-sec-label" style="margin-top:0">归档提案
+                        <span class="hk-sl-tag">待确认</span>
+                        <span class="hk-kv-static">伏笔登记</span>
+                      </div>
+                      <div class="hk-kv">
+                        <div class="hk-kv-row hk-span2">
+                          <span class="hk-kv-k">提案明细</span>
+                          <span style="flex:1;min-width:0;font-size:12.5px">埋下：守夜人交班时的口哨暗号</span>
+                        </div>
+                      </div>
+                      <div class="hk-del-row">
+                        <button type="button" class="btn btn-primary btn-sm">采纳</button>
+                        <button type="button" class="btn btn-ghost btn-sm">驳回</button>
+                        <span class="hk-del-hint">采纳后登记为正式伏笔（可随时改状态或删除）；驳回则留痕不写回。</span>
+                      </div>
+                      <p class="opt" style="margin-top:10px">未确认的提案不参与后续章节的写作参考；不处理也不影响继续写作。</p>
+                    </div>
+                  </div>
+                </div>
+                <div class="hk-foot">
+                  <span class="note">改动自动保存 · AI 入口在右侧助手（起草/拟收束/体检/查一致性）</span>
+                  <span class="save-state saved">已自动保存</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════════════════════════════════════════════
+           视图 OLD：修复前对照（＝截图原样，上下两套界面）
+           ══════════════════════════════════════════════════════════ -->
+      <section data-proto-view="old" hidden>
+        <p class="old-note"><b>修复前</b>：只读投影区（界面①）与维护区（界面②）同页上下堆叠——空态双出口互相抢戏，非空时全书列表重复两遍。</p>
+        <div class="reconcile-pane">
+          <p class="reconcile-lead">归档收尾 · 伏笔登记提案 <span class="reconcile-count">已处理 1</span></p>
+          <details class="rc-decided">
+            <summary>已处理 1 条（点开留痕）</summary>
+            <div class="reconcile-row">
+              <span class="rc-status accepted">已采纳</span>
+              <span class="rc-kind">伏笔登记</span>
+              <span class="rc-summary">埋下：系统补充说明中"灵魂归属……"被截断，暗示逾期后灵魂归属另有隐秘条款，训练师册子债主栏第三个未划掉的名…</span>
+            </div>
+          </details>
+        </div>
+
+        <div class="hooks-wrap">
+          <div class="hooks-pane" style="padding-top:0">
+            <div class="old-mark" style="padding-top:8px">
+              <span class="mk">界面 ①</span>
+              <p class="seg-title">伏笔台账 <span class="note">全书统一维护 · 记下埋点与回收章 · 本章条目高亮</span>
+                <span class="badge empty">还没有伏笔</span>
+              </p>
+              <p class="hp-sum"><b>0</b> 条 · <b>0</b> 条悬置</p>
+              <p class="vempty">还没有伏笔条目。在下方台账里添加第一条，或让 AI 起草。</p>
+            </div>
+
+            <div class="hooks-manage old-mark">
+              <span class="mk">界面 ②</span>
+              <div class="hk-root">
+                <div class="hk-sub">
+                  <nav class="hk-tree">
+                    <div class="hk-tree-top">伏笔<span class="hk-cnt num">0</span></div>
+                    <button type="button" class="hk-add"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> 添加伏笔</button>
+                    <input class="hk-search" type="search" placeholder="搜描述…" aria-label="搜索伏笔描述">
+                    <div class="hk-list"></div>
+                  </nav>
+                  <div class="hk-main">
+                    <div class="hk-empty">
+                      <svg class="se-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4.5"/><path d="M12 16h.01"/></svg>
+                      <p class="se-t">还没有伏笔</p>
+                      <p class="se-s">想到就记一条：埋了什么、打算哪章还。<br>写正文时回来埋一样算数；归档时 AI 也会帮你登记新埋的钩子。</p>
+                      <button type="button" class="btn btn-secondary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> 添加伏笔</button>
+                      <p class="opt" style="margin-top:10px">或者 <button type="button" class="text-btn">让 AI 从简介＋主线起草几条候选</button>。</p>
+                    </div>
+                  </div>
+                </div>
+                <div class="hk-foot">
+                  <span class="note">改动自动保存 · AI 入口在右侧助手（起草/拟收束/体检/查一致性）</span>
+                  <span class="save-state saved">已自动保存</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ═══ 右栏 助手 dock ═══ -->
+    <aside class="col-dock">
+      <div class="dock-head">
+        <span class="av">助</span>
+        <span class="t">写作助手</span>
+        <button class="copy">复制对话</button>
+      </div>
+      <div class="dock-chips">
+        <button class="chip">体检</button>
+        <button class="chip">起草伏笔</button>
+        <button class="chip">埋坑体检</button>
+        <button class="chip">拟收束方案</button>
+        <button class="chip">查一致性</button>
+      </div>
+      <p class="dock-tier">发散类需 MAX · 起草类需 PRO</p>
+      <div class="dock-body"></div>
+      <div class="dock-input">
+        <span class="model">deepseek-flash
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+        </span>
+        <span class="think"><i></i>深度思考</span>
+        <span class="guard">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8.5 7 10 4-1.5 7-5.5 7-10V6l-7-3Z"/></svg>
+          每墨必确认 ·
+        </span>
+        <button class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg></button>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+  // 原型视图切换（非产品逻辑）
+  const btns = document.querySelectorAll('.proto-bar .sw button');
+  const views = document.querySelectorAll('[data-proto-view]');
+  btns.forEach((b) => b.addEventListener('click', () => {
+    btns.forEach((x) => x.classList.toggle('on', x === b));
+    views.forEach((v) => { v.hidden = v.dataset.protoView !== b.dataset.view; });
+  }));
+</script>
+</body>
+</html>

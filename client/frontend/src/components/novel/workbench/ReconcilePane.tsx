@@ -1,5 +1,7 @@
 /** 归档收尾提案区（archive-reconcile）：按写回目标各归各的页签——
- *  伏笔登记提案在「伏笔」页签、世界要素提案在「设定」页签（kinds 过滤）。
+ *  世界要素提案在「设定」页签（kinds=["lore"]）；伏笔登记提案已并入章内「伏笔」
+ *  页签的维护区（HooksLedgerPanel 提案分组，真机拍板 2026-12-11「提案与账合并」），
+ *  本组件不再承载 hooks 类别。
  *  「操作」页签只留生命周期卡与归档进度（c-ops-tab-progress-only）；
  *  免费档不渲染收尾区（PRO 信号由归档弹窗收尾计划承载）。 */
 import { useCallback, useEffect, useState } from "react";

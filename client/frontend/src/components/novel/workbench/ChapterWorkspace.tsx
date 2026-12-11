@@ -1562,16 +1562,16 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
 
       {chTab === "hooks" && (
         <div className="hooks-wrap" data-od-id="hooks-wrap">
-          {/* 伏笔登记提案各归各的页签（c-ops-tab-progress-only）：与写回目标同位 */}
-          <ReconcilePane
+          {/* c-hooks-out-of-settings＋真机拍板 12-11：维护区独占页签（提案并入维护区
+              分组，不再单开提案区）；AI 四行入口在 dock chips——h2/h4 经
+              railData.onHooksAi 直开弹窗（onAiCheck 先例） */}
+          <HooksPane
             projectId={projectId}
             chapterRef={chapterRef}
+            manage
             archived={archived}
-            kinds={["hooks"]}
+            panelRef={hooksAiRef}
           />
-          {/* c-hooks-out-of-settings：维护区随页签挂载（单活编辑器只在章内）；
-              AI 四行入口在 dock chips——h2/h4 经 railData.onHooksAi 直开弹窗（onAiCheck 先例） */}
-          <HooksPane projectId={projectId} chapterRef={chapterRef} manage panelRef={hooksAiRef} />
         </div>
       )}
 

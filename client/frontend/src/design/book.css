@@ -1302,6 +1302,13 @@ body.focus .editor-wrap { padding-inline: 8vw; }
 .hk-g-dot.active { background: var(--warn); }
 .hk-g-dot.resolved { background: var(--ok); }
 .hk-g-dot.abandoned { background: transparent; border: 1.5px solid var(--muted); }
+/* 归档提案分组（并入维护区，真机拍板 12-11）：accent 系——待确认 accent／失败 err／
+   已采纳 ok／已驳回 muted；状态语义与 rc-status 章（archive-reconcile）同源 */
+.hk-g-dot.prop { background: var(--accent); }
+.hk-dot.prop { background: var(--accent); }
+.hk-dot.prop.accepted { background: var(--ok); }
+.hk-dot.prop.rejected { background: transparent; border: 1.5px solid var(--muted); }
+.hk-dot.prop.failed { background: var(--err); }
 .hk-g-cnt { margin-left: auto; font-weight: 400; }
 /* 台账两行条目（名称 + 类型/优先级/章位 meta） */
 .hk-item { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; padding: 7px 8px; border: none; background: transparent; border-radius: 8px; cursor: pointer; font: inherit; }
@@ -1324,6 +1331,10 @@ body.focus .editor-wrap { padding-inline: 8vw; }
 .hk-sl-tag.st-active { background: var(--warn-soft); color: var(--warn); }
 .hk-sl-tag.st-resolved { background: var(--ok-soft); color: var(--ok); }
 .hk-sl-tag.st-abandoned { background: var(--fg-soft); color: var(--muted); }
+/* 归档提案卡状态标（提案并入维护区）：pending 走默认 accent 底，不另设 */
+.hk-sl-tag.st-prop-accepted { background: var(--ok-soft); color: var(--ok); }
+.hk-sl-tag.st-prop-rejected { background: var(--fg-soft); color: var(--muted); }
+.hk-sl-tag.st-prop-failed { background: var(--err-soft); color: var(--err); }
 .hk-kv-static { font-size: 12px; color: var(--muted); }
 .hk-kv { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); overflow: hidden; }
 .hk-kv-row { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px dashed var(--border); position: relative; }
@@ -1585,7 +1596,8 @@ body.focus .editor-wrap { padding-inline: 8vw; }
 
 /* ─── hooks-pane：章内伏笔台账投影（storyline hooksHTML 口径） ──────── */
 .hooks-wrap { padding: 16px 20px; }
-.hooks-manage { border-top: 1px dashed var(--border); margin-top: 10px; padding-top: 16px; }
+/* 维护区（真机反馈 12-11 单界面收敛：页签头之下不再有投影/上下文卡区，虚线分隔退役） */
+.hooks-manage { margin-top: 2px; }
 .hooks-pane { display: flex; flex-direction: column; gap: 10px; }
 .hp-sum { margin: 0; font-size: 13px; color: var(--muted); }
 .hp-sum b { color: var(--fg); font-variant-numeric: tabular-nums; }

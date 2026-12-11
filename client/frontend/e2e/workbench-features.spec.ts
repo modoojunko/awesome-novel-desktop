@@ -599,14 +599,14 @@ test("伏笔页签：台账投影渲染（空态文案与汇总）", async ({ pa
     await expect(page.locator('[data-od-id="hooks-pane"]')).toBeVisible({
       timeout: 10000,
     });
-    await expect(page.getByText("全书统一维护 · 记下埋点与回收章 · 本章条目高亮")).toBeVisible();
-    // c-hooks-out-of-settings：空态指引指向本页签维护区（不再「到设定·伏笔里登记」）；
-    // 维护区随页签挂载（hooks-manage），三态徽标落在维护区头
+    // 页签零 chrome（12-11 拍板）：投影页签头随维护区独占而退役——「全书统一维护」
+    // 只活在卷视图只读投影；空态导航文案为退役钉；维护区（hooks-manage）＝唯一操作界面
+    await expect(page.getByText("全书统一维护 · 记下埋点与回收章")).toHaveCount(0);
     await expect(
       page.getByText("还没有伏笔条目。在下方台账里添加第一条，或让 AI 起草。"),
-    ).toBeVisible();
+    ).toHaveCount(0);
     await expect(page.locator('[data-od-id="hooks-manage"]')).toBeVisible();
-    await expect(page.locator('[data-od-id="badge-hooks-state"]')).toHaveText("还没有伏笔");
+    await expect(page.locator('[data-od-id="badge-hooks-state"]')).toHaveCount(0);
   } finally {
     await restore();
   }

@@ -1,8 +1,12 @@
 /** 「全书台账」维护区（c-hooks-out-of-settings）：原设定页伏笔卡整体迁入章内「伏笔」页签。
  *  能力原样承接：台账三分组＋描述搜索＋添加置顶＋伏笔卡＋删除撤销（ops token）＋自动保存
  *  （字段级防抖 PATCH＋串行队列）＋右栏 AI 四能力（弹窗出卡；h1/h3 有 dock 分派时走对话）。
- *  随宿主退役：设定确认门禁（≥1 条非空）/「已确认」徽标系/内容指纹基线/存草稿语义——
- *  徽标收敛三态（还没有伏笔 / N 条待收束 / 全部收束），保存态面板头自渲染。
+ *  随宿主退役：设定确认门禁（≥1 条非空）/「已确认」徽标系/内容指纹基线/存草稿语义；
+ *  三态徽标也随单界面收敛退役（真机反馈 2026-12-11 拍板：状态三档让作家自决策，
+ *  「N 条待收束」由活跃分组计数自明），保存态面板脚自渲染。
+ *  归档提案并入维护区（真机反馈 2026-12-11 拍板「提案与账合并」）：归档章的伏笔登记
+ *  提案＝左列表「归档提案」分组（选中 → 右侧提案卡内采纳/驳回/重试），采纳即广播
+ *  HOOKS_CHANGED_EVENT＋本地重载（新伏笔即时入列）；未归档章零提案 UI（零 chrome）。
  *  卷视图不挂本组件（单活编辑器）；ChapterWorkspace hooks 页签挂载。 */
 import {
   forwardRef,
@@ -22,7 +26,16 @@ import {
   type HookPatchBody,
   type HookUndo,
   type VolumeTreeEntry,
+  HOOKS_CHANGED_EVENT,
 } from "@/lib/hooksApi";
+import {
+  acceptReconcile,
+  fetchReconcile,
+  KIND_LABEL,
+  rejectReconcile,
+  retryReconcile,
+  type ReconcileRow,
+} from "@/lib/reconcileApi";
 import {
   DESCRIPTION_MAX,
   HOOK_STATUSES,
@@ -40,6 +53,10 @@ import AiCardModal from "@/components/novel/settings/AiCardModal";
 
 interface Props {
   projectId: string;
+  /** 章内页签的当前章 ref：归档提案拉取（fetchReconcile）用 */
+  chapterRef?: string;
+  /** 本章已归档：归档后提案区随维护区挂载（5s 轮询，ReconcilePane 同款节奏） */
+  archived?: boolean;
 }
 
 export type HookSaveState = "saved" | "saving" | "dirty" | "failed";
@@ -100,6 +117,29 @@ const GROUP_LABEL: Record<HookStatusValue, string> = {
   abandoned: "废弃",
 };
 
+/** 提案状态文案（并入维护区的归档提案；ReconcilePane 同款词汇） */
+const PROP_STATUS_TEXT: Record<ReconcileRow["status"], string> = {
+  pending: "待确认",
+  accepted: "已采纳",
+  rejected: "已驳回",
+  failed: "失败",
+};
+
+/** 提案明细逐条（卡内一行一条；ReconcilePane rowSummary 的分条版） */
+function rowSummaryParts(row: ReconcileRow): string[] {
+  const p = row.payload ?? {};
+  const parts: string[] = [];
+  for (const it of p.items ?? []) {
+    if (it.key) parts.push(`${it.key}：${it.value ?? ""}`);
+    else if (it.name) parts.push(`${it.name}：${it.state_change ?? ""}`);
+    else if (it.owner)
+      parts.push(`${it.owner}↔${it.other}（${it.rel_type ?? ""}·${it.stance ?? ""}）`);
+  }
+  for (const it of p.planted ?? []) parts.push(`埋下：${it.description ?? ""}`);
+  for (const it of p.resolved ?? []) parts.push(`收束：${it.description ?? ""}`);
+  return parts;
+}
+
 /** 新增行默认值（与原型一致：活跃/悬念/中优先级/各章位留空）。 */
 function emptyHook(projectId: string, tempId: string): HookEntry {
   return {
@@ -128,7 +168,7 @@ export interface HooksLedgerHandle {
 }
 
 const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedgerPanel(
-  { projectId },
+  { projectId, chapterRef, archived = false },
   ref,
 ) {
   const [loading, setLoading] = useState(true);
@@ -374,6 +414,56 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
       toast.error((e as Error).message || "撤销窗口已过，无法恢复");
     }
   }, [receipt, projectId, reloadList]);
+
+  // ── 归档提案（并入维护区，真机拍板 12-11）：归档章拉取＋5s 轮询＋卡内决策 ──
+  // 选中提案 → 右侧提案卡（采纳/驳回/重试）；采纳＝提案写回真表 novel_hooks：
+  // 广播 HOOKS_CHANGED_EVENT（页签泡泡等外部投影重取）＋本地 reloadList（新伏笔即时入列）。
+  const [propRows, setPropRows] = useState<ReconcileRow[]>([]);
+  const [propsBusy, setPropsBusy] = useState<string | null>(null);
+  const [propsError, setPropsError] = useState<string | null>(null);
+  const [propSelId, setPropSelId] = useState("");
+
+  const refreshProps = useCallback(async () => {
+    if (!archived || !chapterRef) return;
+    try {
+      const data = await fetchReconcile(projectId, chapterRef);
+      setPropRows(data.rows.filter((r) => r.kind === "hooks"));
+      setPropsError(null);
+    } catch {
+      setPropsError("收尾进度获取失败，稍后自动重试");
+    }
+  }, [archived, chapterRef, projectId]);
+
+  useEffect(() => {
+    if (!archived) {
+      setPropRows([]);
+      setPropSelId("");
+      return;
+    }
+    void refreshProps();
+    const t = setInterval(() => void refreshProps(), 5000);
+    return () => clearInterval(t);
+  }, [archived, refreshProps]);
+
+  const propAct = useCallback(
+    async (row: ReconcileRow, fn: () => Promise<unknown>, hooksChanged: boolean) => {
+      setPropsBusy(row.id);
+      try {
+        await fn();
+        if (hooksChanged) {
+          window.dispatchEvent(
+            new CustomEvent(HOOKS_CHANGED_EVENT, { detail: { projectId } }),
+          );
+          // 重载失败不打断采纳回执：提案已写回真表，台账随下次动作/重挂自愈
+          await reloadList().catch(() => {});
+        }
+      } finally {
+        setPropsBusy(null);
+        void refreshProps();
+      }
+    },
+    [projectId, refreshProps, reloadList],
+  );
 
   // ── 状态三态切换：切换即挪组、选中跟随；resolved→active 保留收束记录（PATCH 只动 status） ──
   const switchStatus = useCallback(
@@ -790,15 +880,9 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
   }, [vols]);
 
   const selected = items.find((h) => h.id === selectedId) ?? null;
+  /** 选中提案（非空时右侧出提案卡，接管伏笔卡位；行被后台刷新掉即回落） */
+  const propSel = propRows.find((r) => r.id === propSelId) ?? null;
 
-  // ── 徽标三态（c-hooks-out-of-settings）：确认系随设定确认流退役，只余内容态 ──
-  const pendingCount = items.filter((h) => h.status === "active").length;
-  const badge =
-    items.length === 0
-      ? { cls: "empty", label: "还没有伏笔" }
-      : pendingCount > 0
-        ? { cls: "warn", label: `${pendingCount} 条待收束` }
-        : { cls: "ok", label: "全部收束" };
   const saveStateLabel =
     saveState === "saving"
       ? "保存中…"
@@ -871,6 +955,73 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
             onChange={(e) => setQuery(e.target.value)}
           />
           <div className="hk-list" data-ai-field="hooks">
+            {/* ═══ 归档提案分组（并入维护区，真机拍板 12-11；未归档章零提案 UI）═══ */}
+            {archived && (
+              <div data-od-id="hooks-proposals">
+                {propsError && (
+                  <p className="opt" style={{ padding: "4px 8px" }}>
+                    {propsError}
+                  </p>
+                )}
+                {(() => {
+                  const pendingRows = propRows.filter((r) => r.status === "pending");
+                  const failedRows = propRows.filter((r) => r.status === "failed");
+                  const decidedRows = propRows.filter(
+                    (r) => r.status === "accepted" || r.status === "rejected",
+                  );
+                  const activeRows = [...pendingRows, ...failedRows];
+                  const propRowView = (row: ReconcileRow) => (
+                    <button
+                      key={row.id}
+                      type="button"
+                      className={`hk-item${propSelId === row.id ? " on" : ""}`}
+                      data-od-id={`reconcile-${row.id}`}
+                      onClick={() => setPropSelId(row.id)}
+                    >
+                      <span className={`hk-dot prop ${row.status}`} />
+                      <span className="hk-b">
+                        <span className="hk-name">
+                          {rowSummaryParts(row).join("；") || "（无明细）"}
+                        </span>
+                        <span className="hk-meta">
+                          <span className={`rc-status rc-${row.status}`}>
+                            {PROP_STATUS_TEXT[row.status]}
+                          </span>
+                          <span>{KIND_LABEL[row.kind] ?? row.kind}</span>
+                        </span>
+                      </span>
+                    </button>
+                  );
+                  return (
+                    <>
+                      {activeRows.length > 0 ? (
+                        <div>
+                          <div className="hk-group">
+                            <span className="hk-g-dot prop" />
+                            归档提案
+                            <span className="hk-g-cnt num">{activeRows.length}</span>
+                          </div>
+                          {activeRows.map(propRowView)}
+                        </div>
+                      ) : (
+                        decidedRows.length === 0 &&
+                        !propsError && (
+                          <p className="opt" style={{ padding: "4px 8px" }}>
+                            收尾进行中，产出的建议会出现在这里……
+                          </p>
+                        )
+                      )}
+                      {decidedRows.length > 0 && (
+                        <details className="rc-decided" style={{ padding: "2px 8px" }}>
+                          <summary>已处理 {decidedRows.length} 条（点开留痕）</summary>
+                          {decidedRows.map(propRowView)}
+                        </details>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            )}
             {groups.map((g) =>
               g.rows.length === 0 ? null : (
                 <div key={g.status}>
@@ -885,6 +1036,7 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
                       type="button"
                       className={`hk-item${selectedId === h.id ? " on" : ""}`}
                       onClick={() => {
+                        setPropSelId(""); // 点回伏笔行＝卡区交还伏笔卡
                         if (h.id === selectedIdRef.current) return;
                         if (timerRef.current) window.clearTimeout(timerRef.current);
                         void flushQueue().then(() => {
@@ -957,9 +1109,113 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
           </div>
         </nav>
 
-        {/* ═══ 子栏右 · 选中伏笔卡 ═══ */}
+        {/* ═══ 子栏右 · 提案卡（选中提案时接管卡位）／伏笔卡 ═══ */}
         <div className="hk-main">
-          {selected ? (
+          {propSel ? (
+            <div data-od-id="hook-proposal-card">
+              <div className="hk-sec-label" style={{ marginTop: 0 }}>
+                归档提案
+                <span className={`hk-sl-tag st-prop-${propSel.status}`}>
+                  {PROP_STATUS_TEXT[propSel.status]}
+                </span>
+                <span className="hk-kv-static">{KIND_LABEL[propSel.kind] ?? propSel.kind}</span>
+              </div>
+              <div className="hk-kv">
+                {(() => {
+                  const parts = rowSummaryParts(propSel);
+                  if (parts.length === 0)
+                    return (
+                      <div className="hk-kv-row hk-span2">
+                        <span className="hk-kv-k">提案明细</span>
+                        <span style={{ flex: 1, minWidth: 0, fontSize: 12.5 }}>（无明细）</span>
+                      </div>
+                    );
+                  return parts.map((line, i) => (
+                    <div className="hk-kv-row hk-span2" key={i}>
+                      <span className="hk-kv-k">{i === 0 ? "提案明细" : " "}</span>
+                      <span style={{ flex: 1, minWidth: 0, fontSize: 12.5 }}>{line}</span>
+                    </div>
+                  ));
+                })()}
+                {propSel.error && (
+                  <div className="hk-kv-row hk-span2">
+                    <span className="hk-kv-k">失败原因</span>
+                    <span className="rc-error" style={{ display: "block" }}>
+                      {propSel.error}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="hk-del-row">
+                {propSel.status === "pending" && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={propsBusy === propSel.id}
+                      onClick={() =>
+                        void propAct(
+                          propSel,
+                          () => acceptReconcile(projectId, chapterRef ?? "", propSel.id),
+                          true,
+                        )
+                      }
+                    >
+                      采纳
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={propsBusy === propSel.id}
+                      onClick={() =>
+                        void propAct(
+                          propSel,
+                          () => rejectReconcile(projectId, chapterRef ?? "", propSel.id),
+                          false,
+                        )
+                      }
+                    >
+                      驳回
+                    </button>
+                    <span className="hk-del-hint">
+                      采纳后登记为正式伏笔（可随时改状态或删除）；驳回则留痕不写回。
+                    </span>
+                  </>
+                )}
+                {propSel.status === "failed" && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={propsBusy === propSel.id}
+                      onClick={() =>
+                        void propAct(
+                          propSel,
+                          () => retryReconcile(projectId, chapterRef ?? "", propSel.id),
+                          false,
+                        )
+                      }
+                    >
+                      重试
+                    </button>
+                    <span className="hk-del-hint">这条提案产出失败——重试会重新生成。</span>
+                  </>
+                )}
+                {(propSel.status === "accepted" || propSel.status === "rejected") && (
+                  <span className="hk-del-hint">
+                    {propSel.status === "accepted"
+                      ? "已采纳——登记进左侧台账，可随时改状态或删除。"
+                      : "已驳回——仅留痕，不写回台账。"}
+                  </span>
+                )}
+              </div>
+              {propSel.status === "pending" && (
+                <p className="opt" style={{ marginTop: 10 }}>
+                  未确认的提案不参与后续章节的写作参考；不处理也不影响继续写作。
+                </p>
+              )}
+            </div>
+          ) : selected ? (
             <div data-od-id="hook-card">
               <div className="hk-sec-label" style={{ marginTop: 0 }}>
                 伏笔卡
