@@ -77,6 +77,11 @@ function sess(messages: unknown[] = [], grants: Record<string, unknown> = { tier
   };
 }
 
+/** 输入框方框停止键（12-12 真机反馈拍板：顶栏「停止」退役——发送键流式中翻 ■）。
+ *  类名来自 agentscope Sender 内建 LoadingButton（前缀随主题，取尾段模糊匹配）。 */
+const stopBtnInSender = () =>
+  document.querySelector<HTMLButtonElement>('button[class*="loading-button"]');
+
 /** 捕获 SSE 回调的 stream mock：返回 abort 并暴露 drives */
 function captureStream() {
   let handlers: { onEvent: (e: unknown) => void; onError: (m: string) => void; onDone: () => void } | null = null;
@@ -479,14 +484,15 @@ describe("停止/打断（openworker 语义）", () => {
     const sse = captureStream();
     fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
     await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
-    const stopBtn = await screen.findByTestId("chat-stop");
-    fireEvent.click(stopBtn);
+    // 发送键翻方框停止键（输入框内，原顶栏「停止」退役）
+    await waitFor(() => expect(stopBtnInSender()).toBeTruthy());
+    fireEvent.click(stopBtnInSender()!);
     await waitFor(() =>
       expect(chatApiState.stopAssistantRun).toHaveBeenCalledWith("p1", expect.any(String)),
     );
-    // 服务端协同取消 → 流收口 → 停止钮退场（本地 abort 不触发）
+    // 服务端协同取消 → 流收口 → 停止键翻回发送键（本地 abort 不触发）
     sse.done();
-    await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull());
+    await waitFor(() => expect(stopBtnInSender()).toBeNull());
   });
 });
 
@@ -568,7 +574,7 @@ describe("Aui2Dock tool_hint 一次性（c-agent-writing-flow-context）", () =>
       tool_hint: { tool: "check_consistency" },
     });
     sse.done();
-    await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull());
+    await waitFor(() => expect(stopBtnInSender()).toBeNull());
     // 第二次：自由文本（autoAsk 同条 onSubmit 链）→ 读走即清，旧 hint 不得重放
     rerender(
       <Aui2Dock
@@ -647,7 +653,7 @@ describe("Aui2Dock 流式过覆盖对账（c-agent-narration-tail-loss）", () =
     sse.drive({ type: "narration", text: REPLY });
     sse.drive({ type: "run_end", runId: "r2", steps: 1, toolCalls: 0, degraded: false, error: "" });
     sse.done();
-    await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull());
+    await waitFor(() => expect(stopBtnInSender()).toBeNull());
     const body = document.body.textContent || "";
     const hits = body.split("你说走哪条").length - 1;
     expect(hits).toBe(1);
@@ -682,7 +688,7 @@ describe("Aui2Dock 工具步叙述入账（c-agent-narration-persist）", () => 
     sse.drive({ type: "narration", text: "第二段收口。" });
     sse.drive({ type: "run_end", runId: "r3", steps: 2, toolCalls: 1, degraded: false, error: "" });
     sse.done();
-    await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull());
+    await waitFor(() => expect(stopBtnInSender()).toBeNull());
     const body = document.body.textContent || "";
     expect(body.split("第一段叙述").length - 1).toBe(1);
     expect(body.split("第二段收口").length - 1).toBe(1);

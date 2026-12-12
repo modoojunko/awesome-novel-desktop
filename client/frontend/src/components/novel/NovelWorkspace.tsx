@@ -250,6 +250,10 @@ export default function NovelWorkspace() {
         : chapterRef
           ? "工作台 · 章节"
           : "工作台 · 卷纲";
+  // 预览页退役助手（boss 12-12 拍板）：archives 视图右栏整体隐藏。保活不卸载——
+  // 写作页发起的在途流切到预览不打断（chatStreaming 锁树口径不变），只不再露面；
+  // 窄屏 FAB/抽屉入口一并隐藏（chat.css .as-off）。
+  const assistantOff = view === "archives";
 
   // ── 页签回默认主页（c-write-home-rail-anchor）：三个 modnav 页签都是「回该页默认落点」──
   //   写作＝书主页（清选中）；设定＝默认面板（第一项「题材」）；预览＝全书首章。
@@ -1617,7 +1621,7 @@ export default function NovelWorkspace() {
       </div>
 
         <aside
-          className={`col-ai${assistantOpen ? " as-open" : ""}${assistantNarrow ? " as-drawer" : ""}`}
+          className={`col-ai${assistantOpen ? " as-open" : ""}${assistantNarrow ? " as-drawer" : ""}${assistantOff ? " as-off" : ""}`}
         >
           <AuiErrorBoundary>
           <Aui2Dock
@@ -1735,7 +1739,7 @@ export default function NovelWorkspace() {
           </AuiErrorBoundary>
         </aside>
       </div>
-        {assistantNarrow && !assistantOpen && (
+        {assistantNarrow && !assistantOpen && !assistantOff && (
           <button
             type="button"
             className="assistant-fab"
@@ -1746,7 +1750,7 @@ export default function NovelWorkspace() {
             助
           </button>
         )}
-        {assistantNarrow && assistantOpen && (
+        {assistantNarrow && assistantOpen && !assistantOff && (
           <button
             type="button"
             className="as-backdrop"
