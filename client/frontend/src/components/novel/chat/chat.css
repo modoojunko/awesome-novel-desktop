@@ -1086,6 +1086,14 @@ aside.col-ai:not(.as-drawer) {
   overflow: hidden;
 }
 
+/* 预览页退役助手（NovelWorkspace assistantOff）：archives 视图右栏整体隐藏。
+   与上条 :not(.as-drawer) 同特异度靠源序取胜，display:none 把栏从 wb-split
+   flex 布局里摘掉，预览三栏自然占满全宽；窄屏抽屉态（媒体查询 transform/
+   visibility）无 display 声明，也被本条压住。 */
+aside.col-ai.as-off {
+  display: none;
+}
+
 /* Aui2Dock chips：换行布局＋横向滚动兜底（防撑爆右栏）
    双类提权（同 cd-ctx 手法）：chips 在 agentscope ConfigProvider 的 ant-app
    包裹层内，是 .chatdock-head + div > *（0,3,1）的直系目标——单类 flex:none
