@@ -693,21 +693,10 @@ async def _stream_chat(
             }
             return
         gate_id = write_gate.PARKING.register()
-        await session_store.append_message(
-            session,
-            role="event",
-            page=page,
-            payload={
-                "pending_gate": {
-                    "gate_id": gate_id,
-                    "tool": tool_name,
-                    "preview": preview,
-                    "human_only": decision.human_only,
-                }
-            },
-            status="streaming",
-        )
-        # 先下发授权卡（SSE 立刻可见），再停车等批复
+        # 先下发授权卡（SSE 立刻可见），再停车等批复。落库由 _consume 的
+        # permission_required 分支承担（c-agent-card-protocol-unify：唯一规范形状
+        # role=event + card_kind=gate + payload.authorization_card——停车前不再
+        # 双写审计行，两形状漂移即本次回放丢卡根因）。
         yield {
             "type": "permission_required",
             "gateId": gate_id,

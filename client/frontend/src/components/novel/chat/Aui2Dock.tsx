@@ -65,6 +65,20 @@ import {
   getAssistantCapabilities,
 } from "@/lib/chatApi";
 import { CardBody, _clip } from "./CardBody";
+// 卡面事件翻译单一映射（c-agent-card-protocol-unify）：live/replay 共用 protocol，
+// 形状知识只活在该模块——组件内不再出现事件/落库形状判断
+import {
+  cardTargetKey,
+  errorCard,
+  mapLiveCardEvent,
+  mapReplayMessage,
+  type ArtifactCardData,
+  type GateCardData,
+  type MirrorEntry,
+  type PlanCardData,
+  type PlanItem,
+  type ReplayMsg,
+} from "./protocol";
 import { conversationToMarkdown } from "@/lib/chatCopy";
 import { stripToolMarkup } from "@/lib/stripToolMarkup";
 // chat.css 的唯一入口曾随 ChatDock 退役被带走（dock 全程裸奔＝抽屉/芯片/卡面全无样式）
@@ -100,15 +114,6 @@ const AUTH_OPTIONS: {
   },
 ];
 type Tier = keyof typeof TIER_LABEL;
-
-type MirrorEntry = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  cards?: { code: string; data: unknown }[];
-  msgStatus?: "generating" | "finished" | "error";
-  history?: boolean;
-};
 
 type CardMsg = { code: string; data: unknown };
 
@@ -566,7 +571,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
         role: "assistant",
         content: "",
         msgStatus: "finished",
-        cards: [{ code: "error", data: { message: (e as Error)?.message || "写入失败" } }],
+        cards: [errorCard((e as Error)?.message || "写入失败")],
       });
     } finally {
       setBusy(false);
@@ -689,17 +694,6 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
     </div>
   );
 }
-
-type GateCardData = {
-  gateId: string;
-  preview: unknown;
-  humanOnly: boolean;
-  projectId: string;
-  resolved?: "approved" | "denied";
-  failNote?: string;
-  /** 历史回放的待决授权＝已过期（重启不跨——重发指令即可） */
-  expired?: boolean;
-};
 
 type GatePreviewChange = {
   field?: string;
@@ -1288,16 +1282,7 @@ function ErrorCard({ data }: { data: { message: string } }) {
 }
 
 /** 任务计划卡（cardConfig 注册：code="plan"）——多件交付物的逐项进度；
- *  四态映射 §5 状态语言：还没动/在做/做完了/没做成。 */
-export type PlanItem = {
-  id?: string;
-  title: string;
-  status: "pending" | "active" | "done" | "failed";
-};
-export type PlanCardData = {
-  plan: { id?: string; items?: PlanItem[]; note?: string };
-  incomplete?: number;
-};
+ *  四态映射 §5 状态语言：还没动/在做/做完了/没做成。数据形状见 protocol.ts。 */
 
 const PLAN_LABEL: Record<string, string> = {
   pending: "还没动",
@@ -1369,30 +1354,7 @@ const CARD_REGISTRY = {
   plan: PlanCard,
 };
 
-type ArtifactCardData = {
-  kind: string;
-  payload: unknown;
-  /** 采纳回执落库锚（assistant_messages id）＋写回目标（vol_no/draft） */
-  cardId?: string;
-  projectId?: string;
-  /** draft | adopted | stale（过目采纳才写回——writing-assistant spec 硬契约） */
-  status?: "draft" | "adopted" | "stale";
-};
-
-/** 产物卡目标键（同目标才判 stale——ChatDock 同款） */
-function cardTargetKey(kind: string, payload: unknown): string {
-  const d = (payload ?? {}) as Record<string, unknown>;
-  if (d.vol_no != null) return `vol-${d.vol_no}`;
-  if (typeof d.ref === "string" && d.ref) return d.ref;
-  if (typeof d.entry_id === "string" && d.entry_id) return d.entry_id;
-  if (typeof d.chapter_ref === "string" && d.chapter_ref) return d.chapter_ref;
-  // 设定字段卡按字段判 stale（简介三候选/题材目录/世界格）；原先一律按 kind="text"
-  // 会把不同字段的卡互相标旧（c-agent-intro-card-adopt）。
-  if (typeof d.stype === "string" && d.stype && typeof d.field === "string" && d.field) {
-    return `${d.stype}.${d.field}`;
-  }
-  return kind;
-}
+/** 产物卡数据形状见 protocol.ts（ArtifactCardData/cardTargetKey 已迁出） */
 
 const PAGE_LABELS: Record<string, string> = {
   volume: "卷纲",
@@ -1676,6 +1638,61 @@ export function Aui2Dock({
   const markAdopted = useCallback((cardId: string) => {
     adoptedTargetsRef.current.add(cardId);
   }, []);
+
+  /** 收口对账拉平（c-agent-card-protocol-unify 到达性兜底）：实况流中途丢失的
+   * 卡面事件（授权卡/产物卡/计划）在流收口时刻按会话档案补齐——吞流从「永久丢」
+   * 降级为「收口时补」。只补缺失：条目 id＋卡锚（gateId/cardId——live 与回放
+   * id 命名空间不同，须双键去重）任一命中即跳过，已存在条目不覆盖（本地实时
+   * 渲染保留原貌）。正文行不参与（server id ≠ 本地气泡 id，回填必重复）。
+   * 切页签竞态：threadUp 落 threadKeyRef.current，发起时线程已换即放弃（切回
+   * 时的回放路径本就会补）。失败静默——拉平不阻塞收口。 */
+  const reconcileFromServer = useCallback(
+    (threadKey: string) => {
+      void (async () => {
+        try {
+          const sess = await loadAssistantSession(projectId, threadKey);
+          if (threadKeyRef.current !== threadKey) return;
+          const bucket = mirrorRef.current.get(threadKey) ?? [];
+          const seenIds = new Set(bucket.map((e) => e.id));
+          const seenGateIds = new Set<string>();
+          const seenCardIds = new Set<string>();
+          for (const e of bucket) {
+            for (const c of e.cards ?? []) {
+              const d = c.data as { gateId?: string; cardId?: string };
+              if (c.code === "gate" && d.gateId) seenGateIds.add(d.gateId);
+              if (c.code === "artifact" && d.cardId) seenCardIds.add(d.cardId);
+            }
+          }
+          for (const m of sess.messages ?? []) {
+            const entries = mapReplayMessage(m as ReplayMsg, {
+              projectId,
+              hasAdoptedTarget: (key) =>
+                [...cardTargetsRef.current.entries()].some(
+                  ([mid, k]) => k === key && adoptedTargetsRef.current.has(mid),
+                ),
+              registerTarget: (id, key) => cardTargetsRef.current.set(id, key),
+              markAdopted,
+            });
+            for (const entry of entries ?? []) {
+              if (seenIds.has(entry.id)) continue;
+              const cards = entry.cards ?? [];
+              const gateId = (cards[0]?.data as { gateId?: string } | undefined)?.gateId;
+              const cardId = (cards[0]?.data as { cardId?: string } | undefined)?.cardId;
+              if (gateId && seenGateIds.has(gateId)) continue;
+              if (cardId && seenCardIds.has(cardId)) continue;
+              threadUp(entry);
+              seenIds.add(entry.id);
+              if (gateId) seenGateIds.add(gateId);
+              if (cardId) seenCardIds.add(cardId);
+            }
+          }
+        } catch {
+          /* 静默——拉平失败不阻塞收口 */
+        }
+      })();
+    },
+    [projectId, threadUp, markAdopted],
+  );
   const refreshDomain = useCallback(
     (domain: "settings" | "chapters" | "volumes") => {
       onEffects?.([{ action: "refresh", domain }]);
@@ -1917,80 +1934,33 @@ export function Aui2Dock({
               if (m.role === "assistant") suppressLegacyTrace = Boolean(procCards);
               serverCount += 1;
               estCharsRef.current += m.content.length;
-            } else if (m.cardKind === "gate" && m.role === "assistant") {
-              // 历史授权卡＝已过期（待决授权不跨重启——重发指令即可）
-              const auth = ((m.payload ?? {}) as Record<string, unknown>).pending_gate as
-                | Record<string, unknown>
-                | undefined;
-              if (auth) {
-                flushTrace();
-                pushEntry({
-                  id: String(m.id ?? uuid()),
-                  role: "assistant",
-                  content: "",
-                  msgStatus: "finished",
-                  cards: [
-                    {
-                      code: "gate",
-                      data: {
-                        gateId: String(auth.gate_id ?? ""),
-                        preview: auth.preview ?? {},
-                        humanOnly: Boolean(auth.humanOnly),
-                        projectId,
-                        expired: true,
-                      },
-                    },
-                  ],
-                });
-              }
-            } else if (m.cardKind && m.role === "assistant") {
-              // 历史产物卡：回执落库的 adopted 态回显（重开书徽标不丢）
-              flushTrace();
-              const payload = (m.payload ?? {}) as Record<string, unknown>;
-              const card = (payload.card ?? payload) as Record<string, unknown>;
-              const isAdopted = m.status === "adopted";
-              const mid = String(m.id ?? uuid());
-              const cardData: ArtifactCardData = {
-                kind: m.cardKind,
-                payload: card,
-                cardId: String((payload as { cardId?: string }).cardId ?? mid),
+            } else {
+              // 卡面行翻译走单一映射（c-agent-card-protocol-unify）：授权卡三
+              // 形状（canonical/legacy 审计/legacy 前端口径）、历史产物卡、计划
+              // 快照——与 live 共用 protocol.ts；gate 行此前匹配从未存在的形状
+              // ＝回放必丢卡（真机实锤），今起三形状全渲染已失效授权卡
+              const cardEntries = mapReplayMessage(m as ReplayMsg, {
                 projectId,
-                status: isAdopted ? "adopted" : "draft",
-              };
-              if (isAdopted) adoptedTargetsRef.current.add(mid);
-              cardTargetsRef.current.set(mid, cardTargetKey(cardData.kind, card));
-              flushTrace();
-              pushEntry({
-                id: mid,
-                role: "assistant",
-                content: "",
-                msgStatus: "finished",
-                cards: [{ code: "artifact", data: cardData }],
+                hasAdoptedTarget: (key) =>
+                  [...cardTargetsRef.current.entries()].some(
+                    ([mid, k]) => k === key && adoptedTargetsRef.current.has(mid),
+                  ),
+                registerTarget: (id, key) => cardTargetsRef.current.set(id, key),
+                markAdopted: (id) => adoptedTargetsRef.current.add(id),
               });
-              serverCount += 1;
-            } else if (m.role === "event" && m.cardKind === "plan") {
-              // 计划快照回放（c-agent-action-contract）：同一计划 id 原地覆盖，
-              // 取最新快照；旧前端对空 content event 行本就直接跳过
-              const plan = (m.payload as { plan?: PlanCardData["plan"] })?.plan;
-              if (plan) {
+              if (cardEntries) {
                 flushTrace();
-                pushEntry({
-                  id: `plan-${plan.id ?? "current"}`,
-                  role: "assistant",
-                  content: "",
-                  msgStatus: "finished",
-                  cards: [{ code: "plan", data: { plan } }],
-                });
-                serverCount += 1;
+                for (const entry of cardEntries) pushEntry(entry);
+                serverCount += cardEntries.length;
+              } else if ((m.role === "tool" || m.role === "event") && m.content?.trim()) {
+                if (!suppressLegacyTrace) {
+                  if (!pendingTrace)
+                    pendingTrace = { id: `trace-${m.id}`, data: { thinking: "", steps: [], live: true } };
+                  pendingTrace.data.steps.push(m.content.trim());
+                }
               }
-            } else if ((m.role === "tool" || m.role === "event") && m.content?.trim()) {
-              if (!suppressLegacyTrace) {
-                if (!pendingTrace)
-                  pendingTrace = { id: `trace-${m.id}`, data: { thinking: "", steps: [], live: true } };
-                pendingTrace.data.steps.push(m.content.trim());
-              }
+              // 空 event 行（授权挂起载荷等）不进流
             }
-            // 空 event 行（授权挂起载荷等）不进流
           }
           flushTrace();
           // 装载期间产生的活体消息补放（服务端历史之后；夹具/真机都不丢）
@@ -2150,6 +2120,45 @@ export function Aui2Dock({
                 }));
               }
             };
+            // 卡面事件先走单一映射（c-agent-card-protocol-unify）：permission_
+            // required/gate/artifact/plan/run_end/error 的卡面构造全在 protocol.ts
+            // （live/replay 共用）；null＝过程事件（narration/thinking/step 等）
+            // 落回本链。随动 flag（等待批准/停表/effects 缓存）保持 dock 侧执行。
+            const mapped = mapLiveCardEvent(e as Record<string, unknown>, {
+              projectId,
+              assistantId,
+              hasAdoptedTarget: (key) =>
+                [...cardTargetsRef.current.entries()].some(
+                  ([mid, k]) => k === key && adoptedTargetsRef.current.has(mid),
+                ),
+              registerTarget: (id, key) => cardTargetsRef.current.set(id, key),
+            });
+            if (mapped) {
+              for (const entry of mapped.entries) threadUp(entry);
+              if (mapped.gateWaiting) {
+                upsertProc(assistantId, (s) => ({ ...s, waiting: true }));
+              }
+              if (mapped.errorEnd) {
+                // 错误收尾：进度行停表标失败（卡面已由 mapper 产出）
+                upsertProc(assistantId, (s) => ({
+                  ...s,
+                  live: false,
+                  endedAt: Date.now(),
+                  failed: true,
+                  items: s.items.map((it) =>
+                    it.kind === "thinking"
+                      ? { ...it, live: false }
+                      : it.running
+                        ? { ...it, running: false, interrupted: true }
+                        : it,
+                  ),
+                }));
+              }
+              if (mapped.effects) {
+                pendingEffectsRef.current = mapped.effects;
+              }
+              return;
+            }
             if (e.type === "narration_delta") {
               markReplying();
               const chunk = String(e.text ?? "");
@@ -2343,40 +2352,6 @@ export function Aui2Dock({
               // 不得带进下一步的前缀对账——否则下一步收口整段被误判「非覆盖」，
               // 已流 delta 与整段 narration 双份上屏（回归钉实锤）。
               deltaTailRef.current = "";
-            } else if (e.type === "plan" && e.plan) {
-              // 计划快照实时更新（c-agent-action-contract）：同一计划原地翻态
-              const plan = e.plan as PlanCardData["plan"];
-              threadUp({
-                id: `plan-${plan.id ?? "current"}`,
-                role: "assistant",
-                content: "",
-                msgStatus: "finished",
-                cards: [{ code: "plan", data: { plan } }],
-              });
-            } else if (e.type === "run_end") {
-              // run_end 携带本轮写操作 effects → 缓存待 onDone 回调宿主
-              if (Array.isArray(e.effects)) {
-                pendingEffectsRef.current = e.effects;
-              }
-              // 收口安全网后的最终计划快照（active 已降级）＋未完成计数
-              if (e.plan) {
-                const plan = e.plan as PlanCardData["plan"];
-                threadUp({
-                  id: `plan-${plan.id ?? "current"}`,
-                  role: "assistant",
-                  content: "",
-                  msgStatus: "finished",
-                  cards: [
-                    {
-                      code: "plan",
-                      data: {
-                        plan,
-                        incomplete: Number(e.planIncomplete ?? 0),
-                      },
-                    },
-                  ],
-                });
-              }
             } else if (e.type === "effect") {
               // 即时 effect（c-agent-nav：navigate 中途翻页）——直接回调宿主；
               // 不进镜像不落库（活体事件，历史回放不 teleport）
@@ -2393,131 +2368,9 @@ export function Aui2Dock({
               apiRef.current?.removeAllMessages();
               estCharsRef.current = 0;
               setCtx(null);
-            } else if (e.type === "artifact") {
-              // 产物卡＝独立卡消息（cardConfig 按 code 渲染 CardBody 原卡面）；
-              // 同目标旧卡标 stale（过目采纳链：一目标一版有效）
-              const payload = (e.payload ?? {}) as Record<string, unknown>;
-              const cardData: ArtifactCardData = {
-                kind: String(e.kind ?? payload.kind ?? "text"), // kind 在事件层（后端契约；payload.kind 兼容旧桩）
-                payload,
-                cardId: e.cardId ? String(e.cardId) : undefined,
-                projectId,
-                status: "draft",
-              };
-              const cardId = String(e.cardId ?? uuid());
-              const targetKey = cardTargetKey(cardData.kind, payload);
-              // 同目标已有 adopted 卡 → 新卡到货即标 stale「旧版」（旧卡保持已采纳；
-              // stale 卡仍可再采纳＝替换写回——ChatDock 语义）
-              const hasAdoptedSameTarget = [...cardTargetsRef.current.entries()].some(
-                ([mid, key]) => key === targetKey && adoptedTargetsRef.current.has(mid),
-              );
-              if (hasAdoptedSameTarget) cardData.status = "stale";
-              cardTargetsRef.current.set(cardId, targetKey);
-              threadUp({
-                id: cardId,
-                role: "assistant",
-                content: "",
-                msgStatus: "finished",
-                cards: [{ code: "artifact", data: cardData }],
-              });
-            } else if (e.type === "permission_required") {
-              // 写授权卡（write_gate 停车）：gateId/preview/humanOnly 全在事件顶层
-              threadUp({
-                id: String(e.gateId ?? uuid()),
-                role: "assistant",
-                content: "",
-                msgStatus: "finished",
-                cards: [
-                  {
-                    code: "gate",
-                    data: {
-                      gateId: String(e.gateId ?? ""),
-                      preview: e.preview ?? {},
-                      humanOnly: Boolean(e.humanOnly),
-                      projectId,
-                    },
-                  },
-                ],
-              });
-              if (e.gateId) {
-                upsertProc(assistantId, (s) => ({ ...s, waiting: true }));
-              }
-            } else if (e.type === "gate") {
-              // 系统提示类 gate（no_key/client_error——无 gateId 带 message）：
-              // 引导语按助手话术呈现，SHALL NOT 兜进授权卡渲染成空预览卡
-              if (!e.gateId && !e.refusal && (e.message || e.reason)) {
-                const action = String((e as Record<string, unknown>).action ?? "");
-                threadUp({
-                  id: `sys-${assistantId}`,
-                  role: "assistant",
-                  content: String(e.message ?? e.reason ?? ""),
-                  ...(action
-                    ? {
-                        cards: [
-                          {
-                            code: "sys_action",
-                            data: { action, label: "去配模型" },
-                          },
-                        ],
-                      }
-                    : {}),
-                });
-                return;
-              }
-              // 权益引导（无 gateId 的 gate 事件）：引导语按助手话术呈现
-              if (e.refusal && !e.gateId) {
-                threadUp({
-                  id: `up-${assistantId}`,
-                  role: "assistant",
-                  content: String(e.refusal ?? ""),
-                });
-                return;
-              }
-              // 授权卡＝独立卡消息（允许/拒绝流内批复）
-              threadUp({
-                id: String(e.gateId ?? uuid()),
-                role: "assistant",
-                content: "",
-                msgStatus: "finished",
-                cards: [
-                  {
-                    code: "gate",
-                    data: {
-                      gateId: String(e.gateId ?? ""),
-                      preview: (e as Record<string, unknown>).preview ?? {},
-                      humanOnly: Boolean((e as Record<string, unknown>).humanOnly),
-                      projectId,
-                    },
-                  },
-                ],
-              });
-              if (e.gateId) {
-                upsertProc(assistantId, (s) => ({ ...s, waiting: true }));
-              }
-            } else if (e.type === "error") {
-              // 错误卡收尾（保留已产出内容——错误独立成卡不覆写正文）；
-              // 进度行同步停表标「已停止」
-              upsertProc(assistantId, (s) => ({
-                ...s,
-                live: false,
-                endedAt: Date.now(),
-                failed: true,
-                items: s.items.map((it) =>
-                  it.kind === "thinking"
-                    ? { ...it, live: false }
-                    : it.running
-                      ? { ...it, running: false, interrupted: true }
-                      : it,
-                ),
-              }));
-              threadUp({
-                id: `err-${assistantId}`,
-                role: "assistant",
-                content: "",
-                msgStatus: "finished",
-                cards: [{ code: "error", data: { message: String(e.message ?? "") } }],
-              });
             }
+            // 其余卡面事件（artifact/permission_required/gate/error/plan/run_end）
+            // 已在链首由 mapLiveCardEvent 处理——此处不再有形状判断
           },
           onError: (msg) => {
             // 错误卡收尾（已产出内容保留在原气泡——错误独立成卡）
@@ -2540,7 +2393,7 @@ export function Aui2Dock({
               role: "assistant",
               content: "",
               msgStatus: "finished",
-              cards: [{ code: "error", data: { message: msg } }],
+              cards: [errorCard(msg)],
             });
             // 断网/停止：结算本 run 的可见写入，清空 effects，避免悬挂/误刷新。
             const failedWrites = pendingVisibleWritesRef.current;
@@ -2550,6 +2403,8 @@ export function Aui2Dock({
             setStreaming(false);
             onStreamingChange?.(false);
             abortRef.current = null;
+            // 到达性兜底：实况丢失的卡面事件（如授权卡）按会话档案补齐
+            reconcileFromServer(threadKeyRef.current);
           },
           onDone: () => {
             const cur = mirrorRef.current
@@ -2597,11 +2452,13 @@ export function Aui2Dock({
             void Promise.allSettled(writes).then(() => {
               if (effects.length > 0 && onEffects) onEffects(effects);
             });
+            // 到达性兜底：实况丢失的卡面事件（如授权卡）按会话档案补齐
+            reconcileFromServer(threadKeyRef.current);
           },
         },
       );
     },
-    [projectId, page, scope.chapterRef, pageUnsaved, getPageProse, upsertProc, onStreamingChange, onEffects, onEffect, streamSettingsField, streamChapterFields, streamVolumeFields],
+    [projectId, page, scope.chapterRef, pageUnsaved, getPageProse, upsertProc, onStreamingChange, onEffects, onEffect, streamSettingsField, streamChapterFields, streamVolumeFields, reconcileFromServer],
   );
 
   // 面板「让助手办」自动提交（c-agent-panel-consolidate）：seq 消费一次即记账
@@ -2628,7 +2485,7 @@ export function Aui2Dock({
       role: "assistant",
       content: "",
       msgStatus: "finished",
-      cards: [{ code: "error", data: { message } }],
+      cards: [errorCard(message)],
     });
   }, [hostNotice, threadUp]);
 
