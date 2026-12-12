@@ -20,7 +20,7 @@ from pathlib import Path  # noqa: E402
 import pytest  # noqa: E402
 
 _tmp_root = tempfile.mkdtemp(prefix="ai-novel-gate-fixture-")
-_tmp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_tmp_db = tempfile.NamedTemporaryFile(suffix="_gate_fixture.db", delete=False)  # noqa: SIM115
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_tmp_db.name}"
 os.environ["DATA_ROOT"] = _tmp_root
 

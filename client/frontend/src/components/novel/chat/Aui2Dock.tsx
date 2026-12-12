@@ -70,7 +70,6 @@ import { CardBody, _clip } from "./CardBody";
 import {
   cardTargetKey,
   errorCard,
-  gateCardData,
   mapLiveCardEvent,
   mapReplayMessage,
   type ArtifactCardData,

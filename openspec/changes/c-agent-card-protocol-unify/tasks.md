@@ -22,7 +22,7 @@
 
 ## 5. 到达性兜底：收口拉平（commit ②）
 
-- [x] 5.1 `chatApi` onDone/onError 收口后调 `loadAssistantSession(thread)`，与 mirrorRef 按 id diff 只补缺失条目（走 `mapReplayMessage`，已存在 id 不覆盖）；失败静默跳过（.catch）。验证：vitest 模拟「实况丢 permission_required 事件＋正常 run_end」→ 收口后镜像中出现 gate 卡条目。
+- [x] 5.1 `chatApi` onDone/onError 收口后调 `loadAssistantSession(thread)`，与 mirrorRef 按 id diff 只补缺失条目（走 `mapReplayMessage`，已存在 id 不覆盖）；失败静默跳过（.catch）。验证：vitest 模拟「实况丢 permission_required 事件＋正常 run_end」→ 收口后对话流补出已失效授权卡（Aui2Dock.test.tsx「收口拉平」两钉：丢卡补齐 ✓＋同 gateId 去重不重复补 ✓，2312 全量绿）。
 
 ## 6. 测试与门禁回归
 

@@ -313,8 +313,101 @@ describe("Aui2Dock 流式契约", () => {
     );
   });
 
-  it("错误收尾上抛流式结束（保留已产出由 e2e 真浏览器钉——jsdom 不渲染 live 文本气泡）", async () => {
-    const onStreamingChange = vi.fn();
+  it("收口拉平：实况丢 permission_required 事件，onDone 后按会话档案补出已失效授权卡（tasks.md 5.1 钉）", async () => {
+    // 初始回放为空线程；实况流被吞卡后，会话档案才出现 canonical 授权卡行
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([]));
+    render(<Aui2Dock projectId="p1" page="工作台 · 章节" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    // 实况流丢卡：只有 run_start/run_end，permission_required 从未到达
+    sse.drive({ type: "run_start", runId: "r-rc" });
+    // 档案里服务端已落库该卡（_consume 正常落库、实况却被吞——真机场景同构）
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess([
+        { id: "u1", role: "user", content: "可以", page: "ch:prose" },
+        {
+          id: "m30",
+          role: "event",
+          content: "",
+          page: "ch:prose",
+          cardKind: "gate",
+          status: "done",
+          payload: {
+            authorization_card: {
+              gateId: "g-rc1",
+              preview: { tool: "add_chapter", args: { volume_ref: "vol-1", title: "落定" } },
+              humanOnly: false,
+              reason: "默认档每写必确认",
+            },
+          },
+        },
+      ]),
+    );
+    sse.done();
+    // 收口对账拉平后：档案里的授权卡以已失效态补进对话流
+    await waitFor(() =>
+      expect(screen.getByText(/这张授权单已过期/)).toBeTruthy(),
+    );
+  });
+
+  it("收口拉平去重：live 已渲染同 gateId 授权卡时收口不重复补卡", async () => {
+    // 初始回放为空线程；live 停车渲染活卡后，会话档案才出现同 gateId 行
+    // （服务端 _consume 落库在事件下发之后——真实时序同构）
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([]));
+    render(<Aui2Dock projectId="p1" page="工作台 · 章节" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    // 实况正常到达：live 渲染活卡面（无 expired 文案）
+    sse.drive({
+      type: "permission_required",
+      gateId: "g-dup",
+      preview: { tool: "add_chapter", args: { volume_ref: "vol-1" } },
+      humanOnly: false,
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-card")).toBeTruthy(),
+    );
+    // 初始装载已完成（活卡就位＋容量条更新过一轮）——此后换档案 mock 才不影响装载
+    await new Promise((r) => setTimeout(r, 50));
+    // 档案出现同 gateId 行（收口拉平将读到的服务端状态）
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess([
+        {
+          id: "m30",
+          role: "event",
+          content: "",
+          page: "ch:prose",
+          cardKind: "gate",
+          status: "done",
+          payload: {
+            authorization_card: {
+              gateId: "g-dup",
+              preview: { tool: "add_chapter", args: { volume_ref: "vol-1" } },
+              humanOnly: false,
+              reason: "默认档每写必确认",
+            },
+          },
+        },
+      ]),
+    );
+    sse.done();
+    // 收口拉平按 gateId 去重——档案同卡不补：不出现「已过期」翻面，
+    // auth 卡仍恰一张且带活按钮
+    await waitFor(() =>
+      expect(chatApiState.loadAssistantSession.mock.calls.length).toBeGreaterThanOrEqual(2),
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    const authCards = screen.queryAllByTestId("aui2-auth-card");
+    expect(authCards).toHaveLength(1);
+    expect(screen.queryByText(/这张授权单已过期/)).toBeNull();
+    expect(screen.getByTestId("aui2-gate-approve")).toBeTruthy();
+  });
+
+  it("错误收尾上抛流式结束（保留已产出由 e2e 真浏览器钉——jsdom 不渲染 live 文本气泡）", async () => {    const onStreamingChange = vi.fn();
     render(
       <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} onStreamingChange={onStreamingChange} />,
     );
