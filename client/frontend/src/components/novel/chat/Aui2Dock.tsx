@@ -1594,8 +1594,27 @@ export function Aui2Dock({
     const localAbort = abortRef.current;
     stopAssistantRun(projectId, threadKeyRef.current).catch(() => localAbort?.());
   }, [projectId]);
-  /** 流式中（chat-stop 显隐；与 onStreamingChange 同源） */
+  /** 流式中（与 onStreamingChange 同源；驱动输入框发送键→方框停止键，见下） */
   const [streaming, setStreaming] = useState(false);
+  // 停止钮进输入框（12-12 真机反馈：顶栏「停止」够不着、反手型惯例——发送键
+  // 在流式中翻成方框停止键才对）。streaming → ChatAnywhere Sender 内建 loading
+  // 语义（loading=true 渲染 ■ 停止键，点击走 onStop 协同取消）单向同步；ref
+  // 未就绪（挂载竞速）按帧重试有上限。收口/打断翻回发送键同走此 effect。
+  useEffect(() => {
+    let raf = 0;
+    let tries = 120;
+    const apply = (api: ChatAnywhereRef) => api.setLoading(streaming);
+    const kick = () => {
+      const api = apiRef.current;
+      if (api) apply(api);
+      else if (tries > 0) {
+        tries -= 1;
+        raf = requestAnimationFrame(kick);
+      }
+    };
+    kick();
+    return () => cancelAnimationFrame(raf);
+  }, [streaming]);
   /** 复制对话反馈（c-chat-copy）：「已复制 ✓」驻留 1.6s 后还原；写不进剪贴板
    *  静默还原（AiCardModal 提示词复制同款口径）。倒计时挂 handler 内——卸载后
    *  setState 为 React 18 安全 no-op，无需 effect 清理。 */
@@ -2074,6 +2093,9 @@ export function Aui2Dock({
       deltaTailRef.current = "";
       setStreaming(true);
       onStreamingChange?.(true);
+      // 停止点击已把 Sender loading 翻回 false 而 streaming 还没收口时再发——
+      // 上面 effect 不重跑（deps 恒真），这里显式翻回方框停止键
+      apiRef.current?.setLoading(true);
       // hint 一次性（c-agent-writing-flow-context）：spec 语义＝「tool_hint 随下一次
       // 发送携带」（assistant-chat-ui）——读走即清，不得随后续消息重放强制执行旧工具。
       const pendingHint = pendingHintRef.current;
@@ -2628,17 +2650,7 @@ export function Aui2Dock({
           >
             {copiedAll ? "已复制 ✓" : "复制对话"}
           </button>
-          {streaming && (
-            <button
-              type="button"
-              className="cd-btn"
-              data-testid="chat-stop"
-              title="停止生成（已产出保留）"
-              onClick={() => stopRun()}
-            >
-              停止
-            </button>
-          )}
+          {/* 停止键已收进输入框（发送键流式中翻 ■，12-12 真机反馈拍板） */}
           {onCloseDrawer && (
             <button
               type="button"
