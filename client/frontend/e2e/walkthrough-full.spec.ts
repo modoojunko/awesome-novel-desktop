@@ -191,12 +191,16 @@ test.describe("全场景走查", () => {
     await page.locator(".mtab", { hasText: "写作" }).click();
     await page.waitForSelector('[data-testid="aui2-dock"]');
     await sendViaDock(page, "一直说");
-    await page.waitForSelector('[data-testid="chat-stop"]', { timeout: 5000 });
+    // 发送键翻方框停止键（输入框内；顶栏停止已退役 12-12）
+    const stopBtn = page
+      .getByTestId("aui2-dock")
+      .locator('button[class*="loading-button"]');
+    await stopBtn.waitFor({ state: "visible", timeout: 5000 });
     shot(page, "F1-stop-visible");
-    await page.click('[data-testid="chat-stop"]');
+    await stopBtn.click();
     await page.waitForTimeout(1000);
     shot(page, "F2-stopped");
-    await expect(page.getByTestId("chat-stop")).toBeHidden();
+    await expect(stopBtn).toBeHidden();
     await restore();
   });
 

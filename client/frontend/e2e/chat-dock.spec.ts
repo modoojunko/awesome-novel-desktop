@@ -724,11 +724,14 @@ test.describe("chat-dock 界面测试（c-writing-agent 批G）", () => {
   test("⑩停止：run 收口且可再发（全链慢桩）", async ({ page }) => {
     const { restore, token } = await setupSession(page, "max");
     await seedBook(page, token, `e2e-agt-stop-${Date.now()}`);
-    // 桩「慢慢来」延迟 3s——窗口内出停止钮
+    // 桩「慢慢来」延迟 3s——发送键翻方框停止键（输入框内；顶栏停止已退役）
+    const stopBtn = page
+      .getByTestId("aui2-dock")
+      .locator('button[class*="loading-button"]');
     await sendViaDock(page, "慢慢来");
-    await expect(page.getByTestId("chat-stop")).toBeVisible({ timeout: 5000 });
-    await page.getByTestId("chat-stop").click();
-    await expect(page.getByTestId("chat-stop")).toBeHidden();
+    await expect(stopBtn).toBeVisible({ timeout: 5000 });
+    await stopBtn.click();
+    await expect(stopBtn).toBeHidden();
     // 可再发：默认分支直接收口
     await sendViaDock(page, "好了没");
     await expect(page.getByText("收到。")).toBeVisible({ timeout: 15000 });
