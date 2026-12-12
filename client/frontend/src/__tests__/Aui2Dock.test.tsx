@@ -256,6 +256,63 @@ describe("Aui2Dock 流式契约", () => {
     await waitFor(() => expect(screen.getByText(/已授权/)).toBeTruthy());
   });
 
+  it("历史授权卡回放（canonical 形状）：event+gate+authorization_card 渲染已失效卡——真机 12-12 丢卡回归钉", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess([
+        { id: "u1", role: "user", content: "可以", page: "ch:prose" },
+        {
+          id: "m30",
+          role: "event",
+          content: "",
+          page: "ch:prose",
+          cardKind: "gate",
+          status: "done",
+          payload: {
+            authorization_card: {
+              gateId: "7b47",
+              preview: { tool: "add_chapter", args: { volume_ref: "vol-1", title: "落定" } },
+              humanOnly: false,
+              reason: "默认档每写必确认",
+            },
+          },
+        },
+      ]),
+    );
+    render(<Aui2Dock projectId="p1" page="工作台 · 章节" scope={SCOPE} />);
+    // 旧回放分支只认「assistant+pending_gate」——真实落库从未有过该形状，
+    // 停车授权卡回放必静默消失（真机 12-12 实锤）。今起 canonical 行必须出卡。
+    await waitFor(() =>
+      expect(screen.getByText(/这张授权单已过期/)).toBeTruthy(),
+    );
+  });
+
+  it("历史授权卡回放（legacy 审计行）：event+pending_gate 无 cardKind 同样渲染已失效卡", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess([
+        {
+          id: "m29",
+          role: "event",
+          content: "",
+          page: "ch:prose",
+          cardKind: "",
+          status: "streaming",
+          payload: {
+            pending_gate: {
+              gate_id: "g9",
+              tool: "add_chapter",
+              preview: { tool: "add_chapter", args: { volume_ref: "vol-1" } },
+              human_only: false,
+            },
+          },
+        },
+      ]),
+    );
+    render(<Aui2Dock projectId="p1" page="工作台 · 章节" scope={SCOPE} />);
+    await waitFor(() =>
+      expect(screen.getByText(/这张授权单已过期/)).toBeTruthy(),
+    );
+  });
+
   it("错误收尾上抛流式结束（保留已产出由 e2e 真浏览器钉——jsdom 不渲染 live 文本气泡）", async () => {
     const onStreamingChange = vi.fn();
     render(
