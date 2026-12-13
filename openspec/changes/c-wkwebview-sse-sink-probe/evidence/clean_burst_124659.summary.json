@@ -1,0 +1,1094 @@
+{
+ "shape": "clean",
+ "mode": "burst",
+ "rounds": 3,
+ "ts": "2026-12-13T12:46:59",
+ "server_total": 3476,
+ "client_total": 6959,
+ "server_type_dist": {
+  "run_start": 3,
+  "narration_delta": 3467,
+  "narration": 3,
+  "run_end": 3
+ },
+ "diff": {
+  "runs": {
+   "23b27bf46581": {
+    "server_n": 2,
+    "client_n": 2,
+    "missing_tail": [],
+    "clean": true
+   },
+   "-": {
+    "server_n": 3470,
+    "client_n": 3470,
+    "missing_tail": [],
+    "clean": true
+   },
+   "60dc5208dff9": {
+    "server_n": 2,
+    "client_n": 2,
+    "missing_tail": [],
+    "clean": true
+   },
+   "4da74fe28074": {
+    "server_n": 2,
+    "client_n": 2,
+    "missing_tail": [],
+    "clean": true
+   }
+  },
+  "server_total": 3476,
+  "client_total": 3476
+ },
+ "sample_head": [
+  {
+   "ts": "2026-12-13 12:39:02",
+   "raw": "2026-12-13 12:39:02,989 INFO assistant.router event=assistant_sse_out n=1 type=run_start run=23b27bf46581 step=- bytes=54",
+   "n": "1",
+   "type": "run_start",
+   "run": "23b27bf46581",
+   "step": "-",
+   "bytes": "54"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,021 INFO assistant.router event=assistant_sse_out n=2 type=narration_delta run=- step=- bytes=57",
+   "n": "2",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "57"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,072 INFO assistant.router event=assistant_sse_out n=3 type=narration_delta run=- step=- bytes=70",
+   "n": "3",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "70"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,124 INFO assistant.router event=assistant_sse_out n=4 type=narration_delta run=- step=- bytes=62",
+   "n": "4",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "62"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,175 INFO assistant.router event=assistant_sse_out n=5 type=narration_delta run=- step=- bytes=62",
+   "n": "5",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "62"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,226 INFO assistant.router event=assistant_sse_out n=6 type=narration_delta run=- step=- bytes=62",
+   "n": "6",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "62"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,278 INFO assistant.router event=assistant_sse_out n=7 type=narration_delta run=- step=- bytes=62",
+   "n": "7",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "62"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,330 INFO assistant.router event=assistant_sse_out n=8 type=narration_delta run=- step=- bytes=62",
+   "n": "8",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "62"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,382 INFO assistant.router event=assistant_sse_out n=9 type=narration_delta run=- step=- bytes=62",
+   "n": "9",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "62"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,434 INFO assistant.router event=assistant_sse_out n=10 type=narration_delta run=- step=- bytes=62",
+   "n": "10",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "62"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,486 INFO assistant.router event=assistant_sse_out n=11 type=narration_delta run=- step=- bytes=62",
+   "n": "11",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "62"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,538 INFO assistant.router event=assistant_sse_out n=12 type=narration_delta run=- step=- bytes=63",
+   "n": "12",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,589 INFO assistant.router event=assistant_sse_out n=13 type=narration_delta run=- step=- bytes=63",
+   "n": "13",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,641 INFO assistant.router event=assistant_sse_out n=14 type=narration_delta run=- step=- bytes=63",
+   "n": "14",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,693 INFO assistant.router event=assistant_sse_out n=15 type=narration_delta run=- step=- bytes=63",
+   "n": "15",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,745 INFO assistant.router event=assistant_sse_out n=16 type=narration_delta run=- step=- bytes=63",
+   "n": "16",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,797 INFO assistant.router event=assistant_sse_out n=17 type=narration_delta run=- step=- bytes=63",
+   "n": "17",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,871 INFO assistant.router event=assistant_sse_out n=18 type=narration_delta run=- step=- bytes=63",
+   "n": "18",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,902 INFO assistant.router event=assistant_sse_out n=19 type=narration_delta run=- step=- bytes=63",
+   "n": "19",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:03",
+   "raw": "2026-12-13 12:39:03,954 INFO assistant.router event=assistant_sse_out n=20 type=narration_delta run=- step=- bytes=63",
+   "n": "20",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,006 INFO assistant.router event=assistant_sse_out n=21 type=narration_delta run=- step=- bytes=63",
+   "n": "21",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,058 INFO assistant.router event=assistant_sse_out n=22 type=narration_delta run=- step=- bytes=63",
+   "n": "22",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,110 INFO assistant.router event=assistant_sse_out n=23 type=narration_delta run=- step=- bytes=63",
+   "n": "23",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,162 INFO assistant.router event=assistant_sse_out n=24 type=narration_delta run=- step=- bytes=63",
+   "n": "24",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,214 INFO assistant.router event=assistant_sse_out n=25 type=narration_delta run=- step=- bytes=63",
+   "n": "25",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,266 INFO assistant.router event=assistant_sse_out n=26 type=narration_delta run=- step=- bytes=63",
+   "n": "26",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,318 INFO assistant.router event=assistant_sse_out n=27 type=narration_delta run=- step=- bytes=63",
+   "n": "27",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,370 INFO assistant.router event=assistant_sse_out n=28 type=narration_delta run=- step=- bytes=63",
+   "n": "28",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,422 INFO assistant.router event=assistant_sse_out n=29 type=narration_delta run=- step=- bytes=63",
+   "n": "29",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,474 INFO assistant.router event=assistant_sse_out n=30 type=narration_delta run=- step=- bytes=63",
+   "n": "30",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,526 INFO assistant.router event=assistant_sse_out n=31 type=narration_delta run=- step=- bytes=63",
+   "n": "31",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,576 INFO assistant.router event=assistant_sse_out n=32 type=narration_delta run=- step=- bytes=63",
+   "n": "32",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,627 INFO assistant.router event=assistant_sse_out n=33 type=narration_delta run=- step=- bytes=63",
+   "n": "33",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,679 INFO assistant.router event=assistant_sse_out n=34 type=narration_delta run=- step=- bytes=63",
+   "n": "34",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,731 INFO assistant.router event=assistant_sse_out n=35 type=narration_delta run=- step=- bytes=63",
+   "n": "35",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,783 INFO assistant.router event=assistant_sse_out n=36 type=narration_delta run=- step=- bytes=63",
+   "n": "36",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,835 INFO assistant.router event=assistant_sse_out n=37 type=narration_delta run=- step=- bytes=63",
+   "n": "37",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,886 INFO assistant.router event=assistant_sse_out n=38 type=narration_delta run=- step=- bytes=63",
+   "n": "38",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,938 INFO assistant.router event=assistant_sse_out n=39 type=narration_delta run=- step=- bytes=63",
+   "n": "39",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  },
+  {
+   "ts": "2026-12-13 12:39:04",
+   "raw": "2026-12-13 12:39:04,990 INFO assistant.router event=assistant_sse_out n=40 type=narration_delta run=- step=- bytes=63",
+   "n": "40",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "63"
+  }
+ ],
+ "sample_tail": [
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,224 INFO assistant.router event=assistant_sse_out n=3437 type=narration_delta run=- step=- bytes=65",
+   "n": "3437",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,276 INFO assistant.router event=assistant_sse_out n=3438 type=narration_delta run=- step=- bytes=65",
+   "n": "3438",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,328 INFO assistant.router event=assistant_sse_out n=3439 type=narration_delta run=- step=- bytes=65",
+   "n": "3439",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,380 INFO assistant.router event=assistant_sse_out n=3440 type=narration_delta run=- step=- bytes=65",
+   "n": "3440",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,432 INFO assistant.router event=assistant_sse_out n=3441 type=narration_delta run=- step=- bytes=65",
+   "n": "3441",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,484 INFO assistant.router event=assistant_sse_out n=3442 type=narration_delta run=- step=- bytes=65",
+   "n": "3442",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,536 INFO assistant.router event=assistant_sse_out n=3443 type=narration_delta run=- step=- bytes=65",
+   "n": "3443",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,589 INFO assistant.router event=assistant_sse_out n=3444 type=narration_delta run=- step=- bytes=65",
+   "n": "3444",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,641 INFO assistant.router event=assistant_sse_out n=3445 type=narration_delta run=- step=- bytes=65",
+   "n": "3445",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,693 INFO assistant.router event=assistant_sse_out n=3446 type=narration_delta run=- step=- bytes=65",
+   "n": "3446",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,745 INFO assistant.router event=assistant_sse_out n=3447 type=narration_delta run=- step=- bytes=65",
+   "n": "3447",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,797 INFO assistant.router event=assistant_sse_out n=3448 type=narration_delta run=- step=- bytes=65",
+   "n": "3448",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,849 INFO assistant.router event=assistant_sse_out n=3449 type=narration_delta run=- step=- bytes=65",
+   "n": "3449",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,901 INFO assistant.router event=assistant_sse_out n=3450 type=narration_delta run=- step=- bytes=65",
+   "n": "3450",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:01",
+   "raw": "2026-12-13 12:45:01,953 INFO assistant.router event=assistant_sse_out n=3451 type=narration_delta run=- step=- bytes=65",
+   "n": "3451",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,006 INFO assistant.router event=assistant_sse_out n=3452 type=narration_delta run=- step=- bytes=65",
+   "n": "3452",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,058 INFO assistant.router event=assistant_sse_out n=3453 type=narration_delta run=- step=- bytes=65",
+   "n": "3453",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,110 INFO assistant.router event=assistant_sse_out n=3454 type=narration_delta run=- step=- bytes=65",
+   "n": "3454",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,162 INFO assistant.router event=assistant_sse_out n=3455 type=narration_delta run=- step=- bytes=65",
+   "n": "3455",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,214 INFO assistant.router event=assistant_sse_out n=3456 type=narration_delta run=- step=- bytes=65",
+   "n": "3456",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,265 INFO assistant.router event=assistant_sse_out n=3457 type=narration_delta run=- step=- bytes=65",
+   "n": "3457",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,318 INFO assistant.router event=assistant_sse_out n=3458 type=narration_delta run=- step=- bytes=65",
+   "n": "3458",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,370 INFO assistant.router event=assistant_sse_out n=3459 type=narration_delta run=- step=- bytes=65",
+   "n": "3459",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,422 INFO assistant.router event=assistant_sse_out n=3460 type=narration_delta run=- step=- bytes=65",
+   "n": "3460",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,474 INFO assistant.router event=assistant_sse_out n=3461 type=narration_delta run=- step=- bytes=65",
+   "n": "3461",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,526 INFO assistant.router event=assistant_sse_out n=3462 type=narration_delta run=- step=- bytes=65",
+   "n": "3462",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,578 INFO assistant.router event=assistant_sse_out n=3463 type=narration_delta run=- step=- bytes=65",
+   "n": "3463",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,630 INFO assistant.router event=assistant_sse_out n=3464 type=narration_delta run=- step=- bytes=65",
+   "n": "3464",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,682 INFO assistant.router event=assistant_sse_out n=3465 type=narration_delta run=- step=- bytes=65",
+   "n": "3465",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,734 INFO assistant.router event=assistant_sse_out n=3466 type=narration_delta run=- step=- bytes=65",
+   "n": "3466",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,787 INFO assistant.router event=assistant_sse_out n=3467 type=narration_delta run=- step=- bytes=65",
+   "n": "3467",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,839 INFO assistant.router event=assistant_sse_out n=3468 type=narration_delta run=- step=- bytes=65",
+   "n": "3468",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,891 INFO assistant.router event=assistant_sse_out n=3469 type=narration_delta run=- step=- bytes=65",
+   "n": "3469",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,943 INFO assistant.router event=assistant_sse_out n=3470 type=narration_delta run=- step=- bytes=65",
+   "n": "3470",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:02",
+   "raw": "2026-12-13 12:45:02,995 INFO assistant.router event=assistant_sse_out n=3471 type=narration_delta run=- step=- bytes=65",
+   "n": "3471",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:03",
+   "raw": "2026-12-13 12:45:03,047 INFO assistant.router event=assistant_sse_out n=3472 type=narration_delta run=- step=- bytes=65",
+   "n": "3472",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:03",
+   "raw": "2026-12-13 12:45:03,099 INFO assistant.router event=assistant_sse_out n=3473 type=narration_delta run=- step=- bytes=65",
+   "n": "3473",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:03",
+   "raw": "2026-12-13 12:45:03,151 INFO assistant.router event=assistant_sse_out n=3474 type=narration_delta run=- step=- bytes=65",
+   "n": "3474",
+   "type": "narration_delta",
+   "run": "-",
+   "step": "-",
+   "bytes": "65"
+  },
+  {
+   "ts": "2026-12-13 12:45:03",
+   "raw": "2026-12-13 12:45:03,169 INFO assistant.router event=assistant_sse_out n=3475 type=narration run=- step=- bytes=19714",
+   "n": "3475",
+   "type": "narration",
+   "run": "-",
+   "step": "-",
+   "bytes": "19714"
+  },
+  {
+   "ts": "2026-12-13 12:45:03",
+   "raw": "2026-12-13 12:45:03,175 INFO assistant.router event=assistant_sse_out n=3476 type=run_end run=4da74fe28074 step=- bytes=133",
+   "n": "3476",
+   "type": "run_end",
+   "run": "4da74fe28074",
+   "step": "-",
+   "bytes": "133"
+  }
+ ],
+ "client_sample_head": [
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743001,
+   "kind": "chunk",
+   "bytes": 54
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743001,
+   "kind": "event",
+   "detail": "run_start",
+   "run": "23b27bf46581",
+   "bytes": 52
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743291,
+   "kind": "chunk",
+   "bytes": 57
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743291,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 55
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743331,
+   "kind": "chunk",
+   "bytes": 318
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743331,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 60
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743331,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 60
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743331,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 60
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743331,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 60
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743331,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 60
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743331,
+   "kind": "chunk",
+   "bytes": 62
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743331,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 60
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743537,
+   "kind": "chunk",
+   "bytes": 62
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743537,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 60
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743541,
+   "kind": "chunk",
+   "bytes": 124
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743541,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 60
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743541,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 60
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743541,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743541,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743590,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743590,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743641,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743641,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743693,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743693,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743745,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743746,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743871,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743871,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743871,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743871,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743902,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743902,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743954,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136743954,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136744006,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136744006,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136744059,
+   "kind": "chunk",
+   "bytes": 63
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136744059,
+   "kind": "event",
+   "detail": "narration_delta",
+   "run": "-",
+   "bytes": 61
+  },
+  {
+   "received_at": "2026-12-13T04:39:12.880",
+   "novel_id": "c3082667-4517-422d-8799-5d9d1e6f1914",
+   "t": 1797136744111,
+   "kind": "chunk",
+   "bytes": 63
+  }
+ ]
+}
