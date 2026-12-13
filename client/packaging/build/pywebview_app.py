@@ -1236,6 +1236,137 @@ def check_backend_and_navigate(window, appdata, cfg: dict | None = None):
             log_line(appdata, "error page fallback also failed:\n" + traceback.format_exc())
 
 
+def _dump_dom_state(window, appdata) -> None:
+    """autodrive 失败现场 DOM 摘要（hash/标题/关键元素计数）——判读不靠猜。"""
+    try:
+        js = (
+            "(() => location.hash + ' | ' + (document.title || '') + "
+            "' | mtab=' + document.querySelectorAll('.mtab').length + "
+            "' | dock=' + document.querySelectorAll('[data-testid=\"aui2-dock\"]').length + "
+            "' | textarea=' + document.querySelectorAll('textarea').length + "
+            "' | login=' + (document.body.textContent || '').includes('登录'))()"
+        )
+        log_line(appdata, "autodrive DOM: " + str(window.evaluate_js(js)))
+    except Exception:
+        log_line(appdata, "autodrive DOM dump failed:\n" + traceback.format_exc())
+
+
+def start_matrix_autodrive(window, appdata):
+    """矩阵自动驱动线程（c-wkwebview-sse-sink-probe 诊断工装）。
+
+    SSE_MATRIX_AUTODRIVE 置 1 才在——生产/日常启动恒不设＝零行为。跑复现矩阵
+    （design D2）用：从壳层 evaluate_js 驱动**真产品链路**——点写作页签→往 dock
+    输入框注入消息（React 受控框须走原型 value setter + input 事件，Playwright
+    同款技法）→回车发送，chatApi→双端账本整链自己跑。合成事件 isTrusted=false，
+    Sender 若拒绝合成回车，evaluate_js 返回 'no-send'，由 runner 判死换手动。
+
+    env 契约（runner 注入）：
+      SSE_MATRIX_MSG     消息文本（缺省给一条能触发 add_chapter 的）
+      SSE_MATRIX_ROUNDS  轮数（缺省 1）
+      SSE_MATRIX_WAIT    轮间等待秒（缺省 360——tool_gate 停车 300s+收口余量）
+      SSE_MATRIX_BOOK    书 id——给则直跳 /novel/{id}（每轮冷装载，同 12-13 真机路径）
+    """
+
+    def _worker():
+        try:
+            import time as _t
+
+            msg = os.environ.get("SSE_MATRIX_MSG") or "帮我新增一章《探针验证章》。"
+            rounds = int(os.environ.get("SSE_MATRIX_ROUNDS") or "1")
+            wait_s = float(os.environ.get("SSE_MATRIX_WAIT") or "360")
+            book = os.environ.get("SSE_MATRIX_BOOK") or ""
+
+            def _eval(js: str) -> str:
+                # 安全带：瞬态 WebViewException（窗口事件竞态）不炸整轮，返回
+                # 错误标记让轮询照常重试
+                try:
+                    return str(window.evaluate_js(js))
+                except Exception as e:  # noqa: BLE001
+                    return "eval-error: " + str(e)[:80]
+
+            port = wait_for_server(appdata, timeout=60)
+            if not port:
+                log_line(appdata, "autodrive: backend NOT ready, abort")
+                return
+            # ① 先开任意页触发前端 boot＋useAuthHeal 自愈链。端口每启随机＝源每启
+            # 全新，localStorage 首启必空——直跳书页会被 route guard 弹回登录页，
+            # heal 写回 token 后也没人再导航（11:56 no-tab 实锤）。等 heal 完成
+            # 再二次导航，guard 这次放行。
+            window.load_url(f"http://127.0.0.1:{port}/")
+            healed = False
+            for _ in range(30):
+                if _eval("(localStorage.getItem('auth_token') || '') ? 'healed' : 'not-yet'") == "healed":
+                    healed = True
+                    break
+                _t.sleep(1)
+            log_line(appdata, f"autodrive: auth heal {'ok' if healed else 'TIMEOUT'}")
+            if not healed:
+                return
+            if book:
+                # HashRouter（main.tsx）书页＝hash 段；且**不能**用 load_url 跳：
+                # 纯 hash 变化的原生导航不触发 didFinishNavigation，pywebview 的
+                # loaded 事件被清掉后不再置位 → 后续 evaluate_js 全部等 20s 抛
+                # 「Main window failed to start」（12:02 实锤）。同文档改 hash
+                # 交给 HashRouter 的 hashchange 处理，页面生命周期不断。
+                _eval("window.location.hash = " + json.dumps(f"#/novel/{book}"))
+                log_line(appdata, f"autodrive: hash-navigated to novel {book}")
+            js_base = (
+                "(() => {"
+                "const tab = [...document.querySelectorAll('.mtab')]"
+                ".find(el => (el.textContent || '').includes('写作'));"
+                "if (tab) tab.click();"
+                "return tab ? 'tab-ok' : 'no-tab';"
+                "})()"
+            )
+            # ② 工作台渲染是异步的——tab 轮询出现再点，不赌固定 12s
+            tab_ok = False
+            for _ in range(20):
+                if _eval(js_base) == "tab-ok":
+                    tab_ok = True
+                    break
+                _t.sleep(1)
+            log_line(appdata, f"autodrive: 写作 tab {'ok' if tab_ok else 'NOT FOUND'}")
+            if not tab_ok:
+                _dump_dom_state(window, appdata)
+                return
+            js_send = (
+                "(() => {"
+                "const box = document.querySelector('[data-testid=\"aui2-dock\"] textarea');"
+                "if (!box) return 'no-input';"
+                "box.focus();"
+                "const setter = Object.getOwnPropertyDescriptor("
+                "HTMLTextAreaElement.prototype, 'value').set;"
+                "setter.call(box, " + json.dumps(msg) + ");"
+                "box.dispatchEvent(new Event('input', {bubbles: true}));"
+                "const opts = {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true};"
+                "box.dispatchEvent(new KeyboardEvent('keydown', opts));"
+                "box.dispatchEvent(new KeyboardEvent('keyup', opts));"
+                "return 'sent';"
+                "})()"
+            )
+            # ③ 每轮发送前轮询输入框就位（页签切换后 dock 渐进挂载）
+            for i in range(rounds):
+                sent = False
+                r = ""
+                for _ in range(10):
+                    r = _eval(js_send)
+                    if r == "sent":
+                        sent = True
+                        break
+                    _t.sleep(1)
+                log_line(appdata, f"autodrive round {i + 1}/{rounds}: {r}")
+                if not sent:
+                    _dump_dom_state(window, appdata)
+                    log_line(appdata, "autodrive: drive failed, stop (runner 换手动)")
+                    return
+                _t.sleep(wait_s)
+            log_line(appdata, f"autodrive: all {rounds} rounds dispatched")
+        except Exception:
+            log_line(appdata, "autodrive FAILED:\n" + traceback.format_exc())
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def ensure_loading_page(appdata: Path) -> str:
     """把加载 HTML 写入本地文件，返回 file:// URL"""
     loading_path = appdata / "loading.html"
@@ -1571,6 +1702,11 @@ def main():
         args=(window, runtime_dir, cfg),
         daemon=True,
     ).start()
+
+    # 矩阵自动驱动（c-wkwebview-sse-sink-probe）：诊断工装，env 不设恒零行为
+    if os.environ.get("SSE_MATRIX_AUTODRIVE") == "1":
+        log_line(runtime_dir, "matrix autodrive enabled (diagnostic build tooling)")
+        start_matrix_autodrive(window, runtime_dir)
 
     # mac 右键菜单恢复（c-chat-copy）：pywebview 非 debug 态清空右键菜单——复制入口
     # 断绝。必须在 start() 前打补丁：cocoa 平台模块此刻多半还没进 sys.modules
