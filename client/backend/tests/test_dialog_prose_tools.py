@@ -10,6 +10,8 @@ import json
 import tempfile
 import uuid
 
+from sqlalchemy import select
+
 from assistant.tools import ToolContext, _read_write_prompt
 from assistant.tools_cards import _draft_prose_plan
 from assistant.tools_kb import _kb_search_craft
@@ -140,6 +142,41 @@ def test_kb_search_craft_concept_校验():
     res = _run(_go())
     assert not res.ok
     assert "手法" in res.summary
+
+
+def test_kb_search_craft_非首章走stage接线不炸():
+    # 回归钉（真机 12-13 实锤，随车 #1195 引入）：非首章（无 ch1/golden3 章位
+    # 标签）走 plot_stage→章位接线分支，曾因 `from writing.write_block` 包名
+    # 打错（实际包名 write）整工具 ModuleNotFoundError: No module named 'writing'。
+    # 注意：库里有 ≥4 根主线章全局章号才 >3——只种 ch1+ch7 会把 ch7 算成全局
+    # 第 2 章（golden3→cur_pos=开头）咬不到坏分支，故种满 ch2..ch7。
+    async def _seed_ch2_7(novel_id: str) -> None:
+        async with async_session() as db:
+            vol = (
+                await db.execute(
+                    select(Volume).where(
+                        Volume.project_id == novel_id, Volume.volume_no == 1
+                    )
+                )
+            ).scalar_one()
+            for no in range(2, 8):
+                db.add(
+                    Chapter(
+                        project_id=novel_id, volume_id=vol.id, chapter_no=no,
+                        ref=f"vol-1-ch-{no}", title=f"第{no}章",
+                        summary=f"第{no}章概要", plot_stage="冲突初现",
+                    )
+                )
+            await db.commit()
+
+    _uid, novel_id, ctx, _ids = _run(_seed())
+    _run(_seed_ch2_7(novel_id))
+
+    async def _go():
+        return await _kb_search_craft(ctx, chapter_ref="vol-1-ch-7")
+
+    res = _run(_go())
+    assert res.ok
 
 
 def test_read_write_prompt_组装稿含本章素材():
