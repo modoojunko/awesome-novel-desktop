@@ -242,7 +242,13 @@ def _pull_client_ledger() -> list[dict]:
 
 
 def _diff(server: list[dict], client: list[dict]) -> dict:
-    """按 (runId, 事件序) 对拍。服务 n 序全局连续，客户端只到 flush 截点。"""
+    """按 (runId, 事件序) **逐条**对拍（内容+序，非仅数量）。
+
+    只比数量会把「中途缺行」（客户端漏中间某条但后续全到，长度相等）误判成
+    干净——而中途吞流正是本调查要抓的形态之一。判据三件套：
+    first_mismatch（同下标内容不符＝错位/中途缺行）＋missing_tail（客户端
+    截尾缺行）＋长度全等。服务 n 序全局连续，客户端只到 flush 截点。
+    """
     runs: dict[str, dict] = {}
     for s in server:
         r = runs.setdefault(s.get("run", "-"), {"server": [], "client": []})
@@ -254,16 +260,19 @@ def _diff(server: list[dict], client: list[dict]) -> dict:
     for run, r in runs.items():
         s_seq = [x.get("type") for x in r["server"]]
         c_seq = [x.get("detail") for x in r["client"]]
-        missing = (
-            [x.get("type") for x in r["server"][len(c_seq) :]]
-            if len(c_seq) < len(s_seq)
-            else []
+        first_mismatch = next(
+            (i for i, (a, b) in enumerate(zip(s_seq, c_seq, strict=False)) if a != b),
+            None,
         )
+        missing_tail = s_seq[len(c_seq) :] if len(c_seq) < len(s_seq) else []
         detail[run] = {
             "server_n": len(s_seq),
             "client_n": len(c_seq),
-            "missing_tail": missing,
-            "clean": not missing and len(c_seq) == len(s_seq),
+            "first_mismatch": first_mismatch,
+            "missing_tail": missing_tail,
+            "clean": (
+                first_mismatch is None and not missing_tail and len(c_seq) == len(s_seq)
+            ),
         }
     n_server_total = sum(d["server_n"] for d in detail.values())
     n_client_total = sum(d["client_n"] for d in detail.values())
@@ -341,7 +350,12 @@ def cmd_batch(args: argparse.Namespace) -> None:
     out.write_text(json.dumps(findings, ensure_ascii=False, indent=2), encoding="utf-8")
     _log(f"对拍：server={report['server_total']} client={report['client_total']}")
     for run, d in report["runs"].items():
-        flag = "干净" if d["clean"] else f"吞尾 {len(d['missing_tail'])} 条"
+        if d["clean"]:
+            flag = "干净"
+        elif d.get("first_mismatch") is not None:
+            flag = f"序列错位/中途缺行 @第{d['first_mismatch']}条"
+        else:
+            flag = f"吞尾 {len(d['missing_tail'])} 条"
         _log(f"  run={run}: server={d['server_n']} client={d['client_n']} → {flag}")
         if d["missing_tail"]:
             _log(f"    缺尾序列: {d['missing_tail'][:8]}")
