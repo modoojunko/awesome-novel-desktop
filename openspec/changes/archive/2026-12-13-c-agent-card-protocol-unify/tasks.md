@@ -30,7 +30,7 @@
 - [x] 6.2 既有 `Aui2Dock.test.tsx` 同步：gate 回放相关断言改指新形状；跑全文件绿。
 - [x] 6.3 全量门禁：`npm run design:lint`（C端）＋`npm run design:check`（C端，像素差 <0.2%——本变更预期零 delta）＋`npx tsc --noEmit`＋vitest 全量＋受影响 e2e（Aui2Dock/chat 相关 spec）通过。
 - [x] 6.4 回归小节结论（勾选时填实测输出）：design:lint / design:check 各场景像素差 / tsc / vitest / e2e 实际结论；不触共享段，design-cross 免（依据 proposal Design Impact 判定）。
-- [ ] 6.5 真机走查（随下版发灰度后）：重开真机「魔兽书」ch-prose 线程，确认《锁仓》授权卡以已失效态出现（预览完整、引导重新发起）；实况触发一次 add_chapter 停车确认 live 卡照常。
+- [x] 6.5 真机走查 ✔（12-13 本地构建 v0.49.25-3-gab4b7a4c 提前收，不用等灰度）：五条全过——①《锁仓》授权卡已失效态出现（ch-prose 回放 GET 留痕 10:07:55，canonical+legacy 双形状都渲染）；② live 停车→批准（approve 200 10:08:38）→add_chapter 落章（seq 36）→navigate 翻章→收口 9.5s（对比事发当天 315s 卡死）；③④⑤ 走查窗 Traceback/exception 计数 0。顺带验得：db 版本迁移新库名 11 书完整＋本地构建补 release.json 后登录回真端点。
 
 ## 7. 回归结论（6.4 实测）
 
