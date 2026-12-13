@@ -440,7 +440,7 @@ async def _kb_search_craft(
             except Exception:
                 cur_pos = ""
         if not cur_pos and ch is not None:
-            from writing.write_block import _stage_to_pos
+            from write.write_block import _stage_to_pos
 
             cur_pos = _stage_to_pos(str(getattr(ch, "plot_stage", "") or ""))
         from kb.concepts import normalize_emotion as _norm_emo
