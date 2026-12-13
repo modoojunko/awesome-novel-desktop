@@ -26,11 +26,13 @@
 - Given 世界面板全部为空
 - When 作者点「确认完成」
 - Then 后端返回未填写提示，面板停留且不标记已确认
+
 ### Requirement: 契约 v2 与读写归一化
 - PUT /settings/world SHALL 校验 WorldIn 契约：stage/power/cost ≤300 字、条目 value ≤200 字、key ≤20 字、factions ≤6 条、constraints ≤10 条、extra ≤50 条、history ≤100 条、拒绝控制字符；违规 SHALL 返回 400 并指明字段。
 - 唯一键口径（架构稿 §2.1 幂等键表【拍板】）：constraints 名目 SHALL 唯一（铁律是硬边界）；factions 仅对已命名势力查重（迁移映射的无名有注行豁免）；history/extra 名目 SHALL NOT 强制唯一（幂等靠 (key, origin)，同 key 不同来源合法并存）。
 - GET /settings/world SHALL 永远返回归一化 v2 形状并剥离 `_legacy`；v1 旧数据在读边界自动归一化，原值 SHALL 存入 `_legacy` 供回滚（保留一个版本周期）。
 - 旧十字段 SHALL 按映射表搬入且不丢字：geography.scenes→stage 段落并入；geography.climate/limits→extra「地理与风物」；politics.rule→extra「律法与刑罚」；politics.factions（自由文本）→factions[0]{name:"",note:原文}；politics.social→extra「社会与信仰」；politics.cost→extra「律法与刑罚」；rules.world→power；rules.society→extra「律法与刑罚」；rules.personal→cost。
+- **agent 字段级写 SHALL 与 PUT 走同一 WorldIn 契约**：`no_power` SHALL 以布尔落库，`history`/`factions`/`constraints`/`extra` SHALL 以条目数组落库；SHALL NOT 以 `str()` 字符串化后写入（字符串形态会让开关恒为开、列表读回为空）。条目字段写 SHALL 合并到现有条目：幂等键 constraints=key、factions=name、history/extra=(key, origin)，同幂等键不重复追加；空数组 SHALL 拒绝（要清空请回世界面板手动删）；授权卡 preview SHALL 按同一契约预校验，写不进去的值 SHALL NOT 弹卡。
 
 #### Scenario: 旧书升级不丢字
 - Given 一本旧书的世界 KV 为旧十字段
@@ -54,6 +56,12 @@
 - Given extra 中两条同名目条目
 - When PUT /settings/world
 - Then 返回 400 且错误指明重复的名目
+
+#### Scenario: agent 写开关与列表保留页面形态
+- Given 世界面板现实向开关当前为开、history 已有条目
+- When agent 经字段级写把 `no_power` 设为 false，并把 `history` 写成条目数组
+- Then 开关变关并保持关（不得因字符串 `"False"` 被归一为开）；GET 读回 history 为「旧条目＋新条目」（同幂等键不重复追加），SHALL NOT 因空数组清空；授权卡前后对比按「开/关」与条目行显示
+
 ### Requirement: 右栏 AI 五行
 - 右栏 SHALL 提供**六行**能力（原文「五行」为存量口径漂移，实现与「29 行」清点均为六行）：世界舞台/力量体系/力量的代价/势力/世界铁律（各答各题）+ 一致性体检；每行 SHALL 注明输入来源（世界舞台＝书名+简介+题材、力量体系＝01+题材+简介、代价＝02+简介、势力＝简介+历史旧账（若已写）、铁律＝01-05 已填内容+简介、体检＝简介+题材+01-05）。
 - 生成结果 SHALL 在**弹窗出卡**中呈现（文本/结构化卡；铁律与势力＝结构化卡），弹窗内「采纳 · 覆盖」（铁律/势力＝「采纳 · 合并」）才写回控件；确认后面板脚部 SHALL 出现回执（含差量文案）+ 一步撤销，回执只保留最后一次；面板内不再渲染格下结果区；**格头快捷钮（与右栏共用入口）结果去向相同**。弹窗内「换一个」SHALL 就地重新生成，**「最近 5 次」历史切换退役**。
@@ -95,6 +103,7 @@
 - Given 体检报告卡「简介 × 世界」行缺失并给「去补简介」出口
 - When 作者点该出口
 - Then 报告卡关闭并切到简介面板（简介面板有未保存编辑时先走既有 dirty 确认）
+
 ### Requirement: 一致性体检
 - 一致性体检 SHALL 以简介 + 题材 + 世界（01-05）为输入做三方对照，输出逐项三态检查行（达标=ok/风险=warn/缺失=err），只提醒不拦确认。
 - 简介/题材缺失时 SHALL 将对应对照行置缺失态并给补填出口，SHALL NOT 整体报错（降级标记）。
@@ -109,6 +118,7 @@
 - Given 本书尚未填写简介
 - When 运行体检
 - Then 「简介 × 世界」等对照行置缺失态并提示先补简介，不返回错误
+
 ### Requirement: 写章注入
 - 写章 prompt 的世界背景 SHALL 按 v2 渲染（舞台/力量/代价段落 + 势力/历史/extra 摘要），截断 SHALL 以整条为单元并显式标注从略数量。
 - 世界铁律 SHALL 注入进红线区（最高优先级、独立预算、逐条完整），SHALL NOT 参与世界块的截断。
@@ -118,6 +128,7 @@
 - Given 已写 10 条铁律
 - When 组装写章 prompt
 - Then 10 条铁律全部完整出现在红线区，世界块不含铁律重复内容
+
 ### Requirement: 免费版界面等价
 - 免费版（无套餐）SHALL 看到完整五格与全部字段，可手填；右栏 AI 卡可见+锁定（降透明+锁徽），点击给统一升级提示；字段填写能力 SHALL 无任何差别。
 
@@ -125,6 +136,7 @@
 - Given 免费版作者
 - When 填写任意格并点右栏 AI 行
 - Then 字段保存正常，AI 行给出升级提示且不发起请求
+
 ### Requirement: lore-keeping 随归档生长（提案制）
 
 - 归档章节时系统 SHALL 产出世界要素建议，**经后台收尾提案制落 `chapter_reconcile` 待确认行（kind=lore）**——覆盖 history/extra/factions/constraints 条目集（`set` 归属随建议给出，缺失/非法回落 extra；规则戒律类 SHALL 归 constraints——姊妹模板与事故实勘：三选项口径是「同一教规两格双落」的成因之一）；段落型 01-03 SHALL NOT 被改写；人物变化 SHALL 由收尾的出场引用状态变化承载（char_states），不在本建议内。
@@ -184,3 +196,23 @@
 - Given 一条护栏上线前的存量 kind=lore 未决提案，其中含名目为出场人物（或现无卡人物）的候选
 - When 作者点「采纳」
 - Then 人物类候选被丢弃不入账，其余候选照常归并入账，行正常置「已采纳」
+
+### Requirement: 世界观 AI 采纳的可见填入与字段级自动保存
+
+世界观面板的文本格（世界舞台/力量体系/力量的代价）与条目格（历史/势力/世界铁律/更多细节）AI 采纳，SHALL 在面板可见且已加载时先可见地填入：文本格逐字流式，条目格逐行落入并保留既有合并/去重/上限语义，现实向开关落值并高亮；填完只对本次字段做读-改-写保存，回执可一步撤销并保存。面板不可见/未加载时 SHALL 走既有写回 + 刷新。本能力依赖 `assistant-tools` 的世界写入形状修复（条目不得以字符串落库、no_power 必须为布尔）。
+
+#### Scenario: 力量体系文本流入
+- **WHEN** 作家采纳力量体系的 AI 草稿
+- **THEN** 力量体系文本域逐字填入，填完字段级保存，回执可撤销
+
+#### Scenario: 势力合并逐行落入
+- **WHEN** 作家采纳势力建议（与既有势力重名）
+- **THEN** 只追加新势力行并逐行出现，重名不重复，填完字段级保存
+
+#### Scenario: 现实向开关
+- **WHEN** 作家采纳现实向建议
+- **THEN** 开关落值并高亮，隐藏格不出现可见填入，字段级保存
+
+#### Scenario: 面板不在当前视图
+- **WHEN** 作家在别的设定面板采纳世界卡
+- **THEN** 回退后台写回；切到世界面板后显示新值

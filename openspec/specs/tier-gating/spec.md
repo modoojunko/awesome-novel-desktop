@@ -88,7 +88,7 @@ TBD - created by archiving change 003-two-tier-foundation. Update Purpose after 
 - 会员功能 key 及其最低档 SHALL be exactly:
   - `ai-plan`（**新**，标准起）：流程 AI 全家——卷规划三套走法/铺空缺、拆章三方向、帮写剧情三选一、章纲起草/补缺、人物盘点（含抽卡）、卷体检、建书元信息建议；
   - `chapter-review`（**新**，标准起）：章自检 AI 短评；
-  - `settings-ai-fields`（标准起）：设定域右栏 AI 全家；
+  - `settings-ai-fields`（标准起）：设定域右栏 AI 全家（含文风起草）；
   - `outline-advanced-fields`（标准起）：章纲高级字段；
   - `ai-generate`（PRO 起）：正文 AI 全家（生成/润色/提示词润色）＋workbench 六类案头检查（ai-check 族，2026-10-05 终拍）；
   - `prompt-panel`（PRO 起）：提示词页签；
@@ -97,8 +97,7 @@ TBD - created by archiving change 003-two-tier-foundation. Update Purpose after 
   - `image-generate`（PRO 起）：封面/角色头像 AI 生成、试画与批量头像；图像 Key 作者自持、独立于写作大模型，standard 不发放、trial 同权。
   - `deconstruct`（**新**，PRO 起，2026-10-23 拍板）：AI 拆书（新建任务/续拆/重试上传）＋产物查看＋导出 markdown；正文导入免费、trial 同权。
   - `deconstruct-import`（**新**，MAX 起，2026-10-23 拍板）：拆书产物一键建书（设定/文风等灌成新书）；trial 不含。
-  - `style-suggest`（新增）：文风建议（自己写正文时的 AI 修改建议），标准起发放——与 style-quant 拆 key。
-  - `style-quant`（新增）：文风蒸馏（贴旧稿蒸馏文风基线），仅 MAX 发放。
+  - `style-suggest` 与 `style-quant` 自本 change 起退役（文风建议与文风蒸馏随端点下线）：registry、前端常量、档位显示名单与后端 tier map SHALL NOT 再包含二者，引用处随退役清理；未知 key 按既有快照缺失兜底口径处理不报错。
 - The module SHALL have no DOM dependency (pure TS).
 
 #### Scenario: Free disabled AI features
@@ -123,6 +122,11 @@ TBD - created by archiving change 003-two-tier-foundation. Update Purpose after 
 
 - When 一个新功能 key 被加入 FEATURES 注册表
 - Then 该功能的端点 SHALL 在同一变更批次声明所需 key（端点 key ∈ 词汇表有对拍测试守卫），且 entitlement-defaults.json 同批升版
+
+#### Scenario: 退役 key 全链消失
+
+- When 前端读取能力清单、后端解析端点门禁
+- Then `style-quant`/`style-suggest` 不出现在任何能力 key、档位映射或升级面文案中；引用两 key 的旧代码路径已随端点退役删除
 
 ### Requirement: TierGate and TierField components
 
@@ -222,3 +226,23 @@ TBD - created by archiving change 003-two-tier-foundation. Update Purpose after 
 
 - **WHEN** 运营在 tiers 表新增档位并配置 display_name
 - **THEN** 前端各档位展示位自动渲染该名，无前端发版
+
+### Requirement: assistant-execute 执行能力键
+
+`lib/features.ts` SHALL 在 FeatureKey 词汇表新增 `assistant-execute`，`FEATURES` 注册表 minTier 为 `standard`；`minTierOf("assistant-execute")` 返回 `"standard"`，`isMemberFeature` 为 true。快照存在时，执行可用性 SHALL 由快照 features 是否含该键判定；快照缺失或字段不全时 SHALL 按兜底口径**未授权**处理（锁定），MUST NOT 因快照缺失默认放行。
+
+#### Scenario: 免费快照锁定执行
+- **WHEN** 快照 features 不含 `assistant-execute`（免费/none）
+- **THEN** `useFeature("assistant-execute")` 返回 false，助手执行类入口呈锁定态
+
+#### Scenario: 标准起快照放行
+- **WHEN** 快照 features 含 `assistant-execute`（standard/pro/max/trial）
+- **THEN** `useFeature("assistant-execute")` 返回 true，执行可用性交由授权梯度继续管控
+
+#### Scenario: 快照缺失按锁定兜底
+- **WHEN** 本地无完整快照且重同步不可得
+- **THEN** `assistant-execute` 视为未授权（false），不因缺数据放行执行
+
+#### Scenario: 旧客户端兼容
+- **WHEN** 旧客户端收到含 `assistant-execute` 的快照
+- **THEN** 未知键被忽略，不报错、不影响既有功能判定

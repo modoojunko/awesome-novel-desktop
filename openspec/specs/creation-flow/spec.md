@@ -22,6 +22,7 @@ TBD - created by archiving change creation-simplify. Update Purpose after archiv
 - Given the create modal is open
 - When the name input is empty
 - Then the create button is disabled
+
 ### Requirement: Rename (display name only)
 - The backend PATCH /api/novels/{id} endpoint SHALL rename the display name only.
 - slug and root_path SHALL remain unchanged.
@@ -40,6 +41,7 @@ TBD - created by archiving change creation-simplify. Update Purpose after archiv
 - Given a novel on the list page
 - When the author uses the card dropdown "重命名" or the title inline edit
 - Then the rename modal/input appears and saving updates the name in place
+
 ### Requirement: Settings backfill (manual synopsis)
 - GET /api/novels/{id}/story SHALL read story.yaml.synopsis.
 - PUT /api/novels/{id}/story SHALL write story.yaml.synopsis and SHALL NOT trigger AI prefill.
@@ -55,11 +57,12 @@ TBD - created by archiving change creation-simplify. Update Purpose after archiv
 - Given a free-tier user without AI access
 - When they create a novel or rename one
 - Then the request succeeds (no 403 from require_ai_access)
+
 ### Requirement: 设定视图三段式布局
 
-设定视图 SHALL 与写作视图采用一致的三段式布局：左侧设定项导航、中间当前设定项表单、右侧 AI 栏。AI 相关功能在右侧 AI 栏呈现，而非嵌入表单内部。「文风」面板 SHALL 为面板内两页签（文字文风/量化参数），页签为面板内层级（ADJUSTMENTS 登记例外），页签切换不触发面板间脏守卫。各面板右栏 AI 能力行的结果 SHALL 统一经「AI 出卡确认弹窗」呈现：确认才写回、关闭即弃；体检类＝只读报告卡（无采纳）；面板与卡片内不再渲染格下/卡底内嵌结果区（`.ai-sink` 退役，见 design-system）。
+设定视图 SHALL 与写作视图采用一致的三段式布局：左侧设定项导航、中间当前设定项表单、右侧 AI 栏。AI 相关功能在右侧 AI 栏呈现，而非嵌入表单内部。「文风」面板 SHALL 为**面板内单表单**（文字文风全量平铺：三区＋禁用词/句式＋示范段），面板内两页签（文字文风/量化参数）与页签徽标（未填/未改动/已自定义、未蒸馏/已蒸馏）自本 change 起退役，面板内不再有页签层级。各面板右栏 AI 能力的结果 SHALL 统一经「AI 出卡确认弹窗」呈现：确认才写回、关闭即弃；体检类＝只读报告卡（无采纳）；面板与卡片内不再渲染格下/卡底内嵌结果区（`.ai-sink` 退役，见 design-system）。
 
-文风三区（叙事身份/硬约束/描写手法）SHALL NOT 由建书模板预置默认内容；建书只播种通用 AI 腔护栏（禁用词与句式规则）。文风的题材起点 SHALL 由作家在右栏「按题材填文风」主动获取：该行读本书题材对应的知识库基线（文风/文笔），不调用模型、不受套餐或模型状态门控（`ungated`）；点击结果 SHALL 经候选勾选卡过目，作家勾选/改身份后点「采纳」才填进表单，SHALL NOT 自动保存或自动落库。
+文风三区（叙事身份/硬约束/描写手法）SHALL NOT 由建书模板预置默认内容；建书只播种通用 AI 腔护栏（禁用词与句式规则）。文风的两个 AI 来源 SHALL 都在右栏：**「起草文风」**（助手 chip，发指令进对话——AI 综合本书设定与知识库同题材条目起草候选，产物卡过目、采纳走可见写回，挂 `settings-ai-fields` 门控）与**「按题材填文风」**（面板内知识库勾选卡）：该入口读本书题材对应的知识库基线（文风/文笔），不调用模型、不受套餐或模型状态门控（`ungated`）；点击结果 SHALL 经候选勾选卡过目，作家勾选/改身份后点「采纳」才填进表单，SHALL NOT 自动保存或自动落库。原蒸馏/润色/锚定体检/例句提炼四行能力随蒸馏退役不再提供。
 
 #### Scenario: 三栏呈现
 
@@ -86,10 +89,9 @@ TBD - created by archiving change creation-simplify. Update Purpose after archiv
 #### Scenario: 文风面板的两页签与 AI 栏
 
 - **WHEN** 用户选中「文风」设定项
-- **THEN** 中间栏呈两页签：文字文风（默认签，三区＋例句折叠）/ 量化参数（未蒸馏空态或蒸馏视图或基线六行）；页签徽标 SHALL 为三态——三区全空「未填」、与加载快照一致「未改动」、否则「已自定义 · N 处」；量化徽标「未蒸馏/已蒸馏」
-- **AND** 右侧 AI 栏首行 SHALL 为「按题材填文风」（读知识库、不调模型、免费可用）：有同题材条目时描述显示题材与条数；无题材或库空时置灰并给出「先定题材」/「库是空的」
-- **AND** 其余四行能力为蒸馏我的文风 / 润色文字文风 / 锚定体检 / 例句提炼；润色与例句提炼的结果 SHALL 经弹窗出卡过目、确认才写回（原无预览直写路径就此废止）；锚定体检＝只读报告卡；蒸馏保持面板内画像确认卡不变
-- **AND** 免费态其余四行可见＋锁定，点击走统一升级出口；「按题材填文风」不受此锁（本地读知识库）；蒸馏完成落卡后自动停在量化页签
+- **THEN** 中间栏为单表单（三区＋禁用词/句式＋示范段平铺）——两页签（文字文风/量化参数）与页签徽标（三态文字徽标、未蒸馏/已蒸馏）自本 change 起退役，SHALL NOT 再出现
+- **AND** 右侧 AI 栏 chips 恰为两颗：「起草文风」（发指令进对话，挂 settings-ai-fields 门控）与「按题材填文风」（读知识库、不调模型、免费可用）：有同题材条目时描述显示题材与条数；无题材或库空时置灰并给出「先定题材」/「库是空的」
+- **AND** 「起草文风」产物经助手产物卡过目、采纳走可见写回（确认才写回）；原蒸馏/润色/锚定体检/例句提炼能力不再出现
 
 #### Scenario: 按题材填文风（知识库勾选卡）
 
@@ -121,8 +123,8 @@ TBD - created by archiving change creation-simplify. Update Purpose after archiv
 - **THEN** 列表加入新对象并选中，右侧表单切换为新对象的配置
 - **WHEN** 用户在内嵌左栏切换选中对象
 - **THEN** 右侧表单切换为该对象已保存的内容（伏笔为自动保存，无未保存行）；面板级切换保护与现有口径一致
-- **WHEN** 用户选中单对象设定项（题材/简介/主线/世界/文风/AI痕迹控制/AI 模型）
-- **THEN** 中间栏保持单表单（无内嵌左栏；文风为单表单内的两页签）
+- **WHEN** 用户选中单对象设定项（题材/简介/主线/世界/文风/AI 模型）
+- **THEN** 中间栏保持单表单（无内嵌左栏；文风为无页签的单表单）
 
 #### Scenario: 窄屏堆叠
 
@@ -131,8 +133,8 @@ TBD - created by archiving change creation-simplify. Update Purpose after archiv
 
 #### Scenario: 两页签切换与确认前进
 
-- **WHEN** 用户在量化参数签查看基线后切回文字文风签，填叙事身份并点确认完成
-- **THEN** 保存 PUT /settings/style（payload 仅三区＋例句）→ 确认成功 → 自动前进到「伏笔」面板
+- **WHEN** 用户在文风单表单（页签已退役）填叙事身份并点确认完成
+- **THEN** 保存 PUT /settings/style（payload 仅三区＋禁用词/句式＋示范段，无例句键）→ 确认成功 → 自动前进到「伏笔」面板
 
 #### Scenario: 身份为空确认被预检
 
@@ -175,6 +177,7 @@ TBD - created by archiving change creation-simplify. Update Purpose after archiv
 
 - **WHEN** 用户打开「角色」面板或在其内切换选中对象
 - **THEN** 列表内容由一次请求返回（含类型、别名、首次出场与缺口提示），切换选中不逐角色再取
+
 ### Requirement: 设定完成入口（去写作）
 
 设定 8 项全部确认（done === total）且存在「去写作」出口时，设定页左栏进度行 SHALL 升级为完成卡：行头对勾图标＋「设定完成 8/8」＋「全部就绪」徽标，整块 ok-soft 底＋ok 描边，进度条满格转绿，块内展开主 CTA「去写作」；CTA 下方 SHALL 保留一行小字「写作时也能回来改设定，不冲突」。未完成（done < total）时进度行 SHALL 保持现状样式，SHALL NOT 出现完成卡。点击「去写作」SHALL 切换到写作视图（onGoWrite 契约不变）。改版前的全宽普通主按钮「设定完成 · 去写作」SHALL 从左栏移除。
