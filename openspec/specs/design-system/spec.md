@@ -242,21 +242,26 @@ s5 的展示口径 SHALL 为「宿命认知观」＋hint「他和这个世界到
 ### Requirement: 设定页内页签与文风量化词表
 
 - 设定面板内层级 SHALL 允许页签（`.settings-v .ptabs/.ptab`），并在 ADJUSTMENTS 登记页签回归例外（仅面板内层级，面板间导航仍走左树）；页签激活态沿 modnav 口径（accent 下划线）。
-- 文风面板 SHALL 收编以下 settings-v 作用域词表（book.css 本地段，随 ADJUSTMENTS 登记映射）：锚定块 `.fblock/.fb-head/.fb-no/.hint` 与锚定链 `.anchor-chain/.ac-node/.ac-arrow/.ac-note`；基线 `.dims/.dims-meta/.bx-row/.bx-head/.bx-name/.bx-dims/.bx-vals/.bx-note/.lock-btn/.five-bar/.fb-legend/.det-row`；蒸馏 `.sample-box/.sample-row/.s-name/.s-cnt/.s-check/.sample-total/.dist-step/.ds-no/.ds-b/.ds-ok/.portrait/.pz-head/.pz-note/.pz-ask/.pz-act`。
+- 文风面板自本 change 起为单表单（面板内页签退役，页签例外登记随改）：锚定块 `.fblock/.fb-head/.fb-no/.hint` 与锚定链 `.anchor-chain/.ac-node/.ac-arrow/.ac-note` 词表保留（settings-v 作用域，book.css 本地段，随 ADJUSTMENTS 登记映射）；基线族 `.dims/.dims-meta/.bx-row/.bx-head/.bx-name/.bx-dims/.bx-vals/.bx-note/.lock-btn/.five-bar/.fb-legend/.det-row` 与蒸馏族 `.sample-box/.sample-row/.s-name/.s-cnt/.s-check/.sample-total/.dist-step/.ds-no/.ds-b/.ds-ok/.portrait/.pz-head/.pz-note/.pz-ask/.pz-act` 随量化参数退役**整段移出词表与 book.css**（ADJUSTMENTS 登记移除映射），相关类名 SHALL NOT 在新界面复用发明。
 - `Cfg` 折叠组件 SHALL 加可选 `sum` 摘要位（组头一行灰字，收起态也传达信息）；`ListEditor` SHALL 加可选上移与 `x/y` 计数（`maxItems` 到量隐藏添加钮已有）；均 SHALL 以可选 prop 扩展，SHALL NOT 新造平行词表。
 - `.hk-sec-label/.hk-sl-tag` SHALL 提升为 `.settings-v .sec-label/.sl-tag` 共享类（hk-* 保留别名或机械改名，映射表随 ADJUSTMENTS 登记），SHALL NOT 长期两套。
 - 已撤并入口的遗留词表（src-card 家族、genre-grid/g-chip、badge.done）SHALL NOT 入库。
-- 基线锁定按钮 SHALL 带 `aria-pressed`；五层占比条为纯装饰 SHALL 带 `aria-hidden`。
+- 基线锁定按钮与五层占比条随基线族退役（aria-pressed/aria-hidden 口径随类一并移出）。
 
 #### Scenario: 页签例外已登记
 
 - **WHEN** design:lint 检查 settings-v 作用域新类
 - **THEN** ptabs/ptab 在 ADJUSTMENTS 例外清单内放行；面板间导航未出现第二套页签
 
+#### Scenario: 退役词表不再存在
+
+- **WHEN** design:lint 检查 book.css 本地段与组件类
+- **THEN** 基线族与蒸馏族类名已不在册；锚定块/锚定链词表照常在册
+
 #### Scenario: 锁定状态可被辅助技术读出
 
-- **WHEN** 基线行「篇幅配比」处于锁定态
-- **THEN** 锁定按钮带 aria-pressed=true，五层条 aria-hidden=true
+- **WHEN** 审查文风面板存留的交互控件
+- **THEN** 基线锁定按钮与五层占比条已随基线族退役不再存在；存留控件（如禁用词/句式行操作钮）的可访问名与状态语义照常可被辅助技术读出
 
 ### Requirement: C端 书架阶段徽标四态档位
 
@@ -477,3 +482,23 @@ s5 的展示口径 SHALL 为「宿命认知观」＋hint「他和这个世界到
 #### Scenario: 原型与门禁先行
 - **WHEN** 导入向导进入实现
 - **THEN** `docs/design-c/prototypes/` 下的对应屏与 `ADJUSTMENTS.md` 已更新，`npm run design:lint` 与 `npm run design:check` 有通过记录；否则实现不合并
+
+### Requirement: AI 填充过程态
+
+当 AI 把内容填入当前可见页面时，界面 SHALL 呈现一个短暂的"AI 填充过程态"：文本逐字出现、列表/条目逐项出现、数值从旧值滑向新值、被写入的控件短暂高亮；过程态 SHALL 复用既有 info 语气与 accent/accent-soft token，SHALL NOT 新增颜色、字号档位、胶囊形态、提示条形态或第四种语气；SHALL NOT 造成页面布局跳动。过程态 SHALL 在 `design-language.html` §5 状态语言总表登记，动效时长 SHALL 使用既有动效档（高亮沿用既有 flash 档，逐字/逐项为交互过程，不新增静态视觉档）；系统开启 prefers-reduced-motion 时 SHALL 关闭动效但保留最终值、高亮与回执。填入期间控件 SHALL readOnly，完成时用 aria-live 只播报最终值一次。
+
+#### Scenario: 文本流式
+- **WHEN** AI 往简介框写内容
+- **THEN** 文字逐字出现，过程中不遮挡、不改变周围布局，结束后高亮淡出
+
+#### Scenario: 列表逐项
+- **WHEN** AI 往标签/条目格写多条内容
+- **THEN** 条目逐项出现，计数随条目更新，结束后高亮淡出
+
+#### Scenario: 动效降级
+- **WHEN** 系统开启 prefers-reduced-motion
+- **THEN** 不播放逐字/逐项/滑动动画，直接显示最终值并保留高亮、回执与 aria-live 终值播报
+
+#### Scenario: 状态语言登记
+- **WHEN** 设计评审查看 §5 状态语言
+- **THEN** 能查到"AI 填充中"这一瞬态及其退出条件（完成/失败/取消），且语气仍为 info
