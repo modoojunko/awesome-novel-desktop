@@ -1,6 +1,6 @@
 # Findings: c-wkwebview-sse-sink-probe（根因调查报告）
 
-> 状态：**负结果收官（12-13）**。clean 网络四模式全等（3686 事件零吞流）；②clash 对照形态因代理未开未测（用户不在场，留待下次案发前补跑，见 §6）。结论按负结果分支写，嫌疑面收缩见 §5。
+> 状态：**负结果收官（12-13）**。clean 网络四模式全等（3686 事件零吞流）；**boss 拍板（12-13）：默认不要有代理的情况，客户端复用用户的网络即可**——本机代理/VPN 工具扫描为空，H1（系统代理劫持）关闭，clash 对照取消（见 §6）。结论按负结果分支写，嫌疑面收缩见 §5。
 
 ## 1. 观测方法（双端账本对拍）
 
@@ -17,7 +17,7 @@
 | ③clean | payload（>64KB 单事件×3 轮） | 3 | 24 | 24 | **全等**（82KB 级 narration_delta 完整过 WKWebView） |
 | ④clean | burst（20 事件/秒×60s×3 轮） | 3 | 3476 | 3476 | **全等** |
 | ①纯净 | heartbeat（15s/条慢流 29min） | 1 | 120 | 120 | **全等**（118 次心跳逐条到账） |
-| ②clash | tool_gate＋heartbeat | — | — | — | **未测**（代理未开启，见 §6） |
+| ②clash | tool_gate＋heartbeat | — | — | — | **取消（H1 关闭）**（boss 拍板默认无代理＋本机无代理/VPN 工具实测，见 §6） |
 
 每轮完整事件链（tool_gate）：`run_start → permission_required →（闸停 300s 静默）→ gate_result → 补话 narration×6 → run_end`——12-12 案发时「尾部补话＋run_end 全丢」的形态在本机上**逐事件全到**。
 
@@ -25,7 +25,7 @@
 
 | # | 假设 | 当前证据 | 判定 |
 |---|---|---|---|
-| H1 | 系统代理（clash）劫持长连接 | clean 形态零吞流；代理形态未测 | **未决**（案发日代理状态用户不记得；待补跑） |
+| H1 | 系统代理（clash）劫持长连接 | boss 拍板默认无代理环境（客户端复用用户网络）；本机代理/VPN 工具扫描为空（/Applications、PATH、系统 VPN 列表全空） | **关闭**（测试对象不存在；且 clean 形态零吞流） |
 | H2 | WebKit 对大 payload/高频事件的缓冲 | payload 82KB 单事件全到；burst 3476 事件全到 | **阴性（clean 网络下）** |
 | H3 | fetch ReadableStream+TextDecoder 增量交付缺陷 | 上述四形态 chunk/行双粒度账本全等；无任何中间丢包 | **阴性（clean 网络下）** |
 | H4 | pywebview/WKWebView IPC 高频丢滞 | burst 3476/3476 全到；反向导出通道全程通畅 | **阴性（clean 网络下）** |
@@ -43,17 +43,18 @@
 
 - **全矩阵（clean 四模式）零吞流**：3686 事件双端逐条全等，含 12-12 案形的完整闸停-补话-收口链。传输链（H2/H3/H4/H5）在纯净环境下均无可复现缺陷。
 - **嫌疑面收缩**：案发日环境特异项——
-  1. **系统代理状态**（H1 未决，唯一大未测变量：WKWebView 读系统代理，127.0.0.1 若未在豁免表会被代理接走；12-12 案发日代理状态用户不记得）；
+  （原 H1「系统代理状态」已按 boss 拍板关闭：默认无代理环境，客户端复用用户网络，不做代理适配；本机扫描无任何代理/VPN 工具。）
   2. 网络栈版本/系统版本差异（案发日 12-12 与今日同机同系统——此项弱化）；
   3. 电量/休眠压缩态、内存压力（WKWebView 进程被系统减压）；
   4. 长时间挂机后的累积态（今日心跳走 29min 未见异常，60min+ 未测）。
 - **下次案发预案**：账本随包常驻（诊断开关默认关：`SSE_OUT_LEDGER`/`SSE_DIAG_LEDGER`/`VITE_SSE_LEDGER` 全不设＝生产零行为）；案发后两账自动留痕，重放对拍即刻定位环节。
 
-## 6. 待补跑清单（clash 形态）
+## 6. 代理维度结案（H1 关闭）
 
-- `python scripts/matrix_run_probe.py batch --shape proxy --mode tool_gate --rounds 3`（开系统代理后）
-- `python scripts/matrix_run_probe.py batch --shape proxy --mode heartbeat --rounds 1`
-- 开工前置：`scutil --proxy` 确认代理生效；批后快照进 findings。
+- **boss 拍板（12-13）：默认不要有代理的情况，客户端就复用用户的网络即可**——不做代理适配/检测，后续阶段与网络层不引入代理变量。
+- 本机实测（12-13）：/Applications 无 ClashX/Clash Verge/Surge/V2Ray 等代理客户端，PATH 无 clash/mihomo，无配置目录，系统 VPN 列表为空（仅 Wi-Fi/Thunderbolt）——12-12 案发日的同一台机器上不存在代理劫持变量。
+- 结论：原计划的两批 clash 对照（tool_gate×3＋heartbeat×1）**取消**；findings 至此 H1–H5 全部关闭/阴性。
+
 
 ## 7. 阶段二立项输入（D4 心跳可行性）
 
