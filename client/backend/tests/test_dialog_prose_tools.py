@@ -768,6 +768,33 @@ def test_draft_prose_plan_组装为空_明确报错(monkeypatch):
     assert "组装稿为空" in res.summary
 
 
+def test_draft_prose_plan_空章纲与告警_回执透出(monkeypatch):
+    """服务端组装路径要与 read_write_prompt 同口径透出空章纲/组装告警（review P2）。
+
+    旧流程模型必调 read_write_prompt，能拿到「章纲还是空的，先补再出卡」；
+    新路径改成 draft_prose_plan 内部组装后不能把这个信号吞掉。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _empty_outline(*_a, **_kw):
+        return {
+            "prompt": "## 当前章节\n章纲：\n",
+            "has_outline": False,
+            "warnings": ["本章挑战为空"],
+        }
+
+    monkeypatch.setattr("write.chapter_writer.assemble_write_prompt", _empty_outline)
+
+    async def _go():
+        return await _draft_prose_plan(ctx, "vol-1-ch-1")
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    assert "章纲还是空的" in res.summary
+    assert "组装告警" in res.summary and "本章挑战为空" in res.summary
+    # 告警置顶：回执按 400 字截尾也不能被条目说明挤掉
+    assert res.summary.index("章纲还是空的") < res.summary.index("正文方案已出")
+
+
 def test_draft_prose_plan_组装稿超长_指向素材(monkeypatch):
     """服务端组装稿超长时模型无从「精简提示词」——话术要指向素材本身。"""
     _uid, _nid, ctx, _ids = _run(_seed())
