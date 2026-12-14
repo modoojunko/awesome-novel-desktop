@@ -291,6 +291,36 @@ def test_draft_prose_plan_字数线符合下限_正常出卡():
     assert res.card["payload"]["word_target"] == 2500
 
 
+def test_draft_prose_plan_逐节字数配额_拒绝出卡():
+    """用户拍板：不投逐场字数配额——「每场 N 字」即使合计够也必须拒绝。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "本章目标 2500 字。每场 2500 字。",
+        )
+
+    res = _run(_go())
+    assert not res.ok
+    assert res.card is None
+    assert "按场/节/段" in res.summary
+
+
+def test_draft_prose_plan_每场写足_不误伤():
+    """「每场写到自己收得住」是定性要求，不是字数配额——不得误拦。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "本章目标 2500 字。每场写到自己收得住，不设逐场字数。",
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+
+
 def test_draft_prose_plan_无字数线_出卡但告警():
     """没写字数线不拦（可能只改了剧情段），但回执要提醒 agent 补回组装稿字数线。"""
     _uid, _nid, ctx, _ids = _run(_seed())

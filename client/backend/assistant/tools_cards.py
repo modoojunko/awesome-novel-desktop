@@ -571,6 +571,11 @@ _WORD_COUNT_RANGE_RE = re.compile(r"(\d{2,5})\s*[~～\-—至到]\s*(\d{2,5})\s*
 _WORD_COUNT_SINGLE_RE = re.compile(
     r"(?:至少|目标|写够|写到|不少于|约|大约|写)\s*(\d{2,5})\s*字"
 )
+# 按场/节/段/幕的逐节字数配额（用户拍板：不投逐场字数配额，体量由内容决定）。
+_SECTION_WORD_COUNT_RE = re.compile(
+    r"(?:每[场节段条幕]|第[一二三四五六七八九十\d]+[场节段幕]|场景[一二三四五六七八九十\d]+)"
+    r"[^。\n]{0,16}?\d{2,5}\s*(?:[~～\-—至到]\s*\d{2,5}\s*)?字"
+)
 
 
 def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
@@ -582,6 +587,14 @@ def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
     """
     from write.chapter_writer import word_target_floor
 
+    if _SECTION_WORD_COUNT_RE.search(prompt):
+        return (
+            (
+                "提示词里出现了按场/节/段的字数配额——不要给每一节定字数；"
+                "只给全章下限，每场写到自己收得住，体量由内容决定。"
+            ),
+            "",
+        )
     values: list[int] = []
     for m in _WORD_COUNT_RANGE_RE.finditer(prompt):
         values.extend(int(x) for x in m.groups())
