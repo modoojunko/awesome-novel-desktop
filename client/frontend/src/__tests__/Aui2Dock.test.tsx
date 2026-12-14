@@ -264,6 +264,44 @@ describe("Aui2Dock 流式契约", () => {
     );
   });
 
+  it("会话拉取挂起不死锁：单拍 5s 超时照常轮询，120s 上限落超时卡（review P1）", async () => {
+    render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({ type: "thinking", text: "想想" });
+    await screen.findByTestId("chat-proc-thinking");
+    const callsBefore = chatApiState.loadAssistantSession.mock.calls.length;
+    // 会话拉取永挂（网络挂起形态）——无单拍超时则 await 永不返回、上限失效
+    chatApiState.loadAssistantSession.mockImplementation(() => new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        sse.stall();
+      });
+      // 先推 100ms 让 stall 引发的组件 effect（React 调度器）落定再取基线——
+      // 否则断言被噪声调用喂饱，咬不住「单拍超时后进入下一拍」
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const callsMid = chatApiState.loadAssistantSession.mock.calls.length;
+      expect(callsMid).toBeGreaterThan(callsBefore); // 第一拍已发起
+      // 5s 单拍超时 + 5s 间隔 → 12s 内必须发起第二拍（不卡死在第一拍）
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(chatApiState.loadAssistantSession.mock.calls.length).toBeGreaterThan(callsMid);
+      // 120s 上限到达 → 超时卡落屏（有界失败出口）
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(125_000);
+      });
+      expect(screen.getByTestId("chat-error").textContent).toContain("同步超时");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("授权卡流内批复：点允许调 approveGate 并翻卡面态", async () => {
     render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
     await screen.findByTestId("aui2-dock");

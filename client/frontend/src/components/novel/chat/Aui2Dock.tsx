@@ -972,6 +972,26 @@ type ProcItem = ProcThinkingItem | ProcToolItem;
 const STALL_SYNC_TIMEOUT_MS = 120_000;
 /** 停滞自愈轮询间隔 */
 const STALL_SYNC_POLL_MS = 5_000;
+/** 单拍会话拉取超时（review P1：fetch 无超时——网络挂起时 await 永不返回会
+ *  绕过 120s 上限，「同步中」永久卡死；每拍超时进 catch 走下一拍，deadline 照常生效） */
+const STALL_SYNC_FETCH_TIMEOUT_MS = 5_000;
+
+/** 带超时的 promise 包装（loser 侧 timer 清理，避免 unhandled rejection） */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("sync fetch timeout")), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
 
 type ProcBuf = {
   items: ProcItem[];
@@ -2490,7 +2510,11 @@ export function Aui2Dock({
               let settled = false;
               while (Date.now() < deadline) {
                 try {
-                  const sess = await loadAssistantSession(projectId, stallThread);
+                  // 单拍拉取带超时（review P1）：fetch 挂起不得绕过 120s 上限
+                  const sess = await withTimeout(
+                    loadAssistantSession(projectId, stallThread),
+                    STALL_SYNC_FETCH_TIMEOUT_MS,
+                  );
                   if (threadKeyRef.current !== stallThread) return; // 已切线程
                   reconcileFromServer(stallThread); // 先补已落库的卡面/收口
                   const lastAssistant = [...(sess.messages ?? [])]
