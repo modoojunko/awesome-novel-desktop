@@ -28,11 +28,11 @@
 
 ### Requirement: 用户提示词所见即所发
 
-结论卡 SHALL 展示将要发给正文模型的用户提示词全文；该文本 SHALL 由服务端按本章素材组装（与 `read_write_prompt` 同一单源），agent SHALL NOT 把组装稿全文回传为工具参数（长文本会撞输出长度上限被截断）。作家本次的增补写作要求经 `extra_requirements` 附在组装稿末尾。点「开始生成」后 SHALL 以该文本作为 write 调用的 user 提示词（prompt 覆盖通道）。
+结论卡 SHALL 展示将要发给正文模型的用户提示词全文；该文本 SHALL 缺省由服务端按本章素材组装（与 `read_write_prompt` 同一单源）；agent 显式传入自定义提示词时以传入文本为准（不推荐回传组装稿全文，长文本会撞输出长度上限被截断）。作家本次的增补写作要求经 `extra_requirements` 附在组装稿末尾。点「开始生成」后 SHALL 以该文本作为 write 调用的 user 提示词（prompt 覆盖通道）。
 
 #### Scenario: 提示词由服务端单源组装
 
-- **WHEN** agent 准备结论卡
+- **WHEN** agent 准备结论卡且未传自定义提示词
 - **THEN** `draft_prose_plan` 按本章素材现组提示词（与 read_write_prompt 同一单源），卡上展示全文；不得凭空拼装全文，也不得把组装稿当参数回传
 
 #### Scenario: 核对将发出去的内容（按需）

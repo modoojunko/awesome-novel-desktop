@@ -791,6 +791,7 @@ async def _draft_prose_plan(
             db, novel_id=ctx.novel_id, user_id=ctx.user_id, picks=norm
         )
     server_assembled = not prompt
+    assembly_note = ""
     if not prompt:
         # 服务端组装（模型不再回传长文本）：与 read_write_prompt 同一单源。
         # 放在会话外——assemble 内部自开读会话，SQLite 嵌套写会话会撞锁苗头。
@@ -805,6 +806,19 @@ async def _draft_prose_plan(
             return ToolResult(
                 ok=False,
                 summary="服务端组装稿为空（章纲可能还没拆）——先补章纲再出卡。",
+            )
+        # 与 read_write_prompt 同口径透出「空章纲」与组装告警（review P2）：
+        # 模型不必再为看这两个信号单独读一遍组装稿；回执按 400 字截尾，
+        # 故置顶拼进 summary（放在条目说明后面会被挤掉）。
+        if not data.get("has_outline"):
+            assembly_note = (
+                "注意：本章章纲还是空的（概要/剧情条目都没有）——先补章纲再出方案卡。"
+            )
+        warns = [str(w).strip() for w in (data.get("warnings") or []) if str(w).strip()]
+        if warns:
+            assembly_note += (
+                (" " if assembly_note else "")
+                + "组装告警：" + "；".join(warns[:3])
             )
     if len(extra) > _PROSE_EXTRA_MAX_CHARS:
         return ToolResult(
@@ -881,7 +895,11 @@ async def _draft_prose_plan(
     return _tool_result_from_card(
         "prose_plan",
         payload,
-        _clip(f"{head}{note}。作家过目提示词与条目，点卡上「开始生成」后才开始。", 400),
+        _clip(
+            f"{assembly_note + ' ' if assembly_note else ''}"
+            f"{head}{note}。作家过目提示词与条目，点卡上「开始生成」后才开始。",
+            400,
+        ),
     )
 
 
