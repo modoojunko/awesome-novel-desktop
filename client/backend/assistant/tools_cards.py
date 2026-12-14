@@ -572,9 +572,12 @@ _WORD_COUNT_SINGLE_RE = re.compile(
     r"(?:至少|目标|写够|写到|不少于|约|大约|写)\s*(\d{2,5})\s*字"
 )
 # 按场/节/段/幕的逐节字数配额（用户拍板：不投逐场字数配额，体量由内容决定）。
+# 中间段只吃同一小句（不跨逗号/分号），并排除「全章/本章/合计/共/总」——
+# 否则「每场写到自己收得住，全章 2500 字」会被误判成逐场配额。
 _SECTION_WORD_COUNT_RE = re.compile(
-    r"(?:每[场节段条幕]|第[一二三四五六七八九十\d]+[场节段幕]|场景[一二三四五六七八九十\d]+)"
-    r"[^。\n]{0,16}?\d{2,5}\s*(?:[~～\-—至到]\s*\d{2,5}\s*)?字"
+    r"(?:每(?:一)?[场节段条幕]|第[一二三四五六七八九十\d]+[场节段幕]|场景[一二三四五六七八九十\d]+)"
+    r"(?![^。\n，,；;]{0,8}?(?:全章|本章|合计|共|总))"
+    r"[^。\n，,；;]{0,8}?\d{2,5}\s*(?:[~～\-—至到]\s*\d{2,5}\s*)?字"
 )
 
 
@@ -667,8 +670,14 @@ async def _draft_prose_plan(
     from assistant.style_gap import style_three_zones_empty
     from chapters.store import load_chapter
     from db import async_session
+    from filesystem.paths import BOOK_PREFS_PATH
+    from filesystem.storage import get_storage
     from models.chapter import Chapter
     from novels.service import get_novel
+    from settings.book_prefs_model import (
+        clamp_word_target,
+        effective_chapter_word_target,
+    )
     from write.write_block import resolve_pick_entries
 
     chapter_ref = str(chapter_ref or "").strip()
@@ -718,13 +727,18 @@ async def _draft_prose_plan(
             return ToolResult(
                 ok=False, summary="这一章已归档（完结）——解档后再生成。"
             )
+        # 目标字数单源（与写链同口径）：章级 word_target → 本书偏好默认 → 2500。
+        # 固定 `or 2500` 会在本书改过「章节默认字数」时与写链分叉（卡头/守卫错）。
+        book_prefs = await get_storage().read_yaml(project.root_path, BOOK_PREFS_PATH) or {}
+        target = clamp_word_target(
+            ch.word_target, default=effective_chapter_word_target(book_prefs)
+        )
         style_gap = await style_three_zones_empty(db, project.root_path)
         resolved, invalid = await resolve_pick_entries(
             db, novel_id=ctx.novel_id, user_id=ctx.user_id, picks=norm
         )
     chapter_data = await load_chapter(ctx.root_path, chapter_ref) or {}
     has_prose = bool(str(chapter_data.get("prose") or "").strip())
-    target = ch.word_target or 2500
     conflict, word_warn = _word_target_check(prompt, target)
     if conflict:
         return ToolResult(ok=False, summary=conflict)

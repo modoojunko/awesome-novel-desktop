@@ -20,6 +20,7 @@ import {
   plotCountHint,
   saveChapterWordTarget,
   subscribeChapterWordTarget,
+  wordTargetFloor,
 } from "@/lib/chapterTarget";
 
 beforeEach(() => {
@@ -191,5 +192,15 @@ describe("plotCountHint（c-scene-density，与后端 ai_plot.plot_count_hint �
     expect(plotCountHint(3999)).toBe("8–10 条场景");
     expect(plotCountHint(4000)).toBe("10–12 条场景");
     expect(plotCountHint(6000)).toBe("10–12 条场景");
+  });
+});
+
+describe("wordTargetFloor（与后端 write/chapter_writer.word_target_floor 同口径）", () => {
+  it("目标 -10%，向下取整", () => {
+    expect(wordTargetFloor(2500)).toBe(2250);
+    expect(wordTargetFloor(3000)).toBe(2700);
+    expect(wordTargetFloor(999)).toBe(899);
+    expect(wordTargetFloor(500)).toBe(450);
+    expect(wordTargetFloor(6000)).toBe(5400);
   });
 });

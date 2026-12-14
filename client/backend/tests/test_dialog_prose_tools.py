@@ -94,6 +94,16 @@ async def _write_style(root: str, style: dict) -> None:
         await db.commit()
 
 
+async def _write_book_prefs(root: str, target: int) -> None:
+    """写本书偏好「章节默认字数」（与写链同源的 per-book 默认）。"""
+    from filesystem.paths import BOOK_PREFS_PATH
+    from filesystem.storage import get_storage
+
+    await get_storage().write_yaml(
+        root, BOOK_PREFS_PATH, {"chapter_word_target": target}
+    )
+
+
 def test_kb_search_craft_按剧情重合排序_题材内():
     _uid, _nid, ctx, ids = _run(_seed())
 
@@ -319,6 +329,50 @@ def test_draft_prose_plan_每场写足_不误伤():
 
     res = _run(_go())
     assert res.ok and res.card is not None
+
+
+def test_draft_prose_plan_每场写足带全章字数_不误伤():
+    """回归钉：逐节正则不得跨逗号吃掉后面的全章字数。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "本章目标 2500 字。每场写到自己收得住，全章 2500 字。",
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+
+
+def test_draft_prose_plan_目标字数走本书偏好_非2500():
+    """守卫下限必须与写链同源：本书默认 3000 时，2400 低于 2700 应拒绝。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+    _run(_write_book_prefs(ctx.root_path, 3000))
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1", "本章目标 2400 字。每场写足。"
+        )
+
+    res = _run(_go())
+    assert not res.ok
+    assert res.card is None
+    assert "2700" in res.summary
+
+
+def test_draft_prose_plan_目标字数走本书偏好_卡头同步():
+    _uid, _nid, ctx, _ids = _run(_seed())
+    _run(_write_book_prefs(ctx.root_path, 3000))
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1", "本章目标 3000 字。每场写足。"
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    assert res.card["payload"]["word_target"] == 3000
 
 
 def test_draft_prose_plan_无字数线_出卡但告警():
