@@ -214,8 +214,51 @@ class _ZeroTextStreamClient:
 class _BoundedThinkingFakeClient(_FakeStreamClient):
     """带思考预算封顶的假客户端：验证写章把 thinking 覆盖真正传进模型调用。"""
 
+    def __init__(self, text: str, max_output_tokens: int | None = None):
+        super().__init__(text)
+        if max_output_tokens is not None:
+            self.max_output_tokens = max_output_tokens
+
     def bounded_thinking(self, budget_tokens: int):
         return {"type": "enabled", "budget_tokens": budget_tokens}
+
+
+class _PromptlessCtx:
+    """免提示词包的素材上下文桩（CI 单仓无 prompts 源也能跑零正文守卫用例）。"""
+
+    word_target = 2500
+    plot_items: tuple = ()
+
+    def to_user_material(self):
+        return "素材：林野在哨站。"
+
+    def build_system_prompt(self):
+        return "SYS"
+
+
+def _patch_promptless(monkeypatch, fake):
+    """把写章准备段全部打桩：不读真实模板，只留守卫/参数断言。
+
+    打桩点必须走各函数内部 `from ... import ...` 的模块属性（chapter_writer /
+    write_block / ai_client），否则端点内部重新导入拿到的是真函数。
+    """
+    import ai_client as ai_client_mod
+    from write import chapter_writer as cw
+    from write import write_block as wb
+
+    async def _ctx(*a, **k):
+        return _PromptlessCtx()
+
+    async def _block(*a, **k):
+        return ("", None, [])
+
+    async def _client(novel_id=None, **kw):
+        return fake
+
+    monkeypatch.setattr(cw, "build_chapter_context", _ctx)
+    monkeypatch.setattr(cw, "should_refresh_stored_prompt", lambda stored, ctx: True)
+    monkeypatch.setattr(wb, "prepare_write_block", _block)
+    monkeypatch.setattr(ai_client_mod, "get_ai_client_for_novel", _client)
 
 
 def _create_project_and_chapter(client, word_target=None) -> tuple[str, str, str]:
@@ -531,12 +574,7 @@ class TestEmptyProseGuard:
     """c-prose-empty-guard：零正文终态＝失败（思考烧光预算时不得保存空稿/谎报成功）。"""
 
     def _patch_fake(self, monkeypatch, fake):
-        async def _fake_get_ai_client(novel_id=None, **kw):
-            return fake
-
-        import ai_client as ai_client_mod
-
-        monkeypatch.setattr(ai_client_mod, "get_ai_client_for_novel", _fake_get_ai_client)
+        _patch_promptless(monkeypatch, fake)
 
     def _seed_prose(self, pid: str, ref: str, prose: str) -> None:
         from chapters.store import save_chapter
@@ -591,7 +629,7 @@ class TestEmptyProseGuard:
         assert "返回为空" in err["error"]
 
     def test_write_passes_bounded_thinking_budget(self, client, monkeypatch):
-        from write.router import PROSE_THINKING_BUDGET
+        from write.router import PROSE_MAX_TOKENS, PROSE_THINKING_BUDGET
 
         _set_member()
         pid, ref, _ = _create_project_and_chapter(client)
@@ -600,7 +638,35 @@ class TestEmptyProseGuard:
 
         r = client.post(f"/api/novels/{pid}/chapters/{ref}/write", json={})
         assert r.status_code == 200, r.text
+        assert fake.last_kwargs["max_tokens"] == PROSE_MAX_TOKENS
         assert fake.last_kwargs["thinking"] == {
             "type": "enabled",
             "budget_tokens": PROSE_THINKING_BUDGET,
+        }
+
+    @pytest.mark.parametrize(
+        ("configured", "expected_max", "expected_budget"),
+        [
+            (65536, 65536, 12288),  # 放大输出：思考仍封顶在全局预算
+            (16384, 16384, 8192),  # 较小输出：给正文留 8192
+            (4096, 4096, 1024),  # 极小输出：思考降到下限 1024
+        ],
+    )
+    def test_write_uses_configured_max_output_tokens(
+        self, client, monkeypatch, configured, expected_max, expected_budget
+    ):
+        """c-modelconfig-max-output：配置上限接进 max_tokens，思考预算按余量反算。"""
+        _set_member()
+        pid, ref, _ = _create_project_and_chapter(client)
+        fake = _BoundedThinkingFakeClient(
+            CLEAN_PROSE, max_output_tokens=configured
+        )
+        self._patch_fake(monkeypatch, fake)
+
+        r = client.post(f"/api/novels/{pid}/chapters/{ref}/write", json={})
+        assert r.status_code == 200, r.text
+        assert fake.last_kwargs["max_tokens"] == expected_max
+        assert fake.last_kwargs["thinking"] == {
+            "type": "enabled",
+            "budget_tokens": expected_budget,
         }

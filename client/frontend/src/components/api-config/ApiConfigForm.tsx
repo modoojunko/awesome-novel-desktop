@@ -4,7 +4,14 @@ import type { ApiConfig, ApiFormat, ThinkingEffort } from "../../types/api-confi
 import Modal from "../design/Modal";
 import { Ico, P } from "../icons";
 import { FORMAT_PLACEHOLDER, VENDOR_FORMAT_LOCK, VENDOR_TABS, VENDORS, VENDOR_LABELS, VendorGlyph, type VendorTab } from "./ProviderIcon";
-import { applyPreset, defaultsFor, type PrefillFields } from "./vendorDefaults";
+import {
+  applyPreset,
+  defaultModelOutputTokens,
+  defaultsFor,
+  MODEL_OUTPUT_MAX,
+  MODEL_OUTPUT_MIN,
+  type PrefillFields,
+} from "./vendorDefaults";
 import { placePanel, type PanelPlacement } from "../../lib/panelAnchor";
 import { useEnsureModelsFresh } from "../../lib/modelCatalog";
 
@@ -60,6 +67,8 @@ export interface ApiConfigFormData {
   api_format: ApiFormat;
   thinking_enabled: boolean;
   thinking_effort: ThinkingEffort;
+  /** 模型级输出上限（c-modelconfig-max-output）：model id → tokens */
+  model_output_limits: Record<string, number>;
 }
 
 /** 思考强度档位（c-thinking-config 拍板）：文案照 GLM 文档（low 轻度/high 增强/max 深度）。 */
@@ -82,6 +91,23 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
   // 思考参数（c-thinking-config）：默认关/low＝现状语义；编辑态回读已存值
   const [thinkingEnabled, setThinkingEnabled] = useState(config?.thinking_enabled ?? false);
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(config?.thinking_effort ?? "low");
+  // 模型级输出上限（c-modelconfig-max-output）：属性属于模型；当前输入框展示
+  // 「当前选中模型」的值，切换模型切换到该模型自己的值。
+  const initialModel = config?.models?.[0] ?? "";
+  const initialModelLimits = config?.model_output_limits ?? {};
+  const initialModelDefaults = config?.model_output_defaults ?? {};
+  // 只存显式覆盖；默认值面单独放 ref，供展示/回落/判断「是否等于默认」。
+  const modelOutputLimitsRef = useRef<Record<string, number>>(initialModelLimits);
+  const modelOutputDefaultsRef = useRef<Record<string, number>>(initialModelDefaults);
+  const [maxOutputTokens, setMaxOutputTokens] = useState(
+    initialModel
+      ? String(
+          initialModelLimits[initialModel] ??
+            initialModelDefaults[initialModel] ??
+            defaultModelOutputTokens(config?.vendor ?? "", initialModel),
+        )
+      : "",
+  );
   const [baseUrl, setBaseUrl] = useState(config?.base_url || "");
   // 编辑态模型选择位（修复「编辑页没有模型可选、测试连接却要用模型」）：
   // 初值＝已存 models 首项（＝该配置已选模型/探针优先模型），清单种子＝已存 models
@@ -127,6 +153,44 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
     setModelName(v);
   };
 
+  /** 当前模型的默认值：后端下发的默认面 > 前端静态登记表。 */
+  const defaultLimitFor = (model: string, provider = vendorId) =>
+    modelOutputDefaultsRef.current[model] ??
+    defaultModelOutputTokens(provider, model);
+
+  /** 切换模型时把输入框切到该模型自己的输出上限（显式值 > 默认值）。 */
+  const loadModelLimit = (model: string, provider = vendorId) => {
+    const key = model.trim();
+    if (!key) {
+      setMaxOutputTokens("");
+      return;
+    }
+    const value = modelOutputLimitsRef.current[key] ?? defaultLimitFor(key, provider);
+    setMaxOutputTokens(value ? String(value) : "");
+  };
+
+  /** 提交/试连取覆盖 map：只保留与默认不同的显式值。 */
+  const collectModelOutputLimits = () => {
+    const limits = { ...modelOutputLimitsRef.current };
+    const key = modelNameRef.current.trim();
+    if (!key) return limits;
+    const raw = maxOutputTokens.trim();
+    if (!raw) {
+      delete limits[key];
+      return limits;
+    }
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= MODEL_OUTPUT_MIN && n <= MODEL_OUTPUT_MAX) {
+      // 等于默认＝不覆盖（否则一次保存会把默认值固化，后续默认调整不再生效）
+      if (n === defaultLimitFor(key)) {
+        delete limits[key];
+      } else {
+        limits[key] = n;
+      }
+    }
+    return limits;
+  };
+
   // 弹窗常挂载（Modal 退场动画需要），切换编辑目标/重开新建时在渲染期重置表单
   const formKey = config?.id ?? "new";
   const [trackedKey, setTrackedKey] = useState(formKey);
@@ -138,8 +202,11 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
     setVendorTab("official");
     setThinkingEnabled(config?.thinking_enabled ?? false);
     setThinkingEffort(config?.thinking_effort ?? "low");
+    modelOutputLimitsRef.current = config?.model_output_limits ?? {};
+    modelOutputDefaultsRef.current = config?.model_output_defaults ?? {};
     setBaseUrl(config?.base_url || "");
     setModel(config?.models?.[0] ?? "");
+    loadModelLimit(config?.models?.[0] ?? "", config?.vendor || "");
     setSeedModel(config?.models?.[0] ?? "");
     setApiKey("");
     setError(null);
@@ -182,6 +249,7 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
     );
     setBaseUrl(out.base_url);
     setModel(out.model);
+    loadModelLimit(out.model, vendor);
     lastPresetRef.current = next;
     return out;
   };
@@ -193,6 +261,7 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
     if (models.length === 0) return;
     if (modelPickedRef.current && modelNameRef.current.trim()) return;
     setModel(models[0]);
+    loadModelLimit(models[0]);
   };
 
   /** 清单响应落地（raw 轻探针与已存密钥轻探针共用）：成功刷新清单/候选/说明，
@@ -369,6 +438,13 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
     if (!baseUrl.trim()) return "请输入 Base URL";
     // 编辑态留空 = 保留当前密钥；Ollama 本地模型免 Key
     if (vendorId !== "ollama" && !isEdit && !apiKey.trim()) return "请输入 API Key";
+    const maxOut = maxOutputTokens.trim();
+    if (modelName.trim() && maxOut) {
+      const n = Number(maxOut);
+      if (!Number.isInteger(n) || n < MODEL_OUTPUT_MIN || n > MODEL_OUTPUT_MAX) {
+        return `单次输出上限需为 ${MODEL_OUTPUT_MIN}–${MODEL_OUTPUT_MAX} 的整数`;
+      }
+    }
     return null;
   };
 
@@ -388,6 +464,7 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
         api_format: apiFormat,
         thinking_enabled: thinkingEnabled,
         thinking_effort: thinkingEffort,
+        model_output_limits: collectModelOutputLimits(),
       });
       const noModels = r.ok && (r.models ?? []).length === 0 && !!r.note;
       setTestResult({
@@ -428,6 +505,7 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
         api_format: apiFormat,
         thinking_enabled: thinkingEnabled,
         thinking_effort: thinkingEffort,
+        model_output_limits: collectModelOutputLimits(),
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存失败");
@@ -449,6 +527,7 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
 
   const pickModel = (m: string) => {
     setModel(m);
+    loadModelLimit(m);
     setSeedModel(m);
     modelPickedRef.current = true;
     setPickerOpen(false);
@@ -819,6 +898,7 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
                 setCursor(0);
               }}
               onFocus={() => setPickerOpen(true)}
+              onBlur={() => loadModelLimit(modelNameRef.current)}
               onClick={() => setPickerOpen(true)} // 选中后焦点仍在输入框，再点可重开弹层（评审 P2）
               onKeyDown={onModelKeyDown}
               placeholder={
@@ -917,6 +997,53 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
                 document.body,
               )}
           </div>
+        </div>
+        <div className="field">
+          <label htmlFor="cfMaxOutput">当前模型的输出上限（max_tokens）</label>
+          <input
+            className="input mono"
+            id="cfMaxOutput"
+            type="number"
+            min={MODEL_OUTPUT_MIN}
+            max={MODEL_OUTPUT_MAX}
+            step={1024}
+            inputMode="numeric"
+            value={maxOutputTokens}
+            onChange={(e) => {
+              setError(null);
+              const raw = e.target.value;
+              setMaxOutputTokens(raw);
+              const key = modelNameRef.current.trim();
+              if (!key) return;
+              const next = { ...modelOutputLimitsRef.current };
+              if (!raw.trim()) {
+                delete next[key];
+              } else {
+                const n = Number(raw);
+                if (
+                  !Number.isInteger(n) ||
+                  n < MODEL_OUTPUT_MIN ||
+                  n > MODEL_OUTPUT_MAX
+                ) {
+                  return; // 非法值不落 map，交给提交校验
+                }
+                // 等于默认＝不覆盖（避免把默认值固化成显式值）
+                if (n === defaultLimitFor(key)) {
+                  delete next[key];
+                } else {
+                  next[key] = n;
+                }
+              }
+              modelOutputLimitsRef.current = next;
+            }}
+            placeholder="留空＝该模型默认"
+            disabled={saving || !modelName.trim()}
+          />
+          <p className="cf-hint">
+            这是当前模型「{modelName.trim() || "未选"}」的属性；切换模型会切到它自己的上限。正文
+            max_tokens＝思考＋正文合计，留空＝正文安全默认 32768；官方最大值（如
+            DeepSeek 393216 / GLM 131072）可按模型手填。
+          </p>
         </div>
         {testResult && (
           <div className={"tresult " + (testResult.ok ? "ok" : "bad")}>{testResult.message}</div>

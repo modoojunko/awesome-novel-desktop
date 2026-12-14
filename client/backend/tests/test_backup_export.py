@@ -41,6 +41,7 @@ async def _seed_user_with_config():
             vendor_display_name="DeepSeek", base_url="https://api.test/v1",
             api_key=encrypt_api_key("sk-test1234567890"),
             models='["deepseek-v4-flash"]',
+            model_output_limits='{"deepseek-v4-flash": 65536}',
         ))
         await session.commit()
         return user.id
@@ -135,6 +136,9 @@ class TestBackupExportJob:
         assert cfg["format_version"] == FORMAT_VERSION
         assert cfg["user"]["display_name"] == "备份测试员"
         assert cfg["api_configs"][0]["api_key"] == seeded["secret"]
+        assert cfg["api_configs"][0]["model_output_limits"] == {
+            "deepseek-v4-flash": 65536
+        }
 
     def test_backup_without_config(self, client, seeded, tmp_path):
         target_dir = tmp_path / "out2"

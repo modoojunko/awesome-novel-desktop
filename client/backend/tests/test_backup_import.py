@@ -48,6 +48,7 @@ def _config_payload():
              "base_url": "https://api.deepseek.com/v1",
              "models": '["deepseek-v4-flash"]',
              "models_updated_at": "2026-09-05T00:00:00",
+             "model_output_limits": {"deepseek-v4-flash": 65536},
              "created_at": "2026-09-05T00:00:00"},
             {"name": "备胎", "vendor": "openai-compat", "vendor_display_name": "",
              "vendor_override": None, "api_key": "sk-plain-2",
@@ -109,6 +110,12 @@ class TestRestoreConfig:
         assert decrypt_api_key(rows["备胎"].api_key) == "sk-plain-2"
         # 落库为密文：与明文不同、且可解密回原文
         assert rows["常用"].api_key != "sk-plain-1"
+        # 模型输出上限随包恢复；旧包无此键→None（全走模型默认）
+        from api_configs.model_limits import parse_model_output_limits
+        assert parse_model_output_limits(rows["常用"].model_output_limits) == {
+            "deepseek-v4-flash": 65536
+        }
+        assert rows["备胎"].model_output_limits is None
 
     def test_same_name_skipped_not_overwritten(self):
         async def run():

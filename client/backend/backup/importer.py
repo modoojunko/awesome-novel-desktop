@@ -1172,6 +1172,7 @@ async def _restore_config(db, user_id: str, config_data: dict) -> dict:
     返回摘要 {created, skipped, user_filled} 供恢复摘要透出。
     """
     from api_configs.crypto import encrypt_api_key
+    from api_configs.model_limits import serialize_model_output_limits
     from models.api_config import ApiConfig
     from models.image_asset import ImageConfig
     from models.user import User
@@ -1222,6 +1223,10 @@ async def _restore_config(db, user_id: str, config_data: dict) -> dict:
             # 旧包无思考参数键 → 关（与旧版运行行为等价，c-thinking-config）
             thinking_enabled=bool(c.get("thinking_enabled", False)),
             thinking_effort=c.get("thinking_effort") or "low",
+            # 旧包无此键 → null（全走模型默认），与旧版行为等价
+            model_output_limits=serialize_model_output_limits(
+                c.get("model_output_limits") or None
+            ),
             api_key=encrypt_api_key(c.get("api_key") or ""),
             base_url=c.get("base_url") or "",
             models=c.get("models") or None,

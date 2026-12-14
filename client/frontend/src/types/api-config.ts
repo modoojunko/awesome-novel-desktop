@@ -28,6 +28,10 @@ export interface ApiConfig {
   /** 思考开关（c-thinking-config）：开＝thinking:enabled＋reasoning_effort；关＝disabled（现状语义） */
   thinking_enabled: boolean;
   thinking_effort: ThinkingEffort;
+  /** 模型级输出上限覆盖（c-modelconfig-max-output）：model id → tokens；只存显式覆盖 */
+  model_output_limits: Record<string, number>;
+  /** 供应商默认值面（不入库）：model id → tokens，供表单展示/回落 */
+  model_output_defaults: Record<string, number>;
   base_url: string;
   api_key_masked: string;
   status: string;

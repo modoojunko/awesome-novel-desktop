@@ -54,6 +54,18 @@ export function defaultsFor(vendor: string, format: ApiFormat): VendorDefault {
   return d ? { ...d } : { ...EMPTY_DEFAULT };
 }
 
+// 模型级单次输出上限默认（c-modelconfig-max-output）——与后端
+// api_configs/model_limits.py 同口径；改动两处一起对齐。
+export const MODEL_OUTPUT_MIN = 4096;
+export const MODEL_OUTPUT_MAX = 1_000_000;
+export const DEFAULT_MODEL_OUTPUT_TOKENS = 32_768;
+
+/** 正文安全默认：所有模型 32K；官方最大值（DeepSeek 393216 / GLM 131072 等）
+ *  由用户在模型上按需手填——非 anthropic 思考型模型当前没有预算封顶。 */
+export function defaultModelOutputTokens(_vendor: string, _model: string): number {
+  return DEFAULT_MODEL_OUTPUT_TOKENS;
+}
+
 export interface PrefillFields {
   base_url: string;
   model: string;

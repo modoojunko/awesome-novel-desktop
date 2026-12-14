@@ -54,6 +54,8 @@ describe("ApiConfigForm 新建态", () => {
     fireEvent.click(screen.getByText("DeepSeek"));
     expect(base().value).toBe("https://api.deepseek.com");
     expect(model().value).toBe("deepseek-v4-pro");
+    // 正文安全默认 32768（官方 393216 需按模型手填）
+    expect((document.getElementById("cfMaxOutput") as HTMLInputElement).value).toBe("32768");
     setField("cfName", "写作");
     setField("cfKey", "sk-1");
     fireEvent.submit(document.getElementById("api-config-form")!);
@@ -67,6 +69,8 @@ describe("ApiConfigForm 新建态", () => {
       api_format: "openai",
       thinking_enabled: false,
       thinking_effort: "low",
+      // 自动预填的 32768 等于安全默认 → 不作为显式覆盖提交
+      model_output_limits: {},
     });
   });
 
@@ -137,6 +141,7 @@ describe("ApiConfigForm 新建态", () => {
       api_format: "openai",
       thinking_enabled: false,
       thinking_effort: "low",
+      model_output_limits: {},
     });
   });
 
@@ -1199,6 +1204,68 @@ describe("ApiConfigForm 思考参数（c-thinking-config）", () => {
     );
     expect(screen.getByText("开启").className).toContain("on");
     expect(screen.getByText("高 high").className).toContain("on");
+  });
+
+  it("模型输出上限：按当前模型回读/提交；切模型切值；清空回默认", async () => {
+    const onSubmit = vi.fn(async (_data: ApiConfigFormData) => {});
+    render(
+      <ApiConfigForm
+        open
+        config={editCfg({
+          models: ["deepseek-v4-pro", "glm-5.4"],
+          model_output_limits: {
+            "deepseek-v4-pro": 393216,
+            "glm-5.4": 131072,
+          },
+        })}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />,
+    );
+    const input = () => document.getElementById("cfMaxOutput") as HTMLInputElement;
+    expect(input().value).toBe("393216");
+
+    setField("cfMaxOutput", "65536");
+    fireEvent.submit(document.getElementById("api-config-form")!);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_output_limits: {
+          "deepseek-v4-pro": 65536,
+          "glm-5.4": 131072,
+        },
+      }),
+    );
+
+    // 切到另一个模型：输入框切到它自己的属性值
+    onSubmit.mockClear();
+    setField("cfModel", "glm-5.4");
+    fireEvent.blur(document.getElementById("cfModel")!);
+    expect(input().value).toBe("131072");
+
+    // 清空＝该模型回族默认；其它模型的已改值保留
+    setField("cfMaxOutput", "");
+    fireEvent.submit(document.getElementById("api-config-form")!);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_output_limits: { "deepseek-v4-pro": 65536 },
+      }),
+    );
+  });
+
+  it("单次输出上限越界：内联报错且不提交", async () => {
+    const onSubmit = vi.fn(async (_data: ApiConfigFormData) => {});
+    render(<ApiConfigForm open onSubmit={onSubmit} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByText("DeepSeek"));
+    setField("cfName", "上限校验");
+    setField("cfKey", "sk-1");
+    setField("cfMaxOutput", "2048");
+    fireEvent.submit(document.getElementById("api-config-form")!);
+    expect(
+      await screen.findByText("单次输出上限需为 4096–1000000 的整数"),
+    ).toBeTruthy();
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });
 

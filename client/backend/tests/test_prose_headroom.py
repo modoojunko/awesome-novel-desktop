@@ -77,6 +77,38 @@ def test_bounded_thinking_only_enabled_anthropic():
     assert openai_style.bounded_thinking(12288) is None
 
 
+def test_model_output_defaults_are_safe_32k():
+    """正文默认统一 32K（含 DeepSeek/GLM）；官方最大值由用户按模型手填。"""
+    from api_configs.model_limits import default_model_output_tokens
+
+    assert default_model_output_tokens("deepseek", "deepseek-v4-pro") == 32_768
+    assert default_model_output_tokens("glm", "glm-5.4") == 32_768
+    assert default_model_output_tokens("openai-compat", "MiniMax-M4") == 32_768
+
+
+def test_client_from_config_resolves_model_output_limits():
+    """c-modelconfig-max-output：显式覆盖优先；未配统一安全默认 32K。"""
+    from ai_client import _client_from_config
+
+    cfg = types.SimpleNamespace(
+        base_url="https://api.example.com/v1",
+        api_format="openai",
+        vendor="openai-compat",
+        thinking_enabled=False,
+        thinking_effort="low",
+        model_output_limits='{"m": 65536}',
+    )
+    assert _client_from_config(cfg, "m", "sk-test").max_output_tokens == 65536
+
+    # 未配的 DeepSeek 模型也走安全默认（DeepSeek openai 开思考时无预算封顶）
+    cfg.vendor = "deepseek"
+    assert _client_from_config(cfg, "deepseek-v4-pro", "sk-test").max_output_tokens == 32_768
+
+    # 未知模型/供应商同样 32K
+    cfg.vendor = "openai-compat"
+    assert _client_from_config(cfg, "unknown-model", "sk-test").max_output_tokens == 32_768
+
+
 def test_bounded_thinking_survives_anthropic_param_placement():
     """封顶参数经 anthropic 直参落位后原样保留（budget_tokens 不被剥/覆盖）。"""
     c = AIClient(
