@@ -95,11 +95,15 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
   // 「当前选中模型」的值，切换模型切换到该模型自己的值。
   const initialModel = config?.models?.[0] ?? "";
   const initialModelLimits = config?.model_output_limits ?? {};
+  const initialModelDefaults = config?.model_output_defaults ?? {};
+  // 只存显式覆盖；默认值面单独放 ref，供展示/回落/判断「是否等于默认」。
   const modelOutputLimitsRef = useRef<Record<string, number>>(initialModelLimits);
+  const modelOutputDefaultsRef = useRef<Record<string, number>>(initialModelDefaults);
   const [maxOutputTokens, setMaxOutputTokens] = useState(
     initialModel
       ? String(
           initialModelLimits[initialModel] ??
+            initialModelDefaults[initialModel] ??
             defaultModelOutputTokens(config?.vendor ?? "", initialModel),
         )
       : "",
@@ -149,19 +153,23 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
     setModelName(v);
   };
 
-  /** 切换模型时把输入框切到该模型自己的输出上限（显式值 > 模型族默认）。 */
+  /** 当前模型的默认值：后端下发的默认面 > 前端静态登记表。 */
+  const defaultLimitFor = (model: string, provider = vendorId) =>
+    modelOutputDefaultsRef.current[model] ??
+    defaultModelOutputTokens(provider, model);
+
+  /** 切换模型时把输入框切到该模型自己的输出上限（显式值 > 默认值）。 */
   const loadModelLimit = (model: string, provider = vendorId) => {
     const key = model.trim();
     if (!key) {
       setMaxOutputTokens("");
       return;
     }
-    const value =
-      modelOutputLimitsRef.current[key] ?? defaultModelOutputTokens(provider, key);
+    const value = modelOutputLimitsRef.current[key] ?? defaultLimitFor(key, provider);
     setMaxOutputTokens(value ? String(value) : "");
   };
 
-  /** 提交/试连取完整 map：以 ref 为底，再把当前模型输入框的合法值并入。 */
+  /** 提交/试连取覆盖 map：只保留与默认不同的显式值。 */
   const collectModelOutputLimits = () => {
     const limits = { ...modelOutputLimitsRef.current };
     const key = modelNameRef.current.trim();
@@ -173,7 +181,12 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
     }
     const n = Number(raw);
     if (Number.isInteger(n) && n >= MODEL_OUTPUT_MIN && n <= MODEL_OUTPUT_MAX) {
-      limits[key] = n;
+      // 等于默认＝不覆盖（否则一次保存会把默认值固化，后续默认调整不再生效）
+      if (n === defaultLimitFor(key)) {
+        delete limits[key];
+      } else {
+        limits[key] = n;
+      }
     }
     return limits;
   };
@@ -190,6 +203,7 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
     setThinkingEnabled(config?.thinking_enabled ?? false);
     setThinkingEffort(config?.thinking_effort ?? "low");
     modelOutputLimitsRef.current = config?.model_output_limits ?? {};
+    modelOutputDefaultsRef.current = config?.model_output_defaults ?? {};
     setBaseUrl(config?.base_url || "");
     setModel(config?.models?.[0] ?? "");
     loadModelLimit(config?.models?.[0] ?? "", config?.vendor || "");
@@ -1013,7 +1027,12 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
                 ) {
                   return; // 非法值不落 map，交给提交校验
                 }
-                next[key] = n;
+                // 等于默认＝不覆盖（避免把默认值固化成显式值）
+                if (n === defaultLimitFor(key)) {
+                  delete next[key];
+                } else {
+                  next[key] = n;
+                }
               }
               modelOutputLimitsRef.current = next;
             }}
@@ -1022,8 +1041,8 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
           />
           <p className="cf-hint">
             这是当前模型「{modelName.trim() || "未选"}」的属性；切换模型会切到它自己的上限。正文
-            max_tokens＝思考＋正文合计，留空＝该模型默认值（DeepSeek 393216 / GLM
-            131072 / 其它 32768）。
+            max_tokens＝思考＋正文合计，留空＝该模型默认值（DeepSeek 393216 /
+            其它 32768；GLM 等思考模型可手动调高）。
           </p>
         </div>
         {testResult && (

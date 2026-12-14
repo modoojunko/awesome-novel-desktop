@@ -60,11 +60,11 @@ export const MODEL_OUTPUT_MIN = 4096;
 export const MODEL_OUTPUT_MAX = 1_000_000;
 export const DEFAULT_MODEL_OUTPUT_TOKENS = 32_768;
 
-/** 供应商默认输出上限：有据的供应商取官方/拆书能力表值，其余 32K。 */
+/** 供应商默认输出上限：DeepSeek 非思考主力取官方放大值；其余（含 GLM——
+ *  思考无预算封顶）保守 32K，用户可在模型上手动调高。 */
 export function defaultModelOutputTokens(vendor: string, _model: string): number {
   const v = vendor.trim().toLowerCase();
   if (v === "deepseek") return 393_216;
-  if (v === "glm") return 131_072;
   return DEFAULT_MODEL_OUTPUT_TOKENS;
 }
 

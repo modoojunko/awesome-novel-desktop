@@ -23,7 +23,11 @@ from models.user import User
 from .connection import fetch_models as _fetch_models
 from .connection import test_connection as _test_connection
 from .crypto import decrypt_api_key, encrypt_api_key
-from .model_limits import hydrate_model_output_limits, serialize_model_output_limits
+from .model_limits import (
+    default_model_output_limits,
+    parse_model_output_limits,
+    serialize_model_output_limits,
+)
 from .schemas import mask_api_key
 from .vendor import detect_vendor, resolve_vendor
 
@@ -1378,10 +1382,11 @@ def _config_to_dict(config: ApiConfig) -> dict[str, Any]:
         "api_format": getattr(config, "api_format", None) or "openai",
         "thinking_enabled": bool(getattr(config, "thinking_enabled", False)),
         "thinking_effort": getattr(config, "thinking_effort", None) or "low",
-        "model_output_limits": hydrate_model_output_limits(
-            config.vendor,
-            models_list,
-            getattr(config, "model_output_limits", None),
+        "model_output_limits": parse_model_output_limits(
+            getattr(config, "model_output_limits", None)
+        ),
+        "model_output_defaults": default_model_output_limits(
+            config.vendor, models_list
         ),
         "base_url": config.base_url,
         "api_key": mask_api_key(plain_key),

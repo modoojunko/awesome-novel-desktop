@@ -10,7 +10,8 @@ from pydantic import BaseModel, Field, field_validator
 from .model_limits import (
     MODEL_OUTPUT_MAX,
     MODEL_OUTPUT_MIN,
-    hydrate_model_output_limits,
+    default_model_output_limits,
+    parse_model_output_limits,
 )
 
 # ── Helpers ────────────────────────────────────────────────────────────────
@@ -157,6 +158,7 @@ class ApiConfigResponse(BaseModel):
     thinking_enabled: bool = False
     thinking_effort: str = "low"
     model_output_limits: dict[str, int] = {}
+    model_output_defaults: dict[str, int] = {}
     base_url: str
     api_key_masked: str
     status: str
@@ -190,10 +192,11 @@ class ApiConfigResponse(BaseModel):
             api_format=row.get("api_format", "openai") or "openai",
             thinking_enabled=bool(row.get("thinking_enabled", False)),
             thinking_effort=row.get("thinking_effort", "low") or "low",
-            model_output_limits=hydrate_model_output_limits(
-                row.get("vendor", ""),
-                models_list,
-                row.get("model_output_limits"),
+            model_output_limits=parse_model_output_limits(
+                row.get("model_output_limits")
+            ),
+            model_output_defaults=default_model_output_limits(
+                row.get("vendor", ""), models_list
             ),
             base_url=row.get("base_url", ""),
             api_key_masked=mask_api_key(raw_key),

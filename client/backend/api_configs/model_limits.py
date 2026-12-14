@@ -21,16 +21,16 @@ def default_model_output_tokens(vendor: str, model: str) -> int:
     """供应商默认输出上限（模型属性；`model` 保留给未来按型号细分）。
 
     有据的供应商（与 deconstruct/capabilities.py 同源）：
-    - DeepSeek 官方：1M 上下文 / 393,216 输出（2026-10 查证）
-    - GLM 官方：128K 输出（2026-10 查证）
+    - DeepSeek 官方：1M 上下文 / 393,216 输出（2026-10 查证）——非思考主力，
+      放大不改变正文出的量。
+    - GLM 官方 128K 输出，但 GLM 走 openai 协议、当前没有思考预算封顶；正文
+      默认按 32K，把 128K 留给用户按模型手动调高（避免思考烧满更大预算）。
     - MiniMax M3/M4：官方未公布单次输出上限，保守 32K；其它中转/兼容供应商
       也回 32K，避免按未核实的数字放大（跨厂托管的同名模型不跟官方值）。
     """
     v = (vendor or "").strip().lower()
     if v == "deepseek":
         return 393_216
-    if v == "glm":
-        return 131_072
     return DEFAULT_MODEL_OUTPUT_TOKENS
 
 
@@ -77,12 +77,14 @@ def resolve_model_output_tokens(vendor: str, model: str, limits: Any = None) -> 
     return default_model_output_tokens(vendor, model)
 
 
-def hydrate_model_output_limits(
-    vendor: str, models: list[str], limits: Any = None
-) -> dict[str, int]:
-    """配置读出口：为清单内每个模型补默认值（前端直接展示/回写）。"""
-    out = parse_model_output_limits(limits)
-    for model in models:
-        if model and model not in out:
-            out[model] = default_model_output_tokens(vendor, model)
-    return out
+def default_model_output_limits(vendor: str, models: list[str]) -> dict[str, int]:
+    """配置读出口的默认值面（不入库）：清单内每个模型的供应商默认。
+
+    与显式覆盖 `model_output_limits` 分开返回——前端展示生效值，但只回写
+    用户改过/与默认不同的覆盖，避免一次保存把所有默认固化成显式值。
+    """
+    return {
+        model: default_model_output_tokens(vendor, model)
+        for model in models
+        if model
+    }

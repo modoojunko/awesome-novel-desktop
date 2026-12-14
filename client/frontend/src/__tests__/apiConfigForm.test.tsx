@@ -67,7 +67,8 @@ describe("ApiConfigForm 新建态", () => {
       api_format: "openai",
       thinking_enabled: false,
       thinking_effort: "low",
-      model_output_limits: { "deepseek-v4-pro": 393216 },
+      // 自动预填的 393216 等于供应商默认 → 不作为显式覆盖提交
+      model_output_limits: {},
     });
   });
 

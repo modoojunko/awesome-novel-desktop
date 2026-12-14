@@ -408,9 +408,10 @@ class TestApiKeyCRUD:
         )
         assert resp.status_code == 201, f"Create failed: {resp.text}"
         data = resp.json()
-        # 显式覆盖保留；清单里未配的模型补 DeepSeek 供应商默认 393216
-        assert data["model_output_limits"] == {
-            "deepseek-v4-pro": 65536,
+        # 显式覆盖单独返回；默认值另列（不入库）
+        assert data["model_output_limits"] == {"deepseek-v4-pro": 65536}
+        assert data["model_output_defaults"] == {
+            "deepseek-v4-pro": 393_216,
             "deepseek-v4-flash": 393_216,
         }
 
@@ -421,15 +422,18 @@ class TestApiKeyCRUD:
             json={"thinking_effort": "low"},
         )
         assert resp.status_code == 200, f"Update failed: {resp.text}"
-        assert resp.json()["model_output_limits"]["deepseek-v4-pro"] == 65536
+        assert resp.json()["model_output_limits"] == {
+            "deepseek-v4-pro": 65536
+        }
 
-        # 显式 null＝清空覆盖，回落到供应商默认
+        # 显式 null＝清空覆盖；默认值面不变
         resp = client.put(
             f"/api/v1/api-configs/{cfg_id}",
             json={"model_output_limits": None},
         )
         assert resp.status_code == 200, f"Update failed: {resp.text}"
-        assert resp.json()["model_output_limits"] == {
+        assert resp.json()["model_output_limits"] == {}
+        assert resp.json()["model_output_defaults"] == {
             "deepseek-v4-pro": 393_216,
             "deepseek-v4-flash": 393_216,
         }

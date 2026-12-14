@@ -82,7 +82,8 @@ def test_model_output_defaults_by_vendor():
     from api_configs.model_limits import default_model_output_tokens
 
     assert default_model_output_tokens("deepseek", "deepseek-v4-pro") == 393_216
-    assert default_model_output_tokens("glm", "glm-5.4") == 131_072
+    # GLM 官方 128K，但正文默认保守 32K（思考无预算封顶，用户可手动调高）
+    assert default_model_output_tokens("glm", "glm-5.4") == 32_768
     assert default_model_output_tokens("openai-compat", "MiniMax-M4") == 32_768
     # 跨厂托管的同名模型不跟官方值（Qwen 直供 deepseek-v4-pro → 32K）
     assert default_model_output_tokens("openai-compat", "deepseek-v4-pro") == 32_768
