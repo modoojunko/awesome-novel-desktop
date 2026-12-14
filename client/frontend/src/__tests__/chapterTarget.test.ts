@@ -15,6 +15,7 @@ import {
   cacheChapterWordTarget,
   chapterWordTargetIssue,
   getCachedChapterWordTarget,
+  isBelowChapterFloor,
   loadChapterWordTarget,
   normalizeChapterWordTarget,
   plotCountHint,
@@ -202,5 +203,15 @@ describe("wordTargetFloor（与后端 write/chapter_writer.word_target_floor 同
     expect(wordTargetFloor(999)).toBe(899);
     expect(wordTargetFloor(500)).toBe(450);
     expect(wordTargetFloor(6000)).toBe(5400);
+  });
+});
+
+describe("isBelowChapterFloor（续写入口常驻判定）", () => {
+  it("按本章有效目标判，不固定用本书默认 2500", () => {
+    expect(isBelowChapterFloor(2300, 4000)).toBe(true); // 4000 下限 3600
+    expect(isBelowChapterFloor(2300, 2500)).toBe(false); // 2500 下限 2250
+    expect(isBelowChapterFloor(1300, 1500)).toBe(true); // 1500 下限 1350
+    expect(isBelowChapterFloor(1400, 1500)).toBe(false);
+    expect(isBelowChapterFloor(0, 2500)).toBe(false);
   });
 });

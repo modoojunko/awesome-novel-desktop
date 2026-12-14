@@ -572,13 +572,28 @@ _WORD_COUNT_SINGLE_RE = re.compile(
     r"(?:至少|目标|写够|写到|不少于|约|大约|写)\s*(\d{2,5})\s*字"
 )
 # 按场/节/段/幕的逐节字数配额（用户拍板：不投逐场字数配额，体量由内容决定）。
-# 中间段只吃同一小句（不跨逗号/分号），并排除「全章/本章/合计/共/总」——
-# 否则「每场写到自己收得住，全章 2500 字」会被误判成逐场配额。
+# 先粗匹配「场次标签 + 数字 + 字」，再检查数字前的小句：出现「全章/本章/合计/共/总」
+# 的是全章总字数，不是逐节配额；否则「每场写足，全章 2500 字」会被误判。
 _SECTION_WORD_COUNT_RE = re.compile(
     r"(?:每(?:一)?[场节段条幕]|第[一二三四五六七八九十\d]+[场节段幕]|场景[一二三四五六七八九十\d]+)"
-    r"(?![^。\n，,；;]{0,8}?(?:全章|本章|合计|共|总))"
-    r"[^。\n，,；;]{0,8}?\d{2,5}\s*(?:[~～\-—至到]\s*\d{2,5}\s*)?字"
+    r"([^。\n]{0,16}?)\d{2,5}\s*(?:[~～\-—至到]\s*\d{2,5}\s*)?字"
 )
+_SECTION_GAP_SPLIT_RE = re.compile(r"[，,；;]")
+_TOTAL_WORD_MARKERS = ("全章", "本章", "合计", "共", "总")
+
+
+def _has_section_word_quota(prompt: str) -> bool:
+    """提示词里是否出现逐节字数配额（「每场 800 字」「第一场 800 字」等）。
+
+    数字前的最后一个小句含「全章/本章/合计/共/总」＝全章总字数，放行；
+    否则视为逐节配额。括号里的全章总字数不会挡住数字前的配额判定。
+    """
+    for m in _SECTION_WORD_COUNT_RE.finditer(prompt):
+        gap_tail = _SECTION_GAP_SPLIT_RE.split(m.group(1))[-1]
+        if any(w in gap_tail for w in _TOTAL_WORD_MARKERS):
+            continue
+        return True
+    return False
 
 
 def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
@@ -590,7 +605,7 @@ def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
     """
     from write.chapter_writer import word_target_floor
 
-    if _SECTION_WORD_COUNT_RE.search(prompt):
+    if _has_section_word_quota(prompt):
         return (
             (
                 "提示词里出现了按场/节/段的字数配额——不要给每一节定字数；"

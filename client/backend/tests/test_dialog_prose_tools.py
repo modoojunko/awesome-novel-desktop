@@ -331,6 +331,23 @@ def test_draft_prose_plan_每场写足_不误伤():
     assert res.ok and res.card is not None
 
 
+def test_draft_prose_plan_逐节配额括号全章_拒绝():
+    """全章总字数写在括号/后半句，不能给逐节配额打掩护。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _one(prompt: str):
+        return await _draft_prose_plan(ctx, "vol-1-ch-1", prompt)
+
+    for prompt in (
+        "每场 800 字（全章 2500 字）",
+        "每场 800 字 全章 2500 字",
+        "每场 800 字，共 3 场",
+    ):
+        res = _run(_one(prompt))
+        assert not res.ok, prompt
+        assert "按场/节/段" in res.summary, prompt
+
+
 def test_draft_prose_plan_每场写足带全章字数_不误伤():
     """回归钉：逐节正则不得跨逗号吃掉后面的全章字数。"""
     _uid, _nid, ctx, _ids = _run(_seed())
