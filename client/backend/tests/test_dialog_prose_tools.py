@@ -349,7 +349,7 @@ def test_draft_prose_plan_逐节配额括号全章_拒绝():
 
 
 def test_draft_prose_plan_每场写足带全章字数_不误伤():
-    """回归钉：逐节正则不得跨逗号吃掉后面的全章字数。"""
+    """回归钉：逐节正则不得跨逗号吃掉后面的全章字数，也不能误报缺字数线。"""
     _uid, _nid, ctx, _ids = _run(_seed())
 
     async def _go():
@@ -360,6 +360,42 @@ def test_draft_prose_plan_每场写足带全章字数_不误伤():
 
     res = _run(_go())
     assert res.ok and res.card is not None
+    assert "未带字数线" not in res.summary
+
+
+def test_draft_prose_plan_逐节配额空格汉字数字_拒绝():
+    """空格/汉字数字写法同样是逐节配额——不能绕过。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _one(prompt: str):
+        return await _draft_prose_plan(ctx, "vol-1-ch-1", prompt)
+
+    for prompt in (
+        "第 1 场 800 字",
+        "场景 1 800 字",
+        "每场八百字",
+        "每场一千二百字",
+    ):
+        res = _run(_one(prompt))
+        assert not res.ok, prompt
+        assert "按场/节/段" in res.summary, prompt
+
+
+def test_draft_prose_plan_否定句不误伤():
+    """「不要每场 800 字」「不要写 400 字」是否定句，不是配额/低总字数。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _one(prompt: str):
+        return await _draft_prose_plan(ctx, "vol-1-ch-1", prompt)
+
+    for prompt in (
+        "本章目标 2500 字。不要每场 800 字，每场写足。",
+        "本章目标 2500 字。不要写 400 字，按目标写足。",
+        "本章目标 2500 字。不要每场 400～600 字。",
+    ):
+        res = _run(_one(prompt))
+        assert res.ok and res.card is not None, prompt
+        assert "未带字数线" not in res.summary, prompt
 
 
 def test_draft_prose_plan_目标字数走本书偏好_非2500():

@@ -568,18 +568,43 @@ _PICKS_MAX_CHARS = 8000
 # 提示词里的显式字数线（c-prose-plan-word-target）：范围「400～600 字」或
 # 「至少/目标/约 2500 字」。只用于拦截「本次写法要求压低系统字数硬要求」。
 _WORD_COUNT_RANGE_RE = re.compile(r"(\d{2,5})\s*[~～\-—至到]\s*(\d{2,5})\s*字")
+# 总字数标记（全章/本章/合计/总共/共/总字数）也认——否则「每场写足，全章 2500 字」
+# 会被误报成「未带字数线」。
 _WORD_COUNT_SINGLE_RE = re.compile(
-    r"(?:至少|目标|写够|写到|不少于|约|大约|写)\s*(\d{2,5})\s*字"
+    r"(?:至少|目标|写够|写到|不少于|约|大约|写|总字数|全章共?|本章共?|合计|总共?|共)"
+    r"\s*(\d{2,5})\s*字"
 )
 # 按场/节/段/幕的逐节字数配额（用户拍板：不投逐场字数配额，体量由内容决定）。
 # 先粗匹配「场次标签 + 数字 + 字」，再检查数字前的小句：出现「全章/本章/合计/共/总」
 # 的是全章总字数，不是逐节配额；否则「每场写足，全章 2500 字」会被误判。
+# 数字支持阿拉伯/汉字两种写法（「第 1 场 800 字」「每场八百字」都能认）。
+_NUM_PATTERN = r"(?:\d{2,5}|[零一二三四五六七八九十百千万两〇]{1,6})"
 _SECTION_WORD_COUNT_RE = re.compile(
-    r"(?:每(?:一)?[场节段条幕]|第[一二三四五六七八九十\d]+[场节段幕]|场景[一二三四五六七八九十\d]+)"
-    r"([^。\n]{0,16}?)\d{2,5}\s*(?:[~～\-—至到]\s*\d{2,5}\s*)?字"
+    r"(?:每\s*(?:一)?\s*[场节段条幕]|第\s*[一二三四五六七八九十\d]+\s*[场节段幕]|场景\s*[一二三四五六七八九十\d]+)"
+    r"([^。\n]{0,16}?)"
+    + _NUM_PATTERN
+    + r"\s*(?:[~～\-—至到]\s*"
+    + _NUM_PATTERN
+    + r"\s*)?字"
 )
 _SECTION_GAP_SPLIT_RE = re.compile(r"[，,；;]")
 _TOTAL_WORD_MARKERS = ("全章", "本章", "合计", "共", "总")
+# 否定句前缀（「不要每场 800 字」「不要写 400 字」不是配额/低总字数）。
+_CLAUSE_BREAK_RE = re.compile(r"[。；;！？!?\n]")
+_SEGMENT_BREAK_RE = re.compile(r"[，,]")
+_NEGATION_MARKERS = ("不要", "不得", "不能", "禁止", "不设", "不写", "别", "勿")
+
+
+def _negated_before(text: str, start: int) -> bool:
+    """match 前是否是否定句（同一分句内；「不要注水，每场 800 字」不算）。"""
+    clause_start = 0
+    for m in _CLAUSE_BREAK_RE.finditer(text, 0, start):
+        clause_start = m.end()
+    segment_start = clause_start
+    for m in _SEGMENT_BREAK_RE.finditer(text, clause_start, start):
+        segment_start = m.end()
+    tail = (text[segment_start:start] + text[start:start + 2])[-8:]
+    return any(w in tail for w in _NEGATION_MARKERS)
 
 
 def _has_section_word_quota(prompt: str) -> bool:
@@ -587,8 +612,11 @@ def _has_section_word_quota(prompt: str) -> bool:
 
     数字前的最后一个小句含「全章/本章/合计/共/总」＝全章总字数，放行；
     否则视为逐节配额。括号里的全章总字数不会挡住数字前的配额判定。
+    否定句（「不要每场 800 字」）不算配额。
     """
     for m in _SECTION_WORD_COUNT_RE.finditer(prompt):
+        if _negated_before(prompt, m.start()):
+            continue
         gap_tail = _SECTION_GAP_SPLIT_RE.split(m.group(1))[-1]
         if any(w in gap_tail for w in _TOTAL_WORD_MARKERS):
             continue
@@ -615,8 +643,12 @@ def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
         )
     values: list[int] = []
     for m in _WORD_COUNT_RANGE_RE.finditer(prompt):
+        if _negated_before(prompt, m.start()):
+            continue
         values.extend(int(x) for x in m.groups())
     for m in _WORD_COUNT_SINGLE_RE.finditer(prompt):
+        if _negated_before(prompt, m.start()):
+            continue
         values.append(int(m.group(1)))
     floor = word_target_floor(target)
     if not values:
