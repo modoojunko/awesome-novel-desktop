@@ -393,6 +393,62 @@ class TestApiKeyCRUD:
         assert data["thinking_enabled"] is False
         assert data["thinking_effort"] == "max"
 
+    def test_create_config_model_output_limits_roundtrip(self, client):
+        """模型级输出上限（c-modelconfig-max-output）：显式覆盖＋未配模型补供应商默认。"""
+        resp = client.post(
+            "/api/v1/api-configs",
+            json={
+                "name": "模型输出上限",
+                "vendor_id": "deepseek",
+                "base_url": "https://api.deepseek.com",
+                "api_key": _test_api_key("max-out"),
+                "models": ["deepseek-v4-pro", "deepseek-v4-flash"],
+                "model_output_limits": {"deepseek-v4-pro": 65536},
+            },
+        )
+        assert resp.status_code == 201, f"Create failed: {resp.text}"
+        data = resp.json()
+        # 显式覆盖保留；清单里未配的模型补 DeepSeek 供应商默认 393216
+        assert data["model_output_limits"] == {
+            "deepseek-v4-pro": 65536,
+            "deepseek-v4-flash": 393_216,
+        }
+
+        cfg_id = data["id"]
+        # 不传＝保持现值
+        resp = client.put(
+            f"/api/v1/api-configs/{cfg_id}",
+            json={"thinking_effort": "low"},
+        )
+        assert resp.status_code == 200, f"Update failed: {resp.text}"
+        assert resp.json()["model_output_limits"]["deepseek-v4-pro"] == 65536
+
+        # 显式 null＝清空覆盖，回落到供应商默认
+        resp = client.put(
+            f"/api/v1/api-configs/{cfg_id}",
+            json={"model_output_limits": None},
+        )
+        assert resp.status_code == 200, f"Update failed: {resp.text}"
+        assert resp.json()["model_output_limits"] == {
+            "deepseek-v4-pro": 393_216,
+            "deepseek-v4-flash": 393_216,
+        }
+
+    def test_create_config_model_output_limits_out_of_range_rejected(self, client):
+        """低于 4096 / 高于 1000000 在校验层 422，不落库。"""
+        for value in (512, 1_000_001):
+            resp = client.post(
+                "/api/v1/api-configs",
+                json={
+                    "name": f"越界输出上限-{value}",
+                    "vendor_id": "openai-compat",
+                    "base_url": "https://api.example.com/v1",
+                    "api_key": _test_api_key("max-out-bad"),
+                    "model_output_limits": {"m": value},
+                },
+            )
+            assert resp.status_code == 422, resp.text
+
     def test_create_config_thinking_defaults_off_low(self, client):
         """不传思考参数（旧前端）＝关/low——与既有「默认关思考」行为等价。"""
         resp = client.post(

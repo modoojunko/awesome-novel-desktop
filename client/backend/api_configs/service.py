@@ -23,6 +23,7 @@ from models.user import User
 from .connection import fetch_models as _fetch_models
 from .connection import test_connection as _test_connection
 from .crypto import decrypt_api_key, encrypt_api_key
+from .model_limits import hydrate_model_output_limits, serialize_model_output_limits
 from .schemas import mask_api_key
 from .vendor import detect_vendor, resolve_vendor
 
@@ -238,6 +239,7 @@ async def create_api_config(
     models: list[str] | None = None,
     thinking_enabled: bool = False,
     thinking_effort: str = "low",
+    model_output_limits: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Create a new ApiConfig. Returns the created config as a dict."""
     # Check name uniqueness（软删占名自动让位，见 helper）
@@ -281,6 +283,7 @@ async def create_api_config(
         api_format=resolved_format,
         thinking_enabled=thinking_enabled,
         thinking_effort=thinking_effort or "low",
+        model_output_limits=serialize_model_output_limits(model_output_limits),
         api_key=encrypt_api_key(api_key),
         base_url=base_url,
         status="active",
@@ -700,9 +703,13 @@ async def update_api_config(
     # Apply updates
     if "api_key" in updates:
         updates["api_key"] = encrypt_api_key(updates["api_key"])
+    if "model_output_limits" in updates:
+        updates["model_output_limits"] = serialize_model_output_limits(
+            updates["model_output_limits"]
+        )
     for field in (
         "name", "api_key", "vendor_override", "models", "models_updated_at",
-        "api_format", "thinking_enabled", "thinking_effort",
+        "api_format", "thinking_enabled", "thinking_effort", "model_output_limits",
     ):
         if field in updates:
             setattr(config, field, updates[field])
@@ -1371,6 +1378,11 @@ def _config_to_dict(config: ApiConfig) -> dict[str, Any]:
         "api_format": getattr(config, "api_format", None) or "openai",
         "thinking_enabled": bool(getattr(config, "thinking_enabled", False)),
         "thinking_effort": getattr(config, "thinking_effort", None) or "low",
+        "model_output_limits": hydrate_model_output_limits(
+            config.vendor,
+            models_list,
+            getattr(config, "model_output_limits", None),
+        ),
         "base_url": config.base_url,
         "api_key": mask_api_key(plain_key),
         "api_key_masked": mask_api_key(plain_key),

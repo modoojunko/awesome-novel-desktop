@@ -79,6 +79,23 @@ def _env_prose_thinking_budget() -> int:
 
 PROSE_THINKING_BUDGET = _env_prose_thinking_budget()
 
+# 正文保底 token（c-modelconfig-max-output）：配置的输出上限再大，思考封顶后
+# 至少给正文留这么多；上限本身较小时按「总预算 - 保底」反算思考预算（下限 1024）。
+PROSE_MIN_PROSE_TOKENS = 8192
+# 与配置表单/后端 schema 同口径：低于此值视为未配置（防备份/旧数据脏值）
+PROSE_MIN_OUTPUT_TOKENS = 4096
+
+
+def _prose_max_tokens(client) -> int:
+    """正文调用输出上限：当前模型属性 > 系统默认（桩客户端无属性/脏值走默认）。"""
+    configured = getattr(client, "max_output_tokens", 0) or 0
+    return configured if configured >= PROSE_MIN_OUTPUT_TOKENS else PROSE_MAX_TOKENS
+
+
+def _prose_thinking_budget(max_tokens: int) -> int:
+    """思考预算封顶：不超过全局上限，且给正文留出保底空间。"""
+    return min(PROSE_THINKING_BUDGET, max(1024, max_tokens - PROSE_MIN_PROSE_TOKENS))
+
 
 def _empty_prose_message(finish_reason: str) -> str:
     """零正文终态的可读文案（finish_reason 区分「思考烧光预算」与普通空返回）。"""
@@ -304,12 +321,15 @@ async def _stream_chapter(
 
     # 符号别名：模型由构造期 self._model 决定（D12，不再读 writing_model）
     model = "haiku"
+    # 输出上限（c-modelconfig-max-output）：模型配置值优先，未配置走系统默认；
+    # 思考预算按同一上限反算，始终给正文留保底空间。
+    prose_max_tokens = _prose_max_tokens(client)
     # 思考预算封顶（c-prose-thinking-budget）：桩客户端无 bounded_thinking 时
     # 不传该参数（既有测试/文本桩路径零变化）。
     stream_extra: dict = {}
     _bounded_thinking = getattr(client, "bounded_thinking", None)
     if callable(_bounded_thinking):
-        _bounded = _bounded_thinking(PROSE_THINKING_BUDGET)
+        _bounded = _bounded_thinking(_prose_thinking_budget(prose_max_tokens))
         if _bounded:
             stream_extra["thinking"] = _bounded
     # 本章写法块（c-kb-write-block / c-agent-dialog-prose）：agent 模式（body 含
@@ -354,7 +374,7 @@ async def _stream_chapter(
             model=model,
             system=system,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=PROSE_MAX_TOKENS,
+            max_tokens=prose_max_tokens,
             operation="write_chapter",
             # 思考太久即失败（c-prose-thinking-timeout）：开思考后思考与正文共用
             # max_tokens 预算，reasoning delta 不断流则 read 超时永不触发
@@ -649,11 +669,12 @@ async def _stream_refill(db, project, root_path: str, chapter_ref: str, existing
     yield _phase("model")
     full_text = ""
     saw_thinking_refill = False  # c-thinking-display：标记口径与 /write 对齐
-    # 思考预算封顶（c-prose-thinking-budget）：与整章生成同口径
+    # 输出上限/思考预算：与整章生成同口径（配置值优先）
+    prose_max_tokens = _prose_max_tokens(client)
     refill_extra: dict = {}
     _bounded_thinking = getattr(client, "bounded_thinking", None)
     if callable(_bounded_thinking):
-        _bounded = _bounded_thinking(PROSE_THINKING_BUDGET)
+        _bounded = _bounded_thinking(_prose_thinking_budget(prose_max_tokens))
         if _bounded:
             refill_extra["thinking"] = _bounded
     try:
@@ -661,7 +682,7 @@ async def _stream_refill(db, project, root_path: str, chapter_ref: str, existing
             model="haiku",
             system=system,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=PROSE_MAX_TOKENS,
+            max_tokens=prose_max_tokens,
             operation="write_chapter_refill",
             first_content_timeout=PROSE_FIRST_CONTENT_TIMEOUT,
             **refill_extra,

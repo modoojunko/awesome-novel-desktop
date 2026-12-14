@@ -137,6 +137,7 @@ async def create_config(
             models=body.models,
             thinking_enabled=body.thinking_enabled,
             thinking_effort=body.thinking_effort,
+            model_output_limits=body.model_output_limits,
         )
         return result
     except ProbeFailed as e:
@@ -277,6 +278,9 @@ async def update_config(
         updates["thinking_enabled"] = body.thinking_enabled
     if body.thinking_effort is not None:
         updates["thinking_effort"] = body.thinking_effort
+    # 模型输出上限用 model_fields_set 区分「未传」与「显式 null」——显式 null＝清空覆盖
+    if "model_output_limits" in body.model_fields_set:
+        updates["model_output_limits"] = body.model_output_limits
 
     try:
         result = await update_api_config(db, _user_id(user), config_id, updates)

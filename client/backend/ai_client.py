@@ -53,6 +53,7 @@ from ai_providers.timeouts import _to_sdk_timeout
 from ai_providers.types import StreamEvent
 from api_configs.connection import normalize_openai_base
 from api_configs.crypto import decrypt_api_key
+from api_configs.model_limits import resolve_model_output_tokens
 from api_configs.vendor import (
     gemini_effort,
     is_opencode_base,
@@ -274,6 +275,7 @@ class AIClient:
         vendor: str = "",
         thinking_enabled: bool = False,
         thinking_effort: str = "low",
+        max_output_tokens: int | None = None,
     ):
         self._provider = "anthropic"  # default
         self._client: Any | None = None
@@ -286,6 +288,8 @@ class AIClient:
         # 未传（旧兜底路径）＝关思考，与既有行为等价
         self._thinking_enabled = bool(thinking_enabled)
         self._thinking_effort = thinking_effort or "low"
+        # 单次输出上限（c-modelconfig-max-output）：0/NULL＝调用方用各自默认
+        self._max_output_tokens = int(max_output_tokens) if max_output_tokens else 0
         self._init_client(api_key, base_url, api_format, timeout, max_retries)
         # 能力描述（c-agent-native-tools）：vendor 差异唯一收口点；__new__ 直装的
         # 测试实例可无此属性，capabilities() 会按当前属性懒派生。
@@ -718,6 +722,11 @@ class AIClient:
             return None
         return {"type": "enabled", "budget_tokens": max(1024, int(budget_tokens))}
 
+    @property
+    def max_output_tokens(self) -> int:
+        """当前模型的单次输出上限（由 ApiConfig.model_output_limits 解析；0＝未配置）。"""
+        return getattr(self, "_max_output_tokens", 0)
+
     def supports_native_tools(self, model: str = "") -> bool:
         """原生 function calling 是否可用：能力位＋env 强制。
 
@@ -895,6 +904,11 @@ async def get_ai_client_for_user(user_id: str | None = None) -> AIClient:
                         vendor=getattr(cfg, "vendor", "") or "",
                         thinking_enabled=getattr(cfg, "thinking_enabled", False) or False,
                         thinking_effort=getattr(cfg, "thinking_effort", None) or "low",
+                        max_output_tokens=resolve_model_output_tokens(
+                            getattr(cfg, "vendor", "") or "",
+                            model,
+                            getattr(cfg, "model_output_limits", None),
+                        ),
                     )
 
                 # Fallback: old User.api_key (migration period)
@@ -938,6 +952,11 @@ async def get_ai_client_for_user(user_id: str | None = None) -> AIClient:
                         vendor=getattr(cfg, "vendor", "") or "",
                         thinking_enabled=getattr(cfg, "thinking_enabled", False) or False,
                         thinking_effort=getattr(cfg, "thinking_effort", None) or "low",
+                        max_output_tokens=resolve_model_output_tokens(
+                            getattr(cfg, "vendor", "") or "",
+                            model,
+                            getattr(cfg, "model_output_limits", None),
+                        ),
                     )
 
                 # Fallback: any user with old api_key
@@ -1060,6 +1079,11 @@ def _client_from_config(
             else getattr(cfg, "thinking_enabled", False) or False
         ),
         thinking_effort=thinking_effort or getattr(cfg, "thinking_effort", None) or "low",
+        max_output_tokens=resolve_model_output_tokens(
+            getattr(cfg, "vendor", "") or "",
+            model,
+            getattr(cfg, "model_output_limits", None),
+        ),
         max_retries=max_retries,
     )
 

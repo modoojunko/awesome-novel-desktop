@@ -7,6 +7,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from .model_limits import (
+    MODEL_OUTPUT_MAX,
+    MODEL_OUTPUT_MIN,
+    hydrate_model_output_limits,
+)
+
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 # 接口格式（wire format）：openai | anthropic。请求体里 None = 未传（旧前端），
@@ -17,6 +23,33 @@ ApiFormat = Literal["openai", "anthropic"]
 # （low 轻度 / high 增强 / max 深度，厂商默认 max）。默认 low：整条链一直按
 # 「省 token 省延迟」取向（现状是干脆关思考），开了思考也先给最省的一档。
 ThinkingEffort = Literal["low", "high", "max"]
+
+
+def _validate_model_output_limits(
+    value: dict[str, int] | None,
+) -> dict[str, int] | None:
+    """模型级输出上限：model id → tokens（4096–1,000,000）。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise TypeError("模型输出上限必须是 model → tokens 的对象")
+    if len(value) > 500:
+        raise ValueError("模型输出上限条目过多")
+    out: dict[str, int] = {}
+    for key, tokens in value.items():
+        name = str(key).strip()
+        if not name or len(name) > 200:
+            raise ValueError("模型名称不能为空或超长")
+        try:
+            n = int(tokens)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"模型 {name} 的输出上限必须是整数") from exc
+        if not (MODEL_OUTPUT_MIN <= n <= MODEL_OUTPUT_MAX):
+            raise ValueError(
+                f"模型 {name} 的输出上限需在 {MODEL_OUTPUT_MIN}–{MODEL_OUTPUT_MAX} 之间"
+            )
+        out[name] = n
+    return out
 
 KNOWN_VENDORS = {
     "openai",
@@ -58,6 +91,8 @@ class CreateApiConfigBody(BaseModel):
     # 思考参数（c-thinking-config）：开＝thinking:{type:enabled}＋reasoning_effort；关＝disabled
     thinking_enabled: bool = False
     thinking_effort: ThinkingEffort = "low"
+    # 模型级输出上限（c-modelconfig-max-output）：model id → tokens；None＝全走模型默认
+    model_output_limits: dict[str, int] | None = None
 
     @field_validator("vendor_id")
     @classmethod
@@ -67,6 +102,13 @@ class CreateApiConfigBody(BaseModel):
                 f"Unknown vendor_id '{v}'. Must be one of: {', '.join(sorted(KNOWN_VENDORS))}"
             )
         return v
+
+    @field_validator("model_output_limits")
+    @classmethod
+    def _check_model_output_limits(
+        cls, v: dict[str, int] | None
+    ) -> dict[str, int] | None:
+        return _validate_model_output_limits(v)
 
 
 class UpdateApiConfigBody(BaseModel):
@@ -81,6 +123,15 @@ class UpdateApiConfigBody(BaseModel):
     # 思考参数：None = 未传（不更新）
     thinking_enabled: bool | None = None
     thinking_effort: ThinkingEffort | None = None
+    # 模型级输出上限：None = 未传（不更新）；显式 null 由 router 按 model_fields_set 区分＝清空覆盖
+    model_output_limits: dict[str, int] | None = None
+
+    @field_validator("model_output_limits")
+    @classmethod
+    def _check_model_output_limits(
+        cls, v: dict[str, int] | None
+    ) -> dict[str, int] | None:
+        return _validate_model_output_limits(v)
 
 
 class SetAiModelBody(BaseModel):
@@ -105,6 +156,7 @@ class ApiConfigResponse(BaseModel):
     api_format: str = "openai"
     thinking_enabled: bool = False
     thinking_effort: str = "low"
+    model_output_limits: dict[str, int] = {}
     base_url: str
     api_key_masked: str
     status: str
@@ -138,6 +190,11 @@ class ApiConfigResponse(BaseModel):
             api_format=row.get("api_format", "openai") or "openai",
             thinking_enabled=bool(row.get("thinking_enabled", False)),
             thinking_effort=row.get("thinking_effort", "low") or "low",
+            model_output_limits=hydrate_model_output_limits(
+                row.get("vendor", ""),
+                models_list,
+                row.get("model_output_limits"),
+            ),
             base_url=row.get("base_url", ""),
             api_key_masked=mask_api_key(raw_key),
             status=row.get("status", "active"),

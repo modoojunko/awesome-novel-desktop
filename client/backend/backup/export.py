@@ -570,6 +570,7 @@ async def build_config_package_bytes(db, user_id: str) -> tuple[bytes, str]:
     if user is None:
         raise ExportJobError("user_not_found", "用户不存在")
     from api_configs.crypto import decrypt_api_key
+    from api_configs.model_limits import parse_model_output_limits
     from models.api_config import ApiConfig
     from models.image_asset import ImageConfig
 
@@ -623,6 +624,10 @@ async def build_config_package_bytes(db, user_id: str) -> tuple[bytes, str]:
                 # 思考参数（c-thinking-config）：同上兼容契约，旧包无此键导入端兜底
                 "thinking_enabled": bool(getattr(c, "thinking_enabled", False)),
                 "thinking_effort": getattr(c, "thinking_effort", None) or "low",
+                # 模型级输出上限（c-modelconfig-max-output）：旧包无此键导入端兜底空 map
+                "model_output_limits": parse_model_output_limits(
+                    getattr(c, "model_output_limits", None)
+                ),
                 "api_key": decrypt_api_key(c.api_key) if c.api_key else "",
                 "base_url": c.base_url,
                 "models": c.models,

@@ -33,6 +33,7 @@ export function useApiConfigs() {
     models?: string[];
     thinking_enabled?: boolean;
     thinking_effort?: ThinkingEffort;
+    model_output_limits?: Record<string, number>;
   }): Promise<ApiConfig> => {
     let config: ApiConfig;
     try {

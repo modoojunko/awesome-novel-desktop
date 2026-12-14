@@ -77,6 +77,40 @@ def test_bounded_thinking_only_enabled_anthropic():
     assert openai_style.bounded_thinking(12288) is None
 
 
+def test_model_output_defaults_by_vendor():
+    """有据的直连供应商用官方值；中转/兼容商保守 32K（不按同名模型跨厂放大）。"""
+    from api_configs.model_limits import default_model_output_tokens
+
+    assert default_model_output_tokens("deepseek", "deepseek-v4-pro") == 393_216
+    assert default_model_output_tokens("glm", "glm-5.4") == 131_072
+    assert default_model_output_tokens("openai-compat", "MiniMax-M4") == 32_768
+    # 跨厂托管的同名模型不跟官方值（Qwen 直供 deepseek-v4-pro → 32K）
+    assert default_model_output_tokens("openai-compat", "deepseek-v4-pro") == 32_768
+
+
+def test_client_from_config_resolves_model_output_limits():
+    """c-modelconfig-max-output：按模型取值；未配→模型族默认；未知→系统默认。"""
+    from ai_client import _client_from_config
+
+    cfg = types.SimpleNamespace(
+        base_url="https://api.example.com/v1",
+        api_format="openai",
+        vendor="openai-compat",
+        thinking_enabled=False,
+        thinking_effort="low",
+        model_output_limits='{"m": 65536}',
+    )
+    assert _client_from_config(cfg, "m", "sk-test").max_output_tokens == 65536
+
+    # 未配的模型走族默认（vendor/model 命中 deepseek）
+    cfg.vendor = "deepseek"
+    assert _client_from_config(cfg, "deepseek-v4-pro", "sk-test").max_output_tokens == 393_216
+
+    # 未知族 → 系统默认 32768
+    cfg.vendor = "openai-compat"
+    assert _client_from_config(cfg, "unknown-model", "sk-test").max_output_tokens == 32_768
+
+
 def test_bounded_thinking_survives_anthropic_param_placement():
     """封顶参数经 anthropic 直参落位后原样保留（budget_tokens 不被剥/覆盖）。"""
     c = AIClient(

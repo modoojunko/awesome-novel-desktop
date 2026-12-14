@@ -46,6 +46,9 @@ class ApiConfig(Base):
     thinking_effort: Mapped[str] = mapped_column(
         String(10), nullable=False, default="low", server_default="low"
     )
+    # 模型级单次输出上限（c-modelconfig-max-output）：JSON（model id → tokens）。
+    # 属性属于模型而非连接配置；未显式配置的模型走模型族默认。NULL＝无覆盖。
+    model_output_limits: Mapped[str | None] = mapped_column(Text, nullable=True)
     api_key: Mapped[str] = mapped_column(String(512), default="")
     base_url: Mapped[str] = mapped_column(String(500), default="")
     models: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON

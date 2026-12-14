@@ -54,6 +54,20 @@ export function defaultsFor(vendor: string, format: ApiFormat): VendorDefault {
   return d ? { ...d } : { ...EMPTY_DEFAULT };
 }
 
+// 模型级单次输出上限默认（c-modelconfig-max-output）——与后端
+// api_configs/model_limits.py 同口径；改动两处一起对齐。
+export const MODEL_OUTPUT_MIN = 4096;
+export const MODEL_OUTPUT_MAX = 1_000_000;
+export const DEFAULT_MODEL_OUTPUT_TOKENS = 32_768;
+
+/** 供应商默认输出上限：有据的供应商取官方/拆书能力表值，其余 32K。 */
+export function defaultModelOutputTokens(vendor: string, _model: string): number {
+  const v = vendor.trim().toLowerCase();
+  if (v === "deepseek") return 393_216;
+  if (v === "glm") return 131_072;
+  return DEFAULT_MODEL_OUTPUT_TOKENS;
+}
+
 export interface PrefillFields {
   base_url: string;
   model: string;
