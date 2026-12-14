@@ -60,11 +60,9 @@ export const MODEL_OUTPUT_MIN = 4096;
 export const MODEL_OUTPUT_MAX = 1_000_000;
 export const DEFAULT_MODEL_OUTPUT_TOKENS = 32_768;
 
-/** 供应商默认输出上限：DeepSeek 非思考主力取官方放大值；其余（含 GLM——
- *  思考无预算封顶）保守 32K，用户可在模型上手动调高。 */
-export function defaultModelOutputTokens(vendor: string, _model: string): number {
-  const v = vendor.trim().toLowerCase();
-  if (v === "deepseek") return 393_216;
+/** 正文安全默认：所有模型 32K；官方最大值（DeepSeek 393216 / GLM 131072 等）
+ *  由用户在模型上按需手填——非 anthropic 思考型模型当前没有预算封顶。 */
+export function defaultModelOutputTokens(_vendor: string, _model: string): number {
   return DEFAULT_MODEL_OUTPUT_TOKENS;
 }
 

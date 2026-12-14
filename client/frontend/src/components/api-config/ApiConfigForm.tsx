@@ -1041,8 +1041,8 @@ export function ApiConfigForm({ open, config, onSubmit, onCancel, onTest, onFetc
           />
           <p className="cf-hint">
             这是当前模型「{modelName.trim() || "未选"}」的属性；切换模型会切到它自己的上限。正文
-            max_tokens＝思考＋正文合计，留空＝该模型默认值（DeepSeek 393216 /
-            其它 32768；GLM 等思考模型可手动调高）。
+            max_tokens＝思考＋正文合计，留空＝正文安全默认 32768；官方最大值（如
+            DeepSeek 393216 / GLM 131072）可按模型手填。
           </p>
         </div>
         {testResult && (

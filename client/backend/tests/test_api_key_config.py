@@ -411,8 +411,8 @@ class TestApiKeyCRUD:
         # 显式覆盖单独返回；默认值另列（不入库）
         assert data["model_output_limits"] == {"deepseek-v4-pro": 65536}
         assert data["model_output_defaults"] == {
-            "deepseek-v4-pro": 393_216,
-            "deepseek-v4-flash": 393_216,
+            "deepseek-v4-pro": 32_768,
+            "deepseek-v4-flash": 32_768,
         }
 
         cfg_id = data["id"]
@@ -434,8 +434,8 @@ class TestApiKeyCRUD:
         assert resp.status_code == 200, f"Update failed: {resp.text}"
         assert resp.json()["model_output_limits"] == {}
         assert resp.json()["model_output_defaults"] == {
-            "deepseek-v4-pro": 393_216,
-            "deepseek-v4-flash": 393_216,
+            "deepseek-v4-pro": 32_768,
+            "deepseek-v4-flash": 32_768,
         }
 
     def test_create_config_model_output_limits_out_of_range_rejected(self, client):

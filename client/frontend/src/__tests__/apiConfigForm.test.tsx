@@ -54,6 +54,8 @@ describe("ApiConfigForm 新建态", () => {
     fireEvent.click(screen.getByText("DeepSeek"));
     expect(base().value).toBe("https://api.deepseek.com");
     expect(model().value).toBe("deepseek-v4-pro");
+    // 正文安全默认 32768（官方 393216 需按模型手填）
+    expect((document.getElementById("cfMaxOutput") as HTMLInputElement).value).toBe("32768");
     setField("cfName", "写作");
     setField("cfKey", "sk-1");
     fireEvent.submit(document.getElementById("api-config-form")!);
@@ -67,7 +69,7 @@ describe("ApiConfigForm 新建态", () => {
       api_format: "openai",
       thinking_enabled: false,
       thinking_effort: "low",
-      // 自动预填的 393216 等于供应商默认 → 不作为显式覆盖提交
+      // 自动预填的 32768 等于安全默认 → 不作为显式覆盖提交
       model_output_limits: {},
     });
   });
