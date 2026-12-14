@@ -33,6 +33,99 @@ def test_prose_call_site_headroom_constants(monkeypatch):
     assert write_router.PROSE_MAX_TOKENS == 32768
 
 
+def test_prose_thinking_budget_constant(monkeypatch):
+    """c-prose-thinking-budget：思考预算默认 12288，env 可覆盖（非法/越界回默认）。"""
+    from write import router as write_router
+
+    monkeypatch.delenv("PROSE_THINKING_BUDGET", raising=False)
+    assert write_router._env_prose_thinking_budget() == 12288
+    assert write_router.PROSE_THINKING_BUDGET == 12288
+    monkeypatch.setenv("PROSE_THINKING_BUDGET", "4096")
+    assert write_router._env_prose_thinking_budget() == 4096
+    # <1024 / >= max_tokens / 非数字 均回默认（fail-soft）
+    for bad in ("100", "999999", "abc", "-5"):
+        monkeypatch.setenv("PROSE_THINKING_BUDGET", bad)
+        assert write_router._env_prose_thinking_budget() == 12288
+
+
+def test_bounded_thinking_only_enabled_anthropic():
+    """思考预算封顶只对「配置开思考 + anthropic 落位」生效，其它路径不变。"""
+    enabled = AIClient(
+        api_key="sk-test",
+        api_format="anthropic",
+        base_url="https://api.minimax.cn/anthropic",
+        thinking_enabled=True,
+        thinking_effort="low",
+    )
+    assert enabled.bounded_thinking(12288) == {
+        "type": "enabled",
+        "budget_tokens": 12288,
+    }
+    off = AIClient(
+        api_key="sk-test",
+        api_format="anthropic",
+        base_url="https://api.minimax.cn/anthropic",
+        thinking_enabled=False,
+    )
+    assert off.bounded_thinking(12288) is None
+    openai_style = AIClient(
+        api_key="sk-test",
+        api_format="openai",
+        base_url="https://api.deepseek.com",
+        thinking_enabled=True,
+    )
+    assert openai_style.bounded_thinking(12288) is None
+
+
+def test_bounded_thinking_survives_anthropic_param_placement():
+    """封顶参数经 anthropic 直参落位后原样保留（budget_tokens 不被剥/覆盖）。"""
+    c = AIClient(
+        api_key="sk-test",
+        api_format="anthropic",
+        base_url="https://api.minimax.cn/anthropic",
+        thinking_enabled=True,
+        thinking_effort="low",
+    )
+    params = c._with_thinking_disabled({"thinking": c.bounded_thinking(12288)})
+    assert params["thinking"] == {"type": "enabled", "budget_tokens": 12288}
+
+
+def test_chat_stream_forwards_budget_to_sdk():
+    """chat_stream 显式 thinking 一路传到 SDK 请求参数（不是只活在 helper 里）。"""
+    captured: dict = {}
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    def _stream(**kw):
+        captured.update(kw)
+        return _Stream()
+
+    c = AIClient(
+        api_key="sk-test",
+        api_format="anthropic",
+        base_url="https://api.minimax.cn/anthropic",
+        thinking_enabled=True,
+        thinking_effort="low",
+    )
+    c._client = types.SimpleNamespace(
+        messages=types.SimpleNamespace(stream=_stream)
+    )
+    _out, err = _run(c, thinking=c.bounded_thinking(12288))
+    assert err is None
+    assert captured["thinking"] == {"type": "enabled", "budget_tokens": 12288}
+
+
 # ── anthropic 流式：内联剥离＋守卫口径 ─────────────────────────────────
 
 

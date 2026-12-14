@@ -194,6 +194,30 @@ class _FakeStreamClient:
         yield StreamEvent(is_done=True, tokens=99)
 
 
+class _ZeroTextStreamClient:
+    """只吐思考、零正文的流式桩（MiniMax-M4 烧满 32K 输出预算的真机形态）。"""
+
+    def __init__(self, finish_reason: str = "max_tokens"):
+        self._fr = finish_reason
+        self.last_kwargs: dict = {}
+
+    async def chat_stream(self, **kwargs):
+        from ai_client import StreamEvent
+
+        self.last_kwargs = kwargs
+        yield StreamEvent(thinking="盘算场景……")
+        yield StreamEvent(
+            is_done=True, tokens=32768, tokens_in=3033, finish_reason=self._fr
+        )
+
+
+class _BoundedThinkingFakeClient(_FakeStreamClient):
+    """带思考预算封顶的假客户端：验证写章把 thinking 覆盖真正传进模型调用。"""
+
+    def bounded_thinking(self, budget_tokens: int):
+        return {"type": "enabled", "budget_tokens": budget_tokens}
+
+
 def _create_project_and_chapter(client, word_target=None) -> tuple[str, str, str]:
     name = f"pp-{uuid.uuid4().hex[:6]}"
     r = client.post("/api/novels", json={"name": name})
@@ -501,3 +525,82 @@ class TestGenerationPhases:
             assert loaded["prose"] == CLEAN_PROSE  # 空转失败不落库
 
         _run_async(_check())
+
+
+class TestEmptyProseGuard:
+    """c-prose-empty-guard：零正文终态＝失败（思考烧光预算时不得保存空稿/谎报成功）。"""
+
+    def _patch_fake(self, monkeypatch, fake):
+        async def _fake_get_ai_client(novel_id=None, **kw):
+            return fake
+
+        import ai_client as ai_client_mod
+
+        monkeypatch.setattr(ai_client_mod, "get_ai_client_for_novel", _fake_get_ai_client)
+
+    def _seed_prose(self, pid: str, ref: str, prose: str) -> None:
+        from chapters.store import save_chapter
+        from models import Novel
+
+        async def _seed():
+            async with async_session() as session:
+                proj = await session.get(Novel, pid)
+            await save_chapter(proj.root_path, ref, {"title": "第1章", "prose": prose})
+
+        _run_async(_seed())
+
+    def _load_prose(self, pid: str, ref: str) -> str:
+        from chapters.store import load_chapter
+        from models import Novel
+
+        async def _check():
+            async with async_session() as session:
+                proj = await session.get(Novel, pid)
+            loaded = await load_chapter(proj.root_path, ref)
+            return loaded["prose"]
+
+        return _run_async(_check())
+
+    def test_zero_text_done_fails_and_keeps_stored_prose(self, client, monkeypatch):
+        _set_member()
+        pid, ref, _ = _create_project_and_chapter(client)
+        self._seed_prose(pid, ref, CLEAN_PROSE)
+        fake = _ZeroTextStreamClient(finish_reason="max_tokens")
+        self._patch_fake(monkeypatch, fake)
+
+        r = client.post(f"/api/novels/{pid}/chapters/{ref}/write", json={})
+        assert r.status_code == 200, r.text
+        evs = _events(r.text)
+        err = next(e for e in evs if e.get("type") == "error")
+        assert err["kind"] == "empty_prose"
+        assert "思考" in err["error"] and "正文" in err["error"]
+        assert err["finish_reason"] == "max_tokens"
+        assert not any(e.get("type") == "done" for e in evs)
+        assert self._load_prose(pid, ref) == CLEAN_PROSE  # 不落空稿
+
+    def test_plain_empty_done_fails_with_generic_message(self, client, monkeypatch):
+        _set_member()
+        pid, ref, _ = _create_project_and_chapter(client)
+        fake = _ZeroTextStreamClient(finish_reason="end_turn")
+        self._patch_fake(monkeypatch, fake)
+
+        r = client.post(f"/api/novels/{pid}/chapters/{ref}/write", json={})
+        evs = _events(r.text)
+        err = next(e for e in evs if e.get("type") == "error")
+        assert err["kind"] == "empty_prose"
+        assert "返回为空" in err["error"]
+
+    def test_write_passes_bounded_thinking_budget(self, client, monkeypatch):
+        from write.router import PROSE_THINKING_BUDGET
+
+        _set_member()
+        pid, ref, _ = _create_project_and_chapter(client)
+        fake = _BoundedThinkingFakeClient(CLEAN_PROSE)
+        self._patch_fake(monkeypatch, fake)
+
+        r = client.post(f"/api/novels/{pid}/chapters/{ref}/write", json={})
+        assert r.status_code == 200, r.text
+        assert fake.last_kwargs["thinking"] == {
+            "type": "enabled",
+            "budget_tokens": PROSE_THINKING_BUDGET,
+        }

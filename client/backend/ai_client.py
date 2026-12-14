@@ -617,7 +617,11 @@ class AIClient:
         英文 thinking 判会漏——正文生成曾因此对 GLM-5.3 全挂（c-thinking-config）。"""
         low = str(exc).lower()
         return (
-            "thinking" in low or "思考" in str(exc) or "reasoning" in low or "effort" in low
+            "thinking" in low
+            or "思考" in str(exc)
+            or "reasoning" in low
+            or "effort" in low
+            or "budget_tokens" in low
         )
 
     @staticmethod
@@ -696,6 +700,23 @@ class AIClient:
         if key in _NATIVE_TOOLS_UNSUPPORTED_KEYS:
             caps = replace(caps, native_tools=False)
         return caps
+
+    def bounded_thinking(self, budget_tokens: int) -> dict[str, Any] | None:
+        """正文生成用：给已开启的 anthropic 思考加预算上限（防止思考吃光输出）。
+
+        anthropic 协议里 thinking 与正文**共用** max_tokens；只发
+        `{"type": "enabled"}` 而不带 budget_tokens 时，端点可把整份输出预算都
+        让给思考（MiniMax-M4 2026-12-14 真机：32768 输出 token 全烧在思考上、
+        正文零字）。正文生成传入本方法的返回值，思考到上限即被迫转正文。
+
+        只对「配置确实开了思考 + anthropic 思考落位」生效；配置关思考/其它
+        provider 返回 None——调用方不传该参数，判定类短调用与历史路径不变。
+        """
+        if not getattr(self, "_thinking_enabled", False):
+            return None
+        if self.capabilities().thinking_style is not ThinkingStyle.ANTHROPIC:
+            return None
+        return {"type": "enabled", "budget_tokens": max(1024, int(budget_tokens))}
 
     def supports_native_tools(self, model: str = "") -> bool:
         """原生 function calling 是否可用：能力位＋env 强制。

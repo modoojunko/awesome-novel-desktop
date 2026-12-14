@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -32,6 +33,8 @@ router = APIRouter(
     tags=["write"],
 )
 
+logger = logging.getLogger(__name__)
+
 # 正文级生成的守卫与输出预算（c-prose-generation-headroom）：深度思考模型
 # 按「思考＋正文」合计给足——守卫只封顶「健康流式但迟迟无正文」的畸形态，
 # 真挂死仍由相邻事件间隔 read 上限（120s）兜底；预算按实际用量计费，未用不
@@ -55,6 +58,82 @@ def _env_first_content_timeout() -> float:
 
 PROSE_FIRST_CONTENT_TIMEOUT = _env_first_content_timeout()
 PROSE_MAX_TOKENS = 32768
+
+
+# 正文生成的思考预算上限（c-prose-thinking-budget）：anthropic 协议里 thinking
+# 与正文**共用** max_tokens；只发 thinking:{type:enabled} 而不带 budget_tokens
+# 时，端点可把整份输出预算都让给思考（MiniMax-M4 2026-12-14 真机：32768 输出
+# token 全烧在思考上、正文零字）。正文生成显式封顶，留出正文余量；env
+# PROSE_THINKING_BUDGET 可覆盖，非法值/越界回默认（fail-soft，同首字守卫）。
+def _env_prose_thinking_budget() -> int:
+    raw = os.environ.get("PROSE_THINKING_BUDGET", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if 1024 <= value < PROSE_MAX_TOKENS:
+                return value
+        except ValueError:
+            pass
+    return 12288
+
+
+PROSE_THINKING_BUDGET = _env_prose_thinking_budget()
+
+
+def _empty_prose_message(finish_reason: str) -> str:
+    """零正文终态的可读文案（finish_reason 区分「思考烧光预算」与普通空返回）。"""
+    if finish_reason in ("max_tokens", "length"):
+        return "模型把输出预算全用在思考上，没有产出正文——请把思考强度调低或关闭思考后重试"
+    return "模型没有产出正文（返回为空），请重试或换一个模型"
+
+
+async def _empty_prose_sse(
+    db,
+    project,
+    chapter_ref: str,
+    used_model: str,
+    used_config_id: str,
+    event,
+    *,
+    operation: str,
+    saw_thinking: bool,
+    log_tag: str,
+) -> str:
+    """零正文终态统一收尾：失败记账＋可读 error 事件（调用方直接 return，不落库）。"""
+    finish_reason = getattr(event, "finish_reason", "") or ""
+    logger.warning(
+        "%s empty prose: project=%s ref=%s model=%s finish_reason=%s tokens_out=%s",
+        log_tag, project.id, chapter_ref, used_model, finish_reason, event.tokens,
+    )
+    from api_configs.usage import record_usage
+
+    await record_usage(
+        db,
+        user_id=project.user_id,
+        project_id=project.id,
+        api_config_id=used_config_id or None,
+        chapter_id=chapter_ref,
+        operation=operation,
+        model=used_model,
+        tokens_in=getattr(event, "tokens_in", 0),
+        tokens_out=getattr(event, "tokens", 0),
+        finish_reason=finish_reason,
+        force=True,
+    )
+    return (
+        "data: "
+        + json.dumps(
+            {
+                "type": "error",
+                "error": _empty_prose_message(finish_reason),
+                "kind": "empty_prose",
+                "thinking": saw_thinking,
+                "finish_reason": finish_reason,
+            },
+            ensure_ascii=False,
+        )
+        + "\n\n"
+    )
 
 
 # 章前缀扫描路由（c-deai-wizard）：AI 味检查挂在章上而非 /write 下——它是读侧
@@ -225,6 +304,14 @@ async def _stream_chapter(
 
     # 符号别名：模型由构造期 self._model 决定（D12，不再读 writing_model）
     model = "haiku"
+    # 思考预算封顶（c-prose-thinking-budget）：桩客户端无 bounded_thinking 时
+    # 不传该参数（既有测试/文本桩路径零变化）。
+    stream_extra: dict = {}
+    _bounded_thinking = getattr(client, "bounded_thinking", None)
+    if callable(_bounded_thinking):
+        _bounded = _bounded_thinking(PROSE_THINKING_BUDGET)
+        if _bounded:
+            stream_extra["thinking"] = _bounded
     # 本章写法块（c-kb-write-block / c-agent-dialog-prose）：agent 模式（body 含
     # kb_picks 键，空数组也算）按助手挑选条目组装、跳过规则选择器——零有效条目
     # ＝无块，回退本书文风设定；不含键走章纲信号规则选块（今日路径逐字不变）。
@@ -272,6 +359,7 @@ async def _stream_chapter(
             # 思考太久即失败（c-prose-thinking-timeout）：开思考后思考与正文共用
             # max_tokens 预算，reasoning delta 不断流则 read 超时永不触发
             first_content_timeout=PROSE_FIRST_CONTENT_TIMEOUT,
+            **stream_extra,
         ):
             if event.text:
                 full_text += event.text
@@ -282,6 +370,22 @@ async def _stream_chapter(
             elif event.is_done:
                 # 分段归一（段间空行→单换行）：字数校验/自查/落库/done 全用同一份
                 full_text = normalize_generated_prose(full_text)
+                # 零正文终态不得当成功落库（c-prose-empty-guard）：思考型模型可把
+                # 全部输出预算烧在思考上、一个正文 token 不出（MiniMax-M4 真机
+                # 32K 烧满）；原实现会保存空串、下发 done，前端误报「已保存」。
+                if not full_text.strip():
+                    yield await _empty_prose_sse(
+                        db,
+                        project,
+                        chapter_ref,
+                        used_model,
+                        used_config_id,
+                        event,
+                        operation="write_chapter_fail",
+                        saw_thinking=saw_thinking,
+                        log_tag="write",
+                    )
+                    return
                 try:
                     chapter = await load_chapter(root_path, chapter_ref)
                     chapter["prose"] = full_text
@@ -545,6 +649,13 @@ async def _stream_refill(db, project, root_path: str, chapter_ref: str, existing
     yield _phase("model")
     full_text = ""
     saw_thinking_refill = False  # c-thinking-display：标记口径与 /write 对齐
+    # 思考预算封顶（c-prose-thinking-budget）：与整章生成同口径
+    refill_extra: dict = {}
+    _bounded_thinking = getattr(client, "bounded_thinking", None)
+    if callable(_bounded_thinking):
+        _bounded = _bounded_thinking(PROSE_THINKING_BUDGET)
+        if _bounded:
+            refill_extra["thinking"] = _bounded
     try:
         async for event in client.chat_stream(
             model="haiku",
@@ -553,6 +664,7 @@ async def _stream_refill(db, project, root_path: str, chapter_ref: str, existing
             max_tokens=PROSE_MAX_TOKENS,
             operation="write_chapter_refill",
             first_content_timeout=PROSE_FIRST_CONTENT_TIMEOUT,
+            **refill_extra,
         ):
             if event.text:
                 full_text += event.text
@@ -564,6 +676,21 @@ async def _stream_refill(db, project, root_path: str, chapter_ref: str, existing
                 # 评审 P2：归一只作用于 AI 产物（尾段）——normalize 的 docstring
                 # 「不碰作者手写稿」对补足同样成立，已写正文仅去尾换行原样拼接
                 tail_out = normalize_generated_prose(full_text)
+                # 零尾段终态不得当续写成功（c-prose-empty-guard）：思考烧光预算
+                # 时 tail 为空，原实现仍会以 merged=旧文 下发 done、谎报「续写完成」。
+                if not tail_out.strip():
+                    yield await _empty_prose_sse(
+                        db,
+                        project,
+                        chapter_ref,
+                        used_model,
+                        used_config_id,
+                        event,
+                        operation="write_chapter_refill_fail",
+                        saw_thinking=saw_thinking_refill,
+                        log_tag="refill",
+                    )
+                    return
                 existing_body = existing.rstrip()
                 merged = existing_body + ("\n" + tail_out if tail_out else "")
                 try:
