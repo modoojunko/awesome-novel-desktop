@@ -158,6 +158,30 @@ def _sse(event: dict[str, Any]) -> str:
 
 _sse._n = 0
 
+# SSE 心跳间隔（c-agent-sse-stall-selfheal）：事件队列静默超过该秒数即下发一条
+# 注释行——覆盖授权停车（合法静默 300s）与模型长思考等所有无事件窗口，客户端
+# 停滞检测窗（30–45s）据此不会把「等批复」误判为「传输停滞」。
+_SSE_HEARTBEAT_SECONDS = 15.0
+
+
+async def _heartbeat_sse(
+    queue: asyncio.Queue[Any], stop: dict[str, Any]
+) -> AsyncIterator[str]:
+    """队列→SSE 行消费循环（含心跳）。
+
+    静默超窗发 `: ping` 注释行（SSE 规范内、不进业务事件流、不落库；旧客户端
+    的「只解析 data: 前缀」路径天然忽略）。抽成独立生成器以便单测时序。
+    """
+    while True:
+        try:
+            event = await asyncio.wait_for(queue.get(), timeout=_SSE_HEARTBEAT_SECONDS)
+        except TimeoutError:
+            yield ": ping\n\n"
+            continue
+        if event is stop:
+            return
+        yield _sse(event)
+
 
 def execute_gate_event(tool: Any) -> dict[str, Any] | None:
     """执行门（c-writing-agent-tier）：写类工具按声明要求 assistant-execute（标准起）。
@@ -1052,11 +1076,10 @@ async def _stream_chat(
     drive_task = asyncio.create_task(_drive())
 
     try:
-        while True:
-            event = await queue.get()
-            if event is _STOP:
-                break
-            yield _sse(event)
+        # 队列消费含心跳（c-agent-sse-stall-selfheal）：静默超 15s 下发 `: ping`
+        # 注释行——停车/长思考期线路不空，客户端停滞检测不误判合法静默
+        async for line in _heartbeat_sse(queue, _STOP):
+            yield line
     finally:
         # 断连/关停即停（尽力语义——starlette 可能不回调，stop 路由是主路径）：
         # 置位协同取消，循环在最近检查点自收口；正常收口时 drive 已结束，置位无害
