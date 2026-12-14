@@ -107,7 +107,8 @@ describe("章纲补全卡 fills 列表化（P1 裸 JSON 退役）", () => {
     );
     expect(screen.queryByText("一句话概要")).toBeNull();
     expect(screen.queryByText("出场角色")).toBeNull();
-    expect(screen.getByText("阶段")).toBeTruthy();
+    // mood 标签逐字对齐章纲页格名＝主情绪（2026-12-11 纠偏，同 cardBody.test）
+    expect(screen.getByText("主情绪")).toBeTruthy();
     expect(screen.getByText(/采纳后写进章纲并保存/)).toBeTruthy();
   });
 });

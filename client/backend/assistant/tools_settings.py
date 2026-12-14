@@ -543,8 +543,10 @@ _GAP_LABELS = {
     "summary": "一句话概要",
     "characters": "出场角色",
     "changes": "必须完成的变化",
-    "prohibitions": "必须维持悬念",
-    "mood": "阶段",
+    # 逐字对齐章纲页格名：prohibitions 落「禁止事项」格、mood 落「主情绪」格
+    # （「必须维持悬念/阶段」是两代前的页面叫法，2026-12-11 纠偏）。
+    "prohibitions": "禁止事项",
+    "mood": "主情绪",
 }
 
 

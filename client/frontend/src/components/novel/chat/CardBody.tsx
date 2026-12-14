@@ -392,8 +392,10 @@ export function CardBody({ kind, payload }: { kind: string; payload: unknown }) 
   if (data.fills && typeof data.fills === "object") {
     const fills = data.fills as Record<string, unknown>;
     const LABELS: Record<string, string> = {
+      // 逐字对齐章纲页格名（与后端 _GAP_LABELS 同步）：prohibitions=禁止事项、
+      // mood=主情绪（「必须维持悬念/阶段」是两代前的页面叫法）。
       summary: "一句话概要", characters: "出场角色", changes: "必须完成的变化",
-      prohibitions: "必须维持悬念", mood: "阶段",
+      prohibitions: "禁止事项", mood: "主情绪",
     };
     return (
       <div className="cd-draft">

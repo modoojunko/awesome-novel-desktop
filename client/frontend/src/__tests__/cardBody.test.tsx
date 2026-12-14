@@ -73,7 +73,8 @@ describe("CardBody 渲染分支", () => {
       />,
     );
     expect(screen.getByText(/半蹲遭遇战/)).toBeTruthy();
-    expect(screen.getByText("阶段")).toBeTruthy();
+    // mood 逐字对齐章纲页格名＝主情绪（「阶段」是两代前旧叫法，2026-12-11 纠偏）
+    expect(screen.getByText("主情绪")).toBeTruthy();
     expect(screen.getByText(/采纳后写进章纲并保存/)).toBeTruthy();
   });
 

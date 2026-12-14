@@ -401,14 +401,14 @@ export default function OgPane({
               </span>
             )}
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="summary">
             <em>章纲概要</em>
             <p className={form.summary.trim() ? "lead" : "none"}>
               {form.summary.trim() || "（未填）"}
             </p>
           </div>
           {missBlock}
-          <div className="fro">
+          <div className="fro" data-ai-field="characters">
             <em>出场角色</em>
             {charLines.length ? (
               // 查看态逐名渲染（c-character-intro 4.1）：chip＋没卡标＋建卡入口（照读者获得行多子节点先例）；
@@ -446,39 +446,39 @@ export default function OgPane({
               <p className="none">（未填）</p>
             )}
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="challenge">
             <em>碰到的挑战</em>
             <p className={form.challenge.trim() ? undefined : "none"}>
               {form.challenge.trim() || "（未填）"}
             </p>
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="plot_stage">
             <em>阶段</em>
             <p className={form.stage.trim() ? undefined : "none"}>
               {form.stage.trim() || "（未定）"}
             </p>
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="must_resolve">
             <em>必须在本章回收</em>
             {hookViewCell("mres")}
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="must_hold">
             <em>必须维持悬念</em>
             {hookViewCell("mhold")}
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="required_changes">
             <em>必须完成的变化 <span className="req">*</span></em>
             <p className={joinLines(form.changes) ? undefined : "none"}>
               {joinLines(form.changes) || "（未填）"}
             </p>
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="prohibitions">
             <em>禁止事项</em>
             <p className={joinLines(form.ban) ? undefined : "none"}>
               {joinLines(form.ban) || "（未填）"}
             </p>
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="primary_mood">
             <em>主情绪 <span className="req">*</span></em>
             <p className={form.mood.trim() ? undefined : "none"}>
               {form.mood.trim() || "（未填）"}
@@ -498,17 +498,17 @@ export default function OgPane({
               <p className="none">未设置——可后补，不拦截确认</p>
             )}
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="ladder_exit">
             <em>章末落点</em>
             <p className={form.ladder.trim() ? undefined : "none"}>
               {form.ladder.trim() || "（未填）"}
             </p>
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="word_target">
             <em>本章目标字数</em>
             <p>{form.wt.trim() ? `${form.wt} 字` : `默认 ${defaultWordTarget}`}</p>
           </div>
-          <div className="fro">
+          <div className="fro" data-ai-field="plot_items">
             <em>
               剧情 <span className="tag">{plotItems.length} 条</span>
             </em>
@@ -939,40 +939,38 @@ export default function OgPane({
                 添加读者获得
               </button>
             </div>
-            <div className="tpl-row">
-              <div className="field">
-                <label>
-                  章末落点 <span className="opt">结尾停在哪个紧张度上</span>
-                </label>
-                <input
-                  className="input"
-                  id="wf-ladder"
-                  placeholder="如：拿到半张地图，连夜出门，更不安"
-                  value={form.ladder}
-                  onChange={(e) => onPatch({ ladder: e.target.value })}
-                />
-              </div>
-              <div className="field">
-                <label>
-                  本章目标字数{" "}
-                  <span className="opt">
-                    {CHAPTER_WORD_TARGET_MIN}-{CHAPTER_WORD_TARGET_MAX}，留空默认{" "}
-                    {defaultWordTarget}
-                  </span>
-                </label>
-                <input
-                  className="input num"
-                  id="wf-wt"
-                  type="number"
-                  min={CHAPTER_WORD_TARGET_MIN}
-                  max={CHAPTER_WORD_TARGET_MAX}
-                  step={100}
-                  placeholder={String(defaultWordTarget)}
-                  value={form.wt}
-                  onChange={(e) => onPatch({ wt: e.target.value })}
-                />
-                <p className="opt">按本章 {effWordTarget} 字，建议拆 {plotHint}</p>
-              </div>
+            <div className="field">
+              <label>
+                章末落点 <span className="opt">结尾停在哪个紧张度上</span>
+              </label>
+              <input
+                className="input"
+                id="wf-ladder"
+                placeholder="如：拿到半张地图，连夜出门，更不安"
+                value={form.ladder}
+                onChange={(e) => onPatch({ ladder: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>
+                本章目标字数{" "}
+                <span className="opt">
+                  {CHAPTER_WORD_TARGET_MIN}-{CHAPTER_WORD_TARGET_MAX}，留空默认{" "}
+                  {defaultWordTarget}
+                </span>
+              </label>
+              <input
+                className="input num"
+                id="wf-wt"
+                type="number"
+                min={CHAPTER_WORD_TARGET_MIN}
+                max={CHAPTER_WORD_TARGET_MAX}
+                step={100}
+                placeholder={String(defaultWordTarget)}
+                value={form.wt}
+                onChange={(e) => onPatch({ wt: e.target.value })}
+              />
+              <p className="opt">按本章 {effWordTarget} 字，建议拆 {plotHint}</p>
             </div>
           </div>
         </details>

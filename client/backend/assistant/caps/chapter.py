@@ -198,6 +198,9 @@ CHAPTER_FIELD_WRITE_KEYS: dict[str, str] = {
     "plot_stage": "阶段",
     "ladder_exit": "章末落点",
     "plot_items": "剧情",
+    # 兑现与约束（memo.payoff_plan 两列表）：标签逐字对齐 OgPane「兑现与约束」区。
+    "must_resolve": "必须在本章回收",
+    "must_hold": "必须维持悬念",
     "required_changes": "必须完成的变化",
     "prohibitions": "禁止事项",
     "primary_mood": "主情绪",
@@ -215,8 +218,15 @@ CHAPTER_FIELD_LIMITS: dict[str, int] = {
 CHAPTER_LIST_ITEM_LIMITS: dict[str, int] = {
     "characters": 50,  # 角色名
     "plot_items": 200,  # 单条场景
+    "must_resolve": 300,  # 伏笔条目（ChapterPayoffItem.content 列宽）
+    "must_hold": 300,  # 悬念条目
 }
 CHAPTER_PLOT_ITEMS_MAX = 12
+
+# 兑现与约束两键共用一张子表（chapter_payoff_items）：save_chapter 按
+# memo.payoff_plan 键 presence-gate **整表替换**——单键 patch 会让兄弟列表被清空。
+# 写入侧合同与前端 ogToPartial 同款：任一键写入都必须两键齐发（兄弟列表取现值）。
+_PAYOFF_KEYS = ("must_resolve", "must_hold")
 
 
 def _chapter_prev_value(assembled: dict, key: str):
@@ -228,6 +238,9 @@ def _chapter_prev_value(assembled: dict, key: str):
         else {}
     )
     ch = assembled.get("chapter") if isinstance(assembled.get("chapter"), dict) else {}
+    payoff = (
+        memo.get("payoff_plan") if isinstance(memo.get("payoff_plan"), dict) else {}
+    )
     return {
         "summary": outline.get("summary", ""),
         "characters": outline.get("characters", []),
@@ -235,6 +248,8 @@ def _chapter_prev_value(assembled: dict, key: str):
         "plot_stage": assembled.get("plot_stage", ""),
         "ladder_exit": assembled.get("ladder_exit", ""),
         "plot_items": assembled.get("plot_items", []),
+        "must_resolve": payoff.get("must_resolve", []),
+        "must_hold": payoff.get("must_hold", []),
         "required_changes": memo.get("required_changes", []),
         "prohibitions": memo.get("prohibitions", []),
         "primary_mood": emo.get("primary_mood", ""),
@@ -295,16 +310,42 @@ def _merge_patch(data: dict, probe: dict) -> None:
             data[key] = value
 
 
-def build_chapter_patch(fields: dict) -> dict:
+def build_chapter_patch(fields: dict, current_payoff: dict | None = None) -> dict:
     """逐字段构造 patch 并按写入链校验；返回合并后的 data；失败抛 CapabilityError。
 
     preview 与写核共用——授权卡能弹的卡必须能落库（c-agent-field-write-parity）。
+    current_payoff＝当前章 memo.payoff_plan（写核/preview 已读过现章时传入）：
+    兑现与约束两键任一写入都补齐兄弟列表，保证 payoff_plan 探针完整（整表替换
+    合同，见 _PAYOFF_KEYS）。
     """
     from fastapi import HTTPException
 
     from chapters.schemas import validate_chapter_fields
 
+    fields = dict(fields)
+    payoff_input = {k: fields.pop(k) for k in _PAYOFF_KEYS if k in fields}
+
     data: dict = {}
+    if payoff_input:
+        cur = current_payoff if isinstance(current_payoff, dict) else {}
+        plan: dict[str, list[str]] = {}
+        for k in _PAYOFF_KEYS:
+            if k in payoff_input:
+                value = payoff_input[k]
+                if not isinstance(value, list):
+                    raise CapabilityError(
+                        f"「{CHAPTER_FIELD_WRITE_KEYS[k]}」必须是字符串数组"
+                    )
+                item_limit = CHAPTER_LIST_ITEM_LIMITS[k]
+                for item in value:
+                    if len(str(item)) > item_limit:
+                        raise CapabilityError(
+                            f"「{CHAPTER_FIELD_WRITE_KEYS[k]}」每条最多 {item_limit} 字，超了。"
+                        )
+                plan[k] = [str(x) for x in value]
+            else:
+                plan[k] = [str(x) for x in (cur.get(k) or [])]
+        _merge_patch(data, {"memo": {"payoff_plan": plan}})
     for key, value in fields.items():
         if key not in CHAPTER_FIELD_WRITE_KEYS:
             raise CapabilityError(f"不支持的章纲字段：{key}")
@@ -342,6 +383,8 @@ def _chapter_after_value(data: dict, key: str):
         return data.get(key, "")
     if key == "plot_items":
         return data.get("plot_items", [])
+    if key in _PAYOFF_KEYS:
+        return ((data.get("memo") or {}).get("payoff_plan") or {}).get(key, [])
     if key == "required_changes":
         return (data.get("memo") or {}).get("required_changes", [])
     if key == "prohibitions":
@@ -388,7 +431,11 @@ async def write_chapter_fields_cap(
     if not current:
         raise CapabilityError(f"章节 {chapter_ref} 不存在。")
 
-    data = build_chapter_patch(fields)
+    cur_memo = current.get("memo") if isinstance(current.get("memo"), dict) else {}
+    current_payoff = (
+        cur_memo.get("payoff_plan") if isinstance(cur_memo.get("payoff_plan"), dict) else {}
+    )
+    data = build_chapter_patch(fields, current_payoff)
     changes = [
         {
             "field": key,

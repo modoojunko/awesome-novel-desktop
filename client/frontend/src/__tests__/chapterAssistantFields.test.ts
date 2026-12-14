@@ -61,6 +61,54 @@ describe("chapterAssistantFields*（章纲可见写回）", () => {
     expect(partial.emotional_design).toEqual({ primary_mood: "压抑" });
     expect(partial.plot_stage).toBe("冲突初现");
   });
+
+  it("兑现与约束映射：must_resolve/must_hold ↔ mres/mhold", () => {
+    const form = chapterAssistantFieldsToOgForm({
+      must_resolve: ["收旧刀"],
+      must_hold: ["吊着真相"],
+    });
+    expect(form.mres).toBe("收旧刀");
+    expect(form.mhold).toBe("吊着真相");
+  });
+
+  it("payoff 整表合同：单键写带上兄弟列表现值，双键写都取本次值", () => {
+    // 单键写：兄弟列表来自 currentPayoff——不被保存端整表替换清空
+    const partial = chapterAssistantFieldsToPartial(
+      { must_resolve: ["新回收"] },
+      { must_resolve: ["旧伏笔"], must_hold: ["旧悬念"] },
+    );
+    expect(partial.memo?.payoff_plan).toEqual({
+      must_resolve: ["新回收"],
+      must_hold: ["旧悬念"],
+    });
+
+    // 兄弟列表缺失（空表单）→ 空数组
+    const fromEmpty = chapterAssistantFieldsToPartial(
+      { must_hold: ["新悬念"] },
+      {},
+    );
+    expect(fromEmpty.memo?.payoff_plan).toEqual({
+      must_resolve: [],
+      must_hold: ["新悬念"],
+    });
+
+    // 双键一次写：都取本次值，现值不渗入
+    const both = chapterAssistantFieldsToPartial(
+      { must_resolve: ["新回收"], must_hold: ["新悬念"] },
+      { must_resolve: ["旧伏笔"], must_hold: ["旧悬念"] },
+    );
+    expect(both.memo?.payoff_plan).toEqual({
+      must_resolve: ["新回收"],
+      must_hold: ["新悬念"],
+    });
+
+    // 未提及 payoff：不出现在 partial（缺键＝保存端保持现值）
+    const untouched = chapterAssistantFieldsToPartial(
+      { challenge: "新挑战" },
+      { must_resolve: ["旧伏笔"], must_hold: ["旧悬念"] },
+    );
+    expect(untouched.memo).toBeUndefined();
+  });
 });
 
 describe("章纲旧表单覆盖回归（c-agent-visible-page-fill）", () => {
@@ -84,12 +132,16 @@ describe("ogFormToAssistantFlat（章纲 dirty 判定）", () => {
     const flat = ogFormToAssistantFlat({
       ...ogToForm({ outline: { summary: "概要", characters: ["甲", "乙"] } } as never),
       changes: "变化一\n变化二",
+      mres: "收旧刀",
+      mhold: "吊着真相",
       wt: "3000",
       plots: ["场景一"],
     });
     expect(flat.summary).toBe("概要");
     expect(flat.characters).toEqual(["甲", "乙"]);
     expect(flat.required_changes).toEqual(["变化一", "变化二"]);
+    expect(flat.must_resolve).toEqual(["收旧刀"]);
+    expect(flat.must_hold).toEqual(["吊着真相"]);
     expect(flat.word_target).toBe(3000);
     expect(flat.plot_items).toEqual(["场景一"]);
   });
