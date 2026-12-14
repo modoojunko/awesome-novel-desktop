@@ -976,10 +976,14 @@ const STALL_SYNC_POLL_MS = 5_000;
  *  绕过 120s 上限，「同步中」永久卡死；每拍超时进 catch 走下一拍，deadline 照常生效） */
 const STALL_SYNC_FETCH_TIMEOUT_MS = 5_000;
 
-/** 带超时的 promise 包装（loser 侧 timer 清理，避免 unhandled rejection） */
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+/** 带超时的 promise 包装（loser 侧 timer 清理，避免 unhandled rejection；
+ *  onTimeout 供调用方 abort 底层请求释放连接） */
+function withTimeout<T>(p: Promise<T>, ms: number, onTimeout?: () => void): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("sync fetch timeout")), ms);
+    const timer = setTimeout(() => {
+      onTimeout?.();
+      reject(new Error("sync fetch timeout"));
+    }, ms);
     p.then(
       (v) => {
         clearTimeout(timer);
@@ -2510,10 +2514,13 @@ export function Aui2Dock({
               let settled = false;
               while (Date.now() < deadline) {
                 try {
-                  // 单拍拉取带超时（review P1）：fetch 挂起不得绕过 120s 上限
+                  // 单拍拉取带超时（review P1）：fetch 挂起不得绕过 120s 上限；
+                  // 超时即 abort（review P2）——后端 hang 时挂起请求不累积占连接
+                  const fetchCtl = new AbortController();
                   const sess = await withTimeout(
-                    loadAssistantSession(projectId, stallThread),
+                    loadAssistantSession(projectId, stallThread, fetchCtl.signal),
                     STALL_SYNC_FETCH_TIMEOUT_MS,
+                    () => fetchCtl.abort(),
                   );
                   if (threadKeyRef.current !== stallThread) return; // 已切线程
                   reconcileFromServer(stallThread); // 先补已落库的卡面/收口

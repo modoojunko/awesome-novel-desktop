@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { streamAssistantChat } from "@/lib/chatApi";
+import { loadAssistantSession, streamAssistantChat } from "@/lib/chatApi";
 
 /** 可被 abort 信号终结的空转流（真实 fetch 的 body 会响应 signal，mock 须自模拟） */
 function stallableFetch() {
@@ -105,5 +105,26 @@ describe("chatApi 停滞检测", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(onStall).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe("停滞轮询的连接释放（review P2）", () => {
+  it("loadAssistantSession 透传 abort signal——超时 abort 可终止底层请求", async () => {
+    const ctl = new AbortController();
+    const seen: (RequestInit | undefined)[] = [];
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      seen.push(init);
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ sessionId: "s1", pageCursor: "", grants: {}, messages: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await loadAssistantSession("b1", "ch:og", ctl.signal);
+    await loadAssistantSession("b1", ""); // 既有调用面不传 signal
+    expect(seen[0]?.signal).toBe(ctl.signal);
+    expect(seen[1]?.signal).toBeUndefined();
   });
 });

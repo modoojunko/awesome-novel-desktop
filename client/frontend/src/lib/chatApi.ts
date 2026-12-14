@@ -124,6 +124,7 @@ export interface AssistantContextUsage {
 export async function loadAssistantSession(
   projectId: string,
   thread = "",
+  signal?: AbortSignal,
 ): Promise<{
   sessionId: string;
   pageCursor: string;
@@ -134,6 +135,9 @@ export async function loadAssistantSession(
   const q = thread ? `?thread=${encodeURIComponent(thread)}` : "";
   const r = await fetch(`${API_BASE}/novels/${projectId}/assistant/session${q}`, {
     headers: { Authorization: `Bearer ${getToken()}` },
+    // 停滞自愈轮询（c-agent-sse-stall-selfheal）：单拍超时即 abort，释放同域
+    // 连接（后端 hang 时挂起 fetch 累积会打满浏览器连接池）
+    signal,
   });
   if (r.status === 401) {
     handleAuthExpiry();
