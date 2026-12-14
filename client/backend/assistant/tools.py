@@ -943,10 +943,10 @@ async def _read_chapter_versions(ctx: ToolContext, chapter_ref: str = "") -> Too
     """读一章的版本历史（版本数＋最新版本字数）——作家问「写过几版」时答得出来。"""
     import datetime as _dt
 
-    from models.chapters import Chapter, ChapterVersion
     from sqlalchemy import select as sa_select
 
     from db import async_session
+    from models.chapter import Chapter, ChapterVersion
     from models.project import Novel
 
     ref = str(chapter_ref or "").strip()
