@@ -53,7 +53,7 @@ vi.mock("@/lib/chatApi", async (importOriginal) => {
 import { Aui2Dock } from "@/components/novel/chat/Aui2Dock";
 import { matchRegistration, setDialogProseEnabled, type ChatPageScope } from "@/lib/chatRegistry";
 import { streamChapterWrite } from "@/lib/ai";
-import { isForeignProsePlan } from "@/lib/prosePlan";
+import { isForeignProsePlan, needsProseReplaceConfirm } from "@/lib/prosePlan";
 
 const PROSE_SCOPE: ChatPageScope = {
   view: "workbench",
@@ -215,6 +215,24 @@ describe("生成正文 chip 编排形态（能力端点驱动）", () => {
     fireEvent.click(screen.getByTestId("aui2-chip-ai_write"));
     await waitFor(() => expect(onOpenAction).toHaveBeenCalledWith("ai_write"));
     expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
+  });
+});
+
+describe("方案卡清空重写确认门禁（c-prose-plan-confirm）", () => {
+  it("卡上 has_existing_prose 为真 → 即使右栏字数未就绪也必须确认", () => {
+    expect(needsProseReplaceConfirm(true, 0)).toBe(true);
+    expect(needsProseReplaceConfirm(true, null)).toBe(true);
+    expect(needsProseReplaceConfirm(true, undefined)).toBe(true);
+  });
+
+  it("卡上无正文、右栏有字数 → 仍按右栏兜底确认", () => {
+    expect(needsProseReplaceConfirm(false, 3503)).toBe(true);
+    expect(needsProseReplaceConfirm(undefined, 1)).toBe(true);
+  });
+
+  it("两边都无正文 → 空章直开，不弹确认", () => {
+    expect(needsProseReplaceConfirm(false, 0)).toBe(false);
+    expect(needsProseReplaceConfirm(undefined, undefined)).toBe(false);
   });
 });
 

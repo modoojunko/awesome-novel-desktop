@@ -94,6 +94,16 @@ async def _write_style(root: str, style: dict) -> None:
         await db.commit()
 
 
+async def _write_book_prefs(root: str, target: int) -> None:
+    """写本书偏好「章节默认字数」（与写链同源的 per-book 默认）。"""
+    from filesystem.paths import BOOK_PREFS_PATH
+    from filesystem.storage import get_storage
+
+    await get_storage().write_yaml(
+        root, BOOK_PREFS_PATH, {"chapter_word_target": target}
+    )
+
+
 def test_kb_search_craft_按剧情重合排序_题材内():
     _uid, _nid, ctx, ids = _run(_seed())
 
@@ -257,6 +267,177 @@ def test_draft_prose_plan_picks_JSON字符串形态剥壳():
     assert len(res.card["payload"]["picks"]) == 1
     assert res.card["payload"]["picks"][0]["entry_id"] == ids[0]
     assert "已解析 1 条" in res.summary
+
+
+def test_draft_prose_plan_字数线低于下限_拒绝出卡():
+    """agent 自写「约 400～600 字」盖掉系统 2500 的硬要求——必须在出卡前拦下。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "本次任务：只写收尾\n本次写法要求：只收尾，约 400～600 字。字数已远超下限。",
+        )
+
+    res = _run(_go())
+    assert not res.ok
+    assert res.card is None
+    assert "低于本章下限" in res.summary
+    assert "2250" in res.summary
+
+
+def test_draft_prose_plan_字数线符合下限_正常出卡():
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "字数：写故事至少 2500 字，可以多，不可以少；低于 2250 字不合格。\n"
+            "【本章剧情走向（分条）】\n- 林野用体温计试探血族弱点",
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    assert res.card["payload"]["word_target"] == 2500
+
+
+def test_draft_prose_plan_逐节字数配额_拒绝出卡():
+    """用户拍板：不投逐场字数配额——「每场 N 字」即使合计够也必须拒绝。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "本章目标 2500 字。每场 2500 字。",
+        )
+
+    res = _run(_go())
+    assert not res.ok
+    assert res.card is None
+    assert "按场/节/段" in res.summary
+
+
+def test_draft_prose_plan_每场写足_不误伤():
+    """「每场写到自己收得住」是定性要求，不是字数配额——不得误拦。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "本章目标 2500 字。每场写到自己收得住，不设逐场字数。",
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+
+
+def test_draft_prose_plan_逐节配额括号全章_拒绝():
+    """全章总字数写在括号/后半句，不能给逐节配额打掩护。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _one(prompt: str):
+        return await _draft_prose_plan(ctx, "vol-1-ch-1", prompt)
+
+    for prompt in (
+        "每场 800 字（全章 2500 字）",
+        "每场 800 字 全章 2500 字",
+        "每场 800 字，共 3 场",
+    ):
+        res = _run(_one(prompt))
+        assert not res.ok, prompt
+        assert "按场/节/段" in res.summary, prompt
+
+
+def test_draft_prose_plan_每场写足带全章字数_不误伤():
+    """回归钉：逐节正则不得跨逗号吃掉后面的全章字数，也不能误报缺字数线。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "本章目标 2500 字。每场写到自己收得住，全章 2500 字。",
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    assert "未带字数线" not in res.summary
+
+
+def test_draft_prose_plan_逐节配额空格汉字数字_拒绝():
+    """空格/汉字数字写法同样是逐节配额——不能绕过。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _one(prompt: str):
+        return await _draft_prose_plan(ctx, "vol-1-ch-1", prompt)
+
+    for prompt in (
+        "第 1 场 800 字",
+        "场景 1 800 字",
+        "每场八百字",
+        "每场一千二百字",
+    ):
+        res = _run(_one(prompt))
+        assert not res.ok, prompt
+        assert "按场/节/段" in res.summary, prompt
+
+
+def test_draft_prose_plan_否定句不误伤():
+    """「不要每场 800 字」「不要写 400 字」是否定句，不是配额/低总字数。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _one(prompt: str):
+        return await _draft_prose_plan(ctx, "vol-1-ch-1", prompt)
+
+    for prompt in (
+        "本章目标 2500 字。不要每场 800 字，每场写足。",
+        "本章目标 2500 字。不要写 400 字，按目标写足。",
+        "本章目标 2500 字。不要每场 400～600 字。",
+    ):
+        res = _run(_one(prompt))
+        assert res.ok and res.card is not None, prompt
+        assert "未带字数线" not in res.summary, prompt
+
+
+def test_draft_prose_plan_目标字数走本书偏好_非2500():
+    """守卫下限必须与写链同源：本书默认 3000 时，2400 低于 2700 应拒绝。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+    _run(_write_book_prefs(ctx.root_path, 3000))
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1", "本章目标 2400 字。每场写足。"
+        )
+
+    res = _run(_go())
+    assert not res.ok
+    assert res.card is None
+    assert "2700" in res.summary
+
+
+def test_draft_prose_plan_目标字数走本书偏好_卡头同步():
+    _uid, _nid, ctx, _ids = _run(_seed())
+    _run(_write_book_prefs(ctx.root_path, 3000))
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1", "本章目标 3000 字。每场写足。"
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    assert res.card["payload"]["word_target"] == 3000
+
+
+def test_draft_prose_plan_无字数线_出卡但告警():
+    """没写字数线不拦（可能只改了剧情段），但回执要提醒 agent 补回组装稿字数线。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(ctx, "vol-1-ch-1", "提示词全文")
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    assert "未带字数线" in res.summary
 
 
 def test_draft_prose_plan_picks_坏JSON明确报错不出卡():

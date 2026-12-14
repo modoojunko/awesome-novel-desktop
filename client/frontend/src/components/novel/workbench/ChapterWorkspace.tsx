@@ -1589,6 +1589,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
           window.setTimeout(() => proseRef.current?.focus(), 80);
         }}
         onEndEdit={() => setProseEditing(false)}
+        planWords={planWords ?? undefined}
         locked={
           ghostOf
             ? { reason: "旧稿支线 · 只读" }

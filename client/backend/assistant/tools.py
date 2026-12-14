@@ -194,6 +194,7 @@ def _clip(text: str, budget: int) -> str:
 async def _read_chapter(ctx: ToolContext, chapter_ref: str) -> ToolResult:
     from assistant.caps.chapter import CHAPTER_FIELD_WRITE_KEYS, _chapter_prev_value
     from chapters.store import load_chapter
+    from novels.service import count_chars
 
     data = await load_chapter(ctx.root_path, str(chapter_ref or "").strip())
     if not data:
@@ -216,7 +217,21 @@ async def _read_chapter(ctx: ToolContext, chapter_ref: str) -> ToolResult:
         budget = READ_CHAPTER_LIST_CLIP if isinstance(val, list) else READ_CHAPTER_FIELD_CLIP
         lines.append(f"- {label}：{_clip(shown, budget) if shown else '未填'}")
     if prose:
-        lines.append(f"正文：{_clip(prose, READ_CHAPTER_BUDGET_CHARS)}")
+        total = count_chars(prose)
+        if len(prose) > READ_CHAPTER_BUDGET_CHARS:
+            # 长正文不能只给开头：模型会把节选末尾的「…」当成正文真的断在半句
+            # （2026-12-14 实锤：把 1500 字截断点误判为章末，据此只补 400～600 字）。
+            # 显式标注全文/节选，并给结尾——结尾就是正文末尾，不是断点。
+            half = READ_CHAPTER_BUDGET_CHARS // 2
+            lines.append(
+                f"正文（全文 {total} 字；以下为节选：开头约 {half} 字＋结尾约 {half} 字，"
+                "中间省略。结尾就是正文末尾，不是断点）："
+            )
+            lines.append(prose[:half])
+            lines.append("……（中间省略）……")
+            lines.append(prose[-half:])
+        else:
+            lines.append(f"正文：{prose}")
     else:
         lines.append("（正文未写）")
     return ToolResult(ok=True, summary="\n".join(lines))
@@ -943,10 +958,10 @@ async def _read_chapter_versions(ctx: ToolContext, chapter_ref: str = "") -> Too
     """读一章的版本历史（版本数＋最新版本字数）——作家问「写过几版」时答得出来。"""
     import datetime as _dt
 
-    from models.chapters import Chapter, ChapterVersion
     from sqlalchemy import select as sa_select
 
     from db import async_session
+    from models.chapter import Chapter, ChapterVersion
     from models.project import Novel
 
     ref = str(chapter_ref or "").strip()

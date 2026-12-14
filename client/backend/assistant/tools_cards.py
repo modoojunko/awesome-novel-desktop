@@ -13,6 +13,7 @@ volume_options_core / volume_expand_core / volume_check_core / run_arc_ai），
 from __future__ import annotations
 
 import json
+import re
 
 from fastapi import HTTPException
 
@@ -564,6 +565,109 @@ _PROSE_PROMPT_MAX_CHARS = 20000
 # 字符串传进来；超过此长度视为异常输入（正常 picks ≤10 条、每条一句理由）。
 _PICKS_MAX_CHARS = 8000
 
+# 提示词里的显式字数线（c-prose-plan-word-target）：范围「400～600 字」或
+# 「至少/目标/约 2500 字」。只用于拦截「本次写法要求压低系统字数硬要求」。
+_WORD_COUNT_RANGE_RE = re.compile(r"(\d{2,5})\s*[~～\-—至到]\s*(\d{2,5})\s*字")
+# 总字数标记（全章/本章/合计/总共/共/总字数）也认——否则「每场写足，全章 2500 字」
+# 会被误报成「未带字数线」。
+_WORD_COUNT_SINGLE_RE = re.compile(
+    r"(?:至少|目标|写够|写到|不少于|约|大约|写|总字数|全章共?|本章共?|合计|总共?|共)"
+    r"\s*(\d{2,5})\s*字"
+)
+# 按场/节/段/幕的逐节字数配额（用户拍板：不投逐场字数配额，体量由内容决定）。
+# 先粗匹配「场次标签 + 数字 + 字」，再检查数字前的小句：出现「全章/本章/合计/共/总」
+# 的是全章总字数，不是逐节配额；否则「每场写足，全章 2500 字」会被误判。
+# 数字支持阿拉伯/汉字两种写法（「第 1 场 800 字」「每场八百字」都能认）。
+_NUM_PATTERN = r"(?:\d{2,5}|[零一二三四五六七八九十百千万两〇]{1,6})"
+_SECTION_WORD_COUNT_RE = re.compile(
+    r"(?:每\s*(?:一)?\s*[场节段条幕]|第\s*[一二三四五六七八九十\d]+\s*[场节段幕]|场景\s*[一二三四五六七八九十\d]+)"
+    r"([^。\n]{0,16}?)"
+    + _NUM_PATTERN
+    + r"\s*(?:[~～\-—至到]\s*"
+    + _NUM_PATTERN
+    + r"\s*)?字"
+)
+_SECTION_GAP_SPLIT_RE = re.compile(r"[，,；;]")
+_TOTAL_WORD_MARKERS = ("全章", "本章", "合计", "共", "总")
+# 否定句前缀（「不要每场 800 字」「不要写 400 字」不是配额/低总字数）。
+_CLAUSE_BREAK_RE = re.compile(r"[。；;！？!?\n]")
+_SEGMENT_BREAK_RE = re.compile(r"[，,]")
+_NEGATION_MARKERS = ("不要", "不得", "不能", "禁止", "不设", "不写", "别", "勿")
+
+
+def _negated_before(text: str, start: int) -> bool:
+    """match 前是否是否定句（同一分句内；「不要注水，每场 800 字」不算）。"""
+    clause_start = 0
+    for m in _CLAUSE_BREAK_RE.finditer(text, 0, start):
+        clause_start = m.end()
+    segment_start = clause_start
+    for m in _SEGMENT_BREAK_RE.finditer(text, clause_start, start):
+        segment_start = m.end()
+    tail = (text[segment_start:start] + text[start:start + 2])[-8:]
+    return any(w in tail for w in _NEGATION_MARKERS)
+
+
+def _has_section_word_quota(prompt: str) -> bool:
+    """提示词里是否出现逐节字数配额（「每场 800 字」「第一场 800 字」等）。
+
+    数字前的最后一个小句含「全章/本章/合计/共/总」＝全章总字数，放行；
+    否则视为逐节配额。括号里的全章总字数不会挡住数字前的配额判定。
+    否定句（「不要每场 800 字」）不算配额。
+    """
+    for m in _SECTION_WORD_COUNT_RE.finditer(prompt):
+        if _negated_before(prompt, m.start()):
+            continue
+        gap_tail = _SECTION_GAP_SPLIT_RE.split(m.group(1))[-1]
+        if any(w in gap_tail for w in _TOTAL_WORD_MARKERS):
+            continue
+        return True
+    return False
+
+
+def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
+    """提示词字数线检查：返回 (冲突错误, 缺字数线告警)。
+
+    冲突＝提示词里显式写的字数低于本章下限（目标 -10%）。系统硬要求不得被
+    本次写法要求压低（2026-12-14 实锤：agent 自写「约 400～600 字」盖掉 2500）。
+    没写任何字数线不拦（可能只改了剧情段），但回执告警让 agent 补回组装稿字数线。
+    """
+    from write.chapter_writer import word_target_floor
+
+    if _has_section_word_quota(prompt):
+        return (
+            (
+                "提示词里出现了按场/节/段的字数配额——不要给每一节定字数；"
+                "只给全章下限，每场写到自己收得住，体量由内容决定。"
+            ),
+            "",
+        )
+    values: list[int] = []
+    for m in _WORD_COUNT_RANGE_RE.finditer(prompt):
+        if _negated_before(prompt, m.start()):
+            continue
+        values.extend(int(x) for x in m.groups())
+    for m in _WORD_COUNT_SINGLE_RE.finditer(prompt):
+        if _negated_before(prompt, m.start()):
+            continue
+        values.append(int(m.group(1)))
+    floor = word_target_floor(target)
+    if not values:
+        return "", (
+            f"（提示词未带字数线——正文模型看不到本章目标 {target} 字／下限 {floor} 字；"
+            "建议保留组装稿的「字数：至少 … 字」）"
+        )
+    low = min(values)
+    if low < floor:
+        return (
+            (
+                f"提示词里的字数线最低 {low} 字，低于本章下限 {floor} 字（目标 {target}）"
+                "——系统字数硬要求不能被本次写法要求压低。请保留组装稿的字数线，"
+                "或先问作家是否改章目标字数。"
+            ),
+            "",
+        )
+    return "", ""
+
 
 def _normalize_picks(picks: object) -> tuple[list | None, str]:
     """picks 形态归一：数组原样；JSON 字符串剥壳；其他形态报错（不静默清空）。
@@ -613,8 +717,14 @@ async def _draft_prose_plan(
     from assistant.style_gap import style_three_zones_empty
     from chapters.store import load_chapter
     from db import async_session
+    from filesystem.paths import BOOK_PREFS_PATH
+    from filesystem.storage import get_storage
     from models.chapter import Chapter
     from novels.service import get_novel
+    from settings.book_prefs_model import (
+        clamp_word_target,
+        effective_chapter_word_target,
+    )
     from write.write_block import resolve_pick_entries
 
     chapter_ref = str(chapter_ref or "").strip()
@@ -664,12 +774,21 @@ async def _draft_prose_plan(
             return ToolResult(
                 ok=False, summary="这一章已归档（完结）——解档后再生成。"
             )
+        # 目标字数单源（与写链同口径）：章级 word_target → 本书偏好默认 → 2500。
+        # 固定 `or 2500` 会在本书改过「章节默认字数」时与写链分叉（卡头/守卫错）。
+        book_prefs = await get_storage().read_yaml(project.root_path, BOOK_PREFS_PATH) or {}
+        target = clamp_word_target(
+            ch.word_target, default=effective_chapter_word_target(book_prefs)
+        )
         style_gap = await style_three_zones_empty(db, project.root_path)
         resolved, invalid = await resolve_pick_entries(
             db, novel_id=ctx.novel_id, user_id=ctx.user_id, picks=norm
         )
     chapter_data = await load_chapter(ctx.root_path, chapter_ref) or {}
     has_prose = bool(str(chapter_data.get("prose") or "").strip())
+    conflict, word_warn = _word_target_check(prompt, target)
+    if conflict:
+        return ToolResult(ok=False, summary=conflict)
     payload = {
         "chapter_ref": chapter_ref,
         "chapter_title": str(ch.title or ""),
@@ -685,11 +804,11 @@ async def _draft_prose_plan(
         ],
         "invalid_entry_ids": invalid,
         "has_existing_prose": has_prose,
-        "word_target": ch.word_target or 2500,
+        "word_target": target,
     }
     title = str(ch.title or "") or chapter_ref
     head = f"正文方案已出（{title}）"
-    note = ""
+    note = word_warn
     # 三区提示前置：回执按 400 字截尾，放最后会被 invalid/条目名挤掉
     if style_gap:
         note += "（本书文风三区未配置，建议先到设定·文风按题材填文风）"

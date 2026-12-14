@@ -11,3 +11,15 @@ export function isForeignProsePlan(
     typeof payload.chapter_ref === "string" ? payload.chapter_ref.trim() : "";
   return Boolean(target && currentChapterRef && target !== currentChapterRef);
 }
+
+/** 方案卡「开始生成」是否必须先过「清空重写」确认（c-prose-plan-confirm）。
+ *
+ * 卡上的 has_existing_prose 是服务端出卡时的真值，右栏 wordCount 是页面实时
+ * 状态（可能尚未加载/为 0）。两者取 OR——右栏没就绪时不得漏掉确认，否则
+ * 「只补结尾」的方案卡会直接清空整章正文。 */
+export function needsProseReplaceConfirm(
+  hasExistingProse: boolean | undefined,
+  wordCount: number | null | undefined,
+): boolean {
+  return hasExistingProse === true || (wordCount ?? 0) > 0;
+}
