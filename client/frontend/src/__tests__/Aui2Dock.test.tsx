@@ -84,7 +84,12 @@ const stopBtnInSender = () =>
 
 /** 捕获 SSE 回调的 stream mock：返回 abort 并暴露 drives */
 function captureStream() {
-  let handlers: { onEvent: (e: unknown) => void; onError: (m: string) => void; onDone: () => void } | null = null;
+  let handlers: {
+    onEvent: (e: unknown) => void;
+    onError: (m: string) => void;
+    onDone: () => void;
+    onStall?: () => void;
+  } | null = null;
   chatApiState.streamAssistantChat.mockImplementation(
     (_pid: string, _body: unknown, h: never) => {
       handlers = h as never;
@@ -95,6 +100,7 @@ function captureStream() {
     drive: (e: unknown) => handlers?.onEvent(e),
     fail: (m: string) => handlers?.onError(m),
     done: () => handlers?.onDone(),
+    stall: () => handlers?.onStall?.(),
   };
 }
 
@@ -230,6 +236,32 @@ describe("Aui2Dock 流式契约", () => {
     sse.drive({ type: "clear" });
     await waitFor(() => expect(screen.queryByTestId("chat-proc-thinking")).toBeNull());
     expect(screen.queryByText("我先想想主线…")).toBeNull();
+  });
+
+  it("流停滞 → 进度行「同步中」→ 会话拉平补齐终态（自愈，不再卡生成中）", async () => {
+    render(<Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({ type: "thinking", text: "我先想想…" });
+    await screen.findByTestId("chat-proc-thinking");
+    // 服务端已收口：拉平读到 assistant 终态（status=done）
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess([
+        { id: "m9", seq: 9, role: "assistant", page: "", content: "收口正文", cardKind: "", status: "done", payload: {}, createdAt: "" },
+      ]),
+    );
+    act(() => {
+      sse.stall();
+    });
+    // 停滞瞬间（拉平首拍未回）进度行即翻「同步中」
+    expect(screen.getByTestId("chat-trace-status").textContent).toContain("同步中");
+    // 拉平读到终态后自愈收口：「同步中」消失
+    await waitFor(
+      () => expect(screen.getByTestId("chat-trace-status").textContent).not.toContain("同步中"),
+      { timeout: 5000 },
+    );
   });
 
   it("授权卡流内批复：点允许调 approveGate 并翻卡面态", async () => {

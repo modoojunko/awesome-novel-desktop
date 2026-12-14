@@ -968,6 +968,11 @@ type ProcToolItem = {
 };
 type ProcItem = ProcThinkingItem | ProcToolItem;
 
+/** 停滞自愈拉平上限：120s（服务端 run 若仍在跑，最多等这么久再报超时） */
+const STALL_SYNC_TIMEOUT_MS = 120_000;
+/** 停滞自愈轮询间隔 */
+const STALL_SYNC_POLL_MS = 5_000;
+
 type ProcBuf = {
   items: ProcItem[];
   live: boolean;
@@ -978,6 +983,9 @@ type ProcBuf = {
   waiting?: boolean;
   /** 正文已开流（状态行「整理回答」，不再是「等待模型」） */
   replying?: boolean;
+  /** 流停滞自愈中（c-agent-sse-stall-selfheal）：状态行「同步中」——会话层
+   *  拉平补齐终态期间 */
+  syncing?: boolean;
 };
 
 type ProcCard = { code: string; id: string; data: unknown };
@@ -999,17 +1007,19 @@ function toProcCards(buf: ProcBuf): ProcCard[] {
   const hasInterrupted = items.some(
     (it) => it.kind === "tool" && Boolean(it.interrupted),
   );
-  const current = buf.waiting
-    ? "等待授权"
-    : running
-      ? `正在执行 ${running.tool}`
-      : thinkingLive
-        ? "思考中"
-        : buf.live
-          ? buf.replying || items.length
-            ? "整理回答"
-            : "等待模型"
-          : undefined;
+  const current = buf.syncing
+    ? "同步中"
+    : buf.waiting
+      ? "等待授权"
+      : running
+        ? `正在执行 ${running.tool}`
+        : thinkingLive
+          ? "思考中"
+          : buf.live
+            ? buf.replying || items.length
+              ? "整理回答"
+              : "等待模型"
+            : undefined;
   const cards: ProcCard[] = [
     {
       code: "trace_status",
@@ -2454,6 +2464,63 @@ export function Aui2Dock({
             });
             // 到达性兜底：实况丢失的卡面事件（如授权卡）按会话档案补齐
             reconcileFromServer(threadKeyRef.current);
+          },
+          onStall: () => {
+            // 停滞自愈（c-agent-sse-stall-selfheal）：读流 40s 无任何活动已被
+            // 判定停滞并中止——过程卡翻「同步中」，会话层拉平补齐终态；服务端
+            // run 仍在跑则有界轮询（5s×24=120s 上限），超限给可操作出口。
+            upsertProc(assistantId, (s) => ({
+              ...s,
+              waiting: false,
+              syncing: true,
+              items: s.items.map((it) =>
+                it.kind === "thinking"
+                  ? { ...it, live: false }
+                  : it.running
+                    ? { ...it, running: false, interrupted: true }
+                    : it,
+              ),
+            }));
+            setStreaming(false);
+            onStreamingChange?.(false);
+            abortRef.current = null;
+            const stallThread = threadKeyRef.current;
+            void (async () => {
+              const deadline = Date.now() + STALL_SYNC_TIMEOUT_MS;
+              let settled = false;
+              while (Date.now() < deadline) {
+                try {
+                  const sess = await loadAssistantSession(projectId, stallThread);
+                  if (threadKeyRef.current !== stallThread) return; // 已切线程
+                  reconcileFromServer(stallThread); // 先补已落库的卡面/收口
+                  const lastAssistant = [...(sess.messages ?? [])]
+                    .reverse()
+                    .find((m) => m.role === "assistant");
+                  if (lastAssistant && lastAssistant.status !== "streaming") {
+                    settled = true;
+                    break;
+                  }
+                } catch {
+                  /* 拉平失败下一拍再试 */
+                }
+                await new Promise((r) => setTimeout(r, STALL_SYNC_POLL_MS));
+              }
+              upsertProc(assistantId, (s) => ({
+                ...s,
+                syncing: false,
+                live: false,
+                endedAt: Date.now(),
+              }));
+              if (!settled) {
+                threadUp({
+                  id: `stall-${assistantId}`,
+                  role: "assistant",
+                  content: "",
+                  msgStatus: "finished",
+                  cards: [errorCard("同步超时——重新打开本线程即可看到最新内容。")],
+                });
+              }
+            })();
           },
         },
       );

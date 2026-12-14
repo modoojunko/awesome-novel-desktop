@@ -74,7 +74,15 @@ export interface AssistantStreamHandlers {
   onEvent: (event: AgentEvent) => void;
   onError: (message: string, kind?: string) => void;
   onDone?: () => void;
+  /** 停滞自愈（c-agent-sse-stall-selfheal）：读流 40s 无任何活动被判定停滞并
+   *  中止后回调——调用方 SHALL 走会话层拉平（GET /session）补齐终态 */
+  onStall?: () => void;
 }
+
+/** 停滞检测窗：≈2–3 个服务端心跳间隔（15s），40s 无活动即判停滞 */
+const STALL_WINDOW_MS = 40_000;
+/** 检测节拍（watchdog 轮询粒度，非判定窗） */
+const STALL_CHECK_MS = 5_000;
 
 /** 助手能力面（c-agent-dialog-prose）：前端按 dialog_prose 切正文「生成正文」chip
  *  形态——true=command 型进对话框编排；false=env 熔断（ASSISTANT_PROSE_FLOW=off）
@@ -224,6 +232,8 @@ export function streamAssistantChat(
   handlers: AssistantStreamHandlers,
 ): () => void {
   const controller = new AbortController();
+  // 停滞判定触发的中止标记（.catch 与读循环共享作用域——用户主动 stop 不置位）
+  let stallFired = false;
   fetch(`${API_BASE}/novels/${projectId}/assistant/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken()}` },
@@ -249,32 +259,59 @@ export function streamAssistantChat(
       const decoder = new TextDecoder();
       let buffer = "";
       let sawTerminal = false;
+      // 停滞检测（c-agent-sse-stall-selfheal）：任意传输活动（字节/心跳行）刷新
+      // lastActivity；40s 无活动＝停滞 → abort 读流交调用方走会话层拉平。
+      // 服务端停车期每 15s 发 `: ping` 注释行（合法静默不误判）。
+      let lastActivity = Date.now();
+      const stallTimer = setInterval(() => {
+        if (Date.now() - lastActivity > STALL_WINDOW_MS) {
+          stallFired = true;
+          clearInterval(stallTimer);
+          ledgerRecord({ kind: "event", detail: "stall" });
+          try {
+            controller.abort();
+          } catch {
+            /* 已断开 */
+          }
+        }
+      }, STALL_CHECK_MS);
       // 客户端账本（c-wkwebview-sse-sink-probe）：chunk 级+行级双粒度，诊断
       // 开关（VITE_SSE_LEDGER）默认关＝零行为变更；反向导出与 stop 同生命周期
       startLedgerFlush(API_BASE, projectId);
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        ledgerRecord({ kind: "chunk", bytes: value?.byteLength ?? 0 });
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-          try {
-            const data = JSON.parse(line.slice(6)) as AgentEvent;
-            ledgerRecord({
-              kind: "event",
-              detail: String(data.type ?? "?"),
-              run: String((data as Record<string, unknown>).runId ?? "-"),
-              bytes: line.length,
-            });
-            if (data.type === "run_end" || data.type === "error") sawTerminal = true;
-            handlers.onEvent(data);
-          } catch {
-            /* 非 JSON 行跳过 */
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          lastActivity = Date.now();
+          if (done) break;
+          ledgerRecord({ kind: "chunk", bytes: value?.byteLength ?? 0 });
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            if (line.startsWith(":")) {
+              // SSE 心跳注释行（服务端停车/长静默期 15s 一条）：记账本供对拍，
+              // 不作业务事件
+              ledgerRecord({ kind: "event", detail: "ping" });
+              continue;
+            }
+            if (!line.startsWith("data: ")) continue;
+            try {
+              const data = JSON.parse(line.slice(6)) as AgentEvent;
+              ledgerRecord({
+                kind: "event",
+                detail: String(data.type ?? "?"),
+                run: String((data as Record<string, unknown>).runId ?? "-"),
+                bytes: line.length,
+              });
+              if (data.type === "run_end" || data.type === "error") sawTerminal = true;
+              handlers.onEvent(data);
+            } catch {
+              /* 非 JSON 行跳过 */
+            }
           }
         }
+      } finally {
+        clearInterval(stallTimer);
       }
       stopLedgerFlush();
       if (!sawTerminal) {
@@ -284,7 +321,14 @@ export function streamAssistantChat(
       }
     })
     .catch((e: unknown) => {
-      if ((e as Error)?.name === "AbortError") return; // 主动中断不算错误
+      if ((e as Error)?.name === "AbortError") {
+        // 停滞判定触发的中止 → 交调用方走会话层拉平（自愈）；用户主动停止静默
+        if (stallFired) {
+          stopLedgerFlush();
+          handlers.onStall?.();
+        }
+        return;
+      }
       handlers.onError((e as Error)?.message || "连接失败");
     });
   return () => controller.abort();
