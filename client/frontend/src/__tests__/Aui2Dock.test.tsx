@@ -25,6 +25,7 @@ const modelState = vi.hoisted(() => ({
 
 const writeBackState = vi.hoisted(() => ({
   settings: vi.fn(),
+  volume: vi.fn(),
 }));
 
 vi.mock("@/lib/dockWriteBack", async (importOriginal) => {
@@ -32,6 +33,7 @@ vi.mock("@/lib/dockWriteBack", async (importOriginal) => {
   return {
     ...actual,
     writeBackSettingsField: writeBackState.settings,
+    writeBackVolume: writeBackState.volume,
   };
 });
 
@@ -75,6 +77,11 @@ function sess(messages: unknown[] = [], grants: Record<string, unknown> = { tier
   };
 }
 
+/** 输入框方框停止键（12-12 真机反馈拍板：顶栏「停止」退役——发送键流式中翻 ■）。
+ *  类名来自 agentscope Sender 内建 LoadingButton（前缀随主题，取尾段模糊匹配）。 */
+const stopBtnInSender = () =>
+  document.querySelector<HTMLButtonElement>('button[class*="loading-button"]');
+
 /** 捕获 SSE 回调的 stream mock：返回 abort 并暴露 drives */
 function captureStream() {
   let handlers: { onEvent: (e: unknown) => void; onError: (m: string) => void; onDone: () => void } | null = null;
@@ -98,6 +105,7 @@ beforeEach(() => {
   chatApiState.setPermissionTier.mockResolvedValue(undefined);
   chatApiState.approveGate.mockResolvedValue({ ok: true });
   writeBackState.settings.mockReset();
+  writeBackState.volume.mockReset();
   writeBackState.settings.mockResolvedValue("已写进设定并保存");
 });
 
@@ -248,8 +256,158 @@ describe("Aui2Dock 流式契约", () => {
     await waitFor(() => expect(screen.getByText(/已授权/)).toBeTruthy());
   });
 
-  it("错误收尾上抛流式结束（保留已产出由 e2e 真浏览器钉——jsdom 不渲染 live 文本气泡）", async () => {
-    const onStreamingChange = vi.fn();
+  it("历史授权卡回放（canonical 形状）：event+gate+authorization_card 渲染已失效卡——真机 12-12 丢卡回归钉", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess([
+        { id: "u1", role: "user", content: "可以", page: "ch:prose" },
+        {
+          id: "m30",
+          role: "event",
+          content: "",
+          page: "ch:prose",
+          cardKind: "gate",
+          status: "done",
+          payload: {
+            authorization_card: {
+              gateId: "7b47",
+              preview: { tool: "add_chapter", args: { volume_ref: "vol-1", title: "落定" } },
+              humanOnly: false,
+              reason: "默认档每写必确认",
+            },
+          },
+        },
+      ]),
+    );
+    render(<Aui2Dock projectId="p1" page="工作台 · 章节" scope={SCOPE} />);
+    // 旧回放分支只认「assistant+pending_gate」——真实落库从未有过该形状，
+    // 停车授权卡回放必静默消失（真机 12-12 实锤）。今起 canonical 行必须出卡。
+    await waitFor(() =>
+      expect(screen.getByText(/这张授权单已过期/)).toBeTruthy(),
+    );
+  });
+
+  it("历史授权卡回放（legacy 审计行）：event+pending_gate 无 cardKind 同样渲染已失效卡", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess([
+        {
+          id: "m29",
+          role: "event",
+          content: "",
+          page: "ch:prose",
+          cardKind: "",
+          status: "streaming",
+          payload: {
+            pending_gate: {
+              gate_id: "g9",
+              tool: "add_chapter",
+              preview: { tool: "add_chapter", args: { volume_ref: "vol-1" } },
+              human_only: false,
+            },
+          },
+        },
+      ]),
+    );
+    render(<Aui2Dock projectId="p1" page="工作台 · 章节" scope={SCOPE} />);
+    await waitFor(() =>
+      expect(screen.getByText(/这张授权单已过期/)).toBeTruthy(),
+    );
+  });
+
+  it("收口拉平：实况丢 permission_required 事件，onDone 后按会话档案补出已失效授权卡（tasks.md 5.1 钉）", async () => {
+    // 初始回放为空线程；实况流被吞卡后，会话档案才出现 canonical 授权卡行
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([]));
+    render(<Aui2Dock projectId="p1" page="工作台 · 章节" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    // 实况流丢卡：只有 run_start/run_end，permission_required 从未到达
+    sse.drive({ type: "run_start", runId: "r-rc" });
+    // 档案里服务端已落库该卡（_consume 正常落库、实况却被吞——真机场景同构）
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess([
+        { id: "u1", role: "user", content: "可以", page: "ch:prose" },
+        {
+          id: "m30",
+          role: "event",
+          content: "",
+          page: "ch:prose",
+          cardKind: "gate",
+          status: "done",
+          payload: {
+            authorization_card: {
+              gateId: "g-rc1",
+              preview: { tool: "add_chapter", args: { volume_ref: "vol-1", title: "落定" } },
+              humanOnly: false,
+              reason: "默认档每写必确认",
+            },
+          },
+        },
+      ]),
+    );
+    sse.done();
+    // 收口对账拉平后：档案里的授权卡以已失效态补进对话流
+    await waitFor(() =>
+      expect(screen.getByText(/这张授权单已过期/)).toBeTruthy(),
+    );
+  });
+
+  it("收口拉平去重：live 已渲染同 gateId 授权卡时收口不重复补卡", async () => {
+    // 初始回放为空线程；live 停车渲染活卡后，会话档案才出现同 gateId 行
+    // （服务端 _consume 落库在事件下发之后——真实时序同构）
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([]));
+    render(<Aui2Dock projectId="p1" page="工作台 · 章节" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    // 实况正常到达：live 渲染活卡面（无 expired 文案）
+    sse.drive({
+      type: "permission_required",
+      gateId: "g-dup",
+      preview: { tool: "add_chapter", args: { volume_ref: "vol-1" } },
+      humanOnly: false,
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-card")).toBeTruthy(),
+    );
+    // 初始装载已完成（活卡就位＋容量条更新过一轮）——此后换档案 mock 才不影响装载
+    await new Promise((r) => setTimeout(r, 50));
+    // 档案出现同 gateId 行（收口拉平将读到的服务端状态）
+    chatApiState.loadAssistantSession.mockResolvedValue(
+      sess([
+        {
+          id: "m30",
+          role: "event",
+          content: "",
+          page: "ch:prose",
+          cardKind: "gate",
+          status: "done",
+          payload: {
+            authorization_card: {
+              gateId: "g-dup",
+              preview: { tool: "add_chapter", args: { volume_ref: "vol-1" } },
+              humanOnly: false,
+              reason: "默认档每写必确认",
+            },
+          },
+        },
+      ]),
+    );
+    sse.done();
+    // 收口拉平按 gateId 去重——档案同卡不补：不出现「已过期」翻面，
+    // auth 卡仍恰一张且带活按钮
+    await waitFor(() =>
+      expect(chatApiState.loadAssistantSession.mock.calls.length).toBeGreaterThanOrEqual(2),
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    const authCards = screen.queryAllByTestId("aui2-auth-card");
+    expect(authCards).toHaveLength(1);
+    expect(screen.queryByText(/这张授权单已过期/)).toBeNull();
+    expect(screen.getByTestId("aui2-gate-approve")).toBeTruthy();
+  });
+
+  it("错误收尾上抛流式结束（保留已产出由 e2e 真浏览器钉——jsdom 不渲染 live 文本气泡）", async () => {    const onStreamingChange = vi.fn();
     render(
       <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} onStreamingChange={onStreamingChange} />,
     );
@@ -476,14 +634,15 @@ describe("停止/打断（openworker 语义）", () => {
     const sse = captureStream();
     fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
     await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
-    const stopBtn = await screen.findByTestId("chat-stop");
-    fireEvent.click(stopBtn);
+    // 发送键翻方框停止键（输入框内，原顶栏「停止」退役）
+    await waitFor(() => expect(stopBtnInSender()).toBeTruthy());
+    fireEvent.click(stopBtnInSender()!);
     await waitFor(() =>
       expect(chatApiState.stopAssistantRun).toHaveBeenCalledWith("p1", expect.any(String)),
     );
-    // 服务端协同取消 → 流收口 → 停止钮退场（本地 abort 不触发）
+    // 服务端协同取消 → 流收口 → 停止键翻回发送键（本地 abort 不触发）
     sse.done();
-    await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull());
+    await waitFor(() => expect(stopBtnInSender()).toBeNull());
   });
 });
 
@@ -565,7 +724,7 @@ describe("Aui2Dock tool_hint 一次性（c-agent-writing-flow-context）", () =>
       tool_hint: { tool: "check_consistency" },
     });
     sse.done();
-    await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull());
+    await waitFor(() => expect(stopBtnInSender()).toBeNull());
     // 第二次：自由文本（autoAsk 同条 onSubmit 链）→ 读走即清，旧 hint 不得重放
     rerender(
       <Aui2Dock
@@ -644,7 +803,7 @@ describe("Aui2Dock 流式过覆盖对账（c-agent-narration-tail-loss）", () =
     sse.drive({ type: "narration", text: REPLY });
     sse.drive({ type: "run_end", runId: "r2", steps: 1, toolCalls: 0, degraded: false, error: "" });
     sse.done();
-    await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull());
+    await waitFor(() => expect(stopBtnInSender()).toBeNull());
     const body = document.body.textContent || "";
     const hits = body.split("你说走哪条").length - 1;
     expect(hits).toBe(1);
@@ -679,7 +838,7 @@ describe("Aui2Dock 工具步叙述入账（c-agent-narration-persist）", () => 
     sse.drive({ type: "narration", text: "第二段收口。" });
     sse.drive({ type: "run_end", runId: "r3", steps: 2, toolCalls: 1, degraded: false, error: "" });
     sse.done();
-    await waitFor(() => expect(screen.queryByTestId("chat-stop")).toBeNull());
+    await waitFor(() => expect(stopBtnInSender()).toBeNull());
     const body = document.body.textContent || "";
     expect(body.split("第一段叙述").length - 1).toBe(1);
     expect(body.split("第二段收口").length - 1).toBe(1);
@@ -1506,6 +1665,57 @@ describe("Aui2Dock 简介候选卡采纳", () => {
     expect(onEffects).not.toHaveBeenCalled();
     deferred.resolve?.("已写进简介并保存。");
     await waitFor(() => expect(onEffects).toHaveBeenCalledTimes(1));
+  });
+
+  // c-volume-tree-refresh（0.49.21 真机实锤）：0 卷采纳卷纲草案＝卷结构变化，
+  // 写回后 MUST 发 volumes 域（宿主 refetchTree 重载左树/顶栏/空态）——
+  // 旧实现发 chapters 只刷章数据，卷行落库了 UI 仍是「卷 0·章 0／空书」旧快照。
+  it("0 卷采纳卷纲草案：写回后发 volumes 域刷新", async () => {
+    chatApiState.loadAssistantSession.mockResolvedValue(sess([], { tier: "allow_all" }));
+    chatApiState.streamAssistantChat.mockResolvedValue("铺好了，卡在下面。");
+    writeBackState.volume.mockResolvedValue("已写入第 1 卷的卷纲要点，可继续改。");
+    const onEffects = vi.fn();
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 卷纲"
+        scope={SCOPE}
+        onEffects={onEffects}
+      />,
+    );
+    await screen.findByTestId("aui2-dock");
+    const sse = captureStream();
+    // 先点「铺这一卷」chip 发送指令（captureStream 的 handlers 在发送后才挂载）
+    fireEvent.click(screen.getByTestId("aui2-chip-draft_volume_expand"));
+    await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
+    sse.drive({
+      type: "artifact",
+      cardId: "c-voldraft",
+      kind: "text",
+      payload: {
+        vol_no: 1,
+        draft: {
+          name: "死号开局",
+          summary: "接手被全服通缉的术士号",
+          conflict: "训练师堵在术士区",
+          ending: " 邮箱里骂帖还在，通缉状态没撤",
+          chapter_target: 40,
+        },
+      },
+    });
+    const btn = await screen.findByTestId("chat-adopt");
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(writeBackState.volume).toHaveBeenCalledWith(
+        "p1",
+        expect.objectContaining({ vol_no: 1 }),
+      ),
+    );
+    await waitFor(() =>
+      expect(onEffects).toHaveBeenCalledWith([{ action: "refresh", domain: "volumes" }]),
+    );
+    // 回执上屏（真回执，不是模型话术）
+    await waitFor(() => expect(screen.getByText(/已写入第 1 卷的卷纲要点/)).toBeTruthy());
   });
 
   it("卷纲工具裸数字 ref 归一后重放（entity/入参都是 vol-N）", async () => {

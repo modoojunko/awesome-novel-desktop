@@ -599,14 +599,14 @@ test("伏笔页签：台账投影渲染（空态文案与汇总）", async ({ pa
     await expect(page.locator('[data-od-id="hooks-pane"]')).toBeVisible({
       timeout: 10000,
     });
-    await expect(page.getByText("全书统一维护 · 记下埋点与回收章 · 本章条目高亮")).toBeVisible();
-    // c-hooks-out-of-settings：空态指引指向本页签维护区（不再「到设定·伏笔里登记」）；
-    // 维护区随页签挂载（hooks-manage），三态徽标落在维护区头
+    // 页签零 chrome（12-11 拍板）：投影页签头随维护区独占而退役——「全书统一维护」
+    // 只活在卷视图只读投影；空态导航文案为退役钉；维护区（hooks-manage）＝唯一操作界面
+    await expect(page.getByText("全书统一维护 · 记下埋点与回收章")).toHaveCount(0);
     await expect(
       page.getByText("还没有伏笔条目。在下方台账里添加第一条，或让 AI 起草。"),
-    ).toBeVisible();
+    ).toHaveCount(0);
     await expect(page.locator('[data-od-id="hooks-manage"]')).toBeVisible();
-    await expect(page.locator('[data-od-id="badge-hooks-state"]')).toHaveText("还没有伏笔");
+    await expect(page.locator('[data-od-id="badge-hooks-state"]')).toHaveCount(0);
   } finally {
     await restore();
   }
@@ -654,6 +654,8 @@ test("预览阅读器：三栏/跨卷翻页/配置持久化/写作选中不变",
     // 概览：3 章 · 已归档 0（trial 未归档）· 草稿 1 · 拟定 2
     await expect(page.locator(".pv-side .stat-line").first()).toContainText("章节 3");
     await expect(page.locator(".pv-side .stat-line").first()).toContainText("草稿 1 · 拟定 2");
+    // 助手退役（boss 12-12 拍板）：预览页右栏无写作助手（壳层保活隐藏，非卸载）
+    await expect(page.getByTestId("aui2-dock")).toBeHidden();
 
     // ── 下一章跨卷：第一章 → 第二章（卷内）→ 第三卷? 第三章（第二卷）──
     await page.getByTestId("pv-next").click();
@@ -688,11 +690,14 @@ test("预览阅读器：三栏/跨卷翻页/配置持久化/写作选中不变",
     await page.getByRole("tab", { name: /^正文/ }).click();
     await expect(page.locator(".editor")).toBeVisible({ timeout: 10000 });
     await expect(page.locator(".col-editor .e-title")).toContainText("第一章");
+    // 回写作助手回位（与预览隐藏成对：证明是按视图隐藏而非全局拆除）
+    await expect(page.getByTestId("aui2-dock")).toBeVisible();
 
-    // ── 再进预览：阅读配置仍在（书级持久化）──
+    // ── 再进预览：阅读配置仍在（书级持久化）＋助手仍在退役态 ──
     await page.locator(".mtab", { hasText: "预览" }).click();
     await expect(page.locator(".view.preview-v")).toHaveClass(/pv-theme-night/);
     await expect(page.getByTestId("pv-chapter")).toContainText("第一章");
+    await expect(page.getByTestId("aui2-dock")).toBeHidden();
   } finally {
     await restore();
   }

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 
 # 活跃 run 注册表（c-agent-chat-memory 批8 停止/打断）：key = f"{session_id}:{thread}"，
@@ -133,7 +134,29 @@ def _is_max_member() -> bool:
 
 
 def _sse(event: dict[str, Any]) -> str:
-    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+    """SSE 行序列化出口（c-wkwebview-sse-sink-probe 服务侧账本钩子）。
+
+    账本行（event=assistant_sse_out）记录「write 完成时刻」侧的事件指纹：
+    runId+步指纹+类型+字节长——与客户端账本（chatApi 读循环，VITE_SSE_LEDGER
+    开关）对拍定位吞点。诊断闸控：SSE_OUT_LEDGER env 置 1 才记（生产不设＝
+    零噪声零行为变更；12-12 吞流案发时服务侧无账可对是排证盲区）。"""
+    payload = f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+    if os.environ.get("SSE_OUT_LEDGER") == "1":
+        # 事件序指纹：runId（有则带）+type+事件内 seq 类字段（stepId/事件计数兜底）
+        etype = str(event.get("type") or "?")
+        _sse._n += 1
+        _log.info(
+            "event=assistant_sse_out n=%d type=%s run=%s step=%s bytes=%d",
+            _sse._n,
+            etype,
+            str(event.get("runId") or "-"),
+            str(event.get("stepId") or "-"),
+            len(payload.encode("utf-8")),
+        )
+    return payload
+
+
+_sse._n = 0
 
 
 def execute_gate_event(tool: Any) -> dict[str, Any] | None:
@@ -693,21 +716,10 @@ async def _stream_chat(
             }
             return
         gate_id = write_gate.PARKING.register()
-        await session_store.append_message(
-            session,
-            role="event",
-            page=page,
-            payload={
-                "pending_gate": {
-                    "gate_id": gate_id,
-                    "tool": tool_name,
-                    "preview": preview,
-                    "human_only": decision.human_only,
-                }
-            },
-            status="streaming",
-        )
-        # 先下发授权卡（SSE 立刻可见），再停车等批复
+        # 先下发授权卡（SSE 立刻可见），再停车等批复。落库由 _consume 的
+        # permission_required 分支承担（c-agent-card-protocol-unify：唯一规范形状
+        # role=event + card_kind=gate + payload.authorization_card——停车前不再
+        # 双写审计行，两形状漂移即本次回放丢卡根因）。
         yield {
             "type": "permission_required",
             "gateId": gate_id,
@@ -1712,3 +1724,42 @@ async def pause_writer_profile(
 
     await set_paused(db, user["id"], paused)
     return {"ok": True, "paused": paused}
+
+
+@router.post("/diagnostics/sse-ledger")
+async def receive_sse_ledger(
+    project_id: str,
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    """客户端 SSE 账本反向导出通道（c-wkwebview-sse-sink-probe）。
+
+    真机 WKWebView 无 DevTools——window.__sseLedger 经此端点批次出仓，落
+    DATA_ROOT/logs/sse_client_ledger.log，与服务侧 assistant_sse_out 对拍定位
+    吞点（12-12 案发盲区）。诊断闸控 SSE_DIAG_LEDGER env 置 1 才收（生产
+    不设＝404 静默）；只读 append，不改任何业务行为。"""
+    if os.environ.get("SSE_DIAG_LEDGER") != "1":
+        raise HTTPException(404, "Not Found")
+    try:
+        raw = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(422, "body 须为 JSON")
+    entries = raw.get("entries") if isinstance(raw, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise HTTPException(422, "entries 必填且非空")
+    from datetime import UTC as _UTC
+    from datetime import datetime as _dtm
+
+    from config import DATA_ROOT
+
+
+    log_path = os.path.join(DATA_ROOT, "logs", "sse_client_ledger.log")
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    now = _dtm.now(_UTC).replace(tzinfo=None).isoformat(timespec="milliseconds")
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.writelines(json.dumps(
+                    {"received_at": now, "novel_id": project_id, **(e if isinstance(e, dict) else {})},
+                    ensure_ascii=False,
+                )
+                + "\n" for e in entries[:500])
+    return {"ok": True, "accepted": min(len(entries), 500)}

@@ -193,7 +193,7 @@ TBD - created by archiving change 002-tier-free-bypass. Update Purpose after arc
 - 扫描 SHALL 穿透框架懒路由包装（starlette ≥1.6 的 `_IncludedRouter` 等形态），枚举结果 MUST 非空（现状仓库 ≥40 个挂 key 端点，随功能增长只增不减）；
 - 已挂 key 的端点 SHALL 同时挂载**与其 key 相称**的 AI 门禁——key 标注不得成为无门死标注，也不得错挂门型。两种门分工：`require_ai_access`＝会员＋档位＋已配写作大模型 Key，为 LLM 类 key 的唯一合法门；`require_tier_access`＝会员＋档位（Key 由作者自持），**仅**白名单 key（`ai-detect`／`prompt-panel`）可用——白名单外的 key 若只剩键自持门即判失败（防「生成类端点错挂键自持门」把未配模型的作者放行到业务深处）；
 - 端点声明的 key MUST ∈ 门禁 key 词汇表（含 AI 的档位 key 全集，免费键除外）；
-- 关键档位 key（`chapter-review`、`style-quant`、`ai-plot`、`ai-detect`、`ai-generate`、`prompt-panel`、`ai-plan`、`settings-ai-fields`、`style-suggest`）SHALL 各有至少一个真实端点消费点。
+- 关键档位 key（`chapter-review`、`ai-plot`、`ai-detect`、`ai-generate`、`prompt-panel`、`ai-plan`、`settings-ai-fields`）SHALL 各有至少一个真实端点消费点。`style-quant` 与 `style-suggest` 自本 change 起退役（蒸馏端点与文风三区 AI 端点随之下线），SHALL NOT 再出现在档位 key 清单、端点标注与对拍守卫中。
 
 #### Scenario: 扫描穿透懒路由包装
 
@@ -224,6 +224,12 @@ TBD - created by archiving change 002-tier-free-bypass. Update Purpose after arc
 - **GIVEN** 某端点声明的 key 不在门禁词汇表内
 - **WHEN** 门禁对拍测试运行
 - **THEN** 测试失败并点名该端点与 key（防「快照发了 key、端点没挂门」与拼错 key 静默开洞）
+
+#### Scenario: 退役 key 不再在册
+
+- **GIVEN** 蒸馏与文风三区 AI 端点已下线
+- **WHEN** 门禁对拍测试枚举全站 feature key
+- **THEN** 清单无 `style-quant`、`style-suggest`
 
 ### Requirement: 导入回填 AI 步骤门禁
 

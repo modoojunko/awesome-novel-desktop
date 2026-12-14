@@ -107,16 +107,23 @@ const REGISTRATIONS: ChatPageRegistration[] = [
     label: "工作台 · 卷纲",
     match: (s) => s.view === "workbench" && !s.chapterRef,
     greeting: (s) =>
+      // 空书三段式（awesome-novel 引导口径：报状态→唯一下一步→触发方式）；
+      // 非空卷维持单句开放式
       s.emptyBook
-        ? "第一卷还空着，说说你的目标，我来铺。"
+        ? "这本书正文还是空的：0 卷 0 章。第一步只有一件事——铺第一卷卷纲：点上面「铺这一卷」，或者直接说一句这一卷想讲什么；卷纲出来你过目，哪里不对直接说，没问题就接着拆章开写。"
         : "这一卷想从哪里开始、到哪里收住？给我一句话，我来铺结构。",
-    chips: () => [
+    chips: (s) => {
       // 铺这一卷不发 hint：draft_volume_expand 必填 line（这一卷的目标句），
       // chip 点下去没有这句话——得模型按设定现想（no_prime 口径，见 ChatChip）
-      { key: "draft_volume_expand", label: "铺这一卷", command: "帮我铺这一卷的卷纲。", no_prime: true },
-      { key: "draft_chapter_split", label: "拆下一章", command: "照卷纲拆下一章。" },
-      { key: "check_consistency", label: "卷纲体检", command: "给这一卷做个体检。" },
-    ],
+      const all = [
+        { key: "draft_volume_expand", label: "铺这一卷", command: "帮我铺这一卷的卷纲。", no_prime: true },
+        { key: "draft_chapter_split", label: "拆下一章", command: "照卷纲拆下一章。" },
+        { key: "check_consistency", label: "卷纲体检", command: "给这一卷做个体检。" },
+      ];
+      // 0 卷死路收窄（c-agent-plan-discipline）：拆下一章/卷纲体检在 0 卷下调用
+      // 必报「还没有任何卷」——emptyBook 只留「铺这一卷」，铺出卷后恢复齐全
+      return s.emptyBook ? all.slice(0, 1) : all;
+    },
   },
   {
     id: "settings.chars",

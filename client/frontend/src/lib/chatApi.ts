@@ -6,6 +6,8 @@ import { getToken } from "./auth";
 import { getApiBaseUrl } from "./env";
 import { handleAuthExpiry } from "./api";
 import { detailMessage } from "./ai";
+// 客户端账本（c-wkwebview-sse-sink-probe 调查观测）：诊断开关默认关，零行为变更
+import { ledgerRecord, startLedgerFlush, stopLedgerFlush } from "./sseLedger";
 
 const API_BASE = `${getApiBaseUrl()}/api`;
 
@@ -247,9 +249,13 @@ export function streamAssistantChat(
       const decoder = new TextDecoder();
       let buffer = "";
       let sawTerminal = false;
+      // 客户端账本（c-wkwebview-sse-sink-probe）：chunk 级+行级双粒度，诊断
+      // 开关（VITE_SSE_LEDGER）默认关＝零行为变更；反向导出与 stop 同生命周期
+      startLedgerFlush(API_BASE, projectId);
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        ledgerRecord({ kind: "chunk", bytes: value?.byteLength ?? 0 });
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
@@ -257,6 +263,12 @@ export function streamAssistantChat(
           if (!line.startsWith("data: ")) continue;
           try {
             const data = JSON.parse(line.slice(6)) as AgentEvent;
+            ledgerRecord({
+              kind: "event",
+              detail: String(data.type ?? "?"),
+              run: String((data as Record<string, unknown>).runId ?? "-"),
+              bytes: line.length,
+            });
             if (data.type === "run_end" || data.type === "error") sawTerminal = true;
             handlers.onEvent(data);
           } catch {
@@ -264,6 +276,7 @@ export function streamAssistantChat(
           }
         }
       }
+      stopLedgerFlush();
       if (!sawTerminal) {
         handlers.onError("连接中断——已产出的内容都保留着，重发即可继续。");
       } else {

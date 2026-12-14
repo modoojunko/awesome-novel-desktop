@@ -15,8 +15,9 @@ conversations.py L206-219），代码自研 ≈360 行，判定顺序照 evaluat
 注册表，入口只在设置页。
 
 停车-恢复：asyncio.Event waiter（openwriter inbox.py L104/L334-368 的核心 ~40 行）
-＋ POST /approve resolve；待决授权持久化（assistant_messages role=event、
-payload.pending_gate、status=streaming）——重启后未决卡标记过期自动拒绝（审计完整），
+＋ POST /approve resolve；待决授权持久化走 router _consume 的 permission_required
+落库（role=event、card_kind=gate、payload.authorization_card——c-agent-card-protocol-unify
+单一形状）；重启后未决卡由前端回放渲染为已失效态（重发指令即可），
 跨重启续跑挂账二期。
 """
 

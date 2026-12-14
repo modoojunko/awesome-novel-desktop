@@ -4,7 +4,8 @@ import { resetChapterStoresForTest } from "@/hooks/useChapterData";
 
 // ---------------------------------------------------------------------------
 // useChapterData 归档受理制（c-chapter-dossier）：受理≠归档——archiveJob 跟踪
-// 后台提取；chapter:archived 事件只在服务端真置位后派发；提取中软锁；
+// 后台提取；数据总线 chapters 域只在服务端真置位后派发（c-volume-tree-refresh
+// 统一总线）；提取中软锁；
 // 模型未就绪同步归档保持旧行为；skip/retry 驱动。
 // ---------------------------------------------------------------------------
 
@@ -74,7 +75,10 @@ describe("归档受理制（archiveJob）", () => {
     });
     const { result } = await mountHook();
     const events: string[] = [];
-    window.addEventListener("chapter:archived", () => events.push("fired"));
+    window.addEventListener("app:data-changed", ((e: Event) => {
+      const domains = (e as CustomEvent<{ domains?: string[] }>).detail?.domains ?? [];
+      if (domains.includes("chapters")) events.push("fired");
+    }) as EventListener);
 
     let ok = false;
     await act(async () => {
@@ -116,7 +120,10 @@ describe("归档受理制（archiveJob）", () => {
 
     const { result } = await mountHook();
     const events: string[] = [];
-    window.addEventListener("chapter:archived", () => events.push("fired"));
+    window.addEventListener("app:data-changed", ((e: Event) => {
+      const domains = (e as CustomEvent<{ domains?: string[] }>).detail?.domains ?? [];
+      if (domains.includes("chapters")) events.push("fired");
+    }) as EventListener);
     await act(async () => {
       await result.current.archive();
     });
@@ -156,7 +163,10 @@ describe("归档受理制（archiveJob）", () => {
     });
     const { result } = await mountHook();
     const events: string[] = [];
-    window.addEventListener("chapter:archived", () => events.push("fired"));
+    window.addEventListener("app:data-changed", ((e: Event) => {
+      const domains = (e as CustomEvent<{ domains?: string[] }>).detail?.domains ?? [];
+      if (domains.includes("chapters")) events.push("fired");
+    }) as EventListener);
     await act(async () => {
       await result.current.archive();
     });
@@ -171,7 +181,10 @@ describe("归档受理制（archiveJob）", () => {
     apiState.post.mockResolvedValue({ ok: true });
     const { result } = await mountHook();
     const events: string[] = [];
-    window.addEventListener("chapter:archived", () => events.push("fired"));
+    window.addEventListener("app:data-changed", ((e: Event) => {
+      const domains = (e as CustomEvent<{ domains?: string[] }>).detail?.domains ?? [];
+      if (domains.includes("chapters")) events.push("fired");
+    }) as EventListener);
     await act(async () => {
       await result.current.skipArchive();
     });

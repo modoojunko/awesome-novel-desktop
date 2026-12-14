@@ -2,9 +2,11 @@
  *  章内台账投影——全书统一维护的伏笔按埋点章展示，本章埋下/回收的条目高亮。
  *  volumeScope（卷选中态）：截至该卷末的台账投影，逐条标注本卷埋下/本卷回收/
  *  跨卷悬置（c-volume-view-storyline）。
- *  manage（c-hooks-out-of-settings）：章内页签在投影下方挂「全书台账」维护区
- *  （HooksLedgerPanel，原设定页伏笔卡迁入）——只在章内挂载（单活编辑器），
- *  卷视图保持只读投影。
+ *  manage（c-hooks-out-of-settings）：章内页签＝维护区（HooksLedgerPanel，原设定页
+ *  伏笔卡迁入）本体，零额外 chrome——同一条伏笔全页只出现一次，状态三档（活跃/
+ *  已收束/废弃）让作家自决策（真机反馈 2026-12-11 拍板：标题/徽标/本章标注全退役，
+ *  「N 条待收束」由维护区活跃分组计数自明）。归档提案也并入维护区（提案分组＋提案
+ *  卡，同日拍板「提案与账合并」）。只在章内挂载，卷视图保持只读投影。
  *  数据源：useHooksLedger（真表 novel_hooks 投影＋卷章树 id→章号解析；
  *  c-og-hooks-projection 抽出共享，章纲页两格投影同源）。 */
 import { useMemo, type Ref } from "react";
@@ -17,6 +19,7 @@ export function HooksPane({
   chapterRef,
   volumeScope,
   manage = false,
+  archived = false,
   panelRef,
 }: {
   projectId: string;
@@ -25,6 +28,8 @@ export function HooksPane({
   volumeScope?: number;
   /** 章内页签挂维护区（c-hooks-out-of-settings）；卷视图不挂 */
   manage?: boolean;
+  /** 本章已归档：归档提案并入维护区（HooksLedgerPanel 内拉取＋轮询） */
+  archived?: boolean;
   /** 维护区句柄上抛（dock chips 经 railData 回调派发 AI 四能力，SettingsView 右栏先例） */
   panelRef?: Ref<HooksLedgerHandle>;
 }) {
@@ -114,14 +119,64 @@ export function HooksPane({
 
   if (error) return <p className="vempty">{error}</p>;
 
-  // 页签徽标三态（c-hooks-out-of-settings，manage 态）：还没有伏笔(empty)／N 条待收束(warn)／
-  // 全部收束(ok)——确认系随设定确认流退役，徽标只随内容态走；数据与投影同源（useHooksLedger）
-  const badge =
-    visible.length === 0
-      ? { cls: "empty", label: "还没有伏笔" }
-      : openCount > 0
-        ? { cls: "warn", label: `${openCount} 条待收束` }
-        : { cls: "ok", label: "全部收束" };
+  // 台账行（只读投影渲染；hit＝本章埋下或回收的条目）
+  const renderRow = ({ h, tag }: { h: HookRow; tag: string | null }) => {
+    const hit =
+      (currentId && h.introduced_chapter_id === currentId) ||
+      (currentId && h.resolved_chapter_id === currentId);
+    const state =
+      h.status === "resolved"
+        ? `已收 · ${labelOf(h.resolved_chapter_id) ?? "—"}`
+        : "悬置";
+    // 推进与该收了（c-hooks-advance-ledger）：mentioned 晚于埋点才显；
+    // planned ≤ 基准章号（章态=当前章/卷域=卷末章）标「该收了」
+    const advancedNo =
+      h.status === "active" &&
+      h.mentioned_chapter_id &&
+      h.mentioned_chapter_id !== h.introduced_chapter_id
+        ? chNoOfId(h.mentioned_chapter_id)
+        : null;
+    const plannedNo = h.status === "active" ? chNoOfId(h.planned_chapter_id) : null;
+    const due = plannedNo != null && dueBaseChNo != null && plannedNo <= dueBaseChNo;
+    return (
+      <div className={`hp-row${hit ? " hit" : ""}`} key={h.id}>
+        <span className="hp-name">
+          <em className="hp-code">{h.code}</em>
+          {h.description}
+          <em className="hp-origin">
+            埋于 {labelOf(h.introduced_chapter_id) ?? "开书"}
+            {titleOf(h.introduced_chapter_id) ? ` · ${titleOf(h.introduced_chapter_id)}` : ""}
+            {advancedNo != null ? ` · 最近推进 第 ${advancedNo} 章` : ""}
+            {plannedNo != null ? ` · 计划收 第 ${plannedNo} 章` : ""}
+          </em>
+        </span>
+        <span className={`hp-state${h.status === "active" ? " open" : ""}`}>
+          {volumeScope != null && tag ? `${tag} · ` : ""}
+          {state}
+          {due && <em className="hp-due">该收了</em>}
+        </span>
+      </div>
+    );
+  };
+
+  // manage 态（真机反馈 2026-12-11 拍板「直接复用维护区，状态让作家决策」）：页签零
+  // 额外 chrome——投影/上下文块/页签标题/徽标/本章标注全部退役，同一条伏笔全页只
+  // 出现一次（列表行＋选中卡）；状态三档（活跃/已收束/废弃）＋该收了标＝作家的
+  // 决策面，「N 条待收束」由维护区活跃分组计数自明。卷视图保持只读投影。
+  if (manage) {
+    return (
+      <div className="hooks-pane" data-od-id="hooks-pane">
+        <div className="hooks-manage" data-od-id="hooks-manage">
+          <HooksLedgerPanel
+            ref={panelRef}
+            projectId={projectId}
+            chapterRef={chapterRef}
+            archived={archived}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="hooks-pane" data-od-id="hooks-pane">
@@ -132,15 +187,6 @@ export function HooksPane({
             ? `截至第 ${volumeScope} 卷末 · 只读投影 · 本卷埋下/回收逐条标注`
             : "全书统一维护 · 记下埋点与回收章 · 本章条目高亮"}
         </span>
-        {manage && (
-          <span
-            className={`badge ${badge.cls}`}
-            data-testid="hooks-badge"
-            data-od-id="badge-hooks-state"
-          >
-            {badge.label}
-          </span>
-        )}
       </p>
       {volumeScope != null && scoped ? (
         <p className="hp-sum">
@@ -166,76 +212,22 @@ export function HooksPane({
         </p>
       )}
       {volumeScope != null && scoped && scoped.length === 0 && (
-        <p className="vempty">
-          截至这一卷末，还没有关联的伏笔。
-          {manage ? "" : "在章内「伏笔」页签的台账里登记。"}
-        </p>
+        <p className="vempty">截至这一卷末，还没有关联的伏笔。在章内「伏笔」页签的台账里登记。</p>
       )}
       {volumeScope == null && visible.length === 0 && (
-        <p className="vempty">
-          {manage
-            ? "还没有伏笔条目。在下方台账里添加第一条，或让 AI 起草。"
-            : "还没有伏笔条目。在章内「伏笔」页签的台账里登记。"}
-        </p>
+        <p className="vempty">还没有伏笔条目。在章内「伏笔」页签的台账里登记。</p>
       )}
       {(volumeScope != null && scoped && scoped.length > 0
         ? true
         : volumeScope == null && visible.length > 0) && (
         <div className="hp-ledger">
-          {(scoped ?? visible.map((h) => ({ h, tag: null as string | null }))).map(
-            ({ h, tag }) => {
-              const hit =
-                (currentId && h.introduced_chapter_id === currentId) ||
-                (currentId && h.resolved_chapter_id === currentId);
-              const state =
-                h.status === "resolved"
-                  ? `已收 · ${labelOf(h.resolved_chapter_id) ?? "—"}`
-                  : "悬置";
-              // 推进与该收了（c-hooks-advance-ledger）：mentioned 晚于埋点才显；
-              // planned ≤ 基准章号（章态=当前章/卷域=卷末章）标「该收了」
-              const advancedNo =
-                h.status === "active" &&
-                h.mentioned_chapter_id &&
-                h.mentioned_chapter_id !== h.introduced_chapter_id
-                  ? chNoOfId(h.mentioned_chapter_id)
-                  : null;
-              const plannedNo =
-                h.status === "active" ? chNoOfId(h.planned_chapter_id) : null;
-              const due = plannedNo != null && dueBaseChNo != null && plannedNo <= dueBaseChNo;
-              return (
-                <div className={`hp-row${hit ? " hit" : ""}`} key={h.id}>
-                  <span className="hp-name">
-                    <em className="hp-code">{h.code}</em>
-                    {h.description}
-                    <em className="hp-origin">
-                      埋于 {labelOf(h.introduced_chapter_id) ?? "开书"}
-                      {titleOf(h.introduced_chapter_id) ? ` · ${titleOf(h.introduced_chapter_id)}` : ""}
-                      {advancedNo != null ? ` · 最近推进 第 ${advancedNo} 章` : ""}
-                      {plannedNo != null ? ` · 计划收 第 ${plannedNo} 章` : ""}
-                    </em>
-                  </span>
-                  <span className={`hp-state${h.status === "active" ? " open" : ""}`}>
-                    {volumeScope != null && tag ? `${tag} · ` : ""}
-                    {state}
-                    {due && <em className="hp-due">该收了</em>}
-                  </span>
-                </div>
-              );
-            },
-          )}
+          {(scoped ?? visible.map((h) => ({ h, tag: null as string | null }))).map(renderRow)}
         </div>
       )}
       {visible.length > 0 && (
         <p className="foot-note">
-          {manage
-            ? "维护区在下方；归档时 AI 的伏笔登记提案在本页签逐条确认。"
-            : "台账在章内「伏笔」页签维护；归档时 AI 的登记提案也在该页签确认。"}
+          台账在章内「伏笔」页签维护；归档时 AI 的登记提案也在该页签确认。
         </p>
-      )}
-      {manage && (
-        <div className="hooks-manage" data-od-id="hooks-manage">
-          <HooksLedgerPanel ref={panelRef} projectId={projectId} />
-        </div>
       )}
     </div>
   );

@@ -156,6 +156,67 @@ describe("HooksPane（章内伏笔台账投影）", () => {
     expect(origin.textContent).toContain("计划收 第 1 章");
     expect(document.querySelector(".hp-due")?.textContent).toBe("该收了");
   });
+
+  it("manage 态＝裸维护区（真机拍板 12-11）：零额外 chrome，状态三档让作家自决策", async () => {
+    apiState.get.mockImplementation(async (p: string) => {
+      if (p.endsWith("/hooks")) return HOOKS;
+      if (p.endsWith("/volumes")) return TREE;
+      throw new Error("unexpected " + p);
+    });
+    render(<HooksPane projectId="p1" chapterRef="vol-1-ch-2" manage />);
+    // 页签零 chrome：无页签标题/三态徽标/本章标注/上方卡片——同一条伏笔全页只出现一次
+    expect(screen.queryByText("伏笔台账")).toBeNull();
+    expect(screen.queryByText(/条待收束/)).toBeNull();
+    expect(screen.queryByText(/本章埋下/)).toBeNull();
+    expect(document.querySelectorAll(".hp-row").length).toBe(0);
+    expect(document.querySelector('[data-od-id="badge-hooks-state"]')).toBeNull();
+    // 投影空态导航文案退役（真机「双出口互相抢戏」根因之一）
+    expect(screen.queryByText(/在下方台账里添加第一条/)).toBeNull();
+    // 维护区＝唯一操作界面：3 条全在左栏分组里（状态三档＝决策面），不在本章的 h3 只此一处
+    await screen.findAllByText("船徽来历");
+    expect(document.querySelectorAll(".hk-item").length).toBe(3);
+    expect(screen.getAllByText("船徽来历").length).toBe(1);
+    // 活跃分组计数 2（「N 条待收束」由分组计数自明）
+    const groups = document.querySelectorAll(".hk-group");
+    expect(groups[0]?.textContent).toContain("活跃");
+    expect(groups[0]?.textContent).toContain("2");
+  });
+
+  it("manage 态提案并入维护区（真机拍板 12-11）：提案分组在左列表，采纳/驳回在提案卡内", async () => {
+    apiState.get.mockImplementation(async (p: string) => {
+      if (p.endsWith("/hooks")) return HOOKS;
+      if (p.endsWith("/volumes")) return TREE;
+      if (p.endsWith("/reconcile"))
+        return {
+          rows: [
+            {
+              id: "rc1",
+              chapter_id: "vol-1-ch-2",
+              kind: "hooks",
+              status: "pending",
+              payload: { planted: [{ description: "守夜人交班时的口哨暗号" }] },
+              error: "",
+              created_at: "",
+              decided_at: "",
+            },
+          ],
+          progress: { pending: 1, failed: 0, accepted: 0, rejected: 0 },
+        };
+      throw new Error("unexpected " + p);
+    });
+    render(<HooksPane projectId="p1" chapterRef="vol-1-ch-2" manage archived />);
+    // 提案分组在维护区左列表（不再单开提案区：无「归档收尾 · 伏笔登记提案」标题）
+    expect(await screen.findByText("归档提案")).toBeTruthy();
+    expect(screen.getByText(/口哨暗号/)).toBeTruthy();
+    expect(screen.getByText("待确认")).toBeTruthy();
+    expect(screen.queryByText(/归档收尾 · 伏笔登记提案/)).toBeNull();
+    // 点提案行 → 右侧提案卡接管卡位，采纳/驳回在卡内（提案不与伏笔卡同屏）
+    fireEvent.click(screen.getByText(/口哨暗号/));
+    expect(await screen.findByText("提案明细")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "采纳" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "驳回" })).toBeTruthy();
+    expect(screen.getByText(/未确认的提案不参与后续章节的写作参考/)).toBeTruthy();
+  });
 });
 
 describe("HooksSettingForm 废弃组默认隐藏（c-hooks-abandoned-hidden）", () => {

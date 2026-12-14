@@ -445,20 +445,20 @@ describe("目标字数与归档", () => {
     );
   });
 
-  it("归档成功 dispatch chapter:archived 事件（树 📦 同步）", async () => {
+  it("归档成功经数据总线派发 chapters 域（树 📦 同步）", async () => {
     apiState.get.mockResolvedValue({ ...CHAPTER });
     apiState.post.mockResolvedValue({});
-    const received: Array<{ projectId: string; ref: string }> = [];
+    const received: Array<{ domains: string[] }> = [];
     const listener = (e: Event) =>
-      received.push((e as CustomEvent).detail as { projectId: string; ref: string });
-    window.addEventListener("chapter:archived", listener);
+      received.push((e as CustomEvent<{ domains: string[] }>).detail);
+    window.addEventListener("app:data-changed", listener);
     const { result } = await mountHook();
 
     act(() => result.current.setProse("正文内容"));
     await act(async () => {
       await result.current.archive();
     });
-    window.removeEventListener("chapter:archived", listener);
-    expect(received).toEqual([{ projectId: "p1", ref: "vol-1-ch-1" }]);
+    window.removeEventListener("app:data-changed", listener);
+    expect(received).toEqual([{ domains: ["chapters"] }]);
   });
 });

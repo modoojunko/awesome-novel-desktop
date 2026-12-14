@@ -12,6 +12,38 @@ describe("chatRegistry 每页注册制", () => {
     );
   });
 
+  // c-agent-plan-discipline：0 卷死路收窄——拆下一章/卷纲体检在 0 卷下调用必报
+  // 「还没有任何卷」，emptyBook 只留「铺这一卷」；铺出卷后恢复齐全
+  it("0 卷空书卷页 chips 收窄为单一下一步（铺这一卷）", () => {
+    const reg = matchRegistration({ view: "workbench", chapterRef: null, volumeSelId: null, emptyBook: true });
+    const keys = (reg?.chips({ view: "workbench", chapterRef: null, volumeSelId: null, emptyBook: true }) ?? []).map(
+      (c) => c.key,
+    );
+    expect(keys).toEqual(["draft_volume_expand"]);
+    const full = matchRegistration({ view: "workbench", chapterRef: null, volumeSelId: null, emptyBook: false });
+    const fullKeys = (full?.chips({ view: "workbench", chapterRef: null, volumeSelId: null, emptyBook: false }) ?? []).map(
+      (c) => c.key,
+    );
+    expect(fullKeys).toEqual(["draft_volume_expand", "draft_chapter_split", "check_consistency"]);
+  });
+
+  it("空书开场白三段式（报状态→唯一下一步→触发方式）", () => {
+    const reg = matchRegistration({ view: "workbench", chapterRef: null, volumeSelId: null, emptyBook: true });
+    const greeting = reg?.greeting({ view: "workbench", chapterRef: null, volumeSelId: null, emptyBook: true }) ?? "";
+    expect(greeting).toContain("0 卷 0 章");
+    expect(greeting).toContain("铺第一卷卷纲");
+    expect(greeting).toContain("铺这一卷");
+    // 非空卷维持单句开放式
+    const nonEmpty =
+      matchRegistration({ view: "workbench", chapterRef: null, volumeSelId: null, emptyBook: false })?.greeting({
+        view: "workbench",
+        chapterRef: null,
+        volumeSelId: null,
+        emptyBook: false,
+      }) ?? "";
+    expect(nonEmpty).not.toContain("0 卷 0 章");
+  });
+
   it("章级模式命中章级注册（批F-2 收编落地）", () => {
     expect(
       matchRegistration({ view: "workbench", chapterRef: "vol-1-ch-1", volumeSelId: null, emptyBook: false })?.id,
