@@ -505,6 +505,38 @@ class TestRefillChain:
         assert "已写正文（末段窗口" in fake.last_kwargs["messages"][0]["content"]
 
     @pytest.mark.needs_prompts  # 走 prepare→write_chapter 模板：缺包环境跳过（CI 无包）
+    def test_refill_zero_tail_fails_and_keeps_prose(self, client, monkeypatch):
+        """c-prose-empty-guard：续写零尾段（思考烧光预算）＝失败，不落库、不谎报完成。"""
+        _set_member()
+        pid, ref = _create_project_and_chapter(client)
+        old_prose = "前段：她推开库房的门。" * 4
+        self._seed_prose(client, pid, ref, old_prose)
+
+        from workflow.engine import load_chapter
+
+        def _load():
+            async def _r():
+                root = await _get_root(pid)
+                ch = await load_chapter(root, ref)
+                return str(ch.get("prose") or "")
+
+            return _run_async(_r())
+
+        base = _load()
+        r, _fake = self._refill(client, pid, ref, "", finish_reason="max_tokens")
+        assert r.status_code == 200, r.text
+        events = [
+            json.loads(line[6:])
+            for line in r.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        err = next(e for e in events if e.get("type") == "error")
+        assert err["kind"] == "empty_prose"
+        assert "思考" in err["error"]
+        assert not any(e.get("type") == "done" for e in events)
+        assert _load() == base
+
+    @pytest.mark.needs_prompts  # 走 prepare→write_chapter 模板：缺包环境跳过（CI 无包）
     def test_refill_preserves_user_blank_lines(self, client, monkeypatch):
         """评审 P2：归一只作用于 AI 尾段——手动编辑链（save_prose 不归一）留下的
         段间空行是作者的排版，补足合并不得无声改写。"""
