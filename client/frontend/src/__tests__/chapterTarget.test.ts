@@ -15,11 +15,13 @@ import {
   cacheChapterWordTarget,
   chapterWordTargetIssue,
   getCachedChapterWordTarget,
+  isBelowChapterFloor,
   loadChapterWordTarget,
   normalizeChapterWordTarget,
   plotCountHint,
   saveChapterWordTarget,
   subscribeChapterWordTarget,
+  wordTargetFloor,
 } from "@/lib/chapterTarget";
 
 beforeEach(() => {
@@ -191,5 +193,25 @@ describe("plotCountHint（c-scene-density，与后端 ai_plot.plot_count_hint �
     expect(plotCountHint(3999)).toBe("8–10 条场景");
     expect(plotCountHint(4000)).toBe("10–12 条场景");
     expect(plotCountHint(6000)).toBe("10–12 条场景");
+  });
+});
+
+describe("wordTargetFloor（与后端 write/chapter_writer.word_target_floor 同口径）", () => {
+  it("目标 -10%，向下取整", () => {
+    expect(wordTargetFloor(2500)).toBe(2250);
+    expect(wordTargetFloor(3000)).toBe(2700);
+    expect(wordTargetFloor(999)).toBe(899);
+    expect(wordTargetFloor(500)).toBe(450);
+    expect(wordTargetFloor(6000)).toBe(5400);
+  });
+});
+
+describe("isBelowChapterFloor（续写入口常驻判定）", () => {
+  it("按本章有效目标判，不固定用本书默认 2500", () => {
+    expect(isBelowChapterFloor(2300, 4000)).toBe(true); // 4000 下限 3600
+    expect(isBelowChapterFloor(2300, 2500)).toBe(false); // 2500 下限 2250
+    expect(isBelowChapterFloor(1300, 1500)).toBe(true); // 1500 下限 1350
+    expect(isBelowChapterFloor(1400, 1500)).toBe(false);
+    expect(isBelowChapterFloor(0, 2500)).toBe(false);
   });
 });

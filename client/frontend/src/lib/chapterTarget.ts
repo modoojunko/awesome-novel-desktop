@@ -51,6 +51,18 @@ export function plotCountHint(wordTarget: number): string {
   return "4–6 条场景";
 }
 
+/** 字数下限（目标 -10%）：与后端 write/chapter_writer.py::word_target_floor 同口径。
+ *  用于续写入口常驻判定（正文低于下限才出「补足字数」）。 */
+export function wordTargetFloor(target: number): number {
+  return Math.floor(target * 0.9);
+}
+
+/** 续写入口是否应出现：正文非空且低于本章下限（目标 -10%）。
+ *  target 必须是本章有效目标（章纲 wt，缺省才回落本书默认），不能固定用本书默认。 */
+export function isBelowChapterFloor(wordCount: number, target: number): boolean {
+  return wordCount > 0 && wordCount < wordTargetFloor(target);
+}
+
 /** 弹窗保存前校验：空＝回落缺省（放行）；非整数/越界＝用户可读问题文案（拦截保存，
  *  SHALL NOT 静默改写成缺省——与逐章 word_target 的拦截口径一致，评审 2026-10-10）。 */
 export function chapterWordTargetIssue(raw: string): string | null {

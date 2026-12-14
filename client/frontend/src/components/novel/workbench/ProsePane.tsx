@@ -31,6 +31,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
 import SeamWizard from "./seamWizard/SeamWizard";
 import { useChapterData } from "@/hooks/useChapterData";
+import { isBelowChapterFloor } from "@/lib/chapterTarget";
 import { toast } from "@/lib/toast";
 import {
   fetchEffectiveModel,
@@ -129,7 +130,8 @@ interface ProsePaneProps {
   /** 编辑态「完成」回调（回查看态；不回退内容，未保存修改照常自动保存） */
   onEndEdit?: () => void;
   /** 本章目标字数（章纲 wt→store.targetWords 兜底，ChapterWorkspace 传入）：
-   *  文末续写块的达标判定（实写 < 90% 出块）；缺省＝无块（c-workbench-density） */
+   *  文末续写块的达标判定（实写 < 90% 出块）；缺省回落 store.targetWords。 */
+  planWords?: number;
 }
 
 /** 纯文本偏移（docToProse 口径，段间 \n 计 1）→ PM 文档位置。越界回落末段末尾。 */
@@ -174,7 +176,7 @@ function replaceDocNoHistory(editor: Editor, doc: JSONContent) {
 }
 
 const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
-  { projectId, chapterRef, fs, lh, hidden, onAIStateChange, resumeScroll, onWriteProgress, onProseError, historical, locked, editing, onStartEdit, onEndEdit },
+  { projectId, chapterRef, fs, lh, hidden, onAIStateChange, resumeScroll, onWriteProgress, onProseError, historical, locked, editing, onStartEdit, onEndEdit, planWords },
   ref,
 ) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -297,6 +299,12 @@ const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
   const [qcReport, setQcReport] = useState<StreamDoneMeta | null>(null);
   // 续写会话轮数（c-shortfall-refill）：两轮封顶在 UI 收口，换章/整章生成即复位
   const [refillRounds, setRefillRounds] = useState(0);
+  // 续写入口常驻判定：正文非空且低于下限即出（不再依赖本次生成的 qcReport——
+  // 刚打开已有正文的章节时 qcReport 为 null，旧条件会让 agent 指到的入口不存在）。
+  // 目标取章纲 wt（planWords）→ 本书默认兜底：与写链/refill 的 chapter.word_target 同源。
+  const effectiveTarget =
+    planWords && planWords > 0 ? planWords : store.targetWords;
+  const belowLimit = isBelowChapterFloor(store.wordCount, effectiveTarget);
   // 完工检查并入工具行（c-workbench-density）：胶囊点击展开叙事自查明细
   const [qcOpen, setQcOpen] = useState(false);
 
@@ -1214,9 +1222,10 @@ const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
               )}
             </button>
           )}
-          {/* 字数不足出路（c-shortfall-refill）：below_limit 才现动作；两轮封顶
-              后收口为「重新生成整章」（复用既有 startStream 替换语义与版本快照前置） */}
-          {qcReport?.word_check?.below_limit && editable && !archived && (
+          {/* 字数不足出路（c-shortfall-refill）：正文低于下限即常驻（不依赖本次生成
+              的 qcReport）；两轮封顶后收口为「重新生成整章」（复用既有 startStream
+              替换语义与版本快照前置） */}
+          {belowLimit && editable && !archived && (
             <span className="tool-seg">
               {refillRounds < 2 ? (
                 <button
