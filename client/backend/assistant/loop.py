@@ -445,7 +445,9 @@ class AgentLoop:
                     "content": f"[tool result] {format_arg_error(tool, violations)}",
                 }
             )
-            for ev in self._arg_error_events(run_id, 1, tool_name, args):
+            for ev in self._arg_error_events(
+                run_id, 1, tool_name, args, reason=violations[0] if violations else ""
+            ):
                 yield ev
             return
 
@@ -537,13 +539,24 @@ class AgentLoop:
         }
 
     def _arg_error_events(
-        self, run_id: str, step_no: int | str, tool_name: str, args: dict[str, Any]
+        self,
+        run_id: str,
+        step_no: int | str,
+        tool_name: str,
+        args: dict[str, Any],
+        reason: str = "",
     ) -> list[dict[str, Any]]:
-        """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。"""
+        """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。
+
+        reason 非空时把具体违规写进结果行——截断类失败只显示「参数不符合格式」
+        作家看不懂（2026-12-14 实锤：长文本回传被输出上限截断）。"""
         from assistant.scopes import domain_of_thread
 
         step_id = f"{run_id}-{step_no}"
         domain = domain_of_thread(str(getattr(self.tool_ctx, "thread", "") or ""))
+        note = "参数不符合格式，未执行"
+        if reason:
+            note += "：" + " ".join(str(reason).split())[:120]
         start: dict[str, Any] = {
             "type": "step_start",
             "runId": run_id,
@@ -556,7 +569,7 @@ class AgentLoop:
             "runId": run_id,
             "stepId": step_id,
             "tool": tool_name,
-            "resultNote": "参数不符合格式，未执行",
+            "resultNote": note,
             "ok": False,
             "args": args,
         }
@@ -931,7 +944,8 @@ class AgentLoop:
                     }
                 )
                 for ev in self._arg_error_events(
-                    run_id, step_no, action.tool, action.args
+                    run_id, step_no, action.tool, action.args,
+                    reason=violations[0] if violations else "",
                 ):
                     yield ev
                 if (
@@ -1345,11 +1359,23 @@ class AgentLoop:
 
                 # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体
                 # 错误＋该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
-                violations = (
-                    validate_args(tool, raw_args)
-                    if isinstance(raw_args, dict)
-                    else ["arguments 不是 JSON 对象"]
-                )
+                if isinstance(raw_args, dict):
+                    violations = validate_args(tool, raw_args)
+                else:
+                    raw_text = str(tc.get("args_raw") or "")
+                    # JSON 解析失败＝形状坏掉；最常见是长参数撞输出上限被截断
+                    # （2026-12-14 实锤：draft_prose_plan 回传 7000+ 字组装稿，
+                    # 两次 tokens_out=4096 恰好截断，报错卡却只说「参数不符」）。
+                    violations = [
+                        (
+                            f"arguments 不是合法 JSON（收到 {len(raw_text)} 字，"
+                            "常见于输出被长度上限截断或引号/换行未转义）——"
+                            "长文本不要硬塞进参数：精简，或改用支持服务端组装的"
+                            "长稿工具（如 draft_prose_plan 只传 chapter_ref）"
+                        )
+                        if raw_text.strip()
+                        else "arguments 为空或不是 JSON 对象"
+                    ]
                 if violations:
                     self._arg_retries[name] = self._arg_retries.get(name, 0) + 1
                     self._arg_errors += 1
@@ -1366,7 +1392,10 @@ class AgentLoop:
                             "content": format_arg_error(tool, violations),
                         }
                     )
-                    for ev in self._arg_error_events(run_id, call_step, name, args):
+                    for ev in self._arg_error_events(
+                        run_id, call_step, name, args,
+                        reason=violations[0] if violations else "",
+                    ):
                         yield ev
                     if (
                         self._arg_retries[name] > ARG_RETRY_LIMIT

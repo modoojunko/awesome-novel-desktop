@@ -83,7 +83,11 @@ function captureStream() {
   );
   return {
     drive: (e: unknown) => handlers?.onEvent(e),
-    body: () => chatApiState.streamAssistantChat.mock.calls.at(-1)?.[1] as { message: string },
+    body: () =>
+      chatApiState.streamAssistantChat.mock.calls.at(-1)?.[1] as {
+        message: string;
+        tool_hint?: unknown;
+      },
   };
 }
 
@@ -194,6 +198,10 @@ describe("生成正文 chip 编排形态（能力端点驱动）", () => {
     fireEvent.click(screen.getByTestId("aui2-chip-ai_write"));
     await waitFor(() => expect(chatApiState.streamAssistantChat).toHaveBeenCalled());
     expect(sse.body().message).toBe("生成本章正文。");
+    // 12-14 真机实锤：此前 chip 把 key=ai_write 当 tool_hint prime，后端没有
+    // 这个工具 → 首步被域校验打回「不在本页签的流程里」，模型复读拒绝、
+    // 取材一步没走。dialog 形态必须不发 hint（no_prime）。
+    expect(sse.body().tool_hint).toBeUndefined();
   });
 
   it("dialog_prose=false（env 熔断）→ open 型（点 chip 宿主直开，不发指令）", async () => {

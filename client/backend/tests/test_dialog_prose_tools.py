@@ -589,15 +589,85 @@ def test_draft_prose_plan_归档拒做():
     assert "已归档" in res.summary
 
 
-def test_draft_prose_plan_缺prompt引导先取组装稿():
+def test_draft_prose_plan_缺prompt_服务端自动组装():
+    """2026-12-14 真机实锤后的契约：prompt 缺省 = 服务端按本章素材现组。
+
+    旧契约要求模型把整份 7000+ 字组装稿当 tool args 回传，输出撞 4096 token
+    上限被截断，JSON 坏掉连出「参数不符合格式」错误卡。"""
+    _uid, _nid, ctx, ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1", picks=[{"entry_id": ids[0], "reason": "章纲桥段"}]
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    prompt = res.card["payload"]["prompt"]
+    assert "体温计" in prompt  # 服务端组装稿（章纲素材）进卡
+    assert len(res.card["payload"]["picks"]) == 1
+
+
+def test_draft_prose_plan_extra_requirements_附在组装稿末尾():
     _uid, _nid, ctx, _ids = _run(_seed())
 
     async def _go():
-        return await _draft_prose_plan(ctx, "vol-1-ch-1", "")
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1", extra_requirements="多写对话，少用比喻"
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    prompt = res.card["payload"]["prompt"]
+    assert "体温计" in prompt  # 组装稿在前
+    assert "## 本次写作要求" in prompt
+    assert "多写对话，少用比喻" in prompt
+    assert prompt.index("体温计") < prompt.index("本次写作要求")
+
+
+def test_draft_prose_plan_extra_requirements_超长拒收():
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(ctx, "vol-1-ch-1", extra_requirements="字" * 2001)
 
     res = _run(_go())
     assert not res.ok
-    assert "read_write_prompt" in res.summary
+    assert "extra_requirements 过长" in res.summary
+
+
+def test_draft_prose_plan_组装为空_明确报错(monkeypatch):
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _empty(*_a, **_kw):
+        return {"prompt": "", "has_outline": False, "warnings": []}
+
+    monkeypatch.setattr("write.chapter_writer.assemble_write_prompt", _empty)
+
+    async def _go():
+        return await _draft_prose_plan(ctx, "vol-1-ch-1")
+
+    res = _run(_go())
+    assert not res.ok
+    assert "组装稿为空" in res.summary
+
+
+def test_draft_prose_plan_组装稿超长_指向素材(monkeypatch):
+    """服务端组装稿超长时模型无从「精简提示词」——话术要指向素材本身。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _huge(*_a, **_kw):
+        return {"prompt": "字" * 20001, "has_outline": True, "warnings": []}
+
+    monkeypatch.setattr("write.chapter_writer.assemble_write_prompt", _huge)
+
+    async def _go():
+        return await _draft_prose_plan(ctx, "vol-1-ch-1")
+
+    res = _run(_go())
+    assert not res.ok
+    assert "超长" in res.summary and "素材" in res.summary
+    assert "精简提示词" not in res.summary
 
 
 def test_draft_prose_plan_超长prompt拒收():
