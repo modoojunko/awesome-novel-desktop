@@ -259,6 +259,50 @@ def test_draft_prose_plan_picks_JSON字符串形态剥壳():
     assert "已解析 1 条" in res.summary
 
 
+def test_draft_prose_plan_字数线低于下限_拒绝出卡():
+    """agent 自写「约 400～600 字」盖掉系统 2500 的硬要求——必须在出卡前拦下。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "本次任务：只写收尾\n本次写法要求：只收尾，约 400～600 字。字数已远超下限。",
+        )
+
+    res = _run(_go())
+    assert not res.ok
+    assert res.card is None
+    assert "低于本章下限" in res.summary
+    assert "2250" in res.summary
+
+
+def test_draft_prose_plan_字数线符合下限_正常出卡():
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1",
+            "字数：写故事至少 2500 字，可以多，不可以少；低于 2250 字不合格。\n"
+            "【本章剧情走向（分条）】\n- 林野用体温计试探血族弱点",
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    assert res.card["payload"]["word_target"] == 2500
+
+
+def test_draft_prose_plan_无字数线_出卡但告警():
+    """没写字数线不拦（可能只改了剧情段），但回执要提醒 agent 补回组装稿字数线。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(ctx, "vol-1-ch-1", "提示词全文")
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    assert "未带字数线" in res.summary
+
+
 def test_draft_prose_plan_picks_坏JSON明确报错不出卡():
     _uid, _nid, ctx, _ids = _run(_seed())
 

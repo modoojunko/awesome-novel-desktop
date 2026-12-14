@@ -108,7 +108,11 @@ def test_discipline_per_thread(monkeypatch):
     # 书级通用 vs 章级场景的裁决口径（c-agent-prose-kb-picks）：去重与剧情判断、
     # 作者影子优先——纪律层可见，agent 出卡时照此写理由。
     prose_disc = discipline_of_thread("ch:prose")
-    for kw in ("书级三区是全书通用基线", "同义/近义", "贴场面节奏", "章级文风影子优先"):
+    for kw in (
+        "书级三区是全书通用基线", "同义/近义", "贴场面节奏", "章级文风影子优先",
+        # c-prose-plan-word-target：已有正文先问范围＋不得压低系统字数线
+        "已有正文", "整章重写", "续写", "补足字数", "不得在提示词里另立",
+    ):
         assert kw in prose_disc
     assert "身份" in og_sys  # 共享身份段不变
 

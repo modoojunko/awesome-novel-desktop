@@ -106,6 +106,30 @@ def test_read_chapter_renders_all_chapter_fields(monkeypatch):
     assert "本章目标字数：3000" in text
 
 
+def test_read_chapter_long_prose_marks_excerpt_and_keeps_tail(monkeypatch):
+    """长正文必须显式标注节选并给结尾——只给开头会被误判成章末断句。
+
+    2026-12-14 实锤：1,500 字截断点「可枪声是整条街…」被 agent 当成正文真的
+    断在这里，据此只补 400～600 字，把 3,503 字草稿覆盖掉。
+    """
+    import chapters.store as store_mod
+
+    prose = ("开头铺垫。" * 300) + ("中间推进。" * 300) + "结尾标记：他收起枪，转身没入夜色。"
+
+    async def _fake_load(root, ref):
+        return {"title": "第7章", "outline": {}, "prose": prose}
+
+    monkeypatch.setattr(store_mod, "load_chapter", _fake_load)
+    tool = get_tool("read_chapter")
+    ctx = ToolContext(novel_id="n1", root_path="/tmp/book", user_id="u1")
+    res = asyncio.run(tool.fn(ctx, "vol-1-ch-7"))
+    text = res.summary
+    assert "全文" in text and "节选" in text
+    assert "不是断点" in text
+    assert "中间省略" in text
+    assert "结尾标记：他收起枪，转身没入夜色。" in text
+
+
 def test_read_outline_volume_renders_all_fields(monkeypatch):
     """卷纲读值包含卷名与章数目标（此前 read_outline 漏这两格）。"""
     import db as db_mod

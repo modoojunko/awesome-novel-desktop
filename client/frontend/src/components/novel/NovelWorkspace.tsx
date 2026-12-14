@@ -28,7 +28,7 @@ import type { VolumeExpandDraft } from "@/lib/volumePlanApi";
 import { RegenConfirmModal } from "@/components/novel/workbench/modals";
 import type { ProseWriteExtras } from "@/lib/ai";
 import type { ModelSelection } from "@/types/api-config";
-import { isForeignProsePlan } from "@/lib/prosePlan";
+import { isForeignProsePlan, needsProseReplaceConfirm } from "@/lib/prosePlan";
 import UpgradeModal from "@/components/novel/UpgradeModal";
 import { runZhuqueCheck } from "@/hooks/useZhuqueCheck";
 import AcctMenu from "@/components/AcctMenu";
@@ -484,16 +484,18 @@ export default function NovelWorkspace() {
     pending.onStarted?.();
   }, [chapterRef]);
 
-  /** 启动闸：已有正文先进确认弹窗（取消＝零副作用），确认后按待启动参数开流。 */
+  /** 启动闸：已有正文先进确认弹窗（取消＝零副作用），确认后按待启动参数开流。
+   *  forceConfirm＝方案卡服务端真值 has_existing_prose——右栏字数未就绪时也不能漏确认。 */
   const beginProseWrite = useCallback(
     (
       prompt?: string,
       extras?: ProseWriteExtras,
       modelSelection?: ModelSelection,
       onStarted?: () => void,
+      forceConfirm = false,
     ) => {
       pendingStartRef.current = { prompt, extras, modelSelection, onStarted, chapterRef };
-      if ((railData?.wordCount ?? 0) > 0) {
+      if (needsProseReplaceConfirm(forceConfirm, railData?.wordCount)) {
         setShowRegenConfirm(true);
         return;
       }
@@ -563,7 +565,13 @@ export default function NovelWorkspace() {
         modelSelection.model
           ? modelSelection
           : undefined;
-      beginProseWrite(prompt || undefined, { kbPicks }, modelSel, onStarted);
+      beginProseWrite(
+        prompt || undefined,
+        { kbPicks },
+        modelSel,
+        onStarted,
+        payload.has_existing_prose === true,
+      );
     },
     [railData?.archived, chapterRef, beginProseWrite],
   );

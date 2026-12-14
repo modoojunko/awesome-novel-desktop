@@ -13,6 +13,7 @@ volume_options_core / volume_expand_core / volume_check_core / run_arc_ai），
 from __future__ import annotations
 
 import json
+import re
 
 from fastapi import HTTPException
 
@@ -564,6 +565,46 @@ _PROSE_PROMPT_MAX_CHARS = 20000
 # 字符串传进来；超过此长度视为异常输入（正常 picks ≤10 条、每条一句理由）。
 _PICKS_MAX_CHARS = 8000
 
+# 提示词里的显式字数线（c-prose-plan-word-target）：范围「400～600 字」或
+# 「至少/目标/约 2500 字」。只用于拦截「本次写法要求压低系统字数硬要求」。
+_WORD_COUNT_RANGE_RE = re.compile(r"(\d{2,5})\s*[~～\-—至到]\s*(\d{2,5})\s*字")
+_WORD_COUNT_SINGLE_RE = re.compile(
+    r"(?:至少|目标|写够|写到|不少于|约|大约|写)\s*(\d{2,5})\s*字"
+)
+
+
+def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
+    """提示词字数线检查：返回 (冲突错误, 缺字数线告警)。
+
+    冲突＝提示词里显式写的字数低于本章下限（目标 -10%）。系统硬要求不得被
+    本次写法要求压低（2026-12-14 实锤：agent 自写「约 400～600 字」盖掉 2500）。
+    没写任何字数线不拦（可能只改了剧情段），但回执告警让 agent 补回组装稿字数线。
+    """
+    from write.chapter_writer import word_target_floor
+
+    values: list[int] = []
+    for m in _WORD_COUNT_RANGE_RE.finditer(prompt):
+        values.extend(int(x) for x in m.groups())
+    for m in _WORD_COUNT_SINGLE_RE.finditer(prompt):
+        values.append(int(m.group(1)))
+    floor = word_target_floor(target)
+    if not values:
+        return "", (
+            f"（提示词未带字数线——正文模型看不到本章目标 {target} 字／下限 {floor} 字；"
+            "建议保留组装稿的「字数：至少 … 字」）"
+        )
+    low = min(values)
+    if low < floor:
+        return (
+            (
+                f"提示词里的字数线最低 {low} 字，低于本章下限 {floor} 字（目标 {target}）"
+                "——系统字数硬要求不能被本次写法要求压低。请保留组装稿的字数线，"
+                "或先问作家是否改章目标字数。"
+            ),
+            "",
+        )
+    return "", ""
+
 
 def _normalize_picks(picks: object) -> tuple[list | None, str]:
     """picks 形态归一：数组原样；JSON 字符串剥壳；其他形态报错（不静默清空）。
@@ -670,6 +711,10 @@ async def _draft_prose_plan(
         )
     chapter_data = await load_chapter(ctx.root_path, chapter_ref) or {}
     has_prose = bool(str(chapter_data.get("prose") or "").strip())
+    target = ch.word_target or 2500
+    conflict, word_warn = _word_target_check(prompt, target)
+    if conflict:
+        return ToolResult(ok=False, summary=conflict)
     payload = {
         "chapter_ref": chapter_ref,
         "chapter_title": str(ch.title or ""),
@@ -685,11 +730,11 @@ async def _draft_prose_plan(
         ],
         "invalid_entry_ids": invalid,
         "has_existing_prose": has_prose,
-        "word_target": ch.word_target or 2500,
+        "word_target": target,
     }
     title = str(ch.title or "") or chapter_ref
     head = f"正文方案已出（{title}）"
-    note = ""
+    note = word_warn
     # 三区提示前置：回执按 400 字截尾，放最后会被 invalid/条目名挤掉
     if style_gap:
         note += "（本书文风三区未配置，建议先到设定·文风按题材填文风）"
