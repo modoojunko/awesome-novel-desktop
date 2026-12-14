@@ -794,7 +794,7 @@ async def _read_write_prompt(ctx: ToolContext, chapter_ref: str) -> ToolResult:
             ok=False, summary="提示词组装结果为空（章纲可能还没拆）——先补章纲再生成。"
         )
     warns = list(data.get("warnings") or [])
-    lines = [f"本章用户提示词（{len(prompt)} 字，服务端组装稿——方案卡提示词的基底）：", prompt]
+    lines = [f"本章用户提示词（{len(prompt)} 字，服务端组装稿）：", prompt]
     if not data.get("has_outline"):
         # 章纲空信号透出（review P2）：agent 据此先补章纲再出卡，别对空章纲硬生成
         lines.append("注意：本章章纲还是空的（概要/剧情条目都没有）——先补章纲再出方案卡。")
@@ -913,8 +913,8 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
         },
         description=(
             "读服务端组装的本章用户提示词全文（与写作端点同源；可带组装告警）。"
-            "出正文方案卡前必调——方案卡里展示给作家的提示词以这份为基底，"
-            "只做增改，不凭空拼装全文。"
+            "用于核对/理解将发出去的内容——draft_prose_plan 会自动取同一份组装稿，"
+            "不需要也不要把全文回传给工具（长文本会撞输出上限被截断）。"
         ),
         fn=_read_write_prompt,
     ),
@@ -2513,8 +2513,10 @@ _BOUNDARY_LINES = (
     "清单外不存在：不得声称调用或承诺清单外的工具。",
     (
         "生成正文走方案卡：先按本章剧情取材（read_chapter＋kb_search_craft 匹配写法条目），"
-        "再 read_write_prompt 取提示词基底，draft_prose_plan 出卡（含提示词全文与选中条目）；"
-        "作家点卡上「开始生成」才生成——不得在对话里直接输出章节正文代笔。"
+        "draft_prose_plan 出卡（含提示词全文与选中条目）——提示词由服务端按本章素材自动"
+        "组装，只传 chapter_ref（＋picks／extra_requirements），不要把提示词全文回传进参数"
+        "（长文本会撞输出长度上限被截断）；作家点卡上「开始生成」才生成——不得在对话里"
+        "直接输出章节正文代笔。"
     ),
     (
         "产卡类工具只出草稿，不写书：不得说「已落库／已保存／我写完了」；"

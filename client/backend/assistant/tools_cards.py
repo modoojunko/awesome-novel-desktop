@@ -600,6 +600,12 @@ async def _draft_names(ctx: ToolContext, kind: str = "主角", context: str = ""
 # 超限＝基底被塞爆，回话精简。读侧 read_write_prompt 上限 24000 恒高于本值）
 _PROSE_PROMPT_MAX_CHARS = 20000
 
+# 作家本次增补要求上限：这是模型唯一需要自己写的长文本，正常一条要求一两句。
+# 2026-12-14 实锤：旧契约要求模型把整份 7000+ 字组装稿当 tool args 回传，
+# 输出撞 4096 token 上限被截断（llm.log 两次 tokens_out=4096），JSON 坏掉 →
+# 「参数不符合格式，未执行」。长文本一律服务端组装，模型只写短要求。
+_PROSE_EXTRA_MAX_CHARS = 2000
+
 # picks 形态归一上限（c-agent-prose-kb-picks）：模型可能把数组序列化成 JSON
 # 字符串传进来；超过此长度视为异常输入（正常 picks ≤10 条、每条一句理由）。
 _PICKS_MAX_CHARS = 8000
@@ -855,15 +861,21 @@ def _normalize_picks(picks: object) -> tuple[list | None, str]:
 async def _draft_prose_plan(
     ctx: ToolContext,
     chapter_ref: str,
-    prompt: str,
+    prompt: str = "",
     picks: object = None,
     mode: str = "",
+    extra_requirements: str = "",
 ) -> ToolResult:
     """出「正文方案」结论卡：选中文笔/写法条目＋用户提示词全文（不生成正文）。
 
     生成由作家点卡上「开始生成」触发（宿主桥到写作链，上下文独立）——本工具
     只出卡。条目经 resolve_pick_entries 三域解析（与 write 链同源——卡上展示
     与实际注入永不漂移）；无效 id 如实回话不静默丢弃。
+
+    prompt 缺省＝服务端按本章素材现组（与 read_write_prompt 同一单源）——长文本
+    不进 tool args：2026-12-14 实锤模型回传整份 7000+ 字组装稿时输出撞 4096
+    token 上限被截断，JSON 坏掉连出「参数不符合格式」错误卡。作家本次的增补
+    要求走 extra_requirements（短文本），附在组装稿末尾。
 
     picks 接受数组或 JSON 字符串形态（c-agent-prose-kb-picks）；非法形态回
     ok=False，SHALL NOT 静默当空数组。"""
@@ -884,18 +896,9 @@ async def _draft_prose_plan(
 
     chapter_ref = str(chapter_ref or "").strip()
     prompt = str(prompt or "").strip()
+    extra = str(extra_requirements or "").strip()
     if not chapter_ref:
         return ToolResult(ok=False, summary="缺 chapter_ref——先确认要生成哪一章。")
-    if not prompt:
-        return ToolResult(
-            ok=False,
-            summary="缺 prompt——先调 read_write_prompt 取服务端组装稿作基底，再出方案卡。",
-        )
-    if len(prompt) > _PROSE_PROMPT_MAX_CHARS:
-        return ToolResult(
-            ok=False,
-            summary=f"提示词超长（{len(prompt)} 字，上限 {_PROSE_PROMPT_MAX_CHARS}）——精简后再出卡。",
-        )
     picks_norm, picks_err = _normalize_picks(picks)
     if picks_err:
         return ToolResult(ok=False, summary=picks_err)
@@ -939,6 +942,49 @@ async def _draft_prose_plan(
         style_gap = await style_three_zones_empty(db, project.root_path)
         resolved, invalid = await resolve_pick_entries(
             db, novel_id=ctx.novel_id, user_id=ctx.user_id, picks=norm
+        )
+    server_assembled = not prompt
+    if not prompt:
+        # 服务端组装（模型不再回传长文本）：与 read_write_prompt 同一单源。
+        # 放在会话外——assemble 内部自开读会话，SQLite 嵌套写会话会撞锁苗头。
+        from write.chapter_writer import assemble_write_prompt
+
+        data = await assemble_write_prompt(
+            project.root_path, chapter_ref, project.name,
+            novel_id=project.id, fresh=True,
+        )
+        prompt = str(data.get("prompt") or "").strip()
+        if not prompt:
+            return ToolResult(
+                ok=False,
+                summary="服务端组装稿为空（章纲可能还没拆）——先补章纲再出卡。",
+            )
+    if len(extra) > _PROSE_EXTRA_MAX_CHARS:
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"extra_requirements 过长（{len(extra)} 字，上限 {_PROSE_EXTRA_MAX_CHARS}）"
+                "——只写作家本次的要求（写法/节奏/强调点），别把整份提示词塞进来。"
+            ),
+        )
+    if extra:
+        prompt = (
+            f"{prompt.rstrip()}\n\n"
+            f"## 本次写作要求（作家补充，按此调整写法；章级红线与字数照守）\n{extra}"
+        )
+    if len(prompt) > _PROSE_PROMPT_MAX_CHARS:
+        # 组装稿超长时模型无从「精简」——问题在素材本身，话术要指对地方
+        fix = (
+            "本章素材（章纲/设定/文风）过长，先精简素材"
+            if server_assembled
+            else "提示词过长，先精简提示词"
+        )
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"提示词超长（{len(prompt)} 字，上限 {_PROSE_PROMPT_MAX_CHARS}）"
+                f"——{fix}，或缩短 extra_requirements 后再出卡。"
+            ),
         )
     chapter_data = await load_chapter(ctx.root_path, chapter_ref) or {}
     has_prose = bool(str(chapter_data.get("prose") or "").strip())
@@ -1211,7 +1257,16 @@ CARD_TOOLS: tuple[Tool, ...] = (
             "type": "object",
             "properties": {
                 "chapter_ref": {"type": "string", "description": "章 ref（如 vol-1-ch-3）"},
-                "prompt": {"type": "string", "description": "用户提示词全文（以 read_write_prompt 的组装稿为基底增改）"},
+                "prompt": {
+                    "type": "string",
+                    "description": (
+                        "整份自定义提示词（通常不传：服务端自动组装，别回传全文）"
+                    ),
+                },
+                "extra_requirements": {
+                    "type": "string",
+                    "description": "作家本次的增补写作要求（短文本，≤2000 字，附在组装稿末尾）",
+                },
                 "picks": {
                     "type": "array",
                     "description": "选中的写法条目（来自 kb_search_craft）：[{entry_id, reason}]，reason=入选理由一句",
@@ -1233,13 +1288,16 @@ CARD_TOOLS: tuple[Tool, ...] = (
                     ),
                 },
             },
-            "required": ["chapter_ref", "prompt"],
+            "required": ["chapter_ref"],
         },
         description=(
-            "出「正文方案」结论卡（不生成正文）：选中的写法条目（含理由）＋用户提示词全文，"
+            "出「正文方案」结论卡（不生成正文）：选中的写法条目（含理由）＋提示词全文，"
             "作家过目点「开始生成」后才在正文区流式生成。对话内容不会进正文模型调用。"
-            "流程：取材（read_chapter/kb_search_craft）→ read_write_prompt 拿提示词基底"
-            " → 本工具出卡。没命中写法条目就不带 picks，正文按本书文风设定生成。"
+            "流程：取材（read_chapter/kb_search_craft）→ 需要核对待发内容时才 read_write_prompt"
+            " → 本工具出卡。提示词由服务端按本章素材自动组装，只传 chapter_ref（＋picks）；"
+            "作家本次有额外要求就放 extra_requirements——别把提示词全文/组装稿回传进参数"
+            "（长文本会撞输出长度上限被截断，工具无法执行）。没命中写法条目就不带 picks，"
+            "正文按本书文风设定生成。"
             "本章已有正文且未传 mode 时，本工具会用统一单选框先问作家「整章重写 / 只续写·补结尾」，"
             "不要在聊天里直接文字问；选续写/补结尾不会出整章方案卡。"
         ),

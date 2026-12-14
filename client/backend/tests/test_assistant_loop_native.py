@@ -988,6 +988,46 @@ async def test_native_invalid_args_not_executed_then_retry_succeeds(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_native_truncated_args_json_reports_reason(monkeypatch):
+    """输出被长度上限截断时，错误卡/回喂要写明「不是合法 JSON（收到 N 字）」。
+
+    2026-12-14 真机实锤：draft_prose_plan 强要求回传 7000+ 字提示词，两次
+    tokens_out=4096 截断，卡片只说「参数不符合格式」，作家/模型都看不出病因。
+    """
+
+    async def fake_run_tool(ctx, name, args):
+        raise AssertionError("不应执行")
+
+    fake = Tool(
+        name="draft_prose_plan", kind="card", description="出方案卡",
+        fn=fake_run_tool,
+        parameters={
+            "type": "object",
+            "properties": {"chapter_ref": {"type": "string"}},
+            "required": ["chapter_ref"],
+        },
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "draft_prose_plan" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    truncated = _tc(0, "draft_prose_plan", {})
+    truncated["arguments"] = None  # ai_providers 解析失败保留 args_raw
+    truncated["args_raw"] = '{"chapter_ref": "vol-1-ch-1", "prompt": "很长的开头'
+    client = FakeNativeClient([("出方案。", [truncated]), ("我先停一下。", [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [_e async for _e in loop.run("重写这一章")]
+    failed = [e for e in events if e["type"] == "step_end" and e.get("ok") is False]
+    assert failed and "不是合法 JSON" in failed[0]["resultNote"]
+    assert f"{len(truncated['args_raw'])} 字" in failed[0]["resultNote"]
+    tool_rows = [m for m in loop.transcript if m.get("role") == "tool"]
+    assert any("不是合法 JSON" in (m.get("content") or "") for m in tool_rows)
+
+
+@pytest.mark.asyncio
 async def test_native_invalid_args_limit_turns_error(monkeypatch):
     async def fake_run_tool(ctx, name, args):
         raise AssertionError("不应执行")
