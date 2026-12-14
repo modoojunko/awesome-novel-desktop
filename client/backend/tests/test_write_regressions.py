@@ -504,6 +504,77 @@ class TestRefillChain:
         assert "续写任务" in fake.last_kwargs["messages"][0]["content"]
         assert "已写正文（末段窗口" in fake.last_kwargs["messages"][0]["content"]
 
+    def test_refill_zero_tail_fails_without_prompt_pack(self, client, monkeypatch):
+        """c-prose-empty-guard：续写零尾段＝失败（不依赖提示词包，CI 直接跑）。"""
+        _set_member()
+        pid, ref = _create_project_and_chapter(client)
+        old_prose = "前段：她推开库房的门。" * 4
+
+        async def _seed():
+            root = await _get_root(pid)
+            from chapters.store import save_chapter
+
+            await save_chapter(root, ref, {"title": "第1章", "prose": old_prose})
+
+        _run_async(_seed())
+
+        import ai_client as ai_mod
+        from write import chapter_writer as cw
+        from write import write_block as wb
+
+        class _Ctx:
+            word_target = 2500
+            plot_items: tuple = ()
+
+            def build_system_prompt(self):
+                return "SYS"
+
+        async def _ctx(*a, **k):
+            return _Ctx()
+
+        async def _block(*a, **k):
+            return ("", None, [])
+
+        class _Zero:
+            async def chat_stream(self, **kwargs):
+                from ai_client import StreamEvent
+
+                yield StreamEvent(thinking="盘算")
+                yield StreamEvent(
+                    is_done=True, tokens=32768, finish_reason="max_tokens"
+                )
+
+        async def _client(novel_id=None, **kw):
+            return _Zero()
+
+        monkeypatch.setattr(cw, "build_chapter_context", _ctx)
+        monkeypatch.setattr(
+            cw, "build_refill_material", lambda ctx, existing: "续写素材"
+        )
+        monkeypatch.setattr(wb, "prepare_write_block", _block)
+        monkeypatch.setattr(ai_mod, "get_ai_client_for_novel", _client)
+
+        r = client.post(f"/api/novels/{pid}/chapters/{ref}/write/refill", json={})
+        assert r.status_code == 200, r.text
+        events = [
+            json.loads(line[6:])
+            for line in r.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        err = next(e for e in events if e.get("type") == "error")
+        assert err["kind"] == "empty_prose"
+        assert "思考" in err["error"]
+        assert not any(e.get("type") == "done" for e in events)
+
+        from workflow.engine import load_chapter
+
+        async def _load():
+            root = await _get_root(pid)
+            ch = await load_chapter(root, ref)
+            return str(ch.get("prose") or "")
+
+        assert _run_async(_load()) == old_prose
+
     @pytest.mark.needs_prompts  # 走 prepare→write_chapter 模板：缺包环境跳过（CI 无包）
     def test_refill_zero_tail_fails_and_keeps_prose(self, client, monkeypatch):
         """c-prose-empty-guard：续写零尾段（思考烧光预算）＝失败，不落库、不谎报完成。"""

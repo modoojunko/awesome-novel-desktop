@@ -660,18 +660,21 @@ const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
       // c-shortfall-refill refill 模式：编辑器只插本次尾段（两步收尾不变），
       // prose/lastSynced 落服务端合并整章（done.full_text）；中断＝旧文+半截尾段
       const isRefill = opts?.refill === true;
-      const tail = normalizeStreamedProse(streamReceivedRef.current);
+      const received = normalizeStreamedProse(streamReceivedRef.current);
       const generated = isRefill
-        ? tail
+        ? received
         : normalizeStreamedProse(fullText || streamReceivedRef.current);
-      // 早失败零产物（评审 P1）：守卫判死/开流即败——旧稿回填，正文保持原样
-      // （有半截仍按半截，替换写语义不变）
+      // 早失败零产物（评审 P1）：守卫判死/开流即败/零正文 empty_prose——旧稿回填，
+      // 正文保持原样（有半截仍按半截，替换写语义不变）。判据看**归一化后是否有
+      // 内容**：上游可能只吐过 "\n" 等空白 chunk，原始 ref 非空但没有任何正文；
+      // 若按原始 ref 判「有产物」，会 setProse("") 并触发自动保存清掉旧稿。
       const restored =
-        !isRefill && !ok && !streamReceivedRef.current ? preStreamProseRef.current : null;
+        !isRefill && !ok && !received.trim() ? preStreamProseRef.current : null;
       const next = isRefill
         ? ok
           ? normalizeStreamedProse(fullText) // 服务端合并整章（旧文仅去尾换行）
-          : lastSyncedRef.current + (tail ? "\n" + tail.replace(/\n+$/, "") : "")
+          : lastSyncedRef.current +
+            (received.trim() ? "\n" + received.replace(/\n+$/, "") : "")
         : restored ?? generated;
       // 正常完成：收起条账目行补生成用时与正文字数（c-thinking-display ③）
       if (ok && !opts?.refill) {

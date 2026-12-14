@@ -111,7 +111,7 @@ describe("生成失败回灌对话窗口（c-dock-gen-error-feedback）", () => 
     apiState.put.mockResolvedValue({});
   });
 
-  it("整章生成流 onError：onProseError 收到带前缀消息；toast 退役不再弹", async () => {
+  function renderWorkspace() {
     render(
       <MemoryRouter>
         <ChapterWorkspace
@@ -132,20 +132,47 @@ describe("生成失败回灌对话窗口（c-dock-gen-error-feedback）", () => 
         />
       </MemoryRouter>,
     );
-    // 开流（waitFor 重试兼作编辑器就绪等待）；捕 handlers 后手动打错误事件
-    await waitFor(() => {
-      act(() => {
-        proseRef.current?.startWriting();
-      });
-      expect(aiState.streamChapterWrite).toHaveBeenCalled();
+  }
+
+  async function startAndCapture() {
+    // 先等章数据灌进编辑器：编辑器未就绪时 startWriting 清的是空文档，随后
+    // load 又把旧稿灌回来（替换写的「开始即清空」前提不成立）。
+    await waitFor(() => expect(proseRef.current?.getProse()).toBe(PROSE));
+    act(() => {
+      proseRef.current?.startWriting();
     });
-    const handlers = aiState.streamChapterWrite.mock.calls[0][2] as {
+    await waitFor(() => expect(aiState.streamChapterWrite).toHaveBeenCalled());
+    return aiState.streamChapterWrite.mock.calls[0][2] as {
+      onChunk: (t: string) => void;
       onError: (e: string, kind?: string) => void;
     };
+  }
+
+  it("整章生成流 onError：onProseError 收到带前缀消息；toast 退役不再弹", async () => {
+    renderWorkspace();
+    const handlers = await startAndCapture();
     act(() => handlers.onError("模型返回为空"));
     await waitFor(() =>
       expect(onProseError).toHaveBeenCalledWith("正文生成失败：模型返回为空"),
     );
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+  });
+
+  it("空白 chunk + empty_prose：旧稿回填，不把空稿自动保存（c-prose-empty-guard）", async () => {
+    renderWorkspace();
+    const handlers = await startAndCapture();
+    // 上游只发过空白 text_delta（归一后无正文）→ 服务端 empty_prose 失败
+    expect(proseRef.current?.getProse()).toBe("");
+    act(() => handlers.onChunk("\n"));
+    expect(proseRef.current?.getProse()).toBe("");
+    act(() =>
+      handlers.onError("模型把输出预算全用在思考上，没有产出正文", "empty_prose"),
+    );
+    await waitFor(() => expect(proseRef.current?.getProse()).toBe(PROSE));
+    const emptySaves = apiState.put.mock.calls.filter(([url, body]) => {
+      const u = String(url);
+      return u.includes("/prose") && (body as { prose?: string } | undefined)?.prose === "";
+    });
+    expect(emptySaves).toHaveLength(0);
   });
 });
