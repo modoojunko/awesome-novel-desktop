@@ -10,10 +10,7 @@ import asyncio  # noqa: E402
 import os  # noqa: E402
 import tempfile  # noqa: E402
 
-os.environ.setdefault(
-    "DATABASE_URL",
-    f"sqlite+aiosqlite:///{tempfile.NamedTemporaryFile(suffix='_hb.db', delete=False).name}",
-)  # noqa: SIM115
+os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{tempfile.NamedTemporaryFile(suffix='_hb.db', delete=False).name}")  # noqa: SIM115
 os.environ.setdefault("DATA_ROOT", tempfile.mkdtemp(prefix="ai-novel-hb-"))
 
 import pytest  # noqa: E402
