@@ -753,6 +753,295 @@ def test_assistant_status_in_progress_is_visible(env, monkeypatch):
     assert latest["finished_at"] is not None
 
 
+# ── 一次迁移同时带三块既有数据与助手数据 ─────────────────────────────
+
+
+def test_one_migration_carries_all_three_blocks_and_assistant(env):
+    from sqlalchemy import create_engine, select
+
+    from models.api_config import ApiConfig
+    from models.character_library import CharacterLibrary
+
+    old = _old_db(env.root)
+    con = sqlite3.connect(old)
+    con.execute(
+        "CREATE TABLE api_configs (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, "
+        "vendor TEXT, api_format TEXT, base_url TEXT, api_key TEXT, models TEXT, "
+        "status TEXT, created_at TEXT)"
+    )
+    con.execute(
+        "INSERT INTO api_configs VALUES "
+        "('cfg-all', 'u1', '旧版模型配置', 'deepseek', 'openai', "
+        "'https://example.invalid', '', '[]', 'active', '2026-01-01')"
+    )
+    con.commit()
+    con.close()
+
+    old_engine = create_engine(f"sqlite:///{old}")
+    CharacterLibrary.__table__.create(old_engine)
+    with old_engine.begin() as c:
+        c.execute(
+            CharacterLibrary.__table__.insert(),
+            [
+                {
+                    "id": "lib-all",
+                    "user_id": "u1",
+                    "name": "旧版角色卡",
+                    "aliases": "[]",
+                    "role": "主角",
+                    "genre": "都市",
+                    "kind": "",
+                    "persona": "",
+                    "dossier": "{}",
+                    "cog": "{}",
+                    "src_kind": "manual",
+                    "src_ref": "",
+                    "src_character_id": "",
+                    "src_novel_name": "",
+                    "rev": 1,
+                }
+            ],
+        )
+    old_engine.dispose()
+    _write_session_jsonl(env.root, "s-all-blocks", thread_key="tab-all")
+
+    # 既有三块候选契约/计数保持：作品、模型配置、角色库都真实计数；助手不在候选里。
+    data = _candidates(env.client)
+    assert [c["filename"] for c in data["candidates"]] == [OLD]
+    manifest = data["candidates"][0]["manifest"]
+    assert manifest["books_total"] == 1
+    assert manifest["configs_total"] == 1
+    assert manifest["library_total"] == 1
+    assert all("assistant" not in json.dumps(c, ensure_ascii=False)
+               for c in data["candidates"])
+    assert "assistant_migration" in data
+
+    _start(env.client)
+    status = _wait_done(env.client)
+    report = status["report"]
+    assert report["status"] == "ok"
+    assert report["book_count_migrated"] == 1
+    rows = {e["table"]: e for e in report["tables"]}
+    assert rows["api_configs"]["rows_inserted"] == 1
+    assert rows["character_library"]["rows_inserted"] == 1
+    latest = status["assistant_migration"]["latest"]
+    assert latest["status"] == "succeeded"
+    assert latest["conversation_count"] == 1
+    assert status["report"]["book_count_migrated"] == 1  # 三块计数与助手计数分离
+
+    async def _check_target():
+        async with env.factory() as db:
+            config = await db.get(ApiConfig, "cfg-all")
+            library = await db.get(CharacterLibrary, "lib-all")
+            books = list((await db.scalars(select(Novel))).all())
+            return config, library, books
+
+    config, library, books = env.run(_check_target())
+    assert config is not None and config.user_id == "u1"
+    assert library is not None and library.name == "旧版角色卡"
+    assert {b.id for b in books} >= {"b1"}
+
+
+# ── 维护 fence：迁移中有活动 run ────────────────────────────────────
+
+
+def test_migration_fence_cancels_active_run_blocks_submit_and_releases(
+    env, monkeypatch
+):
+    from assistant import agent_queue_service as queue
+    from assistant import agent_repository as repo
+    from models.agent_runtime import (
+        AgentInbox,
+        AgentMaintenanceFence,
+        AgentRun,
+    )
+
+    _old_db(env.root)
+    _write_session_jsonl(env.root, "s-mig-fence")
+
+    async def _seed():
+        async with env.factory() as db:
+            db.add(
+                Novel(
+                    id="n-active",
+                    user_id="u1",
+                    name="迁移期间活动书",
+                    slug="active-book",
+                    root_path="projects/n-active",
+                )
+            )
+            await db.flush()
+            first = await queue.enqueue_input_for_thread(
+                db,
+                user_id="u1",
+                novel_id="n-active",
+                thread_key="tab",
+                request_id="mig-active-1",
+            )
+            second = await queue.enqueue_input_for_thread(
+                db,
+                user_id="u1",
+                novel_id="n-active",
+                thread_key="tab",
+                request_id="mig-active-2",
+            )
+            await db.commit()
+            assert first.run is not None
+            assert second.run is None
+            return first.run.id, second.item.id
+
+    run_id, queued_id = env.run(_seed())
+
+    orig = entry.import_legacy_assistant_data
+
+    async def _slow(*args, **kwargs):
+        await asyncio.sleep(1.0)
+        return await orig(*args, **kwargs)
+
+    monkeypatch.setattr(entry, "import_legacy_assistant_data", _slow)
+    _start(env.client)
+
+    saw_in_progress = False
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        st = env.client.get("/api/backup/db-migration/status").json()["data"]
+        am = st.get("assistant_migration") or {}
+        if am.get("state") == "in_progress":
+            saw_in_progress = True
+            break
+        if st.get("state") in ("done", "error"):
+            break
+        time.sleep(0.02)
+    assert saw_in_progress, "应在助手迁移进行中观察到活动 fence"
+
+    async def _during():
+        async with env.factory() as db:
+            fence = await repo.get_active_maintenance_fence(db, "user", "u1")
+            run = await db.get(AgentRun, run_id)
+            item = await db.get(AgentInbox, queued_id)
+            return fence, run, item
+
+    fence, run, item = env.run(_during())
+    assert fence is not None and fence.kind == "assistant_migration"
+    assert fence.status == "active"
+    assert run is not None and run.status == "cancelled"
+    assert run.status_reason == "assistant_migration"
+    assert item.status == "queued" and item.maintenance_generation != fence.generation
+
+    async def _blocked_submit():
+        from sqlalchemy import func, select
+
+        async with env.factory() as db:
+            inbox_before = await db.scalar(
+                select(func.count()).select_from(AgentInbox)
+            )
+            run_before = await db.scalar(select(func.count()).select_from(AgentRun))
+            with pytest.raises(queue.QueueMaintenanceBlockedError) as exc:
+                await queue.enqueue_input_for_thread(
+                    db,
+                    user_id="u1",
+                    novel_id="n-active",
+                    thread_key="tab",
+                    request_id="mig-blocked",
+                )
+            await db.rollback()
+            inbox_after = await db.scalar(
+                select(func.count()).select_from(AgentInbox)
+            )
+            run_after = await db.scalar(select(func.count()).select_from(AgentRun))
+            return (
+                exc.value.kind,
+                inbox_before,
+                inbox_after,
+                run_before,
+                run_after,
+            )
+
+    kind, inbox_before, inbox_after, run_before, run_after = env.run(
+        _blocked_submit()
+    )
+    assert kind == "assistant_migration"
+    assert inbox_after == inbox_before
+    assert run_after == run_before
+
+    status = _wait_done(env.client)
+    assert status["assistant_migration"]["latest"]["status"] == "succeeded"
+
+    async def _after():
+        from sqlalchemy import select
+
+        async with env.factory() as db:
+            active = await repo.get_active_maintenance_fence(db, "user", "u1")
+            fences = list(
+                (
+                    await db.scalars(
+                        select(AgentMaintenanceFence).where(
+                            AgentMaintenanceFence.scope_type == "user",
+                            AgentMaintenanceFence.scope_id == "u1",
+                            AgentMaintenanceFence.kind == "assistant_migration",
+                        )
+                    )
+                ).all()
+            )
+            item_after = await db.get(AgentInbox, queued_id)
+            run_after = await db.get(AgentRun, run_id)
+            return active, fences, item_after, run_after
+
+    active, fences, item_after, run_after = env.run(_after())
+    assert active is None
+    assert len(fences) == 1 and fences[0].status == "released"
+    assert item_after.status == "queued"
+    assert item_after.maintenance_generation == fences[0].generation
+    assert run_after.status == "cancelled"
+
+
+def test_migration_fence_released_when_job_fails(env, monkeypatch):
+    import migration.engine as migration_engine
+    from assistant import agent_repository as repo
+    from models.agent_runtime import AgentMaintenanceFence
+
+    _old_db(env.root)
+    _write_session_jsonl(env.root, "s-mig-fail")
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("simulated migration job failure")
+
+    monkeypatch.setattr(migration_engine, "run_migration", _boom)
+    _start(env.client)
+
+    deadline = time.time() + 10
+    state: dict = {}
+    while time.time() < deadline:
+        st = env.client.get("/api/backup/db-migration/status").json()["data"]
+        state = st
+        if st.get("state") in ("done", "error"):
+            break
+        time.sleep(0.02)
+    assert state.get("state") == "error", state
+
+    async def _check():
+        from sqlalchemy import select
+
+        async with env.factory() as db:
+            active = await repo.get_active_maintenance_fence(db, "user", "u1")
+            fences = list(
+                (
+                    await db.scalars(
+                        select(AgentMaintenanceFence).where(
+                            AgentMaintenanceFence.scope_type == "user",
+                            AgentMaintenanceFence.scope_id == "u1",
+                        )
+                    )
+                ).all()
+            )
+            return active, fences
+
+    active, fences = env.run(_check())
+    assert active is None
+    assert len(fences) == 1 and fences[0].status == "released"
+    assert fences[0].kind == "assistant_migration"
+
+
 # ── 无第四块/无助手专用触发入口 ────────────────────────────────────
 
 

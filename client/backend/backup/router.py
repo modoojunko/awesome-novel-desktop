@@ -259,15 +259,46 @@ async def import_persist(
     """恢复落库：逐书原子（单书 SAVEPOINT 全成全败）+ 配置恢复 + 智能挂回。"""
     import zipfile
 
+    from assistant import agent_fence_service as fence_service
     from backup.importer import persist_package
 
     if not body.paths:
         raise HTTPException(422, "缺少恢复包路径")
     try:
-        summary = await persist_package(
-            db, user["id"], body.paths, include_config=body.include_config,
-            overwrite_writer_profile=bool(body.overwrite_writer_profile),
+        acquisition = await fence_service.acquire_fence(
+            db,
+            scope_type="user",
+            scope_id=user["id"],
+            kind=fence_service.FENCE_KIND_BACKUP_RESTORE,
+            owner="backup.router",
+            note="backup restore",
+            cancel_active_runs=True,
+            cancel_reason="backup_restore",
         )
-    except (zipfile.BadZipFile, KeyError, ValueError) as e:
-        raise HTTPException(422, f"恢复失败：{e}")
+        await db.commit()
+    except fence_service.MaintenanceFenceConflictError as exc:
+        await db.rollback()
+        raise HTTPException(
+            409,
+            {
+                "message": "有维护操作正在进行中，请稍后重试。",
+                "code": "fence_conflict",
+            },
+        ) from exc
+    try:
+        try:
+            summary = await persist_package(
+                db, user["id"], body.paths, include_config=body.include_config,
+                overwrite_writer_profile=bool(body.overwrite_writer_profile),
+            )
+        except (zipfile.BadZipFile, KeyError, ValueError) as e:
+            raise HTTPException(422, f"恢复失败：{e}") from e
+    except BaseException:
+        await db.rollback()
+        raise
+    finally:
+        await fence_service.release_fence(
+            db, fence_id=acquisition.fence.id, auto_dispatch=False
+        )
+        await db.commit()
     return {"code": 0, "data": summary}

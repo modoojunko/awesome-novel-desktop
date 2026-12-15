@@ -1014,6 +1014,9 @@ def test_restore_into_same_named_book_targets_backup_copy_and_legacy_gate(tmp_pa
     assert legacy.status == "approved" and legacy.run_id is None
     assert legacy.user_id == target
     assert legacy.decided_by == "system"   # 系统决定保留 original actor 语义
+    # 历史回放状态与时间保持：approved/pending legacy_status 与记录时间不被重写成恢复时刻。
+    assert legacy.created_at == T2
+    assert legacy.decided_at == T3
     assert verdict == "read_only"
 
 
@@ -1554,3 +1557,200 @@ def test_persist_partial_failure_retry_reuses_target_book_and_fills_missing(
     assert counts_second["approvals"] == 2
     assert counts_second["memories"] == 2
     assert counts_second["decisions"] == 2
+
+
+# ── 恢复维护 fence（3.6 / 1.6）──────────────────────────────────────
+
+
+async def _restore_test_paths(tmp_path, tag: str) -> list[str]:
+    source = await _new_user(f"v10rf-{tag}")
+    source_book = await _new_book(
+        source, f"恢复围栏源书-{tag}-{source}", str(tmp_path / "root")
+    )
+    await _seed_assistant(source, source_book, source[-8:])
+    out = await _export_full(source, tmp_path, f"fence-{tag}")
+    return [str(out["assets"]), str(out["config"])]
+
+
+def test_restore_route_fence_cancels_active_run_blocks_submit_and_releases(
+    tmp_path, monkeypatch
+):
+    from fastapi import HTTPException
+
+    from assistant import agent_queue_service as queue
+    from assistant import agent_repository as repo
+    from backup import importer as importer_mod
+    from backup.router import ImportPersistBody, import_persist
+    from models.agent_runtime import (
+        AgentInbox,
+        AgentMaintenanceFence,
+        AgentRun,
+    )
+
+    async def prepare():
+        paths = await _restore_test_paths(tmp_path, "ok")
+        target = await _new_user("v10rf-target")
+        book = await _new_book(
+            target, f"恢复期间活动书-{target}", str(tmp_path / "root")
+        )
+        async with async_session() as db:
+            first = await queue.enqueue_input_for_thread(
+                db,
+                user_id=target,
+                novel_id=book,
+                thread_key="tab",
+                request_id="restore-active-1",
+            )
+            second = await queue.enqueue_input_for_thread(
+                db,
+                user_id=target,
+                novel_id=book,
+                thread_key="tab",
+                request_id="restore-active-2",
+            )
+            await db.commit()
+            assert first.run is not None
+            assert second.run is None
+            return paths, target, book, first.run.id, second.item.id
+
+    paths, target, book, run_id, queued_id = asyncio.run(prepare())
+    body = ImportPersistBody(paths=paths)
+    original = importer_mod.persist_package
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+
+    async def slow_persist(*args, **kwargs):
+        started.set()
+        await proceed.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(importer_mod, "persist_package", slow_persist)
+
+    async def scenario():
+        async with async_session() as db:
+            task = asyncio.create_task(
+                import_persist(body, {"id": target}, db)
+            )
+            await asyncio.wait_for(started.wait(), 5)
+
+            async with async_session() as probe:
+                fence = await repo.get_active_maintenance_fence(
+                    probe, "user", target
+                )
+                run = await probe.get(AgentRun, run_id)
+                item = await probe.get(AgentInbox, queued_id)
+            assert fence is not None and fence.kind == "backup_restore"
+            assert fence.status == "active"
+            assert run is not None and run.status == "cancelled"
+            assert run.status_reason == "backup_restore"
+            assert item.status == "queued"
+
+            # fence 活跃期间新提交被拒绝，不建 inbox/run。
+            async with async_session() as probe:
+                with pytest.raises(queue.QueueMaintenanceBlockedError):
+                    await queue.enqueue_input_for_thread(
+                        probe,
+                        user_id=target,
+                        novel_id=book,
+                        thread_key="tab",
+                        request_id="restore-blocked",
+                    )
+                await probe.rollback()
+
+            # 同一用户第二个恢复入口立刻得到可读 409，不叠加 fence 或动队列。
+            async with async_session() as probe:
+                with pytest.raises(HTTPException) as exc_info:
+                    await import_persist(body, {"id": target}, probe)
+                assert exc_info.value.status_code == 409
+                assert exc_info.value.detail["code"] == "fence_conflict"
+                await probe.rollback()
+
+            proceed.set()
+            summary = await asyncio.wait_for(task, 20)
+            assert summary["code"] == 0
+            assert summary["data"]["assistant_present"] is True
+
+            async with async_session() as probe:
+                active = await repo.get_active_maintenance_fence(
+                    probe, "user", target
+                )
+                fences = list(
+                    (
+                        await probe.scalars(
+                            select(AgentMaintenanceFence).where(
+                                AgentMaintenanceFence.scope_type == "user",
+                                AgentMaintenanceFence.scope_id == target,
+                                AgentMaintenanceFence.kind == "backup_restore",
+                            )
+                        )
+                    ).all()
+                )
+                run_after = await probe.get(AgentRun, run_id)
+                item_after = await probe.get(AgentInbox, queued_id)
+            assert active is None
+            assert len(fences) == 1 and fences[0].status == "released"
+            assert run_after.status == "cancelled"
+            assert item_after.status == "queued"
+            assert item_after.maintenance_generation == fences[0].generation
+
+    asyncio.run(scenario())
+
+
+def test_restore_route_fence_released_on_failure_and_task_cancel(
+    tmp_path, monkeypatch
+):
+    from fastapi import HTTPException
+
+    from assistant import agent_repository as repo
+    from backup import importer as importer_mod
+    from backup.router import ImportPersistBody, import_persist
+
+    paths = asyncio.run(_restore_test_paths(tmp_path, "fail"))
+    target = asyncio.run(_new_user("v10rf-fail"))
+    body = ImportPersistBody(paths=paths)
+
+    original = importer_mod.persist_package
+
+    async def failing_persist(*_args, **_kwargs):
+        raise ValueError("simulated restore failure")
+
+    monkeypatch.setattr(importer_mod, "persist_package", failing_persist)
+
+    async def failure_scenario():
+        async with async_session() as db:
+            with pytest.raises(HTTPException) as exc_info:
+                await import_persist(body, {"id": target}, db)
+            assert exc_info.value.status_code == 422
+            assert "simulated restore failure" in exc_info.value.detail
+        async with async_session() as probe:
+            assert (
+                await repo.get_active_maintenance_fence(probe, "user", target)
+                is None
+            )
+
+    asyncio.run(failure_scenario())
+
+    # 任务被取消（客户端断线/取消协程）也必须释放 fence。
+    started = asyncio.Event()
+
+    async def waiting_persist(*_args, **_kwargs):
+        started.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(importer_mod, "persist_package", waiting_persist)
+
+    async def cancel_scenario():
+        async with async_session() as db:
+            task = asyncio.create_task(import_persist(body, {"id": target}, db))
+            await asyncio.wait_for(started.wait(), 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        async with async_session() as probe:
+            assert (
+                await repo.get_active_maintenance_fence(probe, "user", target)
+                is None
+            )
+
+    asyncio.run(cancel_scenario())
+    monkeypatch.setattr(importer_mod, "persist_package", original)

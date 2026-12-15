@@ -12,6 +12,7 @@ import asyncio
 import json
 from datetime import datetime, timedelta
 
+import pytest
 from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -762,6 +763,106 @@ def test_schema_invalid_args_do_not_create_pending_approval(
     _run(
         tmp_path,
         lambda factory: _schema_invalid_no_approval_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+# ── 5.2 崩溃矩阵：写入已提交后、worker 收口前硬中断 ─────────────────────
+
+
+class _SimulatedProcessCrash(RuntimeError):
+    pass
+
+
+async def _crash_after_committed_write_scenario(factory, tmp_path, monkeypatch):
+    from assistant import agent_startup_service as startup
+    from models.agent_runtime import AgentRun
+
+    monkeypatch.setattr(db_mod, "async_session", factory)
+    volume_id = await _seed_novel_with_volume(factory, tmp_path)
+    _set_permission(monkeypatch)
+    await _submit(factory, "崩溃前已提交的写", command_id="crash-write-1")
+    client = _TextClient(
+        [
+            _tool_action(
+                "write_volume_fields",
+                {"ref": "vol-1", "fields": {"title": "崩溃前已提交"}},
+            ),
+            _final("写好了。"),
+        ]
+    )
+    _patch_client(monkeypatch, client)
+    worker = _worker(
+        factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02)
+    )
+    claimed = await worker.claim_due()
+    assert len(claimed) == 1
+    run_id = claimed[0].run_id
+
+    async def _crash_finalize(_ctx, _result, _error):
+        # 模拟业务事务/effect 已提交后、worker 写终态前进程被硬中断。
+        raise _SimulatedProcessCrash("crash after committed write")
+
+    monkeypatch.setattr(worker, "_finalize", _crash_finalize)
+    task = asyncio.create_task(worker.execute_claimed(claimed[0]))
+    approval_id = await _wait_for_pending_approval(factory, run_id)
+    async with factory() as db:
+        receipt = await cmd.dispatch_command(
+            db,
+            command_id="crash-approve-1",
+            user_id="u1",
+            command_type="approve",
+            payload={"approval_id": approval_id},
+        )
+        await db.commit()
+        assert receipt.result["status"] == "approved"
+    with pytest.raises(_SimulatedProcessCrash):
+        await asyncio.wait_for(task, 5)
+
+    async with factory() as db:
+        volume = await db.get(Volume, volume_id)
+        assert volume is not None
+        assert volume.title == "崩溃前已提交" and volume.version == 2
+        assert await _count(db, AgentWriteEffect) == 1
+        assert await _count(
+            db, AgentEvent, AgentEvent.type == effects.EVENT_WRITE_EFFECT
+        ) == 1
+        crashed_run = await db.get(AgentRun, run_id)
+        assert crashed_run is not None and crashed_run.status == "running"
+
+    async with factory() as db:
+        messages_before = await _count(db, AgentMessage)
+        effects_before = await _count(db, AgentWriteEffect)
+        result = await startup.startup_cleanup(db, user_id="u1", now=_t(50))
+        await db.commit()
+        assert run_id in result.run_ids
+
+    async with factory() as db:
+        run = await db.get(AgentRun, run_id)
+        assert run is not None and run.status == "interrupted"
+        assert run.status_reason == "app_restart"
+        volume = await db.get(Volume, volume_id)
+        assert volume is not None and volume.title == "崩溃前已提交"
+        assert await _count(db, AgentWriteEffect) == effects_before == 1
+        assert await _count(db, AgentMessage) == messages_before
+
+    calls_before = len(client.calls)
+    worker2 = _worker(factory, AgentLoopExecutor())
+    records = await worker2.run_until_idle()
+    assert records == []
+    assert len(client.calls) == calls_before
+    async with factory() as db:
+        assert await _count(db, AgentWriteEffect) == 1
+        assert await _count(db, AgentRun) == 1
+        volume = await db.get(Volume, volume_id)
+        assert volume.title == "崩溃前已提交"
+
+
+def test_crash_after_committed_write_does_not_replay(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _crash_after_committed_write_scenario(
             factory, tmp_path, monkeypatch
         ),
     )

@@ -46,9 +46,9 @@
 
 ## 5. 测试与验收
 
-- [ ] 5.1 运行后端相关 pytest：schemas/repository/run/approval/interactions/scope-events/db-generation/backup/delete/account（验证：记录命令与实际输出）
-- [ ] 5.2 并发与崩溃矩阵：同线程不同 session 双 chat、同书跨页签不同线程不得并行而排队、跨书在用户并发名额内可并行、队列暂停/继续逐条批量、队列满、并发满、取消、approval 并发与 superseded、进程重启各状态（含 paused→held）、attempt 前缀、维护 fence、写入前后崩溃、资源触顶、客户端断线 vs 失败（验证：自动化测试全绿）
-- [ ] 5.3 迁移演练：一次迁移动作同时带作品/模型配置/角色库与助手数据；三块既有候选契约与计数不变、独立“助手数据迁移”告知区不成为第四块/复选框/第二入口；仅 JSONL、仅 legacy DB、两者并存、跨版本库、用户稍后迁移、对应书未迁入、迁移中有活动 run、旧库含 FTS5/shadow/触发器、缺新列旧库、旧 gate/adopted/plan/trace fixture（含 legacy gate user/novel/session/message 归属）、助手部分失败可重试；各状态固定文案、永久迁移记录跨刷新/重启、不被“本版不再提醒”/“完成已阅”抑制、无自动补迁；旧版客户端看不到新助手历史（验证：演练报告/测试夹具/文案快照）
-- [ ] 5.4 备份与账号演练：v10 完整/单书边界、旧备份缺段在已有助手设备/新设备、同备份重复恢复/部分失败重试、画像默认跳过/显式覆盖、旧 gate 审批 v10 归属重绑（user/novel/session/message 映射、run 引用不致执行）、迁移记录不随备份/删书清除而随删号清除、删除清理失败重试/重启、普通 401 对照（验证：演练输出）
+- [x] 5.1 运行后端相关 pytest：schemas/repository/run/approval/interactions/scope-events/db-generation/backup/delete/account（验证：记录命令与实际输出）
+- [x] 5.2 并发与崩溃矩阵：同线程不同 session 双 chat、同书跨页签不同线程不得并行而排队、跨书在用户并发名额内可并行、队列暂停/继续逐条批量、队列满、并发满、取消、approval 并发与 superseded、进程重启各状态（含 paused→held）、attempt 前缀、维护 fence、写入前后崩溃、资源触顶、客户端断线 vs 失败（验证：自动化测试全绿）
+- [x] 5.3 迁移演练：一次迁移动作同时带作品/模型配置/角色库与助手数据；三块既有候选契约与计数不变、独立“助手数据迁移”告知区不成为第四块/复选框/第二入口；仅 JSONL、仅 legacy DB、两者并存、跨版本库、用户稍后迁移、对应书未迁入、迁移中有活动 run、旧库含 FTS5/shadow/触发器、缺新列旧库、旧 gate/adopted/plan/trace fixture（含 legacy gate user/novel/session/message 归属）、助手部分失败可重试；各状态固定文案、永久迁移记录跨刷新/重启、不被“本版不再提醒”/“完成已阅”抑制、无自动补迁；旧版客户端看不到新助手历史（验证：演练报告/测试夹具/文案快照）
+- [x] 5.4 备份与账号演练：v10 完整/单书边界、旧备份缺段在已有助手设备/新设备、同备份重复恢复/部分失败重试、画像默认跳过/显式覆盖、旧 gate 审批 v10 归属重绑（user/novel/session/message 映射、run 引用不致执行）、迁移记录不随备份/删书清除而随删号清除、删除清理失败重试/重启、普通 401 对照（验证：演练输出）
 - [x] 5.5 审核产物：`openspec validate` 通过；本 change 的 proposal/design/specs/tasks 与本仓既有规格无未记录的冲突（验证：validate 输出 + 评审记录）
-- [ ] 5.6 legacy gate 归属专项：用旧 JSONL/legacy DB 含旧 gate 的 fixture 断言映射行填 user/novel/thread/session/message 且 run_id 可空但只读；按书删除、按账号删除命中 run_id 为空的旧审批且零残留；v10 导出字段含归属/来源，恢复按新账号/新书/session/message 重绑且不恢复为可执行；源归属缺失不写孤儿而是未完成/待补迁；回放状态与时间保持（验证：schema/仓储/删除/导入/恢复自动化测试）
+- [x] 5.6 legacy gate 归属专项：用旧 JSONL/legacy DB 含旧 gate 的 fixture 断言映射行填 user/novel/thread/session/message 且 run_id 可空但只读；按书删除、按账号删除命中 run_id 为空的旧审批且零残留；v10 导出字段含归属/来源，恢复按新账号/新书/session/message 重绑且不恢复为可执行；源归属缺失不写孤儿而是未完成/待补迁；回放状态与时间保持（验证：schema/仓储/删除/导入/恢复自动化测试）

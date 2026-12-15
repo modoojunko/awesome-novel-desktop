@@ -2152,6 +2152,73 @@ def test_resume_waiting_path_runs_executor(tmp_path, monkeypatch):
     )
 
 
+async def _resume_waiting_refuses_replay_scenario(factory, tmp_path, monkeypatch):
+    """上次 run 已落库步骤后重启恢复：不得重放整轮/重复工具调用。"""
+    await _seed_novel(factory, tmp_path)
+    await _submit(factory, "上次写了但没确认结果", command_id="resume-replay-1")
+    client = _TextClient([_final("不应被调用")])
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor())
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+    run_id = claimed[0].run_id
+    async with factory() as db:
+        run = await repo.get_run(db, run_id)
+        assert run is not None
+        waiting = await mark_run_waiting_approval(
+            db, run_id=run_id, worker_id="w1", now=_t(2)
+        )
+        assert waiting is not None and waiting.status == "waiting_approval"
+        before = await repo.append_message(
+            db,
+            run.session_id,
+            role="assistant",
+            kind="tool_call",
+            content="上次已落后仍未确认的写工具调用",
+            payload_json=json.dumps(
+                {
+                    "tool_calls": [
+                        {
+                            "id": "call-prev",
+                            "type": "function",
+                            "function": {
+                                "name": "write_volume_fields",
+                                "arguments": "{}",
+                            },
+                        }
+                    ]
+                }
+            ),
+            run_id=run_id,
+        )
+        await db.commit()
+
+    record = await w.resume_waiting(run_id)
+    assert record is not None
+    assert record.status == "failed"
+    assert record.status_reason == "approval_resume_unsupported"
+    assert "已持久化" in (record.error or "")
+    # 未构造模型请求、未追加消息、未执行工具/写 effect。
+    assert client.calls == []
+    messages = await _all_messages(factory)
+    assert [m.id for m in messages if m.run_id == run_id] == [before.id]
+    async with factory() as db:
+        latest = await repo.get_run(db, run_id)
+        assert latest is not None and latest.status == "failed"
+        assert latest.status_reason == "approval_resume_unsupported"
+
+
+def test_resume_waiting_with_persisted_steps_refuses_replay(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _resume_waiting_refuses_replay_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
 # ── 10) 失败后重试：新消息 → 新一轮 run 成功 ─────────────────────────────
 
 

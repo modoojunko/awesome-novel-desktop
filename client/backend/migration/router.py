@@ -192,6 +192,44 @@ async def _write_assistant_gate(
         logger.warning("event=assistant_migration_gate_write_failed error=%s", exc)
 
 
+async def _acquire_migration_fence(user_id: str, source_filename: str) -> str:
+    """旧数据迁移是维护操作：取得用户级 fence，取消活动 run、阻止新提交。
+
+    fence 跨越整个迁移 job（三块搬运＋助手导入）存活，由 job 线程结束时释放。
+    与其它维护操作一致，fence 冲突回可读错误；调用方负责释放已取得的 fence。
+    """
+    from assistant import agent_fence_service as fence_service
+    from db import async_session
+
+    async with async_session() as db:
+        acquisition = await fence_service.acquire_fence(
+            db,
+            scope_type="user",
+            scope_id=user_id,
+            kind=fence_service.FENCE_KIND_ASSISTANT_MIGRATION,
+            owner="migration.router",
+            note=f"legacy migration {source_filename}",
+            cancel_active_runs=True,
+            cancel_reason="assistant_migration",
+        )
+        await db.commit()
+        return acquisition.fence.id
+
+
+async def _release_migration_fence(fence_id: str | None) -> None:
+    """释放迁移 fence；按通用规则重绑有效待处理项的 generation。"""
+    if not fence_id:
+        return
+    from assistant import agent_fence_service as fence_service
+    from db import async_session
+
+    async with async_session() as db:
+        await fence_service.release_fence(
+            db, fence_id=fence_id, auto_dispatch=False
+        )
+        await db.commit()
+
+
 async def _run_assistant_after_carry(
     *, account_id: str | None, source_filename: str, report: dict
 ) -> None:
@@ -711,6 +749,26 @@ async def start(body: StartBody):
                        body.source_filename, pc["reason"])
         raise HTTPException(422, {"message": _precheck_msg(pc["reason"])})
     assistant_user_id = _assistant_account_id(body.user_id)
+    fence_id: str | None = None
+    if assistant_user_id:
+        from assistant import agent_fence_service as fence_service
+
+        try:
+            fence_id = await _acquire_migration_fence(
+                assistant_user_id, body.source_filename
+            )
+        except fence_service.MaintenanceFenceConflictError as exc:
+            logger.warning(
+                "event=migration_start_rejected source=%s reason=fence_conflict",
+                body.source_filename,
+            )
+            raise HTTPException(
+                409,
+                {
+                    "message": "有维护操作正在进行中，请稍后重试。",
+                    "code": "fence_conflict",
+                },
+            ) from exc
 
     def _run(payload: dict, user_id: str) -> None:
         """线程体：子进程跑完→读 report→记完成→run_thread 兜 state=done。
@@ -799,13 +857,20 @@ async def start(body: StartBody):
             except Exception:
                 logger.exception("event=migration_job_error source=%s", body.source_filename)
                 raise
+            finally:
+                asyncio.run(_release_migration_fence(fence_id))
 
         run_thread(_body)
 
-    started = job_runner.start("migration", _run, "local",
-                               target=body.source_filename,
-                               report=None, progress=None)
+    try:
+        started = job_runner.start("migration", _run, "local",
+                                   target=body.source_filename,
+                                   report=None, progress=None)
+    except BaseException:
+        await _release_migration_fence(fence_id)
+        raise
     if started is None:
+        await _release_migration_fence(fence_id)
         logger.warning("event=migration_start_rejected source=%s reason=job_busy running_kind=%s",
                        body.source_filename, running_kind())
         raise HTTPException(409, {"message": "已有任务在进行中", "running_kind": running_kind()})

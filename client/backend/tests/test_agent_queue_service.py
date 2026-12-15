@@ -1675,3 +1675,93 @@ async def _concurrent_queue_full_scenario(factory):
 
 def test_concurrent_enqueue_at_limit_rejects_one_with_queue_full(tmp_path):
     _run(tmp_path, _concurrent_queue_full_scenario)
+
+
+# ── 同线程不同 session：线程级唯一，不并行 ──────────────────────────
+
+
+async def _same_thread_other_session_scenario(factory):
+    async with factory() as db:
+        s1 = await repo.create_session(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            thread_key="tab",
+            make_current=True,
+            now=_t(0),
+        )
+        first = await queue.enqueue_input_for_thread(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            thread_key="tab",
+            request_id="same-thread-s1",
+            now=_t(1),
+        )
+        assert first.run is not None
+        assert first.run.session_id == s1.id
+        # 模拟线程切到另一个 session（历史/归档留着）：线程级唯一必须仍然生效。
+        s2 = await repo.create_session(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            thread_key="tab",
+            make_current=True,
+            now=_t(2),
+        )
+        await db.commit()
+
+    async with factory() as db:
+        second = await queue.enqueue_input_for_thread(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            thread_key="tab",
+            request_id="same-thread-s2",
+            now=_t(3),
+        )
+        await db.commit()
+        assert second.item.session_id == s2.id
+        assert second.run is None
+        assert second.item.status == "queued"
+        assert second.item.status_reason == "thread_busy"
+        assert second.summary.queue_state == "queued"
+        assert second.summary.queue_reason == "thread_busy"
+        assert await repo.count_active_runs(
+            db, user_id="u1", novel_id="n1"
+        ) == 1
+        assert await _count(db, AgentRun) == 1
+
+    # 历史 session 只读：不能向非当前会话提交第二条 chat。
+    async with factory() as db:
+        with pytest.raises(repo.SessionUnavailableError):
+            await queue.enqueue_input_for_thread(
+                db,
+                user_id="u1",
+                novel_id="n1",
+                thread_key="tab",
+                session_id=s1.id,
+                request_id="same-thread-old",
+                auto_schedule=False,
+                now=_t(4),
+            )
+        await db.rollback()
+
+    # 当前 run 完成：自动调度第二条，且它属于 s2；不存在并行双 run。
+    async with factory() as db:
+        outcome = await queue.apply_run_outcome(
+            db, run_id=first.run.id, status="completed", now=_t(10)
+        )
+        await db.commit()
+        assert outcome.already_terminal is False
+        assert len(outcome.dispatched_runs) == 1
+        follow = outcome.dispatched_runs[0]
+        assert follow.session_id == s2.id
+        assert follow.inbox_id == second.item.id
+        assert await repo.count_active_runs(
+            db, user_id="u1", novel_id="n1"
+        ) == 1
+
+
+def test_same_thread_second_session_chat_queues_not_parallel(tmp_path):
+    _run(tmp_path, _same_thread_other_session_scenario)
