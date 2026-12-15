@@ -33,8 +33,8 @@ from archive.dossier_router import router as dossier_router
 from archive.reconcile_router import router as reconcile_router
 from archive.router import archives_router
 from archive.router import router as archive_router
-from assistant.agent_sync_router import router as assistant_sync_router
 from assistant.agent_sync_command_router import router as assistant_sync_command_router
+from assistant.agent_sync_router import router as assistant_sync_router
 from assistant.router import router as assistant_router
 
 # License 本地验证
