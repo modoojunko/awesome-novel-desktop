@@ -5,12 +5,37 @@ S端 check-auth 明确「未登录/已注销」且本地曾有凭据 → 清空 
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
 import pytest
 
 from auth_local import service
+
+
+@pytest.fixture(autouse=True)
+def _clear_agent_account_states():
+    """测试隔离：共享 session 测试库里的 deleted 信号不得串到后续登录检查。
+
+    ``browser_auth(silent=True)`` 现在会在 S端明确 deleted 时持久化账号删除
+    信号（3.7）；本文件用共享测试库且多个用例复用同一 username，必须在
+    每个用例前后清掉 agent_account_states，避免后续“无凭据普通未登录”
+    用例读到上一条用例显式 deleted 的持久状态。
+    """
+    from sqlalchemy import delete
+
+    from db import async_session
+    from models.agent_runtime import AgentAccountState
+
+    async def _clear():
+        async with async_session() as session:
+            await session.execute(delete(AgentAccountState))
+            await session.commit()
+
+    asyncio.run(_clear())
+    yield
+    asyncio.run(_clear())
 
 
 @pytest.fixture

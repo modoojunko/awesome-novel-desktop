@@ -421,6 +421,21 @@ class AIClient:
                     "ok": error is None,
                 }
             )
+        if error is None and (tokens_in or tokens_out):
+            # c-agent-runtime-sqlite 2.7：若当前任务绑定了某个 run 的预算计量器，
+            # 成功的模型调用（含工具内部/摘要/记忆等旧调用链）按 token 用量累计。
+            # 没有绑定 run（普通 router 路径）时是 no-op；计量失败不得打断模型流。
+            try:
+                from assistant.agent_budget_service import note_model_usage
+
+                note_model_usage(
+                    int(tokens_in or 0),
+                    int(tokens_out or 0),
+                    operation=operation or "",
+                    model=model or "",
+                )
+            except Exception:  # noqa: BLE001 - 记账失败不影响调用结果
+                logger.warning("event=run_usage.meter_failed", exc_info=True)
         op = operation or "-"
         mdl = model or self._model or "-"
         vendor = getattr(self, "_vendor", "") or "-"  # c-llm-call-log 身份字段

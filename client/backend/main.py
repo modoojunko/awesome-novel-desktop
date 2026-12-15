@@ -33,9 +33,12 @@ from archive.dossier_router import router as dossier_router
 from archive.reconcile_router import router as reconcile_router
 from archive.router import archives_router
 from archive.router import router as archive_router
+from assistant.agent_sync_router import router as assistant_sync_router
+from assistant.agent_sync_command_router import router as assistant_sync_command_router
 from assistant.router import router as assistant_router
 
 # License 本地验证
+from auth_local.account_router import router as account_router
 from auth_local.router import router as auth_local_router
 from backup.router import router as backup_router
 from chapters.ai_cast import router as chapter_cast_router
@@ -115,6 +118,27 @@ async def stamp_current_library(schema_fp: str) -> None:
         )
 
 
+async def resume_account_cleanups_on_startup() -> list[dict]:
+    """启动续清显式 deleted 账号的助手数据（c-agent-runtime-sqlite 3.7）。
+
+    在 ``create_all`` 之后调用；旧库缺 ``agent_account_states`` 等新表时安全
+    降级（记 warning 返回空列表），绝不阻塞写作主链启动。单个账号清理失败
+    由 account service 置 ``failed`` 持久化，下次启动/重试继续。
+    """
+    try:
+        from assistant.agent_account_service import resume_deleted_cleanups
+
+        async with async_session() as session:
+            results = await resume_deleted_cleanups(session)
+            await session.commit()
+    except Exception as exc:  # noqa: BLE001 — 旧库缺新表/DB 暂不可用不挡启动
+        logging.getLogger("uvicorn.error").warning(
+            "agent account deleted cleanup resume skipped: %s", exc
+        )
+        return []
+    return [result.to_dict() for result in results]
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # ── 库文件版本治理（c-db-per-version）：先于任何 engine 连接 ──────────
@@ -162,6 +186,23 @@ async def lifespan(app: FastAPI):
         import logging
 
         logging.getLogger("uvicorn.error").warning("Failed to create tables: %s", e)
+
+    # ── 助手账号 deleted 续清（c-agent-runtime-sqlite 3.7）──────────────
+    # 新表 create_all 后、其它启动钩子前：显式 deleted 且 pending/failed 的
+    # 账号先续清，防旧数据被后续迁移/同步重新带入；旧库缺表由 helper 安全降级。
+    _account_cleanup_resumed = await resume_account_cleanups_on_startup()
+    if _account_cleanup_resumed:
+        _log.info(
+            "agent account deleted cleanup resumed: %s",
+            [
+                {
+                    "user_id": item.get("user_id"),
+                    "cleanup_status": item.get("cleanup_status"),
+                    "cleanup_attempts": item.get("cleanup_attempts"),
+                }
+                for item in _account_cleanup_resumed
+            ],
+        )
 
     # ── 助手会话迁移：DB 两表存量 → sessions/ 目录 JSONL（c-agent-session-files）──
     # 一次性＋幂等（目标文件存在跳过）＋fail-soft（失败不挡启动，下次重试）；
@@ -496,6 +537,29 @@ async def lifespan(app: FastAPI):
     except Exception as _e:  # noqa: BLE001 — 调度启动失败不挡启动（续拆入口可再拉起）
         _log.warning("deconstruct dispatcher start failed: %s", _e)
 
+    # ── FTS5 派生索引启动门禁（db-generation 3.3）──────────────────────
+    # 目标库不通过通用搬运复制 FTS 虚表/shadow/触发器；启动/升级后若目标
+    # 已有 FTS5 虚表但没有就绪状态（新版本新增/迁移完成），按目标虚表全量
+    # 重建一次。放在启动钩最后：未来版本的 FTS schema 初始化若在同段执行，
+    # 也能被这里覆盖。失败只记状态并让检索门禁拦住旧结果，不阻塞启动。
+    try:
+        import asyncio as _asyncio
+
+        from migration.fts_index import maybe_rebuild_derived_indexes_on_startup
+
+        _fts_state = await _asyncio.to_thread(
+            maybe_rebuild_derived_indexes_on_startup, _db_path
+        )
+        if _fts_state.get("status") not in (None, "not_applicable", "ready"):
+            _log.info(
+                "fts derived index: status=%s generation=%s rebuilt=%s failed=%s error=%s",
+                _fts_state.get("status"), _fts_state.get("generation"),
+                _fts_state.get("rebuilt"), _fts_state.get("failed"),
+                _fts_state.get("error"),
+            )
+    except Exception as _e:  # noqa: BLE001 — 索引重建失败不挡启动
+        _log.warning("fts derived index startup failed: %s", _e)
+
     yield
 
 
@@ -638,6 +702,7 @@ app.include_router(migration_router)
 
 # License 验证路由
 app.include_router(auth_local_router, prefix="/api/auth", tags=["auth"])
+app.include_router(account_router, prefix="/api/auth", tags=["auth"])
 app.include_router(backup_router)
 app.include_router(manuscript_router)
 
@@ -671,6 +736,8 @@ app.include_router(prompt_router)
 app.include_router(prompt_book_router)  # 书级批量：prompt-summary（提示词总览 N+1 收口）
 app.include_router(write_router)
 app.include_router(assistant_router)  # c-writing-agent：右栏对话写作 agent（批A 读类先行）
+app.include_router(assistant_sync_router)  # c-agent-client-sync：独立前缀 /api/assistant/v2 读侧同步
+app.include_router(assistant_sync_command_router)  # c-agent-client-sync 2.3：/api/assistant/v2 命令入口
 app.include_router(write_scan_router)  # 章前缀 AI 味检查（c-deai-wizard）
 app.include_router(ai_check_router)
 app.include_router(seam_refill_router)

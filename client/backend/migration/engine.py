@@ -24,14 +24,17 @@ from db_lifecycle import (
     snapshot_signature,
     version_stamp_payload,
 )
+from migration.exclusions import (
+    EXCLUDED_TABLES,
+    inspect_exclusions_at_path,
+    normalize_skipped_entries,
+    table_entries_without_excluded,
+)
 from schema_version import parse_db_filename
 
 # c-upgrade-log：无损升级全链走 migration 具名 logger——upgrade.log 专项档
 # （logging_setup 同参第三 handler）＋propagate 双写 app.log，升级报错直查专项档。
 logger = logging.getLogger("migration")
-
-# 迁移排除表：app_meta（旧 schema_id 污染新戳；migration.* 是新库私产）
-EXCLUDED_TABLES = {"app_meta"}
 
 # 预置种子表清单（c-lossless-upgrade D4）：＝启动期 ensure_seed_* 播种的全部
 # 出厂字典表。这些表在搬运路径按「源行胜出」处理（用户编辑优先于新版出厂文案）；
@@ -72,13 +75,21 @@ def is_complete_report(report: dict | None) -> bool:
         return False
     if report.get("status") != "ok":
         return False
+    # 显式排除登记（旧助手源表 / FTS 派生结构）不是损失：旧版本写入的 report
+    # 若仍把这些结构记在 tables_skipped / tables 中，按同一份 excluded manifest
+    # （或无 manifest 时的保守旧名推断）归一后不参与完整性判定。
+    manifest = report.get("excluded") if "excluded" in report else None
     skipped = report.get("tables_skipped")
+    if isinstance(skipped, list):
+        skipped = normalize_skipped_entries(skipped, manifest=manifest)
     if isinstance(skipped, list) and skipped:
         return False
     # 通用行损失：任一已搬表存在「源行没在目标在场」（CHECK 拒收等重插也进不去
     # 的行）→ 不完整。None（无法核对）不在此判——只作 FK 降级的缺证保守。
+    tables = table_entries_without_excluded(report.get("tables") or [],
+                                             manifest=manifest)
     if any(isinstance(e, dict) and isinstance(e.get("rows_missing"), int)
-           and e["rows_missing"] > 0 for e in (report.get("tables") or [])):
+           and e["rows_missing"] > 0 for e in tables):
         return False
     src = report.get("book_count_source")
     present = report.get("book_count_present")
@@ -88,7 +99,7 @@ def is_complete_report(report: dict | None) -> bool:
         return False
     fk = report.get("fk_violations")
     if isinstance(fk, list) and fk:
-        entries = [e for e in (report.get("tables") or []) if isinstance(e, dict)]
+        entries = [e for e in tables if isinstance(e, dict)]
         if not entries or any(e.get("rows_missing") != 0 for e in entries):
             return False
     return True
@@ -101,11 +112,15 @@ def completeness_from_history(entry: dict) -> dict:
     书数两缺一时不在适配器里判（is_complete_report 对缺计数容忍，同旧口径）。
     无表级核对数据（本适配器不带 tables）→ 有 FK 计数即判不完整（保守不变）。
     """
+    manifest = entry.get("excluded") if "excluded" in entry else None
     skipped = entry.get("tables_skipped")
+    if isinstance(skipped, list):
+        skipped = normalize_skipped_entries(skipped, manifest=manifest)
     fk = entry.get("fk_violations")
+    skipped_empty = (isinstance(skipped, list) and not skipped) or skipped == 0
     return {
         "status": "ok",
-        "tables_skipped": [] if skipped == 0 else [{"table": "history"}],
+        "tables_skipped": [] if skipped_empty else [{"table": "history"}],
         "fk_violations": [] if fk == 0 else [{"table": "history"}],
         "book_count_source": entry.get("book_count_source"),
         "book_count_present": entry.get("book_count_present"),
@@ -290,16 +305,41 @@ def _neutral_literal(col) -> str | None:
     return None
 
 
+def _server_default_literal(col) -> str | None:
+    """标量 server_default 的 SQL 字面量（只认字符串型简单默认）。
+
+    用于两条路径：① 缺失的 NOT NULL 列由目标 DDL server_default 自动补齐；
+    ② 源里该列存在但存量为 NULL 时，COALESCE 回填语义默认（如 kind 缺省
+    `note`），不得以中性空串冒充产品语义。函数型默认（now()）返回 None，
+    维持既有行为。"""
+    if col.server_default is None:
+        return None
+    arg = col.server_default.arg
+    if not isinstance(arg, str):
+        return None
+    return "'" + arg.replace("'", "''") + "'"
+
+
+def _server_default_display(col) -> str:
+    """报告里的默认值展示：标量默认给原值；函数默认给其 SQL 文本。"""
+    arg = col.server_default.arg
+    return arg if isinstance(arg, str) else str(arg)
+
+
 def build_plan(staged: Path) -> dict:
     """第 3 步：列交集计划（对已整备副本）。返回 v:1 报告的计划段。"""
     src_schema = inspect_schema(staged)
     if src_schema is None:
         return {"error": "source_schema_unreadable"}
+    exclusions = inspect_exclusions_at_path(staged)
+    excluded_names = set(exclusions.get("tables") or [])
     plan: list[dict] = []
     skipped: list[dict] = []
     backfills: list[dict] = []
     meta = {t.name: t for t in Base.metadata.tables.values()}
-    for tname in sorted(set(src_schema) & set(meta) - EXCLUDED_TABLES):
+    for tname in sorted(
+        (set(src_schema) & set(meta)) - EXCLUDED_TABLES - excluded_names
+    ):
         src_cols = src_schema[tname]
         tgt_cols = [c.name for c in meta[tname].columns]
         inter = [c for c in tgt_cols if c in src_cols]
@@ -310,6 +350,7 @@ def build_plan(staged: Path) -> dict:
         # INSERT OR IGNORE 静默吞整行：total_archives 事故根因）
         blocker = []
         entry_backfill: dict[str, str] = {}
+        entry_default_fills: list[dict] = []
         # c-carry-retry-complete：源实有列也可能装着目标 NOT NULL 容不下的值
         # （旧世代表没这条约束，NULL 是合法存量）——显式 NULL 直插必被 OR IGNORE
         # 静默吞行。按目标类型给中性字面量 COALESCE，行保住、值取中性（与缺失列
@@ -336,9 +377,18 @@ def build_plan(staged: Path) -> dict:
                     # DDL 里是 DEFAULT CURRENT_TIMESTAMP——不进列清单即可。
                     pass
             elif c.name in inter and not c.nullable:
-                lit = _neutral_literal(c)
+                # 源列存在但存量为 NULL（旧世代无约束）：优先回填目标列声明
+                # 的语义 server_default，其次才用中性字面量保行。
+                lit = _server_default_literal(c) or _neutral_literal(c)
                 if lit is not None:
                     null_guards[c.name] = lit
+        for c in meta[tname].columns:
+            if c.name in missing_tgt and c.server_default is not None:
+                entry_default_fills.append({
+                    "column": c.name,
+                    "value": _server_default_display(c),
+                    "rows": None,  # 执行时填（本次源行数，预览恒 None）
+                })
         entry = {
             "table": tname,
             "columns": inter,
@@ -353,19 +403,23 @@ def build_plan(staged: Path) -> dict:
             "missing_target_cols": missing_tgt,
             "backfill": entry_backfill,
             "null_guards": null_guards,
+            # 缺失目标列由 DDL server_default 补齐的列/默认值/行数（迁移报告
+            # 可核对；旧记忆默认 note 的数量即来自这里）。preview 同构：rows None。
+            "server_default_fills": entry_default_fills,
         }
         if blocker:
             skipped.append({"table": tname, "reason": "notnull_nodefault",
                             "columns": blocker})
         else:
             plan.append(entry)
-    for tname in sorted(set(src_schema) - set(meta)):
+    for tname in sorted(set(src_schema) - set(meta) - EXCLUDED_TABLES - excluded_names):
         skipped.append({"table": tname, "reason": "table_retired",
                         "columns": src_schema[tname]})
     # dead_keys/complete 是搬后结果——preview 恒 None（同构＝字段集合一致，不造数）
     return {"v": 1, "tables": plan, "tables_skipped": skipped, "backfills": backfills,
             "dead_keys": None, "dead_api_keys": None, "dead_image_keys": None,
-            "complete": None, "planned_at": _now_iso()}
+            "complete": None, "excluded": exclusions, "derived_index": None,
+            "planned_at": _now_iso()}
 
 
 # ── 执行（六步） ──────────────────────────────────────────────────────────
@@ -386,6 +440,7 @@ def run_migration(data_root: Path, source_filename: str, active_db_path: Path,
     work_dir: Path | None = None  # 早退路径（precheck/拷贝失败）时 finally 不误清
     report = {"v": 1, "source": source_filename, "at": _now_iso(),
               "tables": [], "tables_skipped": [], "fk_violations": [],
+              "excluded": None, "derived_index": None,
               "dead_keys": 0, "dead_api_keys": 0, "dead_image_keys": 0,
               "complete": None,
               # source＝源库书数；migrated＝**本次真正带回**的书数（目标已有书时不得虚高）；
@@ -460,6 +515,7 @@ def run_migration(data_root: Path, source_filename: str, active_db_path: Path,
                            source_filename, plan["error"])
             return report
         report["tables_skipped"] = plan["tables_skipped"]
+        report["excluded"] = plan.get("excluded")
         tables_total = len(plan["tables"])
         tables_done = 0
         logger.info("event=migration_plan source=%s tables=%d skipped=%d",
@@ -515,6 +571,8 @@ def run_migration(data_root: Path, source_filename: str, active_db_path: Path,
                 )
                 entry["rows_source"] = rows_src
                 entry["rows_inserted"] = max(cur.rowcount, 0)
+                for fill in entry.get("server_default_fills") or []:
+                    fill["rows"] = rows_src
                 report["tables"].append(entry)
                 tables_done += 1
                 logger.info("event=migration_table table=%s rows_source=%d rows_inserted=%d",
@@ -677,6 +735,28 @@ def run_migration(data_root: Path, source_filename: str, active_db_path: Path,
             tgt.close()
             src_con.close()
 
+        # 6 派生索引重建（FTS5）：目标不通过通用搬运复制虚表/shadow/触发器；
+        # 迁移完成后按目标 FTS 虚表全量重建。重建失败只记 derived_index（检索
+        # 门禁会拦住旧/空/半索引），绝不改 report.status / complete，更不回滚
+        # 作品/模型配置/角色库三块迁移结果。
+        try:
+            from migration.fts_index import rebuild_derived_indexes_for_path
+
+            derived = rebuild_derived_indexes_for_path(
+                active_db_path, source_db_path=work
+            )
+        except Exception as exc:  # noqa: BLE001 —— 派生索引失败不得阻塞三块迁移
+            logger.exception("event=migration_derived_index_error source=%s",
+                             source_filename)
+            derived = {
+                "ok": False, "status": "needs_rebuild", "rebuilt": [],
+                "failed": [{"table": "*", "error": str(exc)}], "error": str(exc),
+            }
+        report["derived_index"] = derived
+        if not derived.get("ok", True):
+            report["notes"].append(
+                "搜索索引需要在下次启动或重试迁移后重建；作品、模型配置与角色库已迁移"
+            )
 
         report["complete"] = is_complete_report(report)
 

@@ -129,17 +129,17 @@ async def update_sections(
 
 async def clear_profile(db: AsyncSession, user_id: str) -> None:
     """一键清空（可清空是画像四条件之一）。"""
-    row = await get_or_create_profile(db, user_id)
-    row.sections_json = "{}"
-    row.updated_at = _now()
+    from assistant.agent_scope_service import clear_profile_state
+
+    await clear_profile_state(db, user_id=user_id)
     await db.commit()
 
 
 async def set_paused(db: AsyncSession, user_id: str, paused: bool) -> None:
     """「暂停画像学习」开关（即时生效；已有内容保留）。"""
-    row = await get_or_create_profile(db, user_id)
-    row.paused = paused
-    row.updated_at = _now()
+    from assistant.agent_scope_service import set_profile_paused
+
+    await set_profile_paused(db, user_id=user_id, paused=paused)
     await db.commit()
 
 

@@ -215,7 +215,15 @@ async def test_db_migration_exports_equivalent_jsonl_idempotent():
 
     from config import DATA_ROOT
     from db import async_session
+    from db import engine as _engine
     from models.assistant import AssistantMessage, AssistantSession
+
+    # c-agent-runtime-sqlite 3.3：旧助手表已退出新版本 Base.metadata，
+    # 兼容旧 DB→JSONL fallback 测试需显式在测试库建出 legacy 表（模拟升级前
+    # 旧活跃库仍带这两张表）。
+    async with _engine.begin() as _conn:
+        await _conn.run_sync(AssistantSession.__table__.create, checkfirst=True)
+        await _conn.run_sync(AssistantMessage.__table__.create, checkfirst=True)
 
     # 播种：一个 DB 会话＋两条消息
     sid = "migsess0001hex0000000000000001"

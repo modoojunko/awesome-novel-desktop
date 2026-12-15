@@ -1,26 +1,36 @@
 """Assistant 表模型（c-writing-agent 批A；c-agent-chat-memory 增书记忆两表）。
 
-六张表全部走 create_all 路径（本地库每版本一个文件、启动期 Base.metadata.create_all，
-代内 DDL 已退役）——零迁移代码。
+c-agent-runtime-sqlite 3.3 起：退役旧助手语义表 ``assistant_sessions`` /
+``assistant_messages`` 只保留在独立 ``LegacyAssistantBase.metadata``（旧库
+只读 importer/fixture 兼容），**不再注册进新版本 ``Base.metadata``**，
+``create_all`` 不会在新版本库里创建它们；db-generation 也把这两张表显式
+排除出搬运 plan / tables_skipped / 完整性 / 清理门禁。
 
-- assistant_sessions   每书每页签一个会话线程（UNIQUE user_id+novel_id+thread_key），携带授权档位 grants 与
-                       compact 状态（openwriter conversations.py 的 sessions.grants/compaction
-                       双列模式，conversations.py:111）
-- assistant_messages   消息与步级事件（seq 会话内序号；card_kind 非空＝产物卡；
-                       payload_json 结构化载荷；status=streaming|done|error|adopted）
+新版本助手表统一 ``agent_*``（见 models/agent_runtime.py）。
+
+- writer_profile       作家画像（作家级跨书一份；sections_json 分区：命名口味/雷点/节奏/文风）
+- writer_profile_events 画像行为事件源（采纳/拒绝/修改/对话收集），定期总结的数据源
+- book_agent_memory    书级 agent 记忆（AI 自身写作规矩按书一份；随书应用层级联删）
+- book_decisions       书级项目决策（方向性结论按时间留痕；随书应用层级联删）
 - writer_profile       作家画像（作家级跨书一份；sections_json 分区：命名口味/雷点/节奏/文风）
 - writer_profile_events 画像行为事件源（采纳/拒绝/修改/对话收集），定期总结的数据源
 - book_agent_memory    书级 agent 记忆（AI 自身写作规矩按书一份；随书应用层级联删）
 - book_decisions       书级项目决策（方向性结论按时间留痕；随书应用层级联删）
 """
 
-from sqlalchemy import Boolean, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, String, Text, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from db import Base
 
 
-class AssistantSession(Base):
+class LegacyAssistantBase(DeclarativeBase):
+    """退役旧助手表的独立 metadata（不参与新版本 create_all / 通用搬运）。"""
+
+
+class AssistantSession(LegacyAssistantBase):
     __tablename__ = "assistant_sessions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -43,7 +53,7 @@ class AssistantSession(Base):
     )
 
 
-class AssistantMessage(Base):
+class AssistantMessage(LegacyAssistantBase):
     __tablename__ = "assistant_messages"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -76,6 +86,8 @@ class WriterProfile(Base):
     sections_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     # 「暂停画像学习」开关（true＝后台总结停更；已有内容保留可手动编辑）
     paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 画像清空水位（NULL＝未清空）；旧库缺列搬入后为 NULL，旧画像仍可读
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
 
 
@@ -118,6 +130,13 @@ class BookAgentMemory(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     novel_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    # 用途分类：writing_rule | decision | note。旧库缺列默认 note——历史记忆
+    # 不得自动成为 writing_rule（不进入正文），须作者逐条确认后才提升。
+    kind: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="note", server_default="note"
+    )
+    # 软清除水位（NULL＝未清空）；旧库缺列搬入后为 NULL
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     updated_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")

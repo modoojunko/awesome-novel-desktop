@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -660,9 +661,35 @@ async def delete(
         raise HTTPException(404, "Novel not found")
     from image_assets.service import delete_assets_for_novel
     await delete_assets_for_novel(db, user["id"], project.id)
+    # 3.5：新助手表可用时，先走书级 fence→取消 run→清理书范围助手数据；
+    # 旧库/未初始化新表的测试环境安全降级到原 delete_book_memory。
+    try:
+        from assistant import agent_book_cleanup_service as book_cleanup
+        from assistant.agent_fence_service import MaintenanceFenceConflictError
+
+        if await book_cleanup.book_cleanup_tables_ready(db):
+            try:
+                await book_cleanup.clear_book_assistant_data(
+                    db, user_id=user["id"], novel_id=str(project.id)
+                )
+            except book_cleanup.BookCleanupBlockedError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except MaintenanceFenceConflictError as exc:
+                raise HTTPException(
+                    409, "该书有正在进行的维护操作，请稍后重试。"
+                ) from exc
+    except ImportError:
+        # 新清理服务不可用的旧环境：回落旧 delete_book_memory 路径。
+        pass
+    except OperationalError as exc:
+        # 未迁移旧库可能只有部分新表/缺少新列：不让正常删书失败。
+        text = str(exc).lower()
+        if "no such table" not in text and "no such column" not in text:
+            raise
     # 书级 agent 记忆与项目决策随书级联清（c-agent-chat-memory 批3；零孤儿）
+    # 与软删放同一事务提交（commit=False）；决策 JSONL 旧文件清理沿用原逻辑。
     from assistant.memory import delete_book_memory
-    await delete_book_memory(db, str(project.id))
+    await delete_book_memory(db, str(project.id), commit=False)
     await delete_project(db, project)
     return {"ok": True}
 

@@ -581,59 +581,85 @@ async def find_card_message(novel_id: str, card_id: str) -> MsgRow | None:
 async def migrate_db_sessions() -> dict[str, int]:
     """DB 两表存量 → JSONL 导出（一次性＋幂等＋fail-soft）。
 
-    目标文件已存在即跳过（幂等）；DB 行保留归档（代码不再读写）。调用方
-    （main lifespan）兜异常——本函数只管搬。"""
-    from sqlalchemy import select
+    c-agent-runtime-sqlite 3.3：退役旧 ``assistant_sessions`` /
+    ``assistant_messages`` 已退出新版本 ``Base.metadata``（独立 legacy
+    metadata），这里改为**原始 SQL 只读查询**当前库可能仍存在的旧表，不再
+    import 旧 ORM 模型、不把旧表重新建回新 Base。新库无这两张表时直接返回
+    零计数。目标文件已存在即跳过（幂等）；DB 行保留归档。调用方（main
+    lifespan）兜异常——本函数只管搬。
+    """
+    from sqlalchemy import text
 
     from db import async_session
-    from models.assistant import AssistantMessage, AssistantSession
 
     out = {"sessions": 0, "messages": 0, "skipped": 0}
     async with async_session() as db:
+        tables = {
+            str(r[0])
+            for r in (
+                await db.execute(
+                    text(
+                        "SELECT name FROM sqlite_master WHERE type='table' "
+                        "AND name IN ('assistant_sessions', 'assistant_messages')"
+                    )
+                )
+            ).all()
+        }
+        if not {"assistant_sessions", "assistant_messages"} <= tables:
+            return out
         sessions = (
-            await db.scalars(select(AssistantSession).order_by(AssistantSession.created_at))
-        ).all()
-        for row in sessions:
+            await db.execute(
+                text(
+                    "SELECT id, user_id, novel_id, thread_key, page_cursor, "
+                    "grants_json, compaction_json, created_at, updated_at "
+                    "FROM assistant_sessions ORDER BY created_at"
+                )
+            )
+        ).mappings().all()
+        for s in sessions:
             meta = SessionMeta(
-                id=row.id,
-                user_id=row.user_id,
-                novel_id=row.novel_id,
-                thread_key=row.thread_key,
-                page_cursor=row.page_cursor,
-                grants_json=row.grants_json or "{}",
-                compaction_json=row.compaction_json or "{}",
-                created_at=row.created_at or _now(),
-                updated_at=row.updated_at or row.created_at or _now(),
+                id=str(s["id"]),
+                user_id=str(s["user_id"] or ""),
+                novel_id=str(s["novel_id"] or ""),
+                thread_key=str(s["thread_key"] or ""),
+                page_cursor=str(s["page_cursor"] or ""),
+                grants_json=s["grants_json"] or "{}",
+                compaction_json=s["compaction_json"] or "{}",
+                created_at=s["created_at"] or _now(),
+                updated_at=s["updated_at"] or s["created_at"] or _now(),
             )
             path = _session_path(meta)
             if path.exists():
                 out["skipped"] += 1
                 continue
             msgs = (
-                await db.scalars(
-                    select(AssistantMessage)
-                    .where(AssistantMessage.session_id == row.id)
-                    .order_by(AssistantMessage.seq)
+                await db.execute(
+                    text(
+                        "SELECT id, session_id, novel_id, seq, role, page, content, "
+                        "payload_json, card_kind, status, run_id, tokens_in, "
+                        "tokens_out, created_at FROM assistant_messages "
+                        "WHERE session_id = :sid ORDER BY seq"
+                    ),
+                    {"sid": s["id"]},
                 )
-            ).all()
-            meta_d = _meta_dict(meta)
-            lines = [json.dumps(meta_d, ensure_ascii=False)]
+            ).mappings().all()
+            lines = [json.dumps(_meta_dict(meta), ensure_ascii=False)]
             for m in msgs:
                 row = MsgRow(
-                    id=m.id,
-                    session_id=m.session_id,
-                    novel_id=m.novel_id,
-                    seq=m.seq,
-                    role=m.role,
-                    page=m.page,
-                    content=m.content,
-                    payload_json=m.payload_json or "{}",
-                    card_kind=m.card_kind,
-                    status=m.status,
-                    run_id=m.run_id,
-                    tokens_in=m.tokens_in,
-                    tokens_out=m.tokens_out,
-                    created_at=m.created_at,
+                    id=str(m["id"]),
+                    session_id=str(m["session_id"]),
+                    novel_id=str(m["novel_id"] or ""),
+                    seq=int(m["seq"] or 0),
+                    role=str(m["role"] or ""),
+                    page=str(m["page"] or ""),
+                    content=str(m["content"] or ""),
+                    payload_json=m["payload_json"] or "{}",
+                    card_kind=str(m["card_kind"] or ""),
+                    status=str(m["status"] or ""),
+                    run_id=str(m["run_id"] or ""),
+                    tokens_in=int(m["tokens_in"] or 0),
+                    tokens_out=int(m["tokens_out"] or 0),
+                    created_at=str(m["created_at"] or ""),
                 )
                 lines.append(json.dumps(_msg_dict(row), ensure_ascii=False))
             path.parent.mkdir(parents=True, exist_ok=True)

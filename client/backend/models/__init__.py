@@ -1,3 +1,27 @@
+from models.agent_runtime import (
+    AgentAccountState,
+    AgentApproval,
+    AgentArtifact,
+    AgentAttempt,
+    AgentBackupBinding,
+    AgentBookGrant,
+    AgentCommand,
+    AgentCompaction,
+    AgentContextSource,
+    AgentEvent,
+    AgentInbox,
+    AgentInteraction,
+    AgentMaintenanceFence,
+    AgentMessage,
+    AgentMigrationPending,
+    AgentMigrationRecord,
+    AgentRequest,
+    AgentRun,
+    AgentScopeEvent,
+    AgentSession,
+    AgentThread,
+    AgentWriteEffect,
+)
 from models.api_config import ApiConfig
 from models.app_meta import AppMeta
 from models.archive import Archive, ChapterPrompt
@@ -8,6 +32,10 @@ from models.assistant import (
     WriterProfile,
     WriterProfileEvent,
 )
+
+# 注意：AssistantSession / AssistantMessage 属退役旧语义表，已隔离在
+# LegacyAssistantBase.metadata（见 models/assistant.py），import 它们不会
+# 注册进 Base.metadata，也不会由新版本 create_all 建表。
 from models.audit_log import ProjectModelAuditLog
 from models.chapter import (
     Chapter,
@@ -79,6 +107,28 @@ from models.volume import Volume
 from models.zhuque import ZhuqueResultArchive
 
 __all__ = [
+    "AgentAccountState",
+    "AgentApproval",
+    "AgentArtifact",
+    "AgentAttempt",
+    "AgentBackupBinding",
+    "AgentBookGrant",
+    "AgentCommand",
+    "AgentCompaction",
+    "AgentContextSource",
+    "AgentEvent",
+    "AgentInbox",
+    "AgentInteraction",
+    "AgentMaintenanceFence",
+    "AgentMessage",
+    "AgentMigrationPending",
+    "AgentMigrationRecord",
+    "AgentRequest",
+    "AgentRun",
+    "AgentScopeEvent",
+    "AgentSession",
+    "AgentThread",
+    "AgentWriteEffect",
     "ApiConfig",
     "AppMeta",
     "Archive",

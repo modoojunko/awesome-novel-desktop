@@ -563,7 +563,10 @@ async def _dump_kb_book(zf, db, project, prefix: str = "") -> None:
     )
 
 
-async def build_config_package_bytes(db, user_id: str) -> tuple[bytes, str]:
+async def build_config_package_bytes(
+    db, user_id: str, backup_origin_id: str | None = None,
+    book_ids: list[str] | None = None,
+) -> tuple[bytes, str]:
     from models.user import User
 
     user = await db.get(User, user_id)
@@ -603,8 +606,17 @@ async def build_config_package_bytes(db, user_id: str) -> tuple[bytes, str]:
 
     kb_section, kb_entry_blob_rows = await _kb_account_section(db, user.id)
 
+    from assistant.agent_backup_binding_service import new_backup_origin_id
+    from backup.assistant_export import export_account_assistant
+
+    origin = backup_origin_id or new_backup_origin_id()
+    assistant_section = await export_account_assistant(
+        db, user_id=user.id, book_ids=book_ids
+    )
+
     payload = {
         "format_version": FORMAT_VERSION,
+        "backup_origin_id": origin,
         "exported_at": datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds"),
         "user": {
             "display_name": user.display_name or "",
@@ -656,6 +668,10 @@ async def build_config_package_bytes(db, user_id: str) -> tuple[bytes, str]:
         "character_library": _library_section(library_rows, library_blobs),
         # 知识库段（c-knowledge-base v9）：账号 8 表；导入端跳过 tags、恢复后重建索引
         "knowledge_base": kb_section,
+        # 助手账号级段（v10）：作家画像内容/暂停/清空状态 + 独立账号级终态交互。
+        # 画像事件（行为事件源）不随包；这里也不含任何会话/消息/运行日志。
+        "assistant": assistant_section,
+        "assistant_present": bool(assistant_section.get("present")),
     }
     raw = _yaml_str(payload)
     buf = io.BytesIO()
@@ -875,7 +891,25 @@ def _run_backup_thread(payload: dict, user_id: str) -> None:
     run_thread(_body)
 
 
+async def _dump_assistant_book(zf, db, project, prefix: str = "") -> bool:
+    """完整备份 v10：把一本书的助手段写入 agent/assistant.yaml。
+
+    单书交付不调用本函数（``dump_book_into`` 保持不含任何助手私有数据）。
+    只在有记录时写文件；无记录的书保持旧包形状（v10 空段也属“旧备份缺段”）。
+    """
+    from backup.assistant_export import export_book_assistant
+
+    section = await export_book_assistant(
+        db, user_id=project.user_id, novel_id=project.id
+    )
+    if not section.get("present"):
+        return False
+    zf.writestr(prefix + "agent/assistant.yaml", _yaml_str(section))
+    return True
+
+
 async def export_backup_to_dir(target_dir: str, user_id: str, include_config: bool) -> None:
+    from assistant.agent_backup_binding_service import new_backup_origin_id
     from models.project import Novel
     from models.user import User
 
@@ -886,7 +920,21 @@ async def export_backup_to_dir(target_dir: str, user_id: str, include_config: bo
     probe.write_text("ok")
     probe.unlink()
 
+    # 稳定备份来源 id：同一份备份重复恢复复用这一身份（binding 幂等），
+    # 每次导出新备份各自独立。配置包与资产包共用一个 origin。
+    backup_origin_id = new_backup_origin_id()
+
     async with async_session() as db:
+        # 单一一致性读事务：显式 BEGIN 后整次导出（书籍 + 助手 + 配置）读同一
+        # 已提交快照；绝不复制活跃 WAL/主库文件。SQLite 的 pysqlite 驱动对
+        # SELECT 不自动 BEGIN，故显式发起（无写事务时）。
+        from sqlalchemy import text as _sql_text
+
+        connection = await db.connection()
+        if connection.dialect.name == "sqlite":
+            raw_connection = await connection.get_raw_connection()
+            if getattr(raw_connection.driver_connection, "in_transaction", None) is False:
+                await db.execute(_sql_text("BEGIN"))
         # loginless-data-exit：user_id=None → 免登整库无主化（事故场景可能
         # User 行残缺——不再以 User 行存在为前提）；登录态按用户范围不变
         if user_id is None:
@@ -910,29 +958,53 @@ async def export_backup_to_dir(target_dir: str, user_id: str, include_config: bo
             ).all()
         _set(books_total=len(books))
 
+        # 是否含助手记录（manifest 标志）：逐书助手段 + 配置包账号级画像/交互。
+        # 旧包缺该段/标志时导入端不触碰本机助手数据。
+        from backup.assistant_export import has_account_assistant
+
+        assistant_in_config = False
+        if include_config and user_id is not None:
+            assistant_in_config = await has_account_assistant(db, user_id=user_id)
+
         _phase("assets")
         assets_path = target / backup_zip_name()
         part = Path(str(assets_path) + ".part")
+        books_meta: list[dict] = []
+        has_assistant_records = assistant_in_config
         with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as zf:
-            # 包级清单（契约文件：导入端形态探测的锚点）
-            zf.writestr("backup.yaml", _yaml_str({
-                **_contract_header(),
-                "books": [
-                    {"slug": b.slug, "name": b.name, "created_at": b.created_at.isoformat() if b.created_at else None}
-                    for b in books
-                ],
-            }))
             for idx, project in enumerate(books, start=1):
                 prefix = f"projects/{project.slug}/"
                 _phase("assets", project.name)
                 await dump_book_into(zf, db, project, prefix=prefix)
+                book_assistant_present = await _dump_assistant_book(
+                    zf, db, project, prefix=prefix
+                )
+                if book_assistant_present:
+                    has_assistant_records = True
+                books_meta.append({
+                    "slug": project.slug, "name": project.name,
+                    "created_at": project.created_at.isoformat() if project.created_at else None,
+                    "assistant_present": book_assistant_present,
+                })
                 _set(books_done=idx)
+            # 包级清单（契约文件：导入端形态探测的锚点）；写在最后以获得
+            # has_assistant_records（books 顺序/内容与旧版一致，仅追加字段）。
+            zf.writestr("backup.yaml", _yaml_str({
+                **_contract_header(),
+                "backup_origin_id": backup_origin_id,
+                "has_assistant_records": bool(has_assistant_records),
+                "assistant_present": bool(has_assistant_records),
+                "books": books_meta,
+            }))
         part.replace(assets_path)
 
         config_name = None
         if include_config:
             _phase("config")
-            data, config_name = await build_config_package_bytes(db, user_id)
+            data, config_name = await build_config_package_bytes(
+                db, user_id, backup_origin_id=backup_origin_id,
+                book_ids=[b.id for b in books],
+            )
             config_path = target / config_name
             config_part = Path(str(config_path) + ".part")
             config_part.write_bytes(data)

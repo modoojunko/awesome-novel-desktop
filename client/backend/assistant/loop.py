@@ -222,6 +222,41 @@ class LoopResult:
     plan: dict | None = None
 
 
+@dataclass
+class LoopHooks:
+    """可选 durability hooks（c-agent-runtime-sqlite 2.2/2.2a）。
+
+    全部回调都是 awaitable，默认 None＝旧行为逐字节不变。executor 注入后，
+    循环会在**模型请求前**／**顶层工具副作用前**／**下一个 step 前** await 对应
+    回调；回调抛错即中止循环且不再调用模型/工具（fail-closed）。payload 只用于
+    checkpoint 元数据，不写进模型上下文。
+    """
+
+    # 进入下一个 step（含 compact 判定前）：{"runId", "step", "harness"}
+    next_step: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    # 每次模型 chat_stream 请求前（含文本协议重试）：{"runId","step","attempt","harness"}
+    pre_model: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    # 顶层工具实际执行前（gate 放行后）：{"runId","step","tool","args","tool_call_id"}
+    pre_tool: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+
+
+_CAPS_UNSET = object()
+
+
+def resolve_harness(client: Any, *, caps: Any = _CAPS_UNSET) -> str:
+    """native/text 双 harness 选择（与旧 __init__ 内联逻辑完全同源）。"""
+    env = (os.environ.get("ASSISTANT_HARNESS") or "").strip().lower()
+    if env in ("native", "text"):
+        return env
+    if caps is _CAPS_UNSET:
+        caps_fn = getattr(client, "capabilities", None)
+        caps = caps_fn() if callable(caps_fn) else None
+    if caps is not None:
+        return "native" if caps.native_tools else "text"
+    supports = getattr(client, "supports_native_tools", None)
+    return "native" if (supports and supports()) else "text"
+
+
 class AgentLoop:
     """一次执行 = 一次 run() 迭代。事件经 async generator 逐个 yield（SSE 序列化在
     router）；终态（转写/compact/用量）落在实例属性上供调用方取用。"""
@@ -258,6 +293,8 @@ class AgentLoop:
         # env ASSISTANT_HARNESS 可强制）；"native"/"text" 显式钉死。文本协议分支
         # 为降级路径（能力矩阵外供应商），native 为主路径（spike 全过）
         harness: str = "",
+        # c-agent-runtime-sqlite 2.2/2.2a：可选持久检查点回调；None＝旧行为
+        hooks: LoopHooks | None = None,
     ) -> None:
         self.client = client
         # provider 能力描述（c-agent-native-tools）：harness 只读能力位，不认 vendor。
@@ -284,19 +321,24 @@ class AgentLoop:
         self.on_compaction = on_compaction
         self.on_usage = on_usage
         self.context_window = context_window
+        self.hooks = hooks
         # 显式参数 > env 强制 > provider 能力位自动（env 判定在 loop 层做一份——
         # 假客户端没有 capabilities/supports_native_tools 也要能被 env 抬进 native 测试）
-        env = (os.environ.get("ASSISTANT_HARNESS") or "").strip().lower()
         if harness:
             self.harness = harness
-        elif env in ("native", "text"):
-            self.harness = env
-        elif self._caps is not None:
-            self.harness = "native" if self._caps.native_tools else "text"
         else:
-            supports = getattr(client, "supports_native_tools", None)
-            self.harness = "native" if (supports and supports()) else "text"
+            self.harness = resolve_harness(client, caps=self._caps)
         self.result = LoopResult()
+        self._active_run_id = ""
+
+    async def _hook(self, name: str, payload: dict[str, Any]) -> None:
+        """按名 await 可选 hook；抛出的异常原样上抛（调用方 fail-closed）。"""
+        hooks = self.hooks
+        if hooks is None:
+            return
+        fn = getattr(hooks, name, None)
+        if fn is not None:
+            await fn(payload)
 
     # -- 对外主入口 ------------------------------------------------------------
     def _cancelled(self) -> bool:
@@ -333,6 +375,7 @@ class AgentLoop:
         执行（域校验/授权/去重照走），结果回填后模型接管——作家意图不再依赖
         固定话术被模型猜中。None＝纯 agentic（自由输入）。"""
         run_id = uuid.uuid4().hex[:12]
+        self._active_run_id = run_id
         self.result = LoopResult()
         # 工具参数格式重试账（per run，按工具名计数；成功执行/换工具不受影响）
         self._arg_retries: dict[str, int] = {}
@@ -445,13 +488,17 @@ class AgentLoop:
                     "content": f"[tool result] {format_arg_error(tool, violations)}",
                 }
             )
-            for ev in self._arg_error_events(run_id, 1, tool_name, args):
+            for ev in self._arg_error_events(
+                run_id, 1, tool_name, args, tool_call_id=f"{run_id}-prime"
+            ):
                 yield ev
             return
 
         denied_refusal = None
         step_result = None
-        async for kind, payload in self._emit_step(run_id, 1, tool_name, "", args):
+        async for kind, payload in self._emit_step(
+            run_id, 1, tool_name, "", args, tool_call_id=f"{run_id}-prime"
+        ):
             if kind == "event":
                 yield payload
             elif kind == "denied":
@@ -537,7 +584,13 @@ class AgentLoop:
         }
 
     def _arg_error_events(
-        self, run_id: str, step_no: int | str, tool_name: str, args: dict[str, Any]
+        self,
+        run_id: str,
+        step_no: int | str,
+        tool_name: str,
+        args: dict[str, Any],
+        *,
+        tool_call_id: str = "",
     ) -> list[dict[str, Any]]:
         """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。"""
         from assistant.scopes import domain_of_thread
@@ -550,6 +603,7 @@ class AgentLoop:
             "stepId": step_id,
             "tool": tool_name,
             "label": "参数不符合格式",
+            "args": args,
         }
         end: dict[str, Any] = {
             "type": "step_end",
@@ -560,6 +614,9 @@ class AgentLoop:
             "ok": False,
             "args": args,
         }
+        if tool_call_id:
+            start["tool_call_id"] = tool_call_id
+            end["tool_call_id"] = tool_call_id
         if domain:
             start["domain"] = domain
             end["domain"] = domain
@@ -572,6 +629,8 @@ class AgentLoop:
         tool_name: str,
         label: str,
         args: dict[str, Any],
+        *,
+        tool_call_id: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         """工具步共用件：授权梯度→step_start→执行→step_end→artifact→轨迹。
         返回 (result, denied_refusal)；denied_refusal 非 None 表示被拒（调用方回喂）。"""
@@ -602,6 +661,18 @@ class AgentLoop:
             # 停止/打断在 gate 等待后到达：不执行工具，直接收口（步界检查点接力）
             yield ("denied", "已停止——这一步没有执行。")
             return
+        # 顶层工具副作用前 durability checkpoint（2.2）：抛错即不再执行工具。
+        if self.hooks is not None:
+            await self._hook(
+                "pre_tool",
+                {
+                    "runId": run_id,
+                    "step": step_no,
+                    "tool": tool_name,
+                    "args": args,
+                    "tool_call_id": tool_call_id,
+                },
+            )
         self.result.tool_calls += 1
         from assistant.scopes import domain_of_thread
 
@@ -613,7 +684,10 @@ class AgentLoop:
             "stepId": f"{run_id}-{step_no}",
             "tool": tool_name,
             "label": label[:80],
+            "args": args,
         }
+        if tool_call_id:
+            step_start["tool_call_id"] = tool_call_id
         if domain:
             step_start["domain"] = domain
         yield ("event", step_start)
@@ -641,6 +715,8 @@ class AgentLoop:
             "ok": result.ok,  # effect 收集口径：只对成功的写步触发前端刷新（router._consume）
             "args": args,  # effect target 来源（c-agent-nav：effect_target_from 指入参键）
         }
+        if tool_call_id:
+            step_end["tool_call_id"] = tool_call_id
         from assistant.scopes import domain_of_thread
 
         domain = domain_of_thread(str(getattr(self.tool_ctx, "thread", "") or ""))
@@ -676,6 +752,11 @@ class AgentLoop:
                 break
             step_no += 1
             self.result.steps = step_no
+            if self.hooks is not None:
+                await self._hook(
+                    "next_step",
+                    {"runId": run_id, "step": step_no, "harness": "text"},
+                )
 
             # ── compact 判定（估算 tokens ≥ 触发线才做；失败重试一次降 trim）──
             notice = await self._maybe_compact()
@@ -694,6 +775,16 @@ class AgentLoop:
             for attempt in range(1 + retry_left):
                 full_text = ""
                 streamed_upto, frozen = 0, False
+                if self.hooks is not None:
+                    await self._hook(
+                        "pre_model",
+                        {
+                            "runId": run_id,
+                            "step": step_no,
+                            "attempt": attempt + 1,
+                            "harness": "text",
+                        },
+                    )
                 try:
                     async for ev in self.client.chat_stream(
                         model=self.cfg.model_alias,
@@ -931,7 +1022,11 @@ class AgentLoop:
                     }
                 )
                 for ev in self._arg_error_events(
-                    run_id, step_no, action.tool, action.args
+                    run_id,
+                    step_no,
+                    action.tool,
+                    action.args,
+                    tool_call_id=f"{run_id}-{step_no}",
                 ):
                     yield ev
                 if (
@@ -960,7 +1055,12 @@ class AgentLoop:
             denied_refusal = None
             step_result = None
             async for kind, payload in self._emit_step(
-                run_id, step_no, action.tool, action.thought, action.args
+                run_id,
+                step_no,
+                action.tool,
+                action.thought,
+                action.args,
+                tool_call_id=f"{run_id}-{step_no}",
             ):
                 if kind == "event":
                     yield payload
@@ -1015,13 +1115,36 @@ class AgentLoop:
         )
 
         async def _complete(system: str, user_text: str) -> str:
-            return await self.client.chat(
+            if self.hooks is not None:
+                await self._hook(
+                    "pre_model",
+                    {
+                        "runId": self._active_run_id,
+                        "step": self.result.steps,
+                        "attempt": 1,
+                        "harness": self.harness,
+                        "compact": True,
+                    },
+                )
+            # c-agent-runtime-sqlite 2.7：自动压缩也是本 run 的模型调用，同样
+            # 计入 token 预算（usage 由 client 回填；假客户端不回填则计 0）。
+            usage: dict[str, int] = {}
+            text = await self.client.chat(
                 model=self.cfg.model_alias,
                 system=system,
                 messages=[{"role": "user", "content": user_text}],
                 max_tokens=compact_mod.SUMMARY_MAX_TOKENS,
+                usage=usage,
                 operation="assistant_compact",
             )
+            compact_in = int(usage.get("tokens_in") or 0)
+            compact_out = int(usage.get("tokens_out") or 0)
+            if compact_in or compact_out:
+                self.result.tokens_in += compact_in
+                self.result.tokens_out += compact_out
+                if self.on_usage is not None:
+                    await self.on_usage(compact_in, compact_out)
+            return text
 
         async def _build():
             return await compact_mod.build_state(
@@ -1078,6 +1201,11 @@ class AgentLoop:
                 break
             step_no += 1
             self.result.steps = step_no
+            if self.hooks is not None:
+                await self._hook(
+                    "next_step",
+                    {"runId": run_id, "step": step_no, "harness": "native"},
+                )
 
             # compact 判定（native 口径估算：外发窗口带 tool 形态，build_state
             # 的 _render_span/_iter_tool_calls 原生认识 tool_calls/tool 行）
@@ -1100,6 +1228,16 @@ class AgentLoop:
             frozen = False
             stream_done = False
             step_finish = ""
+            if self.hooks is not None:
+                await self._hook(
+                    "pre_model",
+                    {
+                        "runId": run_id,
+                        "step": step_no,
+                        "attempt": 1,
+                        "harness": "native",
+                    },
+                )
             try:
                 async for ev in self._interruptible(
                     self.client.chat_stream(
@@ -1366,7 +1504,13 @@ class AgentLoop:
                             "content": format_arg_error(tool, violations),
                         }
                     )
-                    for ev in self._arg_error_events(run_id, call_step, name, args):
+                    for ev in self._arg_error_events(
+                        run_id,
+                        call_step,
+                        name,
+                        args,
+                        tool_call_id=call_id,
+                    ):
                         yield ev
                     if (
                         self._arg_retries[name] > ARG_RETRY_LIMIT
@@ -1403,7 +1547,7 @@ class AgentLoop:
                 denied_refusal = None
                 step_result = None
                 async for kind, payload in self._emit_step(
-                    run_id, call_step, name, "", args
+                    run_id, call_step, name, "", args, tool_call_id=call_id
                 ):
                     if kind == "event":
                         yield payload

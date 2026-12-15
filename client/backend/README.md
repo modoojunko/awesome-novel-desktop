@@ -84,6 +84,58 @@ client/backend/
 └── tests/               测试
 ```
 
+## 助手同步读侧 API（c-agent-client-sync 2.1/2.2/2.5）
+
+新独立路由前缀 `/api/assistant/v2`（`assistant/agent_sync_router.py`），沿用现有
+`get_current_user` Bearer 鉴权；**不改**旧 `/api/novels/{project_id}/assistant`
+对话路由。全部是只读端点（无命令/清理写入口），契约纯函数在
+`assistant/agent_sync_contract.py`，读 service 在 `assistant/agent_sync_service.py`。
+
+- `GET /books/{novel_id}/threads/{thread_key}/snapshot`：`get_thread_snapshot`
+  原样返回包在 `kind=thread_snapshot`（顶层另带 `cursor`/`scope_cursors`）。
+  `session_id` 省略=current；`limit`（或 `message_limit`）、
+  `messages_before_seq`、`messages_after_seq` 做历史分页；
+  `known_session_cursor` / `known_scope_versions`（JSON 查询参数）或扁平
+  `known_session_seq`/`known_session_id`/`known_*_seq` 触发 `snapshot_required`。
+- `GET /books/{novel_id}/threads/{thread_key}/follow`：SSE 会话 durable 事件。
+  `after_seq` 为已消费游标；`scope_cursors` JSON
+  （`{"user":n,"book":n,"thread":n}`，缺省键 0）时同一流附带三个 scope 事件。
+  SSE 的 `event:` 名与 JSON `kind` 一致：`session_event` / `scope_event` /
+  `heartbeat` / `snapshot_required`。heartbeat 含 `cursor`（客户端会话游标）、
+  `latest_seq`、`run`/`run_id`/`run_status`、`queue_state`/`queue_reason` 与
+  `scope_cursors`。`snapshot_required` 后流结束（客户端重取 snapshot/overview
+  再重连）。**客户端断开只结束只读轮询，绝不改 run/queue/终态**。
+- `GET /sessions/{session_id}/events?after_seq&limit&include_transient`：
+  durable 会话事件增量（`kind=session_events`，`events/next_after_seq/has_more/
+  latest_seq/snapshot_required/reason/cursor`）。
+- `GET /scopes/user/events`、`GET /books/{novel_id}/scopes/book/events`、
+  `GET /books/{novel_id}/scopes/thread/{thread_key}/events`：单 scope 增量。
+- `GET /books/{novel_id}/scopes/events?cursors=...`：2.5 书级多路复用数据集
+  （`kind=book_scope_dataset`，`cursors={"user":n,"book":n,"threads":{"thread_key":n}}`），
+  一次给 user/book/全部 thread scope 的版本（`scope_versions`）与事件页。
+- `GET /books/{novel_id}/overview`：书级 overview（各线程活跃 run、队列摘要、
+  当前会话、scope 版本；`thread_limit`、`known_scope_versions`、
+  `known_thread_versions` JSON 查询参数）。
+
+事件 envelope（snake_case，稳定）：会话事件带 `kind=session_event`、
+`session_id`、`session_seq`、`global_id`、`run_id`、`type`、`payload`、
+`created_at`、`durable`、`cursor={"session_id","session_seq"}`；scope 事件带
+`kind=scope_event`、`scope_type`、`scope_id`、`scope_seq`、`global_id`、
+`type`、`payload`、`created_at`、`durable`、`cursor`，thread scope 另带
+`thread_key`（非 thread scope 为 null）。`global_id` 只是物理主键，不能当游标。
+
+**durable / transient 过滤规则**：`assistant.thinking` 与
+`assistant.text_delta` 是暂态流帧（`TRANSIENT_SESSION_EVENT_TYPES`），会话事件
+接口默认过滤、SSE 不送；它们**不推进 durable 游标**——`next_after_seq` 恒为页内
+最后一条 durable 事件的 `session_seq`（页内无 durable 时保持 `after_seq`），
+所以重连/刷新不会因暂态 seq 出现 gap 或重复回放；尾部只有暂态帧时下次读取会
+重扫这些槽位。除这两个类型外一切类型（含未知、`tool.*`、
+`assistant.attempt_settled`/`assistant.message`、`run.terminal`、`write.effect`）
+默认 durable，**不能丢**。`include_transient=true` 仅供诊断，按原始 seq 分页。
+游标过期/断号/清空返回 `snapshot_required`（reason：`session_cursor_stale` /
+`scope_cursor_stale` / `session_cleared` / `session_unavailable` /
+`thread_cursor_stale`），不返回断片事件。
+
 ## 关键设计
 
 - **六阶段工作流**：init → settings → outline → prompt → write → archive

@@ -172,10 +172,19 @@ async def add_decision(novel_id: str, decision: str, reason: str = "") -> Decisi
     return row
 
 
-async def delete_book_memory(db: AsyncSession, novel_id: str) -> None:
-    """删书级联：清空该书全部 agent 记忆（DB）＋决策档案文件（零孤儿）。"""
+async def delete_book_memory(
+    db: AsyncSession, novel_id: str, *, commit: bool = True
+) -> None:
+    """删书级联：清空该书全部 agent 记忆（DB）＋决策档案文件（零孤儿）。
+
+    ``commit=False`` 供删书路由把清理放进同一事务（由路由随后提交）；
+    默认保持旧调用方的提交语义。
+    """
     await db.execute(sa_delete(BookAgentMemory).where(BookAgentMemory.novel_id == novel_id))
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     try:
         _decisions_path(novel_id).unlink(missing_ok=True)
     except OSError:
