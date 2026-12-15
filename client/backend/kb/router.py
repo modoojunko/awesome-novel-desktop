@@ -1155,15 +1155,16 @@ async def list_instances_api(
     db: Annotated[AsyncSession, Depends(get_db)],
     user: dict = Depends(get_current_user),
 ):
-    from sqlalchemy import select
-
-    from models.kb import KbKnowledgeInstance
-
-    rows = (await db.execute(
-        select(KbKnowledgeInstance)
-        .where(KbKnowledgeInstance.knowledge_id == entry_id)
-        .order_by(KbKnowledgeInstance.sort)
-    )).scalars().all()
+    uid = _user(user)
+    # c-agent-kb-memory 2.3：实例路由按所属 kb_entries 做账号归属校验——跨账号
+    # entry_id 不能读实例（404，不返回内容/空列表冒充成功）。
+    if await get_entry(db, user_id=uid, entry_id=entry_id) is None:
+        return JSONResponse(
+            status_code=404, content={"ok": False, "error": "知识不存在或无权访问"}
+        )
+    rows = await knowledge_service.list_instances(
+        db, knowledge_id=entry_id, user_id=uid
+    )
     return {"ok": True, "data": {"instances": [
         {"id": r.id, "text": r.text, "source_kind": r.source_kind,
          "source_novel": r.source_novel, "source_chapter": r.source_chapter,
@@ -1179,8 +1180,10 @@ async def add_instance_api(
     user: dict = Depends(get_current_user),
     body: dict[str, Any] = Body(...),
 ):
+    uid = _user(user)
+    # 归属校验走 service 同一口径（kb_entries 主键 + user_id）：跨账号 id 不可写。
     inst = await knowledge_service.add_instance(
-        db, knowledge_id=entry_id,
+        db, knowledge_id=entry_id, user_id=uid,
         text=body.get("text", ""),
         source_kind=body.get("source_kind", "拆书"),
         source_novel=body.get("source_novel", ""),
@@ -1188,6 +1191,10 @@ async def add_instance_api(
         quote=body.get("quote", ""),
         sort=body.get("sort", 0),
     )
+    if inst is None:
+        return JSONResponse(
+            status_code=404, content={"ok": False, "error": "知识不存在或无权访问"}
+        )
     return {"ok": True, "instance": {"id": inst.id, "text": inst.text}}
 
 

@@ -8,10 +8,10 @@
 
 ## 2. 知识读写闭环与访问边界
 
-- [ ] 2.1 `kb_search` 返回 id/标题/摘要/来源；`kb_read` 支持 merged/baseline/instance；实例文本可检索（验证：agent 搜索→读取闭环测试）
+- [x] 2.1 `kb_search` 返回 id/标题/摘要/来源；`kb_read` 支持 merged/baseline/instance；实例文本可检索（验证：agent 搜索→读取闭环测试）
 - [ ] 2.2 修 `kb_create_entry`（真实返回实体、先校验后提交、失败不落库）与 `kb_update_entry`（rev/版本）；写/更新/撤销走统一 effect（验证：失败/重试/版本冲突测试）
-- [ ] 2.3 实例路由与服务 join 归属校验；官方层/账号/书级门禁在服务层执行；跨账号/跨书 404（验证：权限矩阵 + IDOR 回归）
-- [ ] 2.4 将检索/写入工具接入 `assistant-policy` 的 feature/域/授权矩阵（验证：策略矩阵测试）
+- [x] 2.3 实例路由与服务 join 归属校验；官方层/账号/书级门禁在服务层执行；跨账号/跨书 404（验证：权限矩阵 + IDOR 回归）
+- [x] 2.4 将检索/写入工具接入 `assistant-policy` 的 feature/域/授权矩阵（验证：策略矩阵测试）
 
 ## 3. 记忆与画像
 

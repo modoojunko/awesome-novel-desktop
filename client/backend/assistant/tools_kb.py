@@ -17,48 +17,148 @@ from assistant.tools import Tool, ToolContext, ToolResult, _clip, _jsonable
 _KB_ITEM_BUDGET = 500
 
 
-async def _kb_search(ctx: ToolContext, q: str = "", genre: str = "", concept: str = "") -> ToolResult:
-    """按关键词/题材/概念检索知识库条目（只读；官方层需 kb-official）。"""
+async def _kb_search(
+    ctx: ToolContext, q: str = "", genre: str = "", concept: str = "",
+    cursor: str = "", limit: int = 10,
+) -> ToolResult:
+    """按关键词/题材/概念检索知识库（只读；官方层需 kb-official）。
+
+    c-agent-kb-memory 2.1：走 KnowledgeService 合并域（账号/书级副本/实例/官方
+    baseline+overlay），返回稳定 entry_id、标题、摘要、来源；cursor 绑定检索
+    revision，翻页期间数据变化会要求从第一页重查，不静默跳行。
+    """
     from auth_local.deps import ai_access_granted
     from db import async_session
-    from kb.router import _entry_dict
-    from kb.service import list_entries
+    from kb.knowledge_service import (
+        KnowledgeCursorInvalid,
+        KnowledgeRevisionChanged,
+        KnowledgeService,
+    )
+    from migration.fts_index import FtsIndexNeedsRebuild
 
-    async with async_session() as session:
-        entries, _cursor = await list_entries(
-            session,
-            user_id=ctx.user_id,
-            genre=str(genre or "").strip(),
-            concept=str(concept or "").strip(),
-            q=str(q or "").strip(),
-            limit=10,
-            include_baseline=ai_access_granted("kb-official"),
-        )
-    if not entries:
-        return ToolResult(ok=True, summary="（知识库没有匹配的条目）")
+    try:
+        limit = max(1, min(int(limit or 10), 30))
+    except (TypeError, ValueError):
+        limit = 10
+    try:
+        async with async_session() as session:
+            page = await KnowledgeService(session, user_id=ctx.user_id).search(
+                str(q or "").strip(),
+                genre=str(genre or "").strip(),
+                concept=str(concept or "").strip(),
+                novel_id=str(getattr(ctx, "novel_id", "") or ""),
+                include_baseline=ai_access_granted("kb-official"),
+                limit=limit,
+                cursor=str(cursor or "").strip(),
+            )
+    except (KnowledgeRevisionChanged, KnowledgeCursorInvalid) as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    except FtsIndexNeedsRebuild as exc:
+        return ToolResult(ok=False, summary=str(exc))
+
+    meta = {
+        "entry_ids": [h.entry_id for h in page.items],
+        "sources": [h.source for h in page.items],
+        "next_cursor": page.next_cursor,
+        "revision": page.revision,
+    }
+    if not page.items:
+        return ToolResult(ok=True, summary="（知识库没有匹配的条目）", meta=meta)
     lines = []
-    for e in entries:
-        it = _entry_dict(e)
-        lines.append(
-            f"- [{it.get('genre')}/{it.get('concept')}] {it.get('title') or it.get('id')}"
-            f"（{_clip(str(it.get('instruction') or ''), 120)}）"
+    for h in page.items:
+        line = (
+            f"- id={h.entry_id} source={h.source} "
+            f"title={h.title or '（无标题）'}"
         )
-    return ToolResult(ok=True, summary=_clip("\n".join(lines), _KB_ITEM_BUDGET * 2))
+        if h.genre or h.concept:
+            line += f"｜{h.genre}/{h.concept}"
+        if h.when:
+            line += f"｜适用条件={json.dumps(h.when, ensure_ascii=False)}"
+        if h.parent_entry_id:
+            line += f"｜所属条目={h.parent_entry_id}"
+        line += f"｜摘要：{_clip(str(h.summary or ''), 120)}"
+        lines.append(line)
+    if page.next_cursor:
+        lines.append(
+            "（还有更多结果：用同一组查询参数并传 "
+            f"cursor={page.next_cursor} 再调 kb_search 继续）"
+        )
+    return ToolResult(
+        ok=True, summary=_clip("\n".join(lines), _KB_ITEM_BUDGET * 3), meta=meta,
+    )
 
 
-async def _kb_read(ctx: ToolContext, entry_id: str) -> ToolResult:
-    """读一条知识库条目全文。"""
+async def _kb_read(ctx: ToolContext, entry_id: str, scope: str = "merged") -> ToolResult:
+    """读一条知识条目/实例全文（只读）。
+
+    scope（c-agent-kb-memory 2.1）：
+    - merged（默认）：账号条目 / 本书书级副本 / 实例 / 官方 baseline+overlay
+      （官方层按 kb-official 档位门禁；overlay 生效）；
+    - baseline：只读实时官方基线条目（含当前用户 overlay；需 kb-official）；
+    - instance：按 kb_search 返回的实例 id 读实例正文（join 所属条目校验）。
+    返回 JSON（含 id/entry_id/source/title/instruction/when/payload…）；不存在或
+    跨账号/跨书 id 一律「不存在或无权访问」，不泄露内容。
+    """
+    from auth_local.deps import ai_access_granted
     from db import async_session
-    from kb.router import _entry_dict
-    from kb.service import get_entry
+    from kb.knowledge_service import KnowledgeService
 
     entry_id = str(entry_id or "").strip()
+    scope = str(scope or "merged").strip().lower()
+    if not entry_id:
+        return ToolResult(ok=False, summary="缺少 entry_id。")
+    if scope not in ("merged", "baseline", "instance"):
+        return ToolResult(
+            ok=False, summary="scope 只支持 merged / baseline / instance。"
+        )
+    entitled = bool(ai_access_granted("kb-official"))
     async with async_session() as session:
-        entry = await get_entry(session, user_id=ctx.user_id, entry_id=entry_id)
-    if entry is None:
-        return ToolResult(ok=False, summary=f"条目不存在：{entry_id}")
-    data = _entry_dict(entry)
-    return ToolResult(ok=True, summary=_clip(json.dumps(data, ensure_ascii=False, default=str), _KB_ITEM_BUDGET * 2))
+        svc = KnowledgeService(session, user_id=ctx.user_id)
+        rec = None
+        if scope == "baseline":
+            if not entitled:
+                return ToolResult(
+                    ok=False,
+                    summary="官方写作知识库是 PRO 档（kb-official）能力；当前账号无权读取，升级后可查看。",
+                )
+            rec = await svc.read(
+                entry_id, include_baseline=True, sources=("baseline", "overlay")
+            )
+        elif scope == "instance":
+            rec = await svc.read(
+                entry_id,
+                novel_id=str(getattr(ctx, "novel_id", "") or ""),
+                include_baseline=entitled,
+                sources=("instance",),
+            )
+        else:
+            rec = await svc.read(
+                entry_id,
+                novel_id=str(getattr(ctx, "novel_id", "") or ""),
+                include_baseline=entitled,
+            )
+            if rec is None and not entitled:
+                # 不泄露官方内容，但把「存在但需升级」与「真不存在」分开。
+                official = await svc.read(
+                    entry_id, include_baseline=True,
+                    sources=("baseline", "overlay"),
+                )
+                if official is not None:
+                    return ToolResult(
+                        ok=False,
+                        summary="该条目属于官方写作知识库（kb-official）；升级后可查看，当前未返回内容。",
+                    )
+    if rec is None:
+        return ToolResult(ok=False, summary=f"条目不存在或无权访问：{entry_id}")
+    data = rec.as_dict()
+    data["id"] = rec.entry_id
+    return ToolResult(
+        ok=True,
+        summary=_clip(
+            json.dumps(data, ensure_ascii=False, default=str),
+            _KB_ITEM_BUDGET * 3,
+        ),
+    )
 
 
 async def _kb_create_entry(
@@ -604,9 +704,14 @@ KB_TOOLS: tuple[Tool, ...] = (
                 "q": {"type": "string", "description": "关键词"},
                 "genre": {"type": "string", "description": "题材（可空）"},
                 "concept": {"type": "string", "description": "概念（可空）"},
+                "cursor": {"type": "string", "description": "分页游标（上一页回执里的 cursor；同查询使用）"},
+                "limit": {"type": "integer", "description": "返回条数（默认10，最多30）"},
             },
         },
-        description="检索作家的知识库条目（按关键词/题材/概念；只读）。",
+        description=(
+            "检索知识库（账号/本书书级副本/实例/官方基线合并域；只读）。"
+            "每条返回 id、标题、摘要与来源 source；多页时用回执里的 cursor 继续。"
+        ),
         fn=_kb_search,
     ),
     Tool(
@@ -615,11 +720,19 @@ KB_TOOLS: tuple[Tool, ...] = (
         parameters={
             "type": "object",
             "properties": {
-                "entry_id": {"type": "string", "description": "条目 id"},
+                "entry_id": {"type": "string", "description": "条目/实例 id（从 kb_search 结果取）"},
+                "scope": {
+                    "type": "string",
+                    "enum": ["merged", "baseline", "instance"],
+                    "description": "merged=合并域（默认）；baseline=只读官方基线；instance=按实例 id 读实例",
+                },
             },
             "required": ["entry_id"],
         },
-        description="读一条知识库条目全文（只读）。",
+        description=(
+            "读一条知识条目/实例全文（只读）。scope=merged 读账号/本书书级副本/实例/"
+            "官方合并域，baseline 只读官方基线（需 kb-official），instance 按实例 id 读实例正文。"
+        ),
         fn=_kb_read,
     ),
     Tool(

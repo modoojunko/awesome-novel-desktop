@@ -469,28 +469,39 @@ class KnowledgeService:
     async def read(
         self, entry_id: str, *, novel_id: str = "", include_baseline: bool = False,
         include_material: bool = False,
+        sources: tuple[str, ...] | list[str] | None = None,
     ) -> KnowledgeRecord | None:
         """按稳定 entry_id 回读全文：account / book / baseline(overlay) / instance。
 
         归属校验在 SQL 层：account 限 user_id；book 限 user_id + novel_id；
         instance join 所属 kb_entries 限 user_id；baseline 需显式
         include_baseline，并套用当前用户 hide/edit overlay。
+
+        ``sources`` 可把查找域收窄（如 ``("baseline","overlay")`` 只读官方层、
+        ``("instance",)`` 只按实例 id 读）；不给＝合并域。调用方仍需按档位
+        传 ``include_baseline``（实时官方门禁不在本门面里判档位）。
         """
         eid = str(entry_id or "").strip()
         if not eid:
             return None
+        allowed = (
+            set(sources) if sources else set(_ALLOWED_SOURCES)
+        ) & set(_ALLOWED_SOURCES)
+        if not allowed:
+            return None
         origin = "" if include_material else " AND origin <> 'material'"
-        row = (await self.db.execute(text(
-            "SELECT id, user_id, genre, concept, concept_id, title, instruction, "
-            "definition, example, negative_example, payload_json, when_json, rev, "
-            "version, src_kind, src_key, updated_at FROM kb_entries "
-            "WHERE id = :id AND user_id = :uid AND status = 'active' "
-            f"AND archived_at IS NULL{origin}"
-        ), {"id": eid, "uid": self.user_id})).mappings().first()
-        if row is not None:
-            return self._record_from_row(row, source="account")
+        if "account" in allowed:
+            row = (await self.db.execute(text(
+                "SELECT id, user_id, genre, concept, concept_id, title, instruction, "
+                "definition, example, negative_example, payload_json, when_json, rev, "
+                "version, src_kind, src_key, updated_at FROM kb_entries "
+                "WHERE id = :id AND user_id = :uid AND status = 'active' "
+                f"AND archived_at IS NULL{origin}"
+            ), {"id": eid, "uid": self.user_id})).mappings().first()
+            if row is not None:
+                return self._record_from_row(row, source="account")
 
-        if novel_id:
+        if novel_id and "book" in allowed:
             brow = (await self.db.execute(text(
                 "SELECT id, novel_id, user_id, genre, concept, concept_id, title, "
                 "instruction, definition, example, negative_example, payload_json, "
@@ -501,18 +512,20 @@ class KnowledgeService:
             if brow is not None:
                 return self._record_from_row(brow, source="book", novel_id=novel_id)
 
-        irow = (await self.db.execute(text(
-            "SELECT i.id AS instance_id, i.knowledge_id AS parent_entry_id, "
-            "i.text, i.quote, i.fields_json, i.source_kind AS instance_source_kind, "
-            "i.source_novel, i.source_chapter, i.updated_at AS instance_updated_at, "
-            "e.id, e.user_id, e.genre, e.concept, e.concept_id, e.title, "
-            "e.instruction, e.definition, e.example, e.negative_example, "
-            "e.payload_json, e.when_json, e.rev, e.version, e.src_kind, e.src_key, "
-            "e.updated_at FROM kb_knowledge_instances i "
-            "JOIN kb_entries e ON e.id = i.knowledge_id "
-            "WHERE i.id = :id AND e.user_id = :uid AND e.status = 'active' "
-            f"AND e.archived_at IS NULL{origin.replace('origin', 'e.origin')}"
-        ), {"id": eid, "uid": self.user_id})).mappings().first()
+        irow = None
+        if "instance" in allowed:
+            irow = (await self.db.execute(text(
+                "SELECT i.id AS instance_id, i.knowledge_id AS parent_entry_id, "
+                "i.text, i.quote, i.fields_json, i.source_kind AS instance_source_kind, "
+                "i.source_novel, i.source_chapter, i.updated_at AS instance_updated_at, "
+                "e.id, e.user_id, e.genre, e.concept, e.concept_id, e.title, "
+                "e.instruction, e.definition, e.example, e.negative_example, "
+                "e.payload_json, e.when_json, e.rev, e.version, e.src_kind, e.src_key, "
+                "e.updated_at FROM kb_knowledge_instances i "
+                "JOIN kb_entries e ON e.id = i.knowledge_id "
+                "WHERE i.id = :id AND e.user_id = :uid AND e.status = 'active' "
+                f"AND e.archived_at IS NULL{origin.replace('origin', 'e.origin')}"
+            ), {"id": eid, "uid": self.user_id})).mappings().first()
         if irow is not None:
             rec = self._record_from_row(irow, source="instance")
             rec.entry_id = str(irow.get("instance_id") or eid)
@@ -527,7 +540,7 @@ class KnowledgeService:
             rec.novel_id = ""
             return rec
 
-        if include_baseline:
+        if include_baseline and allowed & {"baseline", "overlay"}:
             base = (await self.db.execute(text(
                 "SELECT entry_id, src_key, genre, concept, title, instruction, "
                 "payload_json, when_json, example, published_at "
@@ -548,6 +561,8 @@ class KnowledgeService:
                     instruction = str(overlay.get("content") or "").strip()
                     source = "overlay"
                     overlaid = True
+                if source not in allowed:
+                    return None
                 return KnowledgeRecord(
                     entry_id=str(base["entry_id"]),
                     source=source,
