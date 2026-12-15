@@ -2123,6 +2123,52 @@ def test_only_auth_command_changes_book_grant_and_no_revoke_command():
     assert not any("revoke" in value.lower() for value in event_values)
 
 
+async def _commands_preserve_pending_approval_scenario(factory):
+    """4.5：/new、/compact、continue_one/all、history continue 在活跃/待审批
+    线程上都被守卫拒绝，不改审批状态、不丢 approval 关联事件。"""
+    env = await _seed_approval_env(factory)
+    async with factory() as db:
+        before_events = await _count(db, AgentEvent)
+        cases = (
+            ("guard-new", "new", {"novel_id": "n1", "thread_key": env["thread"]}),
+            ("guard-compact", "compact", {"novel_id": "n1", "thread_key": env["thread"]}),
+            (
+                "guard-continue-one",
+                "continue_one",
+                {"novel_id": "n1", "thread_key": env["thread"]},
+            ),
+            (
+                "guard-continue-all",
+                "continue_all",
+                {"novel_id": "n1", "thread_key": env["thread"]},
+            ),
+            (
+                "guard-history-continue",
+                "continue_session",
+                {"session_id": env["session_id"]},
+            ),
+        )
+        for command_id, command_type, payload in cases:
+            with pytest.raises((cmd.CommandRejectedError, repo.AgentConflictError)):
+                await cmd.dispatch_command(
+                    db,
+                    command_id=command_id,
+                    user_id="u1",
+                    command_type=command_type,
+                    payload=payload,
+                    now=_t(5),
+                )
+            await db.rollback()
+            assert await repo.get_command(db, command_id) is None
+        row = await approval.get_approval(db, env["approval_id"], user_id="u1")
+        assert row is not None and row.status == "pending"
+        assert await _count(db, AgentEvent) == before_events
+
+
+def test_commands_preserve_pending_approval_and_are_guarded(tmp_path):
+    _run(tmp_path, _commands_preserve_pending_approval_scenario)
+
+
 # ── 11. interaction 编辑 / 确认 / 拒绝 / 撤下 ─────────────────────────
 
 

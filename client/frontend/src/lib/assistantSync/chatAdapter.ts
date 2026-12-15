@@ -48,6 +48,7 @@ import {
   type SessionTransientSlot,
   type TransientAttemptOverlay,
   type TransientTextSegment,
+  type WriteEffectState,
 } from "./reducer";
 
 export type ChatCard = NonNullable<TMessage["cards"]>[number];
@@ -276,6 +277,27 @@ export interface ChatTraceToolCardData {
   apiCalls?: unknown;
 }
 
+/** 4.4：写 effect 的回执卡（绑定 receipt_message_id 上的 tool_result 消息）。 */
+export interface ChatWriteEffectCardData {
+  effectId: string;
+  entityType: string;
+  entityId: string;
+  fieldPath: string;
+  before: JsonValue;
+  after: JsonValue;
+  versionBefore: number | null;
+  versionAfter: number | null;
+  undoable: boolean;
+  receiptMessageId: string | null;
+  undoneAt: string | null;
+  undoReceiptMessageId: string | null;
+  createdAt: string | null;
+  /** 只有可撤销、未撤销、非只读且 v2 已允许动作时才显示撤销按钮。 */
+  canUndo: boolean;
+  readOnly: boolean;
+  domain: string | null;
+}
+
 /** 服务端终态的 notice 卡数据（只给未完成正文加固定“未完成 · …”标记）。
  *  只有 message.status / payload.status 解析出服务端终态时才出现；客户端断线不产生。 */
 export interface ChatTerminalNoticeData {
@@ -378,6 +400,11 @@ export interface ChatViewOptions {
    * 服务端 approval 记录走 approve/deny 命令。默认 false（旧行为不变）。
    */
   allowApprovalActions?: boolean;
+  /**
+   * 4.4：v2 的 cardsReadOnly 不再冻结写 effect 的撤销入口；只有 undoable 且
+   * 未撤销的 effect 才可操作。默认 false（旧行为不变）。
+   */
+  allowEffectActions?: boolean;
 }
 
 export function chatSessionRemountKey(sessionId: string | null): string {
@@ -1014,6 +1041,7 @@ interface ViewCache {
   allowPlanRestart: boolean;
   allowInteractionActions: boolean;
   allowApprovalActions: boolean;
+  allowEffectActions: boolean;
   view: ChatSessionView;
   records: Map<string, CachedMessage>;
 }
@@ -1099,6 +1127,8 @@ function buildViewWithCache(
     readOnly || (cardsReadOnly && options.allowInteractionActions !== true);
   const approvalsReadOnly =
     readOnly || (cardsReadOnly && options.allowApprovalActions !== true);
+  const effectsReadOnly =
+    readOnly || (cardsReadOnly && options.allowEffectActions !== true);
   const isCurrent = Boolean(session?.isCurrent);
   const run = session?.run ?? null;
   const runActive = Boolean(run && isActiveRunStatus(run.status));
@@ -1118,6 +1148,47 @@ function buildViewWithCache(
 
   const messageById = new Map<string, AgentMessage>();
   for (const m of session?.messages ?? []) messageById.set(m.id, m);
+
+  // 4.4：effect 以 receipt_message_id 回到对应 tool_result 回执；找不到回执
+  // 的 effect 作为独立卡保留（事件先到/receipt 尚未回读时仍可撤销）。
+  const effectByMessage = new Map<string, WriteEffectState[]>();
+  const standaloneEffects: WriteEffectState[] = [];
+  for (const effect of Object.values(state.writeEffects ?? {})) {
+    if (session && effect.sessionId !== session.id) continue;
+    const target = effect.receiptMessageId
+      ? messageById.get(effect.receiptMessageId)?.id
+      : undefined;
+    if (target) {
+      const list = effectByMessage.get(target) ?? [];
+      list.push(effect);
+      effectByMessage.set(target, list);
+    } else {
+      standaloneEffects.push(effect);
+    }
+  }
+  const effectCardData = (effect: WriteEffectState): ChatWriteEffectCardData => ({
+    effectId: effect.id,
+    entityType: effect.entityType,
+    entityId: effect.entityId,
+    fieldPath: effect.fieldPath,
+    before: effect.before,
+    after: effect.after,
+    versionBefore: effect.versionBefore,
+    versionAfter: effect.versionAfter,
+    undoable: effect.undoable,
+    receiptMessageId: effect.receiptMessageId,
+    undoneAt: effect.undoneAt,
+    undoReceiptMessageId: effect.undoReceiptMessageId,
+    createdAt: effect.createdAt,
+    canUndo: effect.undoable && !effect.undoneAt && !effectsReadOnly,
+    readOnly: effectsReadOnly,
+    domain:
+      effect.entityType === "volume"
+        ? "volumes"
+        : effect.entityType === "kb_entry"
+          ? "kb"
+          : null,
+  });
 
   // 3.11：session.plan 只指向最新计划；旧 run 的计划快照 artifact 仍要作为只读
   // 历史卡保留（新 run 独立新计划）。排除与当前计划等价的 artifact，避免双卡。
@@ -1255,6 +1326,7 @@ function buildViewWithCache(
     const approvals = approvalByMessage.get(message.id) ?? [];
     const interactions = interactionByMessage.get(message.id) ?? [];
     const artifacts = artifactByMessage.get(message.id) ?? [];
+    const writeEffects = effectByMessage.get(message.id) ?? [];
     const attachedPlan =
       plan && planMessageId === message.id && session?.plan ? session.plan : null;
     const transient = candidateByMessage.get(message.id) ?? [];
@@ -1267,12 +1339,14 @@ function buildViewWithCache(
       ...approvals,
       ...interactions,
       ...artifacts,
+      ...writeEffects,
       attachedPlan,
       ...transient.flatMap((c) => c.sourceRefs),
       readOnly,
       cardsReadOnly,
       interactionsReadOnly,
       approvalsReadOnly,
+      effectsReadOnly,
       projectId ?? null,
       historyBeforeSeq ?? null,
       run?.id ?? null,
@@ -1293,6 +1367,13 @@ function buildViewWithCache(
     const chatMessage = take(message.id, inputs, () => {
       const cards: ChatCard[] = [...processCardsForMessage(message)];
       if (isToolLikeMessage(message)) cards.push(...toolMessageCards(message));
+      for (const effect of writeEffects) {
+        cards.push({
+          code: "write_effect",
+          id: `effect-${effect.id}`,
+          data: effectCardData(effect),
+        });
+      }
       if (liveThinking) {
         cards.push({
           code: "trace_thinking",
@@ -1793,6 +1874,41 @@ function buildViewWithCache(
     );
   }
 
+  for (const effect of standaloneEffects) {
+    const id = `adapter:write-effect:${effect.id}`;
+    const inputs: unknown[] = [effect, effectsReadOnly, projectId ?? null];
+    built.push(
+      take(id, inputs, () => ({
+        id,
+        role: "assistant",
+        content: "",
+        msgStatus: "finished",
+        ...(readOnly ? { history: true } : {}),
+        cards: [
+          {
+            code: "write_effect",
+            id: `effect-${effect.id}`,
+            data: effectCardData(effect),
+          },
+        ],
+        meta: {
+          source: "card",
+          seq: null,
+          kind: "write_effect",
+          status: effect.undoneAt ? "undone" : "active",
+          terminalStatus: null,
+          incomplete: false,
+          incompleteLabel: null,
+          streaming: false,
+          readOnly,
+          requestId: null,
+          runId: effect.runId,
+          attemptId: null,
+        },
+      })),
+    );
+  }
+
   const terminal: ChatTerminalView | null = session?.lastTerminal
     ? {
         runId: session.lastTerminal.runId,
@@ -1840,6 +1956,7 @@ function buildViewWithCache(
         options.allowPlanRestart ?? options.cardsReadOnly !== true,
       allowInteractionActions: options.allowInteractionActions === true,
       allowApprovalActions: options.allowApprovalActions === true,
+      allowEffectActions: options.allowEffectActions === true,
       view,
       records,
     },
@@ -1897,7 +2014,8 @@ export function createChatSessionViewSelector(): ChatSessionViewSelector {
         cache.allowPlanRestart ===
           (options.allowPlanRestart ?? options.cardsReadOnly !== true) &&
         cache.allowInteractionActions === (options.allowInteractionActions === true) &&
-        cache.allowApprovalActions === (options.allowApprovalActions === true);
+        cache.allowApprovalActions === (options.allowApprovalActions === true) &&
+        cache.allowEffectActions === (options.allowEffectActions === true);
       if (same && cache) return cache.view;
       const next = buildViewWithCache(
         state,

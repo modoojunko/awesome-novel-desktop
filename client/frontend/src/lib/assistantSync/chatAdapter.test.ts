@@ -1389,3 +1389,68 @@ describe("3.4 授权卡服务端驱动选项", () => {
     expect(data.stale).toBe(true);
   });
 });
+
+describe("4.4 写 effect 回执卡（receipt_message_id 绑定 + undoable 门）", () => {
+  function withWriteReceipt(): AssistantSyncState {
+    const response = clone(fixture.thread_snapshot);
+    const snap = response.snapshot!;
+    snap.messages.push({
+      id: "m-write", seq: 2, role: "tool", kind: "tool_result",
+      content: "已写入卷名", payload: { tool: "write_volume_fields", ok: true, args: { ref: "vol-1" } },
+      status: "done", run_id: "run-1", attempt_id: null, tool_call_id: "call-1",
+      created_at: "2026-12-15T08:01:00", updated_at: "2026-12-15T08:01:00",
+    });
+    const state = createSyncStateFromThreadSnapshot(response);
+    return applyEvent(state, {
+      kind: "session_event", session_id: "s-current", session_seq: 8,
+      scope_type: null, scope_id: null, scope_seq: null, thread_key: null,
+      global_id: 1008, run_id: "run-1", type: "write.effect",
+      payload: {
+        effect_id: "eff-1", run_id: "run-1", tool_call_id: "call-1",
+        entity_type: "volume", entity_id: "vol-1", field_path: "title",
+        before: "旧卷名", after: "新卷名", version_before: 1, version_after: 2,
+        undoable: true, receipt_message_id: "m-write",
+      },
+      created_at: "2026-12-15T08:01:01", durable: true,
+      cursor: { session_id: "s-current", session_seq: 8 },
+    });
+  }
+
+  it("effect 卡挂在对应 tool_result 回执上；v2 allowEffectActions 才给 canUndo", () => {
+    const state = withWriteReceipt();
+    const blocked = buildChatSessionView(state, "s-current", { cardsReadOnly: true });
+    const blockedCard = blocked.messages.find((m) => m.id === "m-write")?.cards?.find((c) => c.code === "write_effect") as { data: { canUndo: boolean; effectId: string } } | undefined;
+    expect(blockedCard?.data.effectId).toBe("eff-1");
+    expect(blockedCard?.data.canUndo).toBe(false);
+
+    const open = buildChatSessionView(state, "s-current", { cardsReadOnly: true, allowEffectActions: true });
+    const card = open.messages.find((m) => m.id === "m-write")?.cards?.find((c) => c.code === "write_effect") as { data: Record<string, unknown> } | undefined;
+    expect(card?.data).toMatchObject({
+      effectId: "eff-1", entityType: "volume", fieldPath: "title",
+      before: "旧卷名", after: "新卷名", versionBefore: 1, versionAfter: 2,
+      undoable: true, canUndo: true, receiptMessageId: "m-write",
+    });
+  });
+
+  it("不可撤销 effect 不给 canUndo；撤销事件后原回执卡为已撤销", () => {
+    let state = withWriteReceipt();
+    state = { ...state, writeEffects: { "eff-1": { ...state.writeEffects["eff-1"]!, undoable: false } } };
+    const view = buildChatSessionView(state, "s-current", { cardsReadOnly: true, allowEffectActions: true });
+    const card = view.messages.find((m) => m.id === "m-write")?.cards?.find((c) => c.code === "write_effect") as { data: { canUndo: boolean } };
+    expect(card.data.canUndo).toBe(false);
+
+    const undone = applyEvent(withWriteReceipt(), {
+      kind: "session_event", session_id: "s-current", session_seq: 9,
+      scope_type: null, scope_id: null, scope_seq: null, thread_key: null,
+      global_id: 1009, run_id: "run-1", type: "write.effect.undone",
+      payload: { effect_id: "eff-1", undo_of_effect_id: "eff-1", undo_receipt_message_id: "undo-1" },
+      created_at: "2026-12-15T08:02:00", durable: true,
+      cursor: { session_id: "s-current", session_seq: 9 },
+    });
+    const undoneView = buildChatSessionView(undone, "s-current", { cardsReadOnly: true, allowEffectActions: true });
+    const undoneCard = undoneView.messages.find((m) => m.id === "m-write")?.cards?.find((c) => c.code === "write_effect") as { data: { canUndo: boolean; undoneAt: string | null; undoReceiptMessageId: string | null } };
+    expect(undoneCard.data.canUndo).toBe(false);
+    expect(undoneCard.data.undoneAt).toBeTruthy();
+    expect(undoneCard.data.undoReceiptMessageId).toBe("undo-1");
+  });
+});

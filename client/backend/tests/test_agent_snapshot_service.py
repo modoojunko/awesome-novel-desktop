@@ -833,6 +833,73 @@ def test_snapshot_and_overview_cross_user_and_cross_book_isolation(tmp_path):
     _run(tmp_path, _isolation_scenario, name="agent_snapshot_isolation.db")
 
 
+async def _book_grants_snapshot_isolation_scenario(factory):
+    """4.2：书级 grants 跨会话继承、跨书不串、跨账号不可见。"""
+    await _seed_novel(factory, user="u1", novel="n1")
+    await _seed_novel(factory, user="u1", novel="n2")
+    await _seed_novel(factory, user="u2", novel="n3")
+    await _seed_session(factory, novel="n1", thread="tab")
+    await _seed_session(factory, novel="n2", thread="tab")
+    await _seed_session(factory, user="u2", novel="n3", thread="tab")
+    async with factory() as db:
+        await scope.set_book_grant(
+            db, user_id="u1", novel_id="n1", tier="allow_book", now=_t(1)
+        )
+        await db.commit()
+
+    async with factory() as db:
+        first = await snapshot.get_thread_snapshot(
+            db, user_id="u1", novel_id="n1", thread_key="tab"
+        )
+        assert first.snapshot["grants"]["tier"] == "allow_book"
+        assert first.snapshot["grants"]["configured"] is True
+
+        # 新会话（同书、同线程的新 session）读同一个书级 grant——不靠 session meta。
+        new_session = await repo.create_session(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            thread_key="tab",
+            make_current=False,
+            now=_t(2),
+        )
+        await db.commit()
+        new_snapshot = await snapshot.get_thread_snapshot(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            thread_key="tab",
+            session_id=new_session.id,
+        )
+        assert new_snapshot.snapshot["grants"]["tier"] == "allow_book"
+
+        # 同用户另一本书不继承：缺行＝confirm_each。
+        other_book = await snapshot.get_thread_snapshot(
+            db, user_id="u1", novel_id="n2", thread_key="tab"
+        )
+        assert other_book.snapshot["grants"]["tier"] == "confirm_each"
+
+        # 另一账号不能读 u1 的书；u2 自己书的 grant 默认 confirm_each。
+        with pytest.raises(snapshot.SnapshotNotVisibleError):
+            await snapshot.get_thread_snapshot(
+                db, user_id="u1", novel_id="n3", thread_key="tab"
+            )
+        other_user = await snapshot.get_thread_snapshot(
+            db, user_id="u2", novel_id="n3", thread_key="tab"
+        )
+        assert other_user.snapshot["grants"]["tier"] == "confirm_each"
+
+
+def test_book_grants_snapshot_isolation_new_session_inheritance_and_cross_user_book(
+    tmp_path,
+):
+    _run(
+        tmp_path,
+        _book_grants_snapshot_isolation_scenario,
+        name="agent_snapshot_grants_isolation.db",
+    )
+
+
 async def _archived_readonly_scenario(factory):
     await _seed_novel(factory)
     old_sid = await _seed_session(factory, make_current=False)

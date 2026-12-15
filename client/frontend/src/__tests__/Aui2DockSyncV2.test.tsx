@@ -3176,3 +3176,137 @@ describe("Aui2Dock v2 /auth 命令（书级档位与选择器共用）", () => {
     expect(syncRuntimeMock.postCommand).not.toHaveBeenCalled();
   });
 });
+
+// ── c-agent-client-sync 4.4/4.5：write.effect 回执卡、撤销与按域刷新 ─────────
+describe("Aui2Dock v2 写 effect 回执与撤销", () => {
+  function withWriteMessage() {
+    return seedStore((response) => {
+      const m = response.snapshot!.messages[0]!;
+      response.snapshot!.messages.push({
+        ...m,
+        id: "m-write-effect",
+        seq: 2,
+        role: "tool",
+        kind: "tool_result",
+        content: "已写入卷名",
+        payload: { tool: "write_volume_fields", ok: true, args: { ref: "vol-1" } },
+        tool_call_id: "call-write-1",
+        run_id: "run-1",
+        status: "done",
+      });
+    });
+  }
+
+  function writeEffectEvent(store: AssistantSyncStore) {
+    return policySessionEvent(store, "write.effect", {
+      effect_id: "eff-1",
+      run_id: "run-1",
+      tool_call_id: "call-write-1",
+      entity_type: "volume",
+      entity_id: "vol-1",
+      field_path: "title",
+      before: "旧卷名",
+      after: "新卷名",
+      version_before: 1,
+      version_after: 2,
+      undoable: true,
+      receipt_message_id: "m-write-effect",
+    });
+  }
+
+  it("effect 挂在回执消息的 write_effect 卡上；点撤销发 undo_effect(effect_id+expected_version)，成功显示回执", async () => {
+    const store = withWriteMessage();
+    const onEffects = vi.fn();
+    syncRuntimeMock.postCommand.mockResolvedValueOnce({
+      ok: true,
+      command_type: "undo_effect",
+      result: { effect_id: "eff-1", outcome: "undone", receipt_message_id: "undo-msg-1" },
+    } as never);
+    const { rerender } = render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+    );
+    const event = writeEffectEvent(store);
+    act(() => {
+      store.dispatch({ type: "session_event", event });
+    });
+    rerender(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+    );
+    await waitFor(() => expect(screen.getByTestId("write-effect-eff-1")).toBeTruthy());
+    expect(screen.getByTestId("write-effect-eff-1").textContent).toContain("旧卷名");
+    expect(screen.getByTestId("write-effect-eff-1").textContent).toContain("新卷名");
+    expect(screen.getByTestId("write-effect-version-eff-1").textContent).toContain("v2");
+    expect(screen.getByTestId("write-effect-undo-eff-1").textContent).toBe("撤销助手这次更新");
+    await waitFor(() =>
+      expect(onEffects).toHaveBeenCalledWith([{ action: "refresh", domain: "volumes" }]),
+    );
+    fireEvent.click(screen.getByTestId("write-effect-undo-eff-1"));
+    await waitFor(() => expect(syncRuntimeMock.postCommand).toHaveBeenCalled());
+    const command = syncRuntimeMock.postCommand.mock.calls.at(-1)![0] as {
+      command_type: string;
+      payload: Record<string, unknown>;
+    };
+    expect(command.command_type).toBe("undo_effect");
+    expect(command.payload).toMatchObject({ effect_id: "eff-1", expected_version: 2 });
+    await waitFor(() =>
+      expect(screen.getByTestId("write-effect-undone-eff-1").textContent).toContain(
+        "已撤销助手这次更新，字段已恢复为更新前的值。",
+      ),
+    );
+    expect(chatApiState.approveGate).not.toHaveBeenCalled();
+  });
+
+  it("版本冲突不覆盖：显示固定冲突文案与重新载入出口；不可撤销 effect 不显示撤销按钮", async () => {
+    const store = withWriteMessage();
+    const onEffects = vi.fn();
+    syncRuntimeMock.postCommand.mockRejectedValueOnce(
+      Object.assign(new Error("这个字段在你之后又被修改过，不能再撤销这次更新；当前内容没有被覆盖。"), {
+        status: 409,
+        code: "effect_version_conflict",
+        details: { reason: "value_mismatch" },
+      }),
+    );
+    const { rerender } = render(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+    );
+    act(() => {
+      store.dispatch({
+        type: "session_event",
+        event: writeEffectEvent(store),
+      });
+    });
+    rerender(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+    );
+    await waitFor(() => expect(screen.getByTestId("write-effect-undo-eff-1")).toBeTruthy());
+    onEffects.mockClear();
+    fireEvent.click(screen.getByTestId("write-effect-undo-eff-1"));
+    await waitFor(() =>
+      expect(screen.getByTestId("write-effect-error-eff-1").textContent).toContain(
+        "这个字段在你之后又被修改过，不能再撤销这次更新；当前内容没有被覆盖。",
+      ),
+    );
+    const reload = screen.getByTestId("write-effect-reload-eff-1");
+    fireEvent.click(reload);
+    expect(onEffects).toHaveBeenCalledWith([{ action: "refresh", domain: "volumes" }]);
+    // 冲突没有把本地内容或回执卡状态改成已撤销。
+    expect(screen.queryByTestId("write-effect-undone-eff-1")).toBeNull();
+
+    // 新 effect 不可撤销：卡片在，但没有撤销按钮。
+    act(() => {
+      store.dispatch({
+        type: "session_event",
+        event: policySessionEvent(store, "write.effect", {
+          effect_id: "eff-2", entity_type: "volume", entity_id: "vol-2", field_path: "summary",
+          before: "a", after: "b", version_before: 1, version_after: 2,
+          undoable: false, receipt_message_id: "m-write-effect",
+        }),
+      });
+    });
+    rerender(
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+    );
+    await waitFor(() => expect(screen.getByTestId("write-effect-eff-2")).toBeTruthy());
+    expect(screen.queryByTestId("write-effect-undo-eff-2")).toBeNull();
+  });
+});

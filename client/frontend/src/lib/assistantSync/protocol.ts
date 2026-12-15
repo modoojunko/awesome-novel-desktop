@@ -898,6 +898,40 @@ export interface ApprovalEventPayload {
   [key: string]: unknown;
 }
 
+/** c-agent-client-sync 4.4/4.5：成功写 effect 的权威事件（session durable）。 */
+export interface WriteEffectEventPayload {
+  effect_id?: string;
+  run_id?: string | null;
+  tool_call_id?: string | null;
+  entity_type?: string;
+  entity_id?: string;
+  field_path?: string;
+  before?: JsonValue;
+  after?: JsonValue;
+  version_before?: number | null;
+  version_after?: number | null;
+  undoable?: boolean;
+  receipt_message_id?: string | null;
+  [key: string]: unknown;
+}
+
+/** 版本保护撤销成功事件（带撤销回执消息 id / 恢复前后版本）。 */
+export interface WriteEffectUndoneEventPayload {
+  effect_id?: string;
+  undo_of_effect_id?: string;
+  entity_type?: string;
+  entity_id?: string;
+  field_path?: string;
+  restored?: JsonValue;
+  replaced?: JsonValue;
+  version_before?: number | null;
+  version_after?: number | null;
+  effect_version_before?: number | null;
+  effect_version_after?: number | null;
+  undo_receipt_message_id?: string | null;
+  [key: string]: unknown;
+}
+
 export interface InteractionChangedPayload {
   action?: string;
   interaction_id?: string;

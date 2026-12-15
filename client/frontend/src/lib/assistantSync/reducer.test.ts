@@ -1618,3 +1618,128 @@ describe("3.4 授权卡按服务端事件更新", () => {
     expect(afterSuperseded.approvals["ap-new"]!.actionable).toBe(false);
   });
 });
+
+describe("4.4/4.5 write.effect / write.effect.undone 与 undo_effect 回执", () => {
+  function undoReceipt(result: Record<string, unknown>): CommandReceipt {
+    return {
+      ok: true,
+      command_id: "undo-cmd-1",
+      request_id: null,
+      command_type: "undo_effect",
+      type: "undo_effect",
+      user_id: "u1",
+      scope: { novel_id: "n1", thread_key: "tab", session_id: "s-current" },
+      novel_id: "n1",
+      thread_key: "tab",
+      session_id: "s-current",
+      payload: { effect_id: "eff-1" },
+      result,
+      replayed: false,
+      persisted: true,
+      inbox_id: null,
+      run_id: null,
+      message_id: null,
+      assistant_message_id: null,
+      status: null,
+      status_reason: null,
+      dispatch: null,
+      outcome: "undone",
+      applied: false,
+      mapping: {
+        request_id: null,
+        inbox_id: null,
+        run_id: null,
+        message_id: null,
+        assistant_message_id: null,
+      },
+    } as unknown as CommandReceipt;
+  }
+
+  it("write.effect 保存 effectId/实体/field/before/after/版本/undoable/receipt identity", () => {
+    const state = applySessionEvents(freshSnapshotState(), [
+      sessionEvent(8, "write.effect", {
+        effect_id: "eff-1",
+        run_id: "run-1",
+        tool_call_id: "call-1",
+        entity_type: "volume",
+        entity_id: "vol-1",
+        field_path: "title",
+        before: "旧卷名",
+        after: "新卷名",
+        version_before: 2,
+        version_after: 3,
+        undoable: true,
+        receipt_message_id: "receipt-1",
+      }),
+    ]);
+    expect(state.writeEffects["eff-1"]).toMatchObject({
+      id: "eff-1",
+      novelId: "n1",
+      sessionId: "s-current",
+      entityType: "volume",
+      entityId: "vol-1",
+      fieldPath: "title",
+      before: "旧卷名",
+      after: "新卷名",
+      versionBefore: 2,
+      versionAfter: 3,
+      undoable: true,
+      receiptMessageId: "receipt-1",
+      undoneAt: null,
+    });
+    expect(state.sessions["s-current"]!.cursor.session_seq).toBe(8);
+  });
+
+  it("write.effect.undone 标记原 effect；undo_effect 成功回执也立即标已撤销（不依赖事件先到）", () => {
+    const withEffect = applySessionEvents(freshSnapshotState(), [
+      sessionEvent(8, "write.effect", {
+        effect_id: "eff-1", entity_type: "volume", entity_id: "vol-1", field_path: "title",
+        before: "a", after: "b", version_before: 1, version_after: 2,
+        undoable: true, receipt_message_id: "receipt-1",
+      }),
+    ]);
+    const withReceipt = syncReducer(withEffect, {
+      type: "command_receipt",
+      receipt: undoReceipt({ effect_id: "eff-1", outcome: "undone", receipt_message_id: "undo-msg-1", undone_at: "2026-12-16T00:00:00" }),
+    }).state.writeEffects["eff-1"]!;
+    expect(withReceipt.undoneAt).toBe("2026-12-16T00:00:00");
+    expect(withReceipt.undoReceiptMessageId).toBe("undo-msg-1");
+
+    const fromEvent = applySessionEvents(withEffect, [
+      sessionEvent(9, "write.effect.undone", {
+        effect_id: "eff-1", undo_of_effect_id: "eff-1", undo_receipt_message_id: "undo-msg-1",
+        restored: "a", replaced: "b", version_before: 2, version_after: 3,
+      }),
+    ]).writeEffects["eff-1"]!;
+    expect(fromEvent.undoReceiptMessageId).toBe("undo-msg-1");
+    expect(fromEvent.undoneAt).toBeTruthy();
+  });
+
+  it("hydrate_write_effects（页面刷新本机缓存）只补缺、不覆盖已有状态", () => {
+    const base = freshSnapshotState();
+    const persisted = {
+      id: "eff-persist", novelId: "n1", sessionId: "s-current", runId: "run-1",
+      toolCallId: "call-1", entityType: "volume", entityId: "vol-1", fieldPath: "title",
+      before: "a", after: "b", versionBefore: 1, versionAfter: 2, undoable: true,
+      receiptMessageId: "m1", createdAt: "2026-12-16T00:00:00", undoneAt: null,
+      undoReceiptMessageId: null,
+    };
+    const hydrated = syncReducer(base, { type: "hydrate_write_effects", effects: [persisted] });
+    expect(hydrated.state.writeEffects["eff-persist"]).toMatchObject({ versionAfter: 2, receiptMessageId: "m1" });
+    const again = syncReducer(hydrated.state, {
+      type: "hydrate_write_effects",
+      effects: [{ ...persisted, versionAfter: 999 }],
+    });
+    expect(again.state.writeEffects["eff-persist"]!.versionAfter).toBe(2);
+  });
+
+  it("非 undo_effect 回执或未带 effect 的事件不误生成 effect / 已撤销状态", () => {
+    const base = freshSnapshotState();
+    const noEffect = syncReducer(base, {
+      type: "command_receipt",
+      receipt: { ...undoReceipt({ effect_id: "eff-1", outcome: "undone" }), command_type: "approve", type: "approve" },
+    }).state;
+    expect(noEffect.writeEffects).toEqual({});
+    expect(syncReducer(base, { type: "session_event", event: sessionEvent(8, "write.effect", { entity_type: "volume" }) }).state.writeEffects).toEqual({});
+  });
+});

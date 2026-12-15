@@ -91,6 +91,8 @@ import type {
   TransientFrame,
   AccountStateChangedPayload,
   ProfilePausedChangedPayload,
+  WriteEffectEventPayload,
+  WriteEffectUndoneEventPayload,
 } from "./protocol";
 import {
   ACCOUNT_CLEANUP_STATUSES,
@@ -236,6 +238,27 @@ export interface SessionPolicyGateState {
   createdAt: string | null;
 }
 
+/** c-agent-client-sync 4.4：服务端写 effect（撤销依据）在 store 的权威投影。 */
+export interface WriteEffectState {
+  id: string;
+  novelId: string;
+  sessionId: string;
+  runId: string | null;
+  toolCallId: string | null;
+  entityType: string;
+  entityId: string;
+  fieldPath: string;
+  before: JsonValue;
+  after: JsonValue;
+  versionBefore: number | null;
+  versionAfter: number | null;
+  undoable: boolean;
+  receiptMessageId: string | null;
+  createdAt: string | null;
+  undoneAt: string | null;
+  undoReceiptMessageId: string | null;
+}
+
 export interface SessionSyncState {
   id: string;
   novelId: string;
@@ -320,6 +343,8 @@ export interface AssistantSyncState {
   transient: Record<string, SessionTransientSlot>;
   /** request_id（缺省 command_id）→ 最近一次命令收据（3.6 完整语义后续做）。 */
   receipts: Record<string, CommandReceipt>;
+  /** 4.4：effect_id → 服务端写 effect（before/after/version/undoable/receipt）。 */
+  writeEffects: Record<string, WriteEffectState>;
 }
 
 // ── action 类型 ───────────────────────────────────────────────────────
@@ -349,6 +374,7 @@ export type SyncAction =
   | { type: "heartbeat"; frame: HeartbeatFrame }
   | { type: "snapshot_required"; frame: SnapshotRequiredFrame }
   | { type: "command_receipt"; receipt: CommandReceipt }
+  | { type: "hydrate_write_effects"; effects: WriteEffectState[] }
   | { type: "clear_required" };
 
 export interface SyncTransition {
@@ -468,6 +494,7 @@ export function createEmptySyncState(): AssistantSyncState {
     required: null,
     transient: {},
     receipts: {},
+    writeEffects: {},
   };
 }
 
@@ -1320,6 +1347,108 @@ function applyPolicyGateEvent(
   });
 }
 
+function asNullableNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+function writeEffectFromEvent(
+  prev: AssistantSyncState,
+  event: SessionEventEnvelope,
+  payload: Record<string, unknown>,
+  novelId: string,
+): WriteEffectState | null {
+  const raw = payload as WriteEffectEventPayload;
+  const id = asNullableString(raw.effect_id);
+  if (!id) return null;
+  const existing = prev.writeEffects[id];
+  return {
+    id,
+    novelId,
+    sessionId: event.session_id,
+    runId: asNullableString(raw.run_id) ?? event.run_id ?? null,
+    toolCallId: asNullableString(raw.tool_call_id),
+    entityType: asNullableString(raw.entity_type) ?? "",
+    entityId: asNullableString(raw.entity_id) ?? "",
+    fieldPath: asNullableString(raw.field_path) ?? "",
+    before: (raw.before ?? null) as JsonValue,
+    after: (raw.after ?? null) as JsonValue,
+    versionBefore: asNullableNumber(raw.version_before),
+    versionAfter: asNullableNumber(raw.version_after),
+    undoable: raw.undoable === true,
+    receiptMessageId: asNullableString(raw.receipt_message_id),
+    createdAt: existing?.createdAt ?? event.created_at ?? null,
+    undoneAt: existing?.undoneAt ?? null,
+    undoReceiptMessageId: existing?.undoReceiptMessageId ?? null,
+  };
+}
+
+function applyWriteEffectUndoneEvent(
+  prev: AssistantSyncState,
+  event: SessionEventEnvelope,
+  payload: Record<string, unknown>,
+): AssistantSyncState {
+  const raw = payload as WriteEffectUndoneEventPayload;
+  const id = asNullableString(raw.effect_id) ?? asNullableString(raw.undo_of_effect_id);
+  if (!id) return prev;
+  const existing = prev.writeEffects[id];
+  if (!existing) return prev;
+  const next: WriteEffectState = {
+    ...existing,
+    undoneAt: asNullableString(event.created_at) ?? existing.undoneAt,
+    undoReceiptMessageId:
+      asNullableString(raw.undo_receipt_message_id) ??
+      existing.undoReceiptMessageId,
+  };
+  return { ...prev, writeEffects: { ...prev.writeEffects, [id]: next } };
+}
+
+/** undo_effect 成功回执先于/伴随事件到达时，立即把原 effect 标成已撤销。 */
+export function applyUndoEffectCommandReceipt(
+  effects: AssistantSyncState["writeEffects"],
+  receipt: CommandReceipt,
+): AssistantSyncState["writeEffects"] {
+  const commandType =
+    typeof receipt.command_type === "string"
+      ? receipt.command_type
+      : typeof receipt.type === "string"
+        ? receipt.type
+        : "";
+  if (commandType !== "undo_effect") return effects;
+  const raw = (receipt as unknown as { result?: unknown }).result;
+  const result =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const id =
+    asNullableString(result.effect_id) ??
+    asNullableString((receipt.payload as Record<string, unknown> | undefined)?.effect_id);
+  if (!id) return effects;
+  const existing = effects[id];
+  if (!existing) return effects;
+  const outcome =
+    asNullableString(result.outcome) ??
+    (typeof receipt.outcome === "string" ? receipt.outcome : null);
+  if (outcome !== "undone") return effects;
+  return {
+    ...effects,
+    [id]: {
+      ...existing,
+      undoneAt:
+        asNullableString(result.undone_at) ??
+        existing.undoneAt ??
+        (receipt.created_at as string | undefined) ??
+        null,
+      undoReceiptMessageId:
+        asNullableString(result.receipt_message_id) ??
+        existing.undoReceiptMessageId,
+    },
+  };
+}
+
 function applySessionEventPayload(
   prev: AssistantSyncState,
   event: SessionEventEnvelope,
@@ -1629,6 +1758,16 @@ function applySessionEventPayload(
 
     case "assistant.gate": {
       return applyPolicyGateEvent(prev, session, event, payload);
+    }
+
+    case "write.effect": {
+      const effect = writeEffectFromEvent(prev, event, payload, session.novelId);
+      if (!effect) return prev;
+      return { ...prev, writeEffects: { ...prev.writeEffects, [effect.id]: effect } };
+    }
+
+    case "write.effect.undone": {
+      return applyWriteEffectUndoneEvent(prev, event, payload);
     }
 
     case "interaction.changed": {
@@ -2970,14 +3109,32 @@ export function syncReducer(
       );
       const approvals = applyApprovalCommandReceipt(prev.approvals, receipt);
       const books = applyAuthCommandReceipt(prev.books, receipt);
+      const writeEffects = applyUndoEffectCommandReceipt(
+        prev.writeEffects,
+        receipt,
+      );
       const next: AssistantSyncState = {
         ...prev,
         interactions,
         approvals,
         books,
+        writeEffects,
         receipts: { ...prev.receipts, [key]: receipt },
       };
       return transition(prev, next);
+    }
+
+    case "hydrate_write_effects": {
+      const merged = { ...prev.writeEffects };
+      let changed = false;
+      for (const effect of action.effects) {
+        if (!effect?.id || merged[effect.id]) continue;
+        merged[effect.id] = effect;
+        changed = true;
+      }
+      return changed
+        ? transition(prev, { ...prev, writeEffects: merged })
+        : transition(prev, prev);
     }
 
     case "clear_required": {

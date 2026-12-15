@@ -92,6 +92,7 @@ import type {
   ChatPlanCardData,
   ChatPolicyGateCardData,
   ChatTerminalNoticeData,
+  ChatWriteEffectCardData,
 } from "@/lib/assistantSync/chatAdapter";
 import {
   APPROVAL_RESOLVED_ALREADY_COPY,
@@ -103,6 +104,18 @@ import {
   buildApprovalCommand,
   type ApprovalDecision,
 } from "@/lib/assistantSync/assistantSyncApproval";
+import {
+  buildUndoEffectCommand,
+  classifyUndoEffectFailure,
+  UNDO_EFFECT_SUCCESS_MESSAGE,
+  writeEffectEntityLabel,
+  writeEffectRefreshDomain,
+  type UndoEffectFailure,
+} from "@/lib/assistantSync/assistantSyncEffect";
+import {
+  loadPersistedWriteEffects,
+  savePersistedWriteEffects,
+} from "@/lib/assistantSync/assistantSyncEffectStorage";
 import {
   AUTH_NEXT_RUN_NOTICE,
   AUTH_TIER_OPTIONS,
@@ -212,7 +225,7 @@ const DockCtx = createContext<{
   /** 采纳账登记（同目标新卡到货判 stale 的依据） */
   markAdopted: (cardId: string) => void;
   /** 采纳写回后的域刷新上抛（宿主走 dirty 守卫再重载面板） */
-  refreshDomain?: (domain: "settings" | "chapters" | "volumes") => void;
+  refreshDomain?: (domain: "settings" | "chapters" | "volumes" | "kb") => void;
   /** 简介采纳的流式写回（c-intro-stream-adopt）：宿主把候选正文交给当前简介面板，
    *  面板流式填入输入框、填完再保存；返回落库回执。不在简介面板时返回 null
    *  （卡面回落后台写回+刷新，不阻塞采纳）。 */
@@ -1157,6 +1170,145 @@ function GateCard(props: { data: GateCardViewData; id?: string }) {
           >
             拒绝
           </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 4.4 服务端 write.effect 回执卡：只对 undoable/未撤销 effect 给“撤销助手这次更新”。 */
+function WriteEffectCard({ data }: { data: ChatWriteEffectCardData; id?: string }) {
+  const ctx = useContext(DockCtx);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<UndoEffectFailure | null>(null);
+
+  useEffect(() => {
+    setDone(false);
+    setError(null);
+    setBusy(false);
+  }, [data.effectId]);
+
+  const undone = Boolean(data.undoneAt) || done;
+  const showUndo = data.canUndo && !undone;
+  const effectValue = (value: unknown): string => {
+    if (typeof value === "string") return value;
+    if (value === null || value === undefined) return "（空）";
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch {
+      return String(value);
+    }
+  };
+  const handleUndo = async () => {
+    if (!showUndo || busy) return;
+    if (!ctx?.postCommand) {
+      setError({
+        kind: "failed", code: null, status: null, conflict: false,
+        message: "撤销入口尚未就绪，请稍后重试。",
+      });
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const receipt = await ctx.postCommand(
+        buildUndoEffectCommand(data.effectId, data.versionAfter),
+      );
+      if (!receipt || receipt.ok === false) {
+        throw receipt ?? new Error("撤销没有完成，请稍后重试。");
+      }
+      const result = receipt.result && typeof receipt.result === "object"
+        ? (receipt.result as Record<string, unknown>)
+        : {};
+      const outcome =
+        typeof result.outcome === "string"
+          ? result.outcome
+          : typeof receipt.outcome === "string"
+            ? receipt.outcome
+            : null;
+      if (outcome && outcome !== "undone") {
+        throw Object.assign(new Error("撤销没有完成，请稍后重试。"), {
+          code: outcome,
+        });
+      }
+      setDone(true);
+    } catch (caught) {
+      const failure = classifyUndoEffectFailure(caught);
+      if (failure.kind === "already_undone") setDone(true);
+      setError(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reload = () => {
+    if (data.domain) {
+      ctx?.refreshDomain?.(data.domain as "settings" | "chapters" | "volumes" | "kb");
+    }
+  };
+  return (
+    <div
+      className="cd-card"
+      data-testid={`write-effect-${data.effectId}`}
+      data-effect-id={data.effectId}
+      data-entity-type={data.entityType}
+      data-field-path={data.fieldPath}
+      data-undoable={data.undoable ? "true" : "false"}
+      data-undo-version={data.versionAfter ?? ""}
+      data-receipt-message-id={data.receiptMessageId ?? ""}
+    >
+      <div className="cd-card-head">
+        <b>助手写入了{writeEffectEntityLabel(data.entityType)}</b>
+        <span>{data.fieldPath}</span>
+      </div>
+      <div data-testid={`write-effect-version-${data.effectId}`} className="cd-dim">
+        版本 v{data.versionAfter ?? "?"}（写入前 v{data.versionBefore ?? "?"}）
+      </div>
+      <details data-testid={`write-effect-details-${data.effectId}`}>
+        <summary>查看写入前后</summary>
+        <div data-testid={`write-effect-before-${data.effectId}`}>
+          写入前：{effectValue(data.before)}
+        </div>
+        <div data-testid={`write-effect-after-${data.effectId}`}>
+          写入后：{effectValue(data.after)}
+        </div>
+      </details>
+      {undone ? (
+        <div data-testid={`write-effect-undone-${data.effectId}`}>
+          {done && !data.undoReceiptMessageId ? UNDO_EFFECT_SUCCESS_MESSAGE : "已撤销"}
+        </div>
+      ) : showUndo ? (
+        <button
+          type="button"
+          className="cd-btn"
+          data-testid={`write-effect-undo-${data.effectId}`}
+          disabled={busy}
+          onClick={() => void handleUndo()}
+        >
+          {busy ? "正在撤销…" : "撤销助手这次更新"}
+        </button>
+      ) : null}
+      {data.undoable && !showUndo && !undone && data.readOnly && (
+        <span className="cd-dim">只读 · 这次写入不可操作。</span>
+      )}
+      {!data.undoable && (
+        <span data-testid={`write-effect-not-undoable-${data.effectId}`} className="cd-dim">
+          这次写入不可撤销
+        </span>
+      )}
+      {error && (
+        <div role="alert" data-testid={`write-effect-error-${data.effectId}`} className="cd-interaction-error">
+          <span>{error.message}</span>
+          {error.conflict && (
+            <button
+              type="button"
+              className="cd-btn"
+              data-testid={`write-effect-reload-${data.effectId}`}
+              onClick={reload}
+            >
+              重新载入
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -2151,6 +2303,7 @@ const CARD_REGISTRY = {
   artifact: ArtifactCard,
   gate: GateCard,
   policy_gate: PolicyGateCard,
+  write_effect: WriteEffectCard,
   interaction: InteractionCard,
   terminal_notice: TerminalNoticeCard,
   trace: TraceCard,
@@ -2343,10 +2496,53 @@ export function Aui2Dock({
       allowPlanRestart: true,
       allowInteractionActions: true,
       allowApprovalActions: true,
+      allowEffectActions: true,
     },
   );
   const syncView = syncSessionView.view;
   useChatMessageBridge(apiRef, syncView, syncV2Enabled && syncRuntime.enabled);
+  // 4.4：页面卸载/刷新后仍可从回执撤销——本机缓存只保存 undoable effect 的
+  // 身份/版本/before/after/receipt；服务端仍校验归属与当前版本，不授予授权。
+  useEffect(() => {
+    if (!syncV2Enabled || !syncRuntime.store) return;
+    const persisted = loadPersistedWriteEffects(projectId);
+    if (persisted.length > 0) {
+      syncRuntime.store.dispatch({
+        type: "hydrate_write_effects",
+        effects: persisted,
+      });
+    }
+  }, [syncV2Enabled, projectId, syncRuntime.store]);
+
+  // 4.5：write.effect 事件按域刷新读模型；同一 effect 的写入→撤销各只触发一次。
+  const refreshedWriteEffectRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!syncV2Enabled) return;
+    const effects = Object.values(syncRuntime.state.writeEffects ?? {});
+    const domains = new Set<string>();
+    for (const effect of effects) {
+      const sig = `${effect.id}:${effect.undoneAt ? "undone" : "written"}`;
+      if (refreshedWriteEffectRef.current.has(sig)) continue;
+      refreshedWriteEffectRef.current.add(sig);
+      const domain = writeEffectRefreshDomain(effect.entityType);
+      if (domain) domains.add(domain);
+    }
+    if (domains.size > 0 && onEffects) {
+      onEffects(
+        [...domains].map((domain) => ({ action: "refresh", domain })),
+      );
+    }
+  }, [syncV2Enabled, syncRuntime.state.writeEffects, onEffects]);
+
+  // 页面卸载/刷新前的本机 effect 身份缓存（仅当前书，仅 undoable 未撤销项）。
+  useEffect(() => {
+    if (!syncV2Enabled || !syncRuntime.store) return;
+    const latest = syncRuntime.store.getState();
+    savePersistedWriteEffects(
+      projectId,
+      Object.values(latest.writeEffects ?? {}),
+    );
+  }, [syncV2Enabled, projectId, syncRuntime.store, syncRuntime.state.writeEffects]);
   const syncQueueRef = useRef<HTMLDivElement | null>(null);
   /** scope 镜像（开场白取 greeting 用；scope 是内联对象——进 deps 会循环重装载） */
   const scopeRef = useRef(scope);
@@ -2656,7 +2852,7 @@ export function Aui2Dock({
     [projectId, threadUp, markAdopted],
   );
   const refreshDomain = useCallback(
-    (domain: "settings" | "chapters" | "volumes") => {
+    (domain: "settings" | "chapters" | "volumes" | "kb") => {
       onEffects?.([{ action: "refresh", domain }]);
     },
     [onEffects],
