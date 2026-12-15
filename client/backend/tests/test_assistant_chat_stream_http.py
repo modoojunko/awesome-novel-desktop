@@ -867,3 +867,66 @@ def test_write_gate_invalid_field_no_card_and_no_wait(monkeypatch):
     assert result.get("approved") is False
     assert "premise" in str(result.get("refusal") or "")
     assert types.index("gate_result") < types.index("run_end")
+
+
+class _ModelLimitClient(_FakeClient):
+    """带模型级输出上限的假客户端（AIClient.max_output_tokens 同形）。"""
+
+    def __init__(self, limit: int):
+        self.max_output_tokens = limit
+
+
+def test_router_passes_model_output_limit_to_loop_config(monkeypatch):
+    """PR #1209：LoopConfig.step_max_tokens 取当前模型解析上限（非固定 4096）。"""
+    import assistant.router as router_mod
+
+    bid = _mk_book()
+    _patch_loop(
+        monkeypatch,
+        [
+            {"type": "run_start", "runId": "ml1"},
+            {"type": "narration", "text": "好。"},
+            {"type": "run_end", "runId": "ml1", "steps": 0, "toolCalls": 0,
+             "degraded": False, "error": ""},
+        ],
+        client_factory=lambda: _ModelLimitClient(65536),
+    )
+    captured: dict = {}
+    orig_init = router_mod.AgentLoop.__init__
+
+    def _capture_init(self, **kwargs):
+        captured.update(kwargs)
+        orig_init(self, **kwargs)
+
+    monkeypatch.setattr(router_mod.AgentLoop, "__init__", _capture_init)
+    _read_sse(bid, "看看主线")
+
+    assert captured["config"].step_max_tokens == 65536
+
+
+def test_router_defaults_step_max_tokens_when_client_has_no_limit(monkeypatch):
+    """客户端未带模型上限时回落到 32K 默认（旧结构测试桩不破）。"""
+    import assistant.router as router_mod
+
+    monkeypatch.delenv("ASSISTANT_STEP_MAX_TOKENS", raising=False)
+    bid = _mk_book()
+    _patch_loop(
+        monkeypatch,
+        [
+            {"type": "run_start", "runId": "ml2"},
+            {"type": "narration", "text": "好。"},
+            {"type": "run_end", "runId": "ml2", "steps": 0, "toolCalls": 0,
+             "degraded": False, "error": ""},
+        ],
+    )
+    captured: dict = {}
+    orig_init = router_mod.AgentLoop.__init__
+
+    def _capture_init(self, **kwargs):
+        captured.update(kwargs)
+        orig_init(self, **kwargs)
+
+    monkeypatch.setattr(router_mod.AgentLoop, "__init__", _capture_init)
+    _read_sse(bid, "看看主线")
+
+    assert captured["config"].step_max_tokens == 32768

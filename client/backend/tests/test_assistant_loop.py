@@ -957,3 +957,27 @@ async def test_bad_tool_result_envelope_coerced_to_tool_error(monkeypatch):
     step_end = next(e for e in events if e["type"] == "step_end")
     assert step_end["ok"] is False
     assert "格式异常" in step_end["resultNote"]
+
+
+def test_resolve_step_max_tokens_defaults_to_32k_and_uses_model_limit(monkeypatch):
+    """PR #1209：助手单步输出上限按当前模型解析（与写正文同源 32K 默认）。"""
+    monkeypatch.delenv("ASSISTANT_STEP_MAX_TOKENS", raising=False)
+
+    class _NoLimitClient:
+        pass
+
+    class _ModelLimitClient:
+        max_output_tokens = 131072
+
+    assert loop_mod.resolve_step_max_tokens(_NoLimitClient()) == 32768
+    assert loop_mod.resolve_step_max_tokens(_ModelLimitClient()) == 131072
+    assert LoopConfig().step_max_tokens == 32768
+
+
+def test_resolve_step_max_tokens_env_override(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_STEP_MAX_TOKENS", "8192")
+
+    class _ModelLimitClient:
+        max_output_tokens = 131072
+
+    assert loop_mod.resolve_step_max_tokens(_ModelLimitClient()) == 8192

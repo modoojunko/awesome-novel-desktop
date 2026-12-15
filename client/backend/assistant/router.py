@@ -107,7 +107,12 @@ from assistant.context import (
     build_page_note,
     latest_reminder_text,
 )
-from assistant.loop import AgentLoop, LoopConfig, _finalize_plan
+from assistant.loop import (
+    AgentLoop,
+    LoopConfig,
+    _finalize_plan,
+    resolve_step_max_tokens,
+)
 from assistant.prompts import build_system_prompt
 from assistant.tools import PreviewRejected, ToolContext, _clip, get_tool
 from auth_local.deps import ai_access_granted
@@ -795,7 +800,11 @@ async def _stream_chat(
         transcript=transcript,
         tool_ctx=tool_ctx,
         compaction_state=compaction_state,
-        config=LoopConfig(thinking=thinking_override, latest_reminder=latest_reminder),
+        config=LoopConfig(
+            thinking=thinking_override,
+            latest_reminder=latest_reminder,
+            step_max_tokens=resolve_step_max_tokens(client),
+        ),
         on_compaction=_on_compaction,
         on_usage=_on_usage,
         gate_fn=_gate_fn,

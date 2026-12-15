@@ -35,6 +35,7 @@ from ai_client import (
     api_calls_begin,
     api_calls_drain,
 )
+from api_configs.model_limits import DEFAULT_MODEL_OUTPUT_TOKENS
 from assistant import compact as compact_mod
 from assistant.actions import (
     ACT_SENTINEL,
@@ -87,9 +88,30 @@ def _env_int(name: str, default: int) -> int:
 
 WALL_CLOCK_SECONDS = _env_float("ASSISTANT_TURN_DEADLINE", 1800.0)
 STEP_FIRST_CONTENT_TIMEOUT = _env_float("ASSISTANT_STEP_FIRST_CONTENT_TIMEOUT", 90.0)
-# 4096：默认开思考后 reasoning 与动作 JSON 共用 max_tokens——2048 可能被思考吃掉
-# 导致 JSON 截断（c-agent-thinking-bubbles）。env 仍可收紧。
-STEP_MAX_TOKENS = _env_int("ASSISTANT_STEP_MAX_TOKENS", 4096)
+# 单步输出上限：思考与动作 JSON 共用 max_tokens（c-agent-thinking-bubbles）。
+# 默认与写正文同源 32K（ApiConfig.model_output_limits，未显式配置统一 32K）；
+# 具体模型值由 router 经 AIClient.max_output_tokens 解析传入。
+# env ASSISTANT_STEP_MAX_TOKENS 显式设置时优先（运维收紧口）。
+STEP_MAX_TOKENS = _env_int("ASSISTANT_STEP_MAX_TOKENS", DEFAULT_MODEL_OUTPUT_TOKENS)
+
+
+def resolve_step_max_tokens(client: Any) -> int:
+    """助手单步输出上限（PR #1209）：env 显式覆盖 > 当前模型解析值 > 默认 32K。
+
+    与写正文共用模型级输出上限（ApiConfig.model_output_limits）：模型选什么、
+    上限配多少，助手对话同步生效；旧版固定 4096 会把带思考的长工具参数截断。
+    """
+    env_raw = (os.environ.get("ASSISTANT_STEP_MAX_TOKENS") or "").strip()
+    if env_raw:
+        try:
+            env_value = int(env_raw)
+        except ValueError:
+            env_value = 0
+        if env_value > 0:
+            return env_value
+    resolved = int(getattr(client, "max_output_tokens", 0) or 0)
+    return resolved if resolved > 0 else STEP_MAX_TOKENS
+
 
 _RETRY_NUDGE = (
     "刚才那步的格式坏了，重来一次。只写两段：一小段给作家看的话（可以为空），"
