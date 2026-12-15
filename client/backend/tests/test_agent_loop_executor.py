@@ -1094,6 +1094,37 @@ async def _deny_approval_flow_scenario(factory, tmp_path, monkeypatch):
         approval_id = await _wait_for_pending_approval(
             factory, claimed[0].run_id
         )
+        original_get_command = cmd.repo.get_command
+        race_state = {"calls": 0, "raced": False}
+
+        async def racing_get_command(db, command_id):
+            row = await original_get_command(db, command_id)
+            if command_id == "gate-deny-cmd-1":
+                race_state["calls"] += 1
+                # 第 2 次 get_command 在 claim_command 的 SAVEPOINT 内；此时
+                # 另一连接提交（模拟 gate/waiter 落事件），触发 WAL 快照冲突。
+                if race_state["calls"] == 2 and not race_state["raced"]:
+                    race_state["raced"] = True
+                    async with factory() as other:
+                        await repo.append_event(
+                            other,
+                            claimed[0].session_id,
+                            event_type="test.race_writer",
+                            payload_json={"approval_id": approval_id},
+                            user_id="u1",
+                        )
+                        await other.commit()
+            return row
+
+        monkeypatch.setattr(cmd.repo, "get_command", racing_get_command)
+        dispatch_attempts: list[int] = []
+        original_dispatch_once = cmd._dispatch_command_once
+
+        async def counting_dispatch_once(*args, **kwargs):
+            dispatch_attempts.append(1)
+            return await original_dispatch_once(*args, **kwargs)
+
+        monkeypatch.setattr(cmd, "_dispatch_command_once", counting_dispatch_once)
         async with factory() as db:
             receipt = await cmd.dispatch_command(
                 db,
@@ -1107,6 +1138,8 @@ async def _deny_approval_flow_scenario(factory, tmp_path, monkeypatch):
             )
             await db.commit()
             assert receipt.result["status"] == "denied"
+        assert race_state["raced"] is True
+        assert len(dispatch_attempts) >= 2
         record = await asyncio.wait_for(task, 5)
     finally:
         if not task.done():

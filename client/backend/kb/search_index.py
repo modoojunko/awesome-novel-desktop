@@ -51,6 +51,8 @@ _DOMAIN_SOURCES = {
     "book": ("book",),
 }
 
+_FTS_SHADOW_SUFFIXES = ("_data", "_idx", "_content", "_docsize", "_config")
+
 _FTS_COLUMNS = (
     "doc_key", "entry_id", "source", "parent_entry_id", "instance_id", "user_id",
     "novel_id", "genre", "concept", "concept_id", "title", "summary", "when_json",
@@ -607,15 +609,99 @@ def rebuild_kb_fts_connection(con) -> dict:
         raise
 
 
+def _kb_fts_shadow_names() -> tuple[str, ...]:
+    return tuple(f"{KB_FTS_TABLE}{suffix}" for suffix in _FTS_SHADOW_SUFFIXES)
+
+
+def force_remove_kb_fts_vtable_sync(con) -> None:
+    """极端损坏兜底：用 writable_schema 摘掉无法 DROP 的 FTS5 虚表。
+
+    老版本 SQLite 在 shadow 缺失/损坏时可能让常规 ``DROP TABLE`` 报
+    ``vtable constructor failed``；此时同一连接连普通 SQL 都可能无法准备。
+    只删 kb_search_fts 的 sqlite_master 表项（不动计数器/其它表），刷新 schema
+    cookie 后再把残留 shadow 当普通表 DROP（不让页泄漏、避免随后
+    ``PRAGMA integrity_check`` 报 never used）。只用于派生索引，不触碰源表。
+    """
+    row = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (KB_FTS_TABLE,),
+    ).fetchone()
+    if row is not None:
+        con.execute("PRAGMA writable_schema = ON")
+        con.execute(
+            "DELETE FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (KB_FTS_TABLE,),
+        )
+        con.execute("PRAGMA writable_schema = OFF")
+        try:
+            ver = con.execute("PRAGMA schema_version").fetchone()
+            if ver is not None:
+                con.execute(f"PRAGMA schema_version = {int(ver[0]) + 1}")
+        except Exception:  # noqa: BLE001
+            pass
+        con.commit()
+    for name in _kb_fts_shadow_names():
+        try:
+            con.execute(f"DROP TABLE IF EXISTS {quote_ident(name)}")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "event=kb_fts_force_drop_shadow_failed table=%s err=%s", name, exc
+            )
+    con.commit()
+
+
+def force_remove_kb_fts_vtable_for_path(db_path) -> None:
+    """force_remove_kb_fts_vtable_sync 的路径入口（供 async 查询自愈用）。"""
+    import sqlite3
+    from pathlib import Path
+
+    con = sqlite3.connect(str(Path(db_path)), timeout=10)
+    con.execute("PRAGMA busy_timeout=5000")
+    try:
+        force_remove_kb_fts_vtable_sync(con)
+    finally:
+        con.close()
+
+
+def _async_session_db_path(db) -> str | None:
+    """取 async session 绑定的 SQLite 文件路径；内存库/URI 返回 None。"""
+    try:
+        url = getattr(db.get_bind(), "url", None)
+        database = getattr(url, "database", None)
+        if database and database != ":memory:" and not str(database).startswith("file:"):
+            return str(database)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _sync_fail_index(con, exc: Exception) -> None:
     """失败后清掉旧索引并持久 needs_rebuild 状态（尽力而为）。"""
+    cleared = False
     try:
         con.execute(f"DELETE FROM {KB_FTS_TABLE}")
-    except Exception:
+        con.commit()
+        cleared = True
+    except Exception:  # noqa: BLE001 —— 损坏时 DELETE 也可能无法准备
         try:
-            con.execute(f"DROP TABLE IF EXISTS {KB_FTS_TABLE}")
+            con.rollback()
         except Exception:
             pass
+    if not cleared:
+        try:
+            con.execute(f"DROP TABLE IF EXISTS {KB_FTS_TABLE}")
+            con.commit()
+            cleared = True
+        except Exception:  # noqa: BLE001
+            try:
+                con.rollback()
+            except Exception:
+                pass
+    if not cleared:
+        try:
+            force_remove_kb_fts_vtable_sync(con)
+        except Exception as force_exc:  # noqa: BLE001
+            logger.warning("event=kb_fts_sync_force_remove_failed err=%s", force_exc)
     try:
         con.execute(_state_upsert_sql(), {
             "key": KB_FTS_STATE_KEY,
@@ -790,8 +876,8 @@ async def _async_fail_index(db, exc: Exception) -> None:
         await db.rollback()
     except Exception:
         pass
+    # 先把 needs_rebuild 落盘（即使损坏到 DELETE 都失败，也先把门禁关上）。
     try:
-        await db.execute(text(f"DELETE FROM {KB_FTS_TABLE}"))
         await _async_write_state(db, {
             "status": "needs_rebuild", "schema": KB_FTS_SCHEMA,
             "generation": 0, "revision": 0, "domains": {},
@@ -804,6 +890,15 @@ async def _async_fail_index(db, exc: Exception) -> None:
         except Exception:
             pass
         logger.warning("event=kb_fts_async_fail_state err=%s", exc)
+    try:
+        await db.execute(text(f"DELETE FROM {KB_FTS_TABLE}"))
+        await db.commit()
+    except Exception:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        logger.warning("event=kb_fts_async_fail_clear err=%s", exc)
 
 
 async def rebuild_kb_search_index(db) -> dict:
@@ -858,11 +953,17 @@ def _state_diff_domains(state: dict, counters: dict[str, int]) -> list[str]:
 async def _async_quick_objects_ok(db) -> bool:
     from sqlalchemy import text
 
-    names = {str(r) for r in (await db.execute(text(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
-        "('kb_search_fts', 'kb_search_fts_counters', 'app_meta')"
-    ))).scalars().all()}
-    if names != {"kb_search_fts", "kb_search_fts_counters", "app_meta"}:
+    rows = (await db.execute(text(
+        "SELECT name FROM sqlite_master WHERE type = 'table'"
+    ))).scalars().all()
+    names = {str(r) for r in rows}
+    required = {
+        KB_FTS_TABLE, *_kb_fts_shadow_names(),
+        KB_FTS_COUNTERS_TABLE, "app_meta",
+    }
+    if not required <= names:
+        # 虚表/任一 shadow 缺失（如 _config 被删）时 FTS5 在旧 SQLite 上新连接
+        # 直接 vtable constructor failed；不能把它当就绪索引继续查。
         return False
     return await _async_trigger_count(db) == len(_trigger_names())
 
@@ -907,14 +1008,16 @@ async def sync_kb_search_index(db) -> dict:
             doc_count = await _async_doc_count(db)
             if not stale and doc_count == int(state.get("doc_count") or 0):
                 if not await _async_integrity_ok(db):
-                    # 索引损坏（shadow 缺失/被清零）：整库重建，绝不用旧索引。
+                    # 索引损坏（shadow 被清零）：先强摘坏虚表再整库重建，绝不用旧索引。
+                    await hard_reset_kb_search_index(db)
                     return await rebuild_kb_search_index(db)
                 state["revision"] = max(
                     int(state.get("revision") or 0), int(counters.get("revision") or 0)
                 )
                 return state
             if not stale:
-                # 索引行数被外部改动/损坏——整库重建。
+                # 索引行数被外部改动/损坏——先强修再整库重建。
+                await hard_reset_kb_search_index(db)
                 return await rebuild_kb_search_index(db)
             # 增量：只重灌变化了的域。
             for domain in stale:
@@ -934,6 +1037,8 @@ async def sync_kb_search_index(db) -> dict:
             await _async_write_state(db, new_state)
             await db.commit()
             return new_state
+        # 状态缺失/结构缺失（含首次建索引、迁移后）：先 ensure/强修再全量重建。
+        await hard_reset_kb_search_index(db)
         return await rebuild_kb_search_index(db)
     except FtsIndexNeedsRebuild:
         raise
@@ -946,19 +1051,70 @@ async def sync_kb_search_index(db) -> dict:
 
 
 async def hard_reset_kb_search_index(db) -> None:
-    """结构损坏时：整表 DROP 后重建（供 KnowledgeService 查询异常自愈用）。"""
+    """结构损坏时：整表 DROP 后重建（供 KnowledgeService 查询异常自愈用）。
+
+    正常 DROP 成功即可；老版本 SQLite 在 shadow 损坏时会报
+    ``vtable constructor failed`` 导致连 DROP 都无法准备——此时先用独立的
+    sqlite3 连接走 writable_schema 摘掉坏虚表并清残留 shadow（不触碰源表），
+    关闭当前被污染的 session 连接后再 ensure 重建。此函数不抛（失败留给
+    下一次 sync 的 FtsIndexNeedsRebuild 门禁）。
+    """
     from sqlalchemy import text
 
     try:
-        await db.rollback()
-    except Exception:
-        pass
-    try:
-        await db.execute(text(f"DROP TABLE IF EXISTS {KB_FTS_TABLE}"))
-        await db.commit()
-    except Exception:
         try:
             await db.rollback()
         except Exception:
             pass
-    await ensure_kb_search_schema_async(db)
+        dropped = False
+        try:
+            await db.execute(text(f"DROP TABLE IF EXISTS {KB_FTS_TABLE}"))
+            await db.commit()
+            dropped = True
+        except Exception as drop_exc:  # noqa: BLE001
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            logger.warning("event=kb_fts_hard_drop_failed err=%s", drop_exc)
+
+        if not dropped:
+            path = _async_session_db_path(db)
+            if path:
+                try:
+                    import asyncio as _asyncio
+
+                    await _asyncio.to_thread(force_remove_kb_fts_vtable_for_path, path)
+                except Exception as force_exc:  # noqa: BLE001
+                    logger.warning(
+                        "event=kb_fts_force_remove_failed err=%s", force_exc
+                    )
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            try:
+                await db.close()
+            except Exception:
+                pass
+
+        # 明确失效：下一次 sync 必走整库重建，不复用旧 revision/状态。
+        try:
+            await _async_write_state(db, {
+                "status": "needs_rebuild", "schema": KB_FTS_SCHEMA,
+                "generation": 0, "revision": 0, "domains": {},
+                "doc_count": 0, "error": None, "updated_at": _now_iso(),
+            })
+            await db.commit()
+        except Exception:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+        await ensure_kb_search_schema_async(db)
+    except Exception as reset_exc:  # noqa: BLE001 —— 留给下一次 sync 抛可读门禁错误
+        logger.warning("event=kb_fts_hard_reset_failed err=%s", reset_exc)
+        try:
+            await db.rollback()
+        except Exception:
+            pass

@@ -125,6 +125,7 @@ worker 时队列保持 ``queued``（或继承 paused/held），不存在任何�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -1967,7 +1968,7 @@ def _receipt_from_row(
     )
 
 
-async def dispatch_command(
+async def _dispatch_command_once(
     db: AsyncSession,
     *,
     command_id: str,
@@ -2081,56 +2082,48 @@ async def dispatch_command(
     )
     result: dict[str, Any] = {}
     persisted = True
-    try:
-        # 占位、业务写入、结果必须处在同一个 SAVEPOINT 里：本仓 SQLite 驱动
-        # 下 SAVEPOINT 是实际事务边界，失败回滚会同时清掉占位与业务写入，
-        # 不会残留 result_json 为空的命令行（与 interaction command_* 同法）。
-        async with db.begin_nested():
-            try:
-                row, created = await repo.claim_command(
-                    db,
-                    command_id=command_id,
-                    user_id=user_id,
-                    command_type=command_type,
-                    payload_json=args,
-                    novel_id=novel_id,
-                    thread_key=thread_key,
-                    session_id=session_id,
-                )
-            except RepositoryCommandConflictError as exc:
-                raise CommandConflictError(str(exc)) from exc
-            except IntegrityError as exc:
-                raise CommandInProgressError(
-                    "命令正在由另一请求处理，请稍后使用同一 command id 重试。"
-                ) from exc
-            if not created:
-                await _ensure_replay_compatible(
-                    db, row, command_type=command_type, args=args, spec=spec,
-                    user_id=user_id,
-                )
-                return _receipt_from_row(row, args=args, replayed=True)
-            result = _result_dict(await spec.handler(ctx))
-            if receipt_request_id and "request_id" not in result:
-                result["request_id"] = receipt_request_id
-            row_after = await repo.get_command(db, command_id)
-            if row_after is None:
-                if command_type in ACCOUNT_CLEANUP_COMMANDS:
-                    # 成功账号清理已按清理矩阵删除全部 agent_commands（含
-                    # 本次占位）；回执按持久账号状态幂等，不再回写。
-                    persisted = False
-                else:
-                    raise CommandError(
-                        "命令占位在执行中被删除，无法保存幂等结果: " + command_id
-                    )
-            else:
-                await repo.complete_command(db, command_id, result)
-    except OperationalError as exc:
-        text = str(exc).lower()
-        if "locked" in text or "busy" in text:
+    # 占位、业务写入、结果必须处在同一个 SAVEPOINT 里：本仓 SQLite 驱动
+    # 下 SAVEPOINT 是实际事务边界，失败回滚会同时清掉占位与业务写入，
+    # 不会残留 result_json 为空的命令行（与 interaction command_* 同法）。
+    async with db.begin_nested():
+        try:
+            row, created = await repo.claim_command(
+                db,
+                command_id=command_id,
+                user_id=user_id,
+                command_type=command_type,
+                payload_json=args,
+                novel_id=novel_id,
+                thread_key=thread_key,
+                session_id=session_id,
+            )
+        except RepositoryCommandConflictError as exc:
+            raise CommandConflictError(str(exc)) from exc
+        except IntegrityError as exc:
             raise CommandInProgressError(
                 "命令正在由另一请求处理，请稍后使用同一 command id 重试。"
             ) from exc
-        raise
+        if not created:
+            await _ensure_replay_compatible(
+                db, row, command_type=command_type, args=args, spec=spec,
+                user_id=user_id,
+            )
+            return _receipt_from_row(row, args=args, replayed=True)
+        result = _result_dict(await spec.handler(ctx))
+        if receipt_request_id and "request_id" not in result:
+            result["request_id"] = receipt_request_id
+        row_after = await repo.get_command(db, command_id)
+        if row_after is None:
+            if command_type in ACCOUNT_CLEANUP_COMMANDS:
+                # 成功账号清理已按清理矩阵删除全部 agent_commands（含
+                # 本次占位）；回执按持久账号状态幂等，不再回写。
+                persisted = False
+            else:
+                raise CommandError(
+                    "命令占位在执行中被删除，无法保存幂等结果: " + command_id
+                )
+        else:
+            await repo.complete_command(db, command_id, result)
     return CommandReceipt(
         command_id=command_id,
         command_type=command_type,
@@ -2143,6 +2136,55 @@ async def dispatch_command(
         replayed=False,
         persisted=persisted,
     )
+
+
+async def dispatch_command(
+    db: AsyncSession,
+    *,
+    command_id: str,
+    user_id: str,
+    command_type: str,
+    payload: Any = None,
+    now: datetime | None = None,
+    limits: RuntimeLimits | None = None,
+    receipt_request_id: str | None = None,
+) -> CommandReceipt:
+    """统一命令执行入口（幂等 + 同事务占位；见模块 docstring）。
+
+    正常等待审批的 gate 在后台续租/落 gate 事件时，可能与新命令的首个
+    SELECT 交错：SQLite 的延迟事务会先读快照，随后 INSERT 升级写锁时返回
+    ``database is locked``（WAL busy-snapshot，busy_timeout 不会等）。命令若
+    在调用时没有未提交事务（HTTP/worker 的常规新 session），这里有限重试
+    整个 dispatch：回滚到新快照后用**同一 command id** 重放，幂等语义不变；
+    若已有调用方事务或重试仍冲突，维持原有可重试的 CommandInProgressError。
+    """
+    was_idle = not db.in_transaction()
+    max_attempts = 4 if was_idle else 1
+    for attempt in range(max_attempts):
+        try:
+            return await _dispatch_command_once(
+                db,
+                command_id=command_id,
+                user_id=user_id,
+                command_type=command_type,
+                payload=payload,
+                now=now,
+                limits=limits,
+                receipt_request_id=receipt_request_id,
+            )
+        except OperationalError as exc:
+            text_value = str(exc).lower()
+            is_busy = "locked" in text_value or "busy" in text_value
+            if not is_busy:
+                raise
+            if was_idle and attempt < max_attempts - 1:
+                await db.rollback()
+                await asyncio.sleep(0.02 * (attempt + 1))
+                continue
+            raise CommandInProgressError(
+                "命令正在由另一请求处理，请稍后使用同一 command id 重试。"
+            ) from exc
+    raise CommandError("命令分发重试耗尽，请稍后使用同一 command id 重试。")
 
 
 def command_error_to_dict(exc: BaseException) -> dict[str, Any]:

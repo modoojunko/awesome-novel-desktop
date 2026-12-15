@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 import models  # noqa: F401 —— 注册全部模型
@@ -90,9 +91,11 @@ def _entry(user_id: str, title: str, instruction: str, **kw) -> KbEntry:
     )
 
 
-async def _add_entries(user_id: str, specs: list[tuple[str, str]]) -> list[str]:
+async def _add_entries(
+    user_id: str, specs: list[tuple[str, str]], *, session_factory=async_session,
+) -> list[str]:
     ids = []
-    async with async_session() as db:
+    async with session_factory() as db:
         for title, instruction in specs:
             row = _entry(user_id, title, instruction)
             db.add(row)
@@ -100,6 +103,20 @@ async def _add_entries(user_id: str, specs: list[tuple[str, str]]) -> list[str]:
             ids.append(row.id)
         await db.commit()
     return ids
+
+
+def _isolated_db(tmp_path: Path):
+    """独立临时库：破坏性 FTS 测试不得碰会话级共享测试库。"""
+    path = tmp_path / f"kbfts-{uuid.uuid4().hex[:8]}.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def _init():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    _run(_init())
+    return engine, factory, path
 
 
 def test_中文预分词命中长句(uid):
@@ -192,165 +209,216 @@ def test_重建命令与增量写入可见(uid, capsys):
     assert payload["revision"] > rev
 
 
-def test_索引缺失损坏自动重建(uid):
-    async def seed():
-        return await _add_entries(uid, [
-            ("雨巷短打", "两人在雨巷中交手，招式短促凌厉"),
-            ("城门口", "城门口叫卖声此起彼伏"),
-        ])
+def test_索引缺失损坏自动重建(uid, tmp_path):
+    engine, factory, _path = _isolated_db(tmp_path)
+    try:
+        async def seed():
+            return await _add_entries(uid, [
+                ("雨巷短打", "两人在雨巷中交手，招式短促凌厉"),
+                ("城门口", "城门口叫卖声此起彼伏"),
+            ], session_factory=factory)
 
-    ids = _run(seed())
+        ids = _run(seed())
 
-    async def scenario():
-        async with async_session() as db:
-            svc = KnowledgeService(db, user_id=uid)
-            assert {h.entry_id for h in (await svc.search("雨巷")).items} == {ids[0]}
+        async def scenario():
+            async with factory() as db:
+                svc = KnowledgeService(db, user_id=uid)
+                assert {h.entry_id for h in (await svc.search("雨巷")).items} == {ids[0]}
 
-            # 1) 虚表整张缺失
-            await db.execute(text(f"DROP TABLE {KB_FTS_TABLE}"))
-            await db.commit()
-            hits = (await svc.search("雨巷")).items
-            assert [h.entry_id for h in hits] == [ids[0]]
+                # 1) 虚表整张缺失
+                await db.execute(text(f"DROP TABLE {KB_FTS_TABLE}"))
+                await db.commit()
+                hits = (await svc.search("雨巷")).items
+                assert [h.entry_id for h in hits] == [ids[0]]
 
-            # 2) shadow _data 被清零：MATCH 可能静默空集，靠 integrity-check 识别
-            await db.execute(text(
-                f"UPDATE {KB_FTS_TABLE}_data SET block = zeroblob(length(block))"
-            ))
-            await db.commit()
-            hits = (await svc.search("雨巷")).items
-            assert [h.entry_id for h in hits] == [ids[0]]
+                # 2) shadow _data 被清零：MATCH 可能静默空集，靠 integrity-check 识别
+                await db.execute(text(
+                    f"UPDATE {KB_FTS_TABLE}_data SET block = zeroblob(length(block))"
+                ))
+                await db.commit()
+                hits = (await svc.search("雨巷")).items
+                assert [h.entry_id for h in hits] == [ids[0]]
 
-            # 3) shadow 表整张删除
-            await db.execute(text(f"DROP TABLE {KB_FTS_TABLE}_data"))
-            await db.commit()
-            hits = (await svc.search("雨巷")).items
-            assert [h.entry_id for h in hits] == [ids[0]]
+                # 3) shadow 表整张删除
+                await db.execute(text(f"DROP TABLE {KB_FTS_TABLE}_data"))
+                await db.commit()
+                hits = (await svc.search("雨巷")).items
+                assert [h.entry_id for h in hits] == [ids[0]]
 
-            # 4) 状态丢失也自愈
-            await db.execute(text(
-                "DELETE FROM app_meta WHERE key = :k"), {"k": KB_FTS_STATE_KEY})
-            await db.commit()
-            hits = (await svc.search("雨巷")).items
-            assert [h.entry_id for h in hits] == [ids[0]]
+                # 4) 状态丢失也自愈
+                await db.execute(text(
+                    "DELETE FROM app_meta WHERE key = :k"), {"k": KB_FTS_STATE_KEY})
+                await db.commit()
+                hits = (await svc.search("雨巷")).items
+                assert [h.entry_id for h in hits] == [ids[0]]
 
-    _run(scenario())
+        _run(scenario())
+    finally:
+        _run(engine.dispose())
 
 
-def test_重建失败返回可读错误且不返回旧索引(uid, monkeypatch):
-    async def seed():
-        return await _add_entries(uid, [
-            ("星火一", "星火燎原第一式"), ("星火二", "星火燎原第二式"),
-        ])
+def test_配置shadow损坏后自愈且数据库仍完整(uid, tmp_path):
+    """旧版 SQLite 在 _config 缺失/损坏时普通 DROP 也报 vtable constructor failed。
 
-    ids = _run(seed())
+    生产自愈必须能摘掉坏虚表并重建，不能把共享/真实数据库留成 malformed：
+    这里用独立临时库模拟，修完检查 integrity_check=ok 且其它表仍可读。
+    """
+    engine, factory, path = _isolated_db(tmp_path)
+    try:
+        async def scenario():
+            ids = await _add_entries(uid, [
+                ("雨巷短打", "两人在雨巷中交手"),
+            ], session_factory=factory)
+            async with factory() as db:
+                svc = KnowledgeService(db, user_id=uid)
+                assert [h.entry_id for h in (await svc.search("雨巷")).items] == ids
+                # _config 缺失 → 旧 SQLite 上 DROP TABLE 也会 vtable constructor failed
+                await db.execute(text(f"DROP TABLE {KB_FTS_TABLE}_config"))
+                await db.commit()
+                hits = (await svc.search("雨巷")).items
+                assert [h.entry_id for h in hits] == ids
+                # 恢复后普通 SQL 仍可用
+                row = (await db.execute(text("SELECT count(*) FROM app_meta"))).scalar()
+                assert row is not None
 
-    async def warm():
-        async with async_session() as db:
-            svc = KnowledgeService(db, user_id=uid)
-            hits = (await svc.search("星火")).items
-            assert {h.entry_id for h in hits} == set(ids)
+        _run(scenario())
+        con = sqlite3.connect(path)
+        try:
+            assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            tables = {r[0] for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            assert KB_FTS_TABLE in tables
+            assert KB_FTS_TABLE + "_config" in tables
+        finally:
+            con.close()
+    finally:
+        _run(engine.dispose())
 
-    _run(warm())
 
-    async def boom(db, domain):
-        raise RuntimeError("模拟重建失败")
+def test_重建失败返回可读错误且不返回旧索引(uid, monkeypatch, tmp_path):
+    engine, factory, _path = _isolated_db(tmp_path)
+    try:
+        async def seed():
+            return await _add_entries(uid, [
+                ("星火一", "星火燎原第一式"), ("星火二", "星火燎原第二式"),
+            ], session_factory=factory)
 
-    monkeypatch.setattr(search_index, "_async_collect_docs", boom)
+        ids = _run(seed())
 
-    from migration.fts_index import FtsIndexNeedsRebuild
+        async def warm():
+            async with factory() as db:
+                svc = KnowledgeService(db, user_id=uid)
+                hits = (await svc.search("星火")).items
+                assert {h.entry_id for h in hits} == set(ids)
 
-    async def failing():
-        async with async_session() as db:
-            svc = KnowledgeService(db, user_id=uid)
-            # 强制走整库重建路径（状态丢失），此时注入的收集器会失败。
-            await db.execute(text(
-                "DELETE FROM app_meta WHERE key = :k"), {"k": KB_FTS_STATE_KEY})
-            await db.commit()
-            with pytest.raises(FtsIndexNeedsRebuild) as exc:
-                await svc.search("星火")
-            assert "重建" in str(exc.value)
-            state_row = (await db.execute(text(
-                "SELECT value FROM app_meta WHERE key = :k"), {"k": KB_FTS_STATE_KEY}
-            )).first()
-            state = json.loads(state_row[0])
-            assert state["status"] == "needs_rebuild"
-            assert state["error"]
-            # 旧索引已清空：不得有旧行可供返回
-            count = (await db.execute(text(
-                f"SELECT COUNT(*) FROM {KB_FTS_TABLE}"))).scalar()
-            assert count == 0
-            # 再次查询仍是可读错误（不会悄悄返回空列表冒充正常）
-            with pytest.raises(FtsIndexNeedsRebuild):
-                await svc.search("星火")
+        _run(warm())
 
-    _run(failing())
+        async def boom(db, domain):
+            raise RuntimeError("模拟重建失败")
 
-    monkeypatch.undo()
+        monkeypatch.setattr(search_index, "_async_collect_docs", boom)
 
-    async def recover():
-        async with async_session() as db:
-            svc = KnowledgeService(db, user_id=uid)
-            hits = (await svc.search("星火")).items
-            assert {h.entry_id for h in hits} == set(ids)
-            state_row = (await db.execute(text(
-                "SELECT value FROM app_meta WHERE key = :k"), {"k": KB_FTS_STATE_KEY}
-            )).first()
-            assert json.loads(state_row[0])["status"] == "ok"
+        from migration.fts_index import FtsIndexNeedsRebuild
 
-    _run(recover())
+        async def failing():
+            async with factory() as db:
+                svc = KnowledgeService(db, user_id=uid)
+                # 强制走整库重建路径（状态丢失），此时注入的收集器会失败。
+                await db.execute(text(
+                    "DELETE FROM app_meta WHERE key = :k"), {"k": KB_FTS_STATE_KEY})
+                await db.commit()
+                with pytest.raises(FtsIndexNeedsRebuild) as exc:
+                    await svc.search("星火")
+                assert "重建" in str(exc.value)
+                state_row = (await db.execute(text(
+                    "SELECT value FROM app_meta WHERE key = :k"), {"k": KB_FTS_STATE_KEY}
+                )).first()
+                state = json.loads(state_row[0])
+                assert state["status"] == "needs_rebuild"
+                assert state["error"]
+                # 旧索引已清空：不得有旧行可供返回
+                count = (await db.execute(text(
+                    f"SELECT COUNT(*) FROM {KB_FTS_TABLE}"))).scalar()
+                assert count == 0
+                # 再次查询仍是可读错误（不会悄悄返回空列表冒充正常）
+                with pytest.raises(FtsIndexNeedsRebuild):
+                    await svc.search("星火")
+
+        _run(failing())
+
+        monkeypatch.undo()
+
+        async def recover():
+            async with factory() as db:
+                svc = KnowledgeService(db, user_id=uid)
+                hits = (await svc.search("星火")).items
+                assert {h.entry_id for h in hits} == set(ids)
+                state_row = (await db.execute(text(
+                    "SELECT value FROM app_meta WHERE key = :k"), {"k": KB_FTS_STATE_KEY}
+                )).first()
+                assert json.loads(state_row[0])["status"] == "ok"
+
+        _run(recover())
+    finally:
+        _run(engine.dispose())
 
 
 def test_索引结构内省排除且新FTS表自动排除(uid, tmp_path):
-    async def warm():
-        async with async_session() as db:
-            await _add_entries(uid, [("雨巷短打", "两人在雨巷中交手")])
-            await KnowledgeService(db, user_id=uid).search("雨巷")
-
-    _run(warm())
-    con = sqlite3.connect(_db_path())
+    engine, factory, db_path = _isolated_db(tmp_path)
     try:
-        excluded = inspect_exclusions(con)
-    finally:
-        con.close()
-    assert KB_FTS_TABLE in excluded["derived"]["virtual_tables"]
-    for suffix in ("_data", "_idx", "_content", "_docsize", "_config"):
-        assert KB_FTS_TABLE + suffix in excluded["derived"]["shadow_tables"]
-    assert KB_FTS_COUNTERS_TABLE in excluded["tables"]
-    assert KB_FTS_COUNTERS_TABLE in excluded["derived"]["sidecar_tables"]
-    assert any(t.startswith("kb_search_trg_account_entries_")
-               for t in excluded["derived"]["triggers"]), "同步触发器应被内省为 derived"
+        async def warm():
+            await _add_entries(uid, [("雨巷短打", "两人在雨巷中交手")],
+                               session_factory=factory)
+            async with factory() as db:
+                await KnowledgeService(db, user_id=uid).search("雨巷")
 
-    # 后续版本新增一张任意 FTS5 表（不登记任何名字清单）：自动归 derived。
-    future = tmp_path / "future.db"
-    con = sqlite3.connect(future)
-    try:
-        con.executescript(
-            "CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT);"
-            "CREATE VIRTUAL TABLE nextgen_fts USING fts5(body, content='docs', "
-            "content_rowid='id');"
-            "CREATE TRIGGER docs_ai AFTER INSERT ON docs BEGIN "
-            "INSERT INTO nextgen_fts(rowid, body) VALUES (new.id, new.body); END;"
-        )
-        con.commit()
-        from migration.exclusions import inspect_exclusions_from_master
-        from migration.fts_index import classify_fts
-
-        rows = [tuple(r) for r in con.execute(
-            "SELECT type, name, tbl_name, sql FROM sqlite_master "
-            "WHERE type IN ('table', 'trigger')")]
+        _run(warm())
+        con = sqlite3.connect(db_path)
         try:
-            table_list = [tuple(r) for r in con.execute("PRAGMA table_list")]
-        except sqlite3.DatabaseError:
-            table_list = None
-        info = classify_fts(rows, table_list)
-        assert "nextgen_fts" in info["virtual_tables"]
-        assert {"nextgen_fts_data", "nextgen_fts_idx",
-                "nextgen_fts_docsize", "nextgen_fts_config"} <= set(info["shadow_tables"])
-        assert "docs_ai" in info["triggers"]
-        manifest = inspect_exclusions_from_master(rows, table_list)
-        assert "nextgen_fts" in manifest["derived"]["virtual_tables"]
+            excluded = inspect_exclusions(con)
+        finally:
+            con.close()
+        assert KB_FTS_TABLE in excluded["derived"]["virtual_tables"]
+        for suffix in ("_data", "_idx", "_content", "_docsize", "_config"):
+            assert KB_FTS_TABLE + suffix in excluded["derived"]["shadow_tables"]
+        assert KB_FTS_COUNTERS_TABLE in excluded["tables"]
+        assert KB_FTS_COUNTERS_TABLE in excluded["derived"]["sidecar_tables"]
+        assert any(t.startswith("kb_search_trg_account_entries_")
+                   for t in excluded["derived"]["triggers"]), "同步触发器应被内省为 derived"
+
+        # 后续版本新增一张任意 FTS5 表（不登记任何名字清单）：自动归 derived。
+        future = tmp_path / "future.db"
+        con = sqlite3.connect(future)
+        try:
+            con.executescript(
+                "CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT);"
+                "CREATE VIRTUAL TABLE nextgen_fts USING fts5(body, content='docs', "
+                "content_rowid='id');"
+                "CREATE TRIGGER docs_ai AFTER INSERT ON docs BEGIN "
+                "INSERT INTO nextgen_fts(rowid, body) VALUES (new.id, new.body); END;"
+            )
+            con.commit()
+            from migration.exclusions import inspect_exclusions_from_master
+            from migration.fts_index import classify_fts
+
+            rows = [tuple(r) for r in con.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "WHERE type IN ('table', 'trigger')")]
+            try:
+                table_list = [tuple(r) for r in con.execute("PRAGMA table_list")]
+            except sqlite3.DatabaseError:
+                table_list = None
+            info = classify_fts(rows, table_list)
+            assert "nextgen_fts" in info["virtual_tables"]
+            assert {"nextgen_fts_data", "nextgen_fts_idx",
+                    "nextgen_fts_docsize", "nextgen_fts_config"} <= set(info["shadow_tables"])
+            assert "docs_ai" in info["triggers"]
+            manifest = inspect_exclusions_from_master(rows, table_list)
+            assert "nextgen_fts" in manifest["derived"]["virtual_tables"]
+        finally:
+            con.close()
     finally:
-        con.close()
+        _run(engine.dispose())
 
 
 def _seed_core(path: Path) -> Path:

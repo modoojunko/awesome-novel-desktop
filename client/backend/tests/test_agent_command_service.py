@@ -1059,6 +1059,98 @@ def test_approve_deny_idempotent_cross_user_and_legacy_readonly(tmp_path):
     _run(tmp_path, _approval_command_scenario)
 
 
+async def _approve_busy_snapshot_retry_scenario(factory, monkeypatch):
+    """模拟 gate 在命令首个 SELECT 后提交写：WAL 快照冲突应自动回滚重试。"""
+    env = await _seed_approval_env(factory)
+    original_get_command = cmd.repo.get_command
+    state = {"raced": False, "calls": 0}
+
+    async def racing_get_command(db, command_id):
+        row = await original_get_command(db, command_id)
+        if command_id == "approve-busy-race":
+            state["calls"] += 1
+            # 第 1 次是 dispatch 的首个 SELECT；第 2 次在 claim_command 的
+            # SAVEPOINT 内。模拟 gate/waiter 在该读快照之后提交写事务。
+            if state["calls"] == 2 and not state["raced"]:
+                state["raced"] = True
+                async with factory() as other:
+                    await repo.append_event(
+                        other,
+                        env["session_id"],
+                        event_type="test.race_writer",
+                        payload_json={"interleaved": True},
+                        user_id="u1",
+                    )
+                    await other.commit()
+        return row
+
+    monkeypatch.setattr(cmd.repo, "get_command", racing_get_command)
+    attempts: list[int] = []
+    original_once = cmd._dispatch_command_once
+
+    async def counting_once(*args, **kwargs):
+        attempts.append(1)
+        return await original_once(*args, **kwargs)
+
+    monkeypatch.setattr(cmd, "_dispatch_command_once", counting_once)
+    async with factory() as db:
+        receipt = await cmd.dispatch_command(
+            db,
+            command_id="approve-busy-race",
+            user_id="u1",
+            command_type="approve",
+            payload={"approval_id": env["approval_id"]},
+            now=_t(3),
+        )
+        await db.commit()
+        assert receipt.replayed is False
+        assert receipt.result["status"] == "approved"
+    assert state["raced"] is True
+    assert len(attempts) >= 2
+    async with factory() as db:
+        row = await approval.get_approval(db, env["approval_id"])
+        assert row is not None and row.status == "approved"
+        assert (
+            int(
+                (
+                    await db.scalar(
+                        select(func.count())
+                        .select_from(AgentCommand)
+                        .where(
+                            AgentCommand.command_id == "approve-busy-race"
+                        )
+                    )
+                )
+                or 0
+            )
+            == 1
+        )
+        decided = list(
+            (
+                await db.scalars(
+                    select(AgentEvent).where(
+                        AgentEvent.session_id == env["session_id"],
+                        AgentEvent.type == "approval.decided",
+                    )
+                )
+            ).all()
+        )
+        assert len(decided) == 1
+        command = await repo.get_command(db, "approve-busy-race")
+        assert command is not None and command.result_json
+
+
+def test_approve_retries_busy_snapshot_after_concurrent_waiter_write(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _approve_busy_snapshot_retry_scenario(
+            factory, monkeypatch
+        ),
+    )
+
+
 # ── 5. queue_edit / queue_remove ─────────────────────────────────────
 
 
