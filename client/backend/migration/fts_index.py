@@ -114,14 +114,32 @@ def _sql_identifiers(sql: str | None) -> set[str]:
     return out
 
 
-def classify_fts(master_rows: Iterable[tuple], table_list_rows: Iterable[tuple] | None = None) -> dict:
+def _explicit_derived_refs() -> set[str]:
+    """显式登记的 FTS 派生 sidecar 表名（如 KB 检索计数表）——供触发器识别用。"""
+    try:
+        from migration.exclusions import derived_sidecar_table_names
+
+        return set(derived_sidecar_table_names())
+    except Exception:  # noqa: BLE001 —— 无 exclusions 上下文（独立工具）时降级
+        return set()
+
+
+def classify_fts(
+    master_rows: Iterable[tuple],
+    table_list_rows: Iterable[tuple] | None = None,
+    *,
+    extra_refs: Iterable[str] | None = None,
+) -> dict:
     """纯函数：由 sqlite_master / PRAGMA table_list 行分类 FTS5 派生结构。
 
     ``master_rows`` 元素为 ``(type, name, tbl_name, sql)``；``table_list_rows``
     元素为 ``PRAGMA table_list`` 的 ``(schema, name, type, ...)`` 前缀行。
     后者不可用时退回 ``<虚表>_`` 前缀识别 shadow（SQLite 同族新增自动纳入）。
+    ``extra_refs`` 是显式登记的派生 sidecar 表名：引用它们的触发器同样归
+    derived（FTS 同步触发器只更新 sidecar 计数表、不直接引用虚表时靠它识别）。
     """
     rows = list(master_rows or [])
+    extra = {str(n) for n in (extra_refs or ())}
     master_tables = {
         str(name) for typ, name, _tbl, _sql in rows if typ == "table"
     }
@@ -165,8 +183,8 @@ def classify_fts(master_rows: Iterable[tuple], table_list_rows: Iterable[tuple] 
             }
 
     # 触发器：挂在虚表/shadow 上，或 SQL 引用到它们（同步 FTS 的触发器通常
-    # 挂在内容表上，靠 SQL 引用识别）。
-    ref_names = set(virtual) | shadow
+    # 挂在内容表上，靠 SQL 引用识别）。显式登记的派生 sidecar 一并计入引用面。
+    ref_names = set(virtual) | shadow | extra
     ref_lower = {n.lower() for n in ref_names}
     trigger_details: list[dict] = []
     for typ, name, tbl_name, sql in rows:
@@ -185,6 +203,7 @@ def classify_fts(master_rows: Iterable[tuple], table_list_rows: Iterable[tuple] 
         "fts5_tables": fts5,
         "fts5_vocab_tables": vocab,
         "shadow_tables": sorted(shadow),
+        "sidecar_tables": sorted(n for n in extra if n in master_tables),
         "triggers": sorted(d["name"] for d in trigger_details),
         "trigger_details": trigger_details,
         "modules": virtual,
@@ -210,7 +229,9 @@ def _table_list_rows(con: sqlite3.Connection) -> list[tuple] | None:
 
 def introspect_fts(con: sqlite3.Connection) -> dict:
     """从连接内省 FTS5 虚表 / shadow / 触发器（每次实时，不缓存）。"""
-    return classify_fts(_master_rows(con), _table_list_rows(con))
+    return classify_fts(
+        _master_rows(con), _table_list_rows(con), extra_refs=_explicit_derived_refs()
+    )
 
 
 def introspect_fts_path(path: Path) -> dict:
@@ -221,7 +242,7 @@ def introspect_fts_path(path: Path) -> dict:
         finally:
             con.close()
     except sqlite3.Error:
-        return classify_fts([], None)
+        return classify_fts([], None, extra_refs=_explicit_derived_refs())
 
 
 # ── 持久状态 ──────────────────────────────────────────────────────────────
@@ -369,6 +390,17 @@ def _invalidate_fts5_table(con: sqlite3.Connection, name: str) -> None:
         logger.warning("event=fts_index_invalidate_failed table=%s err=%s", name, exc)
 
 
+def _product_rebuild_hook(name: str):
+    """按虚表名取产品级全量重建 hook（kb_search_fts → 从 KB 源表重灌）。"""
+    try:
+        from kb.search_index import KB_FTS_TABLE, rebuild_kb_fts_connection
+    except Exception:  # noqa: BLE001 —— 无 KB 模块时纯通用 FTS 行为不变
+        return None
+    if name == KB_FTS_TABLE:
+        return rebuild_kb_fts_connection
+    return None
+
+
 def rebuild_derived_indexes(
     con: sqlite3.Connection, *, source_con: sqlite3.Connection | None = None
 ) -> dict:
@@ -419,7 +451,12 @@ def rebuild_derived_indexes(
                                  "error": None})
             continue
         try:
-            _rebuild_fts5_table(con, name, source_con=source_con)
+            hook = _product_rebuild_hook(name)
+            if hook is not None:
+                # 产品级派生索引：按源表全量重建（而不是只对虚表自身做 rebuild）。
+                hook(con)
+            else:
+                _rebuild_fts5_table(con, name, source_con=source_con)
             con.commit()
         except Exception as exc:  # noqa: BLE001 —— 单表失败不影响其余表，最终整库不可用门禁
             con.rollback()

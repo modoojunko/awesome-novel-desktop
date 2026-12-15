@@ -32,3 +32,7 @@ ignore = ["B008", "ASYNC230", "RUF100", "DTZ"]
 "scripts/release_json_generate.py" = ["BLE001", "S110"]
 "scripts/release_json_assert.py" = ["BLE001", "S110"]
 "tests/*.py" = ["BLE001", "S112"]
+
+# kb/search_index.py：（c-agent-kb-memory）派生索引损坏自愈/重建失败统一兜底——
+# 查询门禁要把任何底层 SQLite 错误转成可读「索引需重建」，宽捕获是语义要求。
+"kb/search_index.py" = ["BLE001", "S110"]

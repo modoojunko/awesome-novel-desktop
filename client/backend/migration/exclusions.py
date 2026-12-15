@@ -33,6 +33,12 @@ EXPLICIT_EXCLUDED_TABLES: dict[str, dict[str, str]] = {
         "reason": "retired_legacy_assistant_table",
     },
     "app_meta": {"kind": "internal_meta", "reason": "system_meta_not_migrated"},
+    # 知识检索派生 sidecar（c-agent-kb-memory 1.2）：FTS 同步触发器只更新这张
+    # 计数表而不直接引用虚表；登记后触发器随 FTS 派生结构一并内省排除。
+    "kb_search_fts_counters": {
+        "kind": "fts_derived_sidecar",
+        "reason": "kb_search_index_counter_derived",
+    },
 }
 
 # 兼容既有 engine 常量名（值为显式登记集合；FTS 派生结构另按内省动态加入）。
@@ -52,6 +58,7 @@ def _empty_manifest() -> dict:
         "derived": {
             "virtual_tables": [],
             "shadow_tables": [],
+            "sidecar_tables": [],
             "triggers": [],
         },
     }
@@ -100,6 +107,7 @@ def build_exclusion_manifest(fts: dict, present_tables: set[str]) -> dict:
         "derived": {
             "virtual_tables": list(fts.get("virtual_tables") or []),
             "shadow_tables": list(fts.get("shadow_tables") or []),
+            "sidecar_tables": list(fts.get("sidecar_tables") or []),
             "triggers": list(fts.get("triggers") or []),
         },
     }
@@ -121,7 +129,9 @@ def inspect_exclusions_from_master(
     master_rows: list[tuple], table_list_rows: list[tuple] | None = None
 ) -> dict:
     """由 sqlite_master/table_list 行构造排除明细（体检同连接复用）。"""
-    fts = classify_fts(master_rows, table_list_rows)
+    fts = classify_fts(
+        master_rows, table_list_rows, extra_refs=derived_sidecar_table_names()
+    )
     present = {
         str(name) for typ, name, _tbl, _sql in master_rows if typ == "table"
     }
@@ -141,6 +151,14 @@ def inspect_exclusions_at_path(path: Path) -> dict:
 
 def explicit_excluded_table_names() -> set[str]:
     return set(EXPLICIT_EXCLUDED_TABLES)
+
+
+def derived_sidecar_table_names() -> set[str]:
+    """显式登记的 FTS 派生 sidecar 表（触发器引用这些表也归 derived）。"""
+    return {
+        name for name, meta in EXPLICIT_EXCLUDED_TABLES.items()
+        if meta.get("kind") == "fts_derived_sidecar"
+    }
 
 
 def manifest_table_names(manifest) -> set[str]:
