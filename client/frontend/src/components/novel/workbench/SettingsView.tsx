@@ -29,6 +29,7 @@ import type { WorldPanelHandle } from "@/components/novel/settings/world/WorldSe
 import StyleSettingForm, { type StylePanelHandle } from "@/components/novel/settings/StyleSettingForm";
 import ImportChoiceModal from "@/components/novel/settings/ImportChoiceModal";
 import BookScopeSyncPanel, { type BookScopeSummary } from "@/components/novel/settings/BookScopeSyncPanel";
+import WritingMemoryPanel from "@/components/novel/settings/WritingMemoryPanel";
 import { kbApi } from "@/lib/kbApi";
 import KbSourceStrip from "@/components/novel/settings/KbSourceStrip";
 import { type CharAiCtx } from "@/lib/characterModel";
@@ -130,6 +131,8 @@ export interface SettingsViewProps {
   /** 文风面板 AI 分发（c-style-dock-chips）：dock open 芯片 → 面板句柄 runAi。
    *  seq 变更即派发一次（homeSeq 同款信号协议）；面板不在文风时空操作。 */
   styleAi?: { seq: number; key: string };
+  /** 写作记忆面板里打开控制中心 › 作家画像（画像管理弹窗）。 */
+  onOpenWriterProfile?: () => void;
 }
 
 /** 旧面板键 → 新面板键（外部 jump 载荷兼容）；默认＝设定首项「题材」（c-genre-first-order） */
@@ -140,6 +143,8 @@ function normalizePanel(v: string | undefined): string {
     characters: "chars", "ai-model": "aiModel",
     "bookScope": "bookScope", "book-scope": "bookScope",
     "book-scope-sync": "bookScope", "book-knowledge": "bookScope",
+    writingMemory: "writingMemory", "writing-memory": "writingMemory",
+    memory: "writingMemory", "writing-memory-panel": "writingMemory",
   };
   return (v && map[v]) || "genre";
 }
@@ -148,6 +153,7 @@ export default function SettingsView({
   projectId, initialPanel, homeSeq, settingsStatus, confirmedStatus, charStale, confirmSetting,
   onRefreshConfirmState, onDirtyChange, onGoWrite, novelName, onPanelChange,
   onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry, styleAi,
+  onOpenWriterProfile,
 }: SettingsViewProps) {
   const [panel, setPanel] = useState(() => normalizePanel(initialPanel));
   useEffect(() => {
@@ -483,6 +489,7 @@ export default function SettingsView({
   const item = SETTINGS_ITEMS.find((i) => i.k === panel);
   const isModel = panel === "aiModel";
   const isBookScope = panel === "bookScope";
+  const isWritingMemory = panel === "writingMemory";
   // §5.1 三态：已确认（/settings/status 的确认标记）> 已填（/readiness 内容判定）> 未填。
   // 已确认 ONLY 来自确认标记存档——存草稿/内容就绪（readiness）不得误标「已确认」。
   const confirmed = item ? !!confirmedStatus?.[item.settingsKey] : false;
@@ -591,9 +598,11 @@ export default function SettingsView({
 
   const panelTitle = isBookScope
     ? "书级知识"
-    : isModel
-      ? "模型设定"
-      : (item?.name ?? "");
+    : isWritingMemory
+      ? "写作记忆"
+      : isModel
+        ? "模型设定"
+        : (item?.name ?? "");
   // 模型窗不是设定完成度项 → 徽标改为**真实就绪态**（与面板内「当前状态」同源，D13）
   const MODEL_BADGE: Record<string, { cls: string; label: string; ok: boolean }> = {
     ready: { cls: BADGE_DONE, label: "可用", ok: true },
@@ -611,7 +620,9 @@ export default function SettingsView({
     ? bookScopeSummary?.hasChanges
       ? "warn"
       : BADGE_EMPTY
-    : isModel
+    : isWritingMemory
+      ? BADGE_EMPTY
+      : isModel
       ? modelBadge.cls
       : charsStaleBadge
         ? "warn"
@@ -622,7 +633,9 @@ export default function SettingsView({
             : BADGE_EMPTY;
   const badgeLabel = isBookScope
     ? (bookScopeSummary?.summary ?? "书级知识")
-    : isModel
+    : isWritingMemory
+      ? "书内记忆"
+      : isModel
       ? modelBadge.label
       : charsStaleBadge
         ? "内容有变 · 待重新确认"
@@ -633,7 +646,9 @@ export default function SettingsView({
             : "未填";
   const badgeOk = isBookScope
     ? bookScopeSummary?.hasChanges === false
-    : isModel
+    : isWritingMemory
+      ? false
+      : isModel
       ? modelBadge.ok
       : badgeCls === BADGE_DONE;
   // 内容有变（c-chars-stale-reconfirm）：角色＝服务端确认存档过期。
@@ -678,13 +693,17 @@ export default function SettingsView({
   }, [isChars, charGateHint, confirmed, panelStale]);
   const panelDesc = isBookScope
     ? "这本书自己的知识副本：来自账号知识库/官方基线的来源变化，要你确认后才同步进来。"
-    : isModel
-      ? "本书写作所用的模型、变更历史与用量。"
-      : (DESCS[panel] ?? "");
+    : isWritingMemory
+      ? "本书的写作规矩、笔记与项目决定。用于正文的规矩才影响正文；只用于对话的笔记和项目决定不会进入正文。"
+      : isModel
+        ? "本书写作所用的模型、变更历史与用量。"
+        : (DESCS[panel] ?? "");
   const panelNote = isBookScope
     ? "工具项 · 不参与设定进度 · 只在本书内生效"
-    : isModel
-      ? "工具项 · 不参与设定进度"
+    : isWritingMemory
+      ? "工具项 · 不参与设定进度 · 只影响后续生成"
+      : isModel
+        ? "工具项 · 不参与设定进度"
     : confirmed
       ? "已确认 · 可随时回来修改并重新确认"
       : item?.canDefer
@@ -696,7 +715,7 @@ export default function SettingsView({
       <aside className="col-tree">
         <div className="tree-head">
           <span className="t">
-            设定 · <b>{SETTINGS_ITEMS.length}</b> 项 + 2 工具
+            设定 · <b>{SETTINGS_ITEMS.length}</b> 项 + 3 工具
           </span>
         </div>
         <div className="settings-progress">
@@ -768,6 +787,17 @@ export default function SettingsView({
             >
               {bookScopeSummary?.summary ?? "查看"}
             </span>
+          </div>
+          {/* 写作记忆常驻子入口（c-agent-kb-memory 3.5）：不占 01–06 完成度，不藏弹窗 */}
+          <div
+            className={`s-item${panel === "writingMemory" ? " on" : ""}`}
+            onClick={() => handleSelect("writingMemory")}
+            data-testid="settings-nav-writing-memory"
+          >
+            <span className="nm">写作记忆</span>
+            <span className="defer-tag">工具</span>
+            <span className="spacer" />
+            <span className="badge empty">不参与进度</span>
           </div>
           {SETTINGS_ITEMS.map((i) => {
             const done_ = !!settingsStatus?.[i.settingsKey];
@@ -926,9 +956,15 @@ export default function SettingsView({
                 onSummaryChange={handleBookScopeSummary}
               />
             )}
+            {isWritingMemory && (
+              <WritingMemoryPanel
+                projectId={projectId}
+                onOpenWriterProfile={onOpenWriterProfile}
+              />
+            )}
           </DataEnter>
 
-          {!isBookScope && (
+          {!isBookScope && !isWritingMemory && (
           <div className="panel-foot">
             {charsGateNote?.warn && (
               <span className="warnline" data-od-id="chars-gate-hint" style={{ marginRight: "auto" }}>

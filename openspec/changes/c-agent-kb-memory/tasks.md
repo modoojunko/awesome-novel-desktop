@@ -16,16 +16,16 @@
 ## 3. 记忆与画像
 
 - [x] 3.1 书级记忆分类字段（kind/cleared_at/停用状态）与写入协议；历史数据默认 note（不进入正文）并给提升入口；只有确认后的 writing_rule 进入正文；卡片/回执可定位管理入口（验证：分类迁移/提升 + 正文/对话注入边界测试 + 旧库缺列默认值）
-- [ ] 3.2 记忆写入确认：统一 `agent_interactions` kind=writing_rule_confirm/profile_proposal 六态，字段含归属/kind/payload/来源消息/证据/状态/决定时间/决定者/原提案+终稿/superseded 关联；命令编辑/确认/拒绝/撤下幂等；pending 不阻塞 run、不自动过期、刷新/重启仍 pending；确认只影响后续 run；服务端记录作者消息 id/显式记忆指令或 UI 确认作为证据，模型自报/引文/转述/否定句无效；敏感项 proposal；暂停画像学习只拦画像写入/总结、书级规则可逐条停用（验证：确认/注入/暂停/敏感/越权/六态/重启/终态幂等/编辑确认/多窗口测试）
+- [x] 3.2 记忆写入确认：统一 `agent_interactions` kind=writing_rule_confirm/profile_proposal 六态，字段含归属/kind/payload/来源消息/证据/状态/决定时间/决定者/原提案+终稿/superseded 关联；命令编辑/确认/拒绝/撤下幂等；pending 不阻塞 run、不自动过期、刷新/重启仍 pending；确认只影响后续 run；服务端记录作者消息 id/显式记忆指令或 UI 确认作为证据，模型自报/引文/转述/否定句无效；敏感项 proposal；暂停画像学习只拦画像写入/总结、书级规则可逐条停用（验证：确认/注入/暂停/敏感/越权/六态/重启/终态幂等/编辑确认/多窗口测试）
 - [x] 3.2a 确认交互的 snapshot/历史回放/清空/备份边界：完整备份 v10 只含终态回执、pending 不导出；单书不含；清空归档会话删该会话交互；清空记忆组 pending 转 withdrawn；删书/删号清理；approved 后清空/停用不改写卡片历史（验证：快照/回放/备份/清理零残留测试）
 - [x] 3.3 记忆/画像软清除水位（cleared_at）与分组清空：clear_writing_rules 只清 writing_rule、clear_notes 只清 note；任何清空不碰 book_decisions/项目决策/画像/知识/书稿；项目决策只逐条停用/删除且无批量清空；该范围 pending 转 withdrawn；后台总结持久 job、原子 claim、去重、采纳/拒绝/修改事件源、失败静默重试；UTC 时间（验证：并发总结/清空后不复活/事件源/分组边界/无批量决策清空测试）
 - [x] 3.4 统一 UTC 写入与上下文来源记录；正文生成和助手对话共用写作规矩注入段，带快照/预算（验证：时区切换/快照/预算测试）
-- [ ] 3.5 作家画像只用于起草、不注入正文；`writer_profiles.cleared_at`/paused 与敏感提案 `agent_interactions`；画像管理 UI 与服务端一致；书级记忆主入口“设定 › 写作记忆”常驻，服务端投影“用于正文/只用于对话（笔记/项目决策）”、来源/版本/当前有效状态、逐条停用/删除/定位（验证：正文注入负向 + 清空不碰 writing_rule + 管理入口测试）
+- [x] 3.5 作家画像只用于起草、不注入正文；`writer_profiles.cleared_at`/paused 与敏感提案 `agent_interactions`；画像管理 UI 与服务端一致；书级记忆主入口“设定 › 写作记忆”常驻，服务端投影“用于正文/只用于对话（笔记/项目决策）”、来源/版本/当前有效状态、逐条停用/删除/定位（验证：正文注入负向 + 清空不碰 writing_rule + 管理入口测试）
 
 ## 4. UI 与规格
 
 - [ ] 4.1 原型：知识库书级同步入口/差异与本地冲突预览/官方不可见提示、书级记忆管理、记忆确认/敏感提案、画像状态；登记 ADJUSTMENTS（验证：设计评审 + design:lint/截图）
-- [ ] 4.2 更新助手记忆/画像 UI 与服务端状态投影；不新增视觉词汇（验证：组件单测 + e2e）
+- [x] 4.2 更新助手记忆/画像 UI 与服务端状态投影；不新增视觉词汇（验证：组件单测 + e2e）
 - [ ] 4.3 更新/退役 `assistant-memory` 旧 requirement、`writing-assistant` 旧画像 requirement、`assistant-decision-archive` 旧分层注入；新增 `knowledge-retrieval`、`knowledge-base` 同步、`knowledge-baseline` 版本保护（验证：`openspec validate` + 规格对拍）
 
 ## 5. 测试与回归

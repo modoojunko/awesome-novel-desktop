@@ -1612,6 +1612,7 @@ export default function NovelWorkspace() {
           onRefreshNoteSeen={() => setSettingsRefreshNote(false)}
           visibleRegistry={visibleRegistryRef.current}
           styleAi={styleAi}
+          onOpenWriterProfile={() => setShowProfile(true)}
         />
       )}
       {/* 预览：三栏阅读器（preview-reader，c-preview-reader） */}
