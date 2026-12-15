@@ -183,6 +183,21 @@ async def test_new_session_creates_file_and_keeps_old():
 
 
 @pytest.mark.asyncio
+async def test_new_thread_and_reset_do_not_inherit_legacy_meta_grants():
+    """书级 grants 是唯一来源；旧 session meta 的 grants 不再被新文件继承。"""
+    old = await ss.get_or_create_session(
+        user_id="u_legacy_grant", novel_id="n_legacy_grant", thread_key="ch:og"
+    )
+    await ss.touch_session(old, grants={"tier": "allow_all"})
+    fresh_thread = await ss.get_or_create_session(
+        user_id="u_legacy_grant", novel_id="n_legacy_grant", thread_key="ch:prose"
+    )
+    assert json.loads(fresh_thread.grants_json) == {}
+    reset = await ss.reset_session(old)
+    assert json.loads(reset.grants_json) == {}
+
+
+@pytest.mark.asyncio
 async def test_load_session_rejects_foreign_user():
     session = await ss.get_or_create_session(user_id="u_owner", novel_id="n_own")
     foreign = await ss.load_session(session.id, user_id="u_attacker")

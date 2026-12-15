@@ -20,7 +20,7 @@ from assistant.agent_policy import (
     policy_context_from_snapshot,
     validate_tool_policy_matrix,
 )
-from assistant.agent_policy_snapshot import build_policy_snapshot
+from assistant.agent_policy_snapshot import build_policy_snapshot, is_max_member
 from assistant.tools import TOOL_REGISTRY, Tool, get_tool
 
 
@@ -328,6 +328,32 @@ def test_field_write_requires_execute_without_business_feature():
         _ctx("ch:og", features={"assistant-execute"}), "write_chapter_fields"
     )
     assert allowed.outcome is PolicyOutcome.APPROVAL_REQUIRED
+
+
+def test_allow_book_only_for_active_max_or_lifetime_members():
+    features = {"assistant-execute"}
+    for tier in ("max", "lifetime"):
+        d = evaluate_tool_policy(
+            _ctx("ch:prose", tier=tier, features=features, grants="allow_book"),
+            "confirm_chapter",
+        )
+        assert d.outcome is PolicyOutcome.ALLOW, tier
+    for tier in ("free", "standard", "pro", "trial", "yearly", "monthly"):
+        d = evaluate_tool_policy(
+            _ctx(
+                "ch:prose",
+                tier=tier,
+                features=features,
+                grants="allow_book",
+            ),
+            "confirm_chapter",
+        )
+        assert d.outcome is PolicyOutcome.APPROVAL_REQUIRED, tier
+    assert is_max_member({"is_member": True, "tier": "max"}) is True
+    assert is_max_member({"is_member": True, "tier": "lifetime"}) is True
+    assert is_max_member({"is_member": False, "tier": "max"}) is False
+    assert is_max_member({"is_member": True, "tier": "yearly"}) is False
+    assert is_max_member({"is_member": True, "tier": "pro"}) is False
 
 
 def test_hard_floor_and_human_only_cannot_be_auto_allowed():

@@ -1188,6 +1188,11 @@ def test_queue_edit_remove_continue_and_cancel_http(env):
 
 def test_new_continue_session_clear_archived_and_auth_http(env):
     _run(_seed_novel(env.factory))
+    # 书级 allow_book 变更仅有效 MAX 可做；本用例验证其它命令时把测试本地账号
+    # 升到 MAX（同 env 配置路径，不改产品判定逻辑）。
+    cfg = auth_service.get_local_config()
+    cfg["tier"] = "max"
+    auth_service.save_local_config(cfg)
     new_body = {
         "command_id": "new-1",
         "type": "/new",
@@ -1322,6 +1327,42 @@ def test_new_continue_session_clear_archived_and_auth_http(env):
         },
     ).json()
     assert auth_after["result"]["tier"] == "allow_book"
+
+
+def test_auth_allow_book_requires_max_http(env):
+    _run(_seed_novel(env.factory))
+    denied = _post(
+        env,
+        {
+            "command_id": "auth-nonmax-set",
+            "command_type": "auth",
+            "payload": {"novel_id": "n1", "tier": "allow_book"},
+        },
+        expected=409,
+    ).json()
+    assert denied["code"] == "max_required"
+    assert denied["details"] == {
+        "feature": "assistant-execute",
+        "tier_required": "max",
+    }
+    queried = _post(
+        env,
+        {
+            "command_id": "auth-nonmax-query",
+            "command_type": "auth",
+            "payload": {"novel_id": "n1"},
+        },
+    ).json()
+    assert queried["result"]["tier"] == "confirm_each"
+    lowered = _post(
+        env,
+        {
+            "command_id": "auth-nonmax-confirm",
+            "command_type": "auth",
+            "payload": {"novel_id": "n1", "tier": "confirm_each"},
+        },
+    ).json()
+    assert lowered["result"]["tier"] == "confirm_each"
 
 
 # ── 5. approval / interaction HTTP 已实现命令 ─────────────────────────

@@ -9,8 +9,8 @@
 
 ## 2. 授权档位与审批语义
 
-- [ ] 2.1 新增/迁移书级 `agent_book_grants`；`/auth`、permission-tier 写书级；新会话继承；删除会话 meta grants 的运行时依赖（验证：跨线程/新会话/legacy allow_all 测试）
-- [ ] 2.2 实现两层授权与硬地板规则：`confirm_each`、`allow_book`（仅 MAX）、human_only；授权档位只能作者命令修改（验证：档位矩阵、非 MAX 拒绝、硬地板测试）
+- [x] 2.1 新增/迁移书级 `agent_book_grants`；`/auth`、permission-tier 写书级；新会话继承；删除会话 meta grants 的运行时依赖（验证：跨线程/新会话/legacy allow_all 测试）
+- [x] 2.2 实现两层授权与硬地板规则：`confirm_each`、`allow_book`（仅 MAX）、human_only；授权档位只能作者命令修改（验证：档位矩阵、非 MAX 拒绝、硬地板测试）
 - [ ] 2.3 授权卡预览走真实写链；不合法参数不弹卡并回喂人话（验证：schema/预览测试）
 - [ ] 2.4 审批绑定与 superseded：保存 args_hash/preview_hash/target_versions_json/tool_policy_hash/binding_hash/run 快照/expires_at；待批准或已批准→执行前参数/实体版本/策略元数据变化时旧卡置 superseded、旧批准不得执行、追加新 pending 并关联旧→新；到期 expired、停止 cancelled 区分；批准幂等；拒绝只给模型非诊断语；审计理由只给作者（验证：参数变化/版本冲突/策略元数据变化/新卡/旧卡只读/停止/过期/幂等/运行中切档测试）
 - [ ] 2.4a 不实现“撤销当前授权”命令/事件；仅拒绝 pending、停止 run、调低档位（后续 run）三条控制路径；删除相关测试/文档承诺（验证：命令/事件清单无 revoke + 切档仅后续生效测试）

@@ -21,6 +21,7 @@ from assistant import agent_fence_service as fence
 from assistant import agent_interaction_service as interaction
 from assistant import agent_queue_service as queue
 from assistant import agent_repository as repo
+from assistant import agent_scope_service as scope
 from assistant.agent_runtime_limits import RuntimeLimits
 from db import Base
 from models.agent_runtime import (
@@ -1832,8 +1833,9 @@ def test_clear_archived_session_guards_idempotent_and_keeps_current(tmp_path):
 # ── 10. /auth ────────────────────────────────────────────────────────
 
 
-async def _auth_scenario(factory):
+async def _auth_scenario(factory, monkeypatch):
     await _seed_novel(factory, "n1", "u1")
+    monkeypatch.setattr(cmd, "is_max_member", lambda: True)
     async with factory() as db:
         queried = await cmd.dispatch_command(
             db,
@@ -1952,8 +1954,81 @@ async def _auth_scenario(factory):
         assert await _count(db, AgentScopeEvent) == 2
 
 
-def test_auth_query_switch_idempotent_and_validates_tier(tmp_path):
-    _run(tmp_path, _auth_scenario)
+def test_auth_query_switch_idempotent_and_validates_tier(tmp_path, monkeypatch):
+    _run(tmp_path, lambda factory: _auth_scenario(factory, monkeypatch))
+
+
+async def _auth_non_max_scenario(factory, monkeypatch):
+    await _seed_novel(factory, "n1", "u1")
+    async with factory() as db:
+        await scope.set_book_grant(
+            db, user_id="u1", novel_id="n1", tier="allow_book", now=_t(1)
+        )
+        await db.commit()
+    monkeypatch.setattr(cmd, "is_max_member", lambda: False)
+
+    async with factory() as db:
+        queried = await cmd.dispatch_command(
+            db,
+            command_id="auth-nonmax-query",
+            user_id="u1",
+            command_type="auth",
+            payload={"novel_id": "n1"},
+            now=_t(2),
+        )
+        await db.commit()
+        assert queried.result["tier"] == "allow_book"
+        with pytest.raises(cmd.CommandRejectedError) as excinfo:
+            await cmd.dispatch_command(
+                db,
+                command_id="auth-nonmax-set",
+                user_id="u1",
+                command_type="auth",
+                payload={"novel_id": "n1", "tier": "allow_book"},
+                now=_t(3),
+            )
+        assert excinfo.value.code == "max_required"
+        assert excinfo.value.details == {
+            "feature": "assistant-execute",
+            "tier_required": "max",
+        }
+        await db.rollback()
+        assert await repo.get_command(db, "auth-nonmax-set") is None
+
+        lowered = await cmd.dispatch_command(
+            db,
+            command_id="auth-nonmax-lower",
+            user_id="u1",
+            command_type="auth",
+            payload={"novel_id": "n1", "tier": "confirm_each"},
+            now=_t(4),
+        )
+        await db.commit()
+        assert lowered.result["outcome"] == "changed"
+        assert lowered.result["tier"] == "confirm_each"
+        row = await scope.get_book_grant(db, user_id="u1", novel_id="n1")
+        assert row is not None and row.tier == "confirm_each"
+
+
+def test_auth_non_max_cannot_raise_but_can_lower(tmp_path, monkeypatch):
+    _run(tmp_path, lambda factory: _auth_non_max_scenario(factory, monkeypatch))
+
+
+def test_only_auth_command_changes_book_grant_and_no_revoke_command():
+    specs = {row["command_type"] for row in cmd.list_command_specs()}
+    assert "auth" in specs
+    assert not {name for name in specs if "revoke" in name.lower()}
+    assert not {
+        name for name in cmd.COMMAND_ALIASES if "revoke" in name.lower()
+    }
+    from assistant import agent_approval_service as approval
+
+    event_values = [
+        str(getattr(approval, name))
+        for name in dir(approval)
+        if name.startswith("EVENT_")
+    ]
+    assert not any("revoke" in value.lower() for value in event_values)
 
 
 # ── 11. interaction 编辑 / 确认 / 拒绝 / 撤下 ─────────────────────────

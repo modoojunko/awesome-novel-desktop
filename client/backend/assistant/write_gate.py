@@ -29,7 +29,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-# 授权档位（开放变量，写入 assistant_sessions.grants_json）
+# 授权档位常量（运行时唯一来源＝SQLite agent_book_grants；allow_all 仅存量读取
+# 别名，新写入归一 allow_book。旧 session meta grants 不再参与运行时判定。）
 TIER_CONFIRM_EACH = "confirm_each"
 TIER_ALLOW_BOOK = "allow_book"
 TIER_ALLOW_ALL = "allow_all"

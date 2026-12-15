@@ -98,6 +98,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from assistant import agent_scope_service as scope_service
 from assistant import compact as compact_mod
 from assistant import identity as identity_mod
 from assistant import session_store, write_gate
@@ -126,11 +127,29 @@ def _is_max_member() -> bool:
 
     只看 tier 标签会把已过期/注销中的 MAX 仍判成 MAX——check_permission 对这些
     状态保留原 tier 但 is_member=False；自动执行授权必须同时要求有效会员。
+    与 /auth 命令/旧 permission-tier 共用 agent_policy_snapshot.is_max_member。
     """
-    from auth_local.service import check_permission
+    from assistant.agent_policy_snapshot import is_max_member
 
-    perm = check_permission()
-    return bool(perm.get("is_member")) and str(perm.get("tier") or "") in ("max", "lifetime")
+    return is_max_member()
+
+
+async def _book_grant_tier(
+    db: AsyncSession, *, user_id: str, novel_id: str
+) -> str:
+    """旧 UI/router 也读书级 grants 唯一来源（agent_book_grants）。
+
+    缺行＝confirm_each；旧 allow_all 读作 allow_book；历史脏值回落 confirm_each。
+    不再从 session_store 的旧 grants_json 读取运行时授权。
+    """
+    grant = await scope_service.get_book_grant(
+        db, user_id=user_id, novel_id=novel_id
+    )
+    raw = grant.tier if grant is not None else scope_service.GRANT_TIER_CONFIRM_EACH
+    try:
+        return scope_service.normalize_grant_tier(raw)
+    except (TypeError, ValueError):
+        return scope_service.GRANT_TIER_CONFIRM_EACH
 
 
 def _sse(event: dict[str, Any]) -> str:
@@ -640,8 +659,12 @@ async def _stream_chat(
         )
 
     # ── 授权梯度 gate_fn（write_gate 方案 B）───────────────────────────────
-    grants = json.loads(session.grants_json or "{}")
-    tier = str(grants.get("tier") or write_gate.TIER_CONFIRM_EACH)
+    # 授权档位唯一来源＝书级 agent_book_grants（旧 session meta grants 不再参与
+    # 运行时判定；本 run 的档位/MAX 资格在请求开始冻结，运行中切档不影响本次）。
+    tier = await _book_grant_tier(
+        db, user_id=user["id"], novel_id=project.id
+    )
+    max_member = _is_max_member()
 
     async def _gate_fn(
         tool_name: str, args: dict[str, Any]
@@ -708,7 +731,7 @@ async def _stream_chat(
 
         # allow_book 自动执行仅 MAX；非 MAX 即使存量 grants 为自动档也回退每写必确认
         effective_tier = tier
-        if effective_tier in (write_gate.TIER_ALLOW_BOOK, write_gate.TIER_ALLOW_ALL) and not _is_max_member():
+        if effective_tier in (write_gate.TIER_ALLOW_BOOK, write_gate.TIER_ALLOW_ALL) and not max_member:
             effective_tier = write_gate.TIER_CONFIRM_EACH
         decision = write_gate.evaluate(tool_name, args, tier=effective_tier)
         if decision.allowed:
@@ -1237,9 +1260,9 @@ async def assistant_chat(
         "allow_book": "自动执行·本书内",
     }
     if message == "/auth":
-        grants_now = json.loads(session.grants_json or "{}")
-        cur_raw = str(grants_now.get("tier") or "confirm_each")
-        cur = "allow_book" if cur_raw == "allow_all" else cur_raw
+        cur = await _book_grant_tier(
+            db, user_id=user["id"], novel_id=project.id
+        )
         reply = (
             f"当前授权：{auth_names.get(cur, cur)}。"
             "切换：/auth 确认（每写必确认）｜/auth 自动（自动执行·本书内）。"
@@ -1265,13 +1288,18 @@ async def assistant_chat(
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
         tier = arg_map[arg]
-        # 文件后端（c-agent-session-files）：本书全部会话文件的 grants 统一改写
-        for meta_m in await session_store.iter_novel_sessions(project.id):
-            if meta_m.user_id != user["id"]:
-                continue
-            g = json.loads(meta_m.grants_json or "{}")
-            g["tier"] = tier
-            await session_store.touch_session(meta_m, grants=g)
+        if tier == scope_service.GRANT_TIER_ALLOW_BOOK and not _is_max_member():
+            reply = "自动执行是 MAX 专属；升级后我就能在本书内放手干活。"
+            return StreamingResponse(
+                _stream_command_reply(project, user, session, page, reply),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+        # 唯一来源＝书级 agent_book_grants；不再批量改写旧 session 文件 meta。
+        await scope_service.set_book_grant(
+            db, user_id=user["id"], novel_id=project.id, tier=tier
+        )
+        await db.commit()
         reply = f"授权已切到「{auth_names[tier]}」——对这本书的所有页签生效。"
         return StreamingResponse(
             _stream_command_reply(project, user, session, page, reply),
@@ -1383,7 +1411,11 @@ async def get_assistant_session(
     return {
         "sessionId": session.id,
         "pageCursor": session.page_cursor,
-        "grants": json.loads(session.grants_json or "{}"),
+        "grants": {
+            "tier": await _book_grant_tier(
+                db, user_id=user["id"], novel_id=project.id
+            )
+        },
         "compacted": bool(session.compaction_json and session.compaction_json != "{}"),
         "context": context,
         "messages": [
@@ -1469,9 +1501,8 @@ async def set_permission_tier(
     db: AsyncSession = Depends(get_db),
 ):
     """设置授权档位（入口只在设置页；agent 工具清单结构性没有此操作——
-    「agent 不能给自己授权」红线）。body {"tier": "confirm_each"|"allow_book"|"allow_all"}"""
-    from assistant.write_gate import KNOWN_TIERS
-
+    「agent 不能给自己授权」红线）。书级唯一来源＝agent_book_grants；
+    旧 UI/旧客户端仍可传 legacy allow_all（归一为 allow_book）。"""
     project = await get_novel(db, project_id, user["id"])
     if not project:
         raise HTTPException(404, "Project not found")
@@ -1483,9 +1514,17 @@ async def set_permission_tier(
     except (ValueError, UnicodeDecodeError):
         body = {}
     tier = str(body.get("tier") or "")
-    if tier not in KNOWN_TIERS:
-        raise HTTPException(422, f"tier 必须是 {list(KNOWN_TIERS)} 之一")
-    if tier in ("allow_book", "allow_all") and not _is_max_member():
+    try:
+        normalized = scope_service.normalize_grant_tier(tier)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            422,
+            "tier 必须是 confirm_each 或 allow_book（兼容 allow_all）",
+        ) from None
+    if (
+        normalized == scope_service.GRANT_TIER_ALLOW_BOOK
+        and not _is_max_member()
+    ):
         raise HTTPException(
             403,
             detail={
@@ -1495,22 +1534,12 @@ async def set_permission_tier(
                 "message": "自动执行是 MAX 专属；升级后我就能在本书内放手干活。",
             },
         )
-    # 授权档位书级语义（boss 拍板：切页签/线程不重置授权）——更新本书全部会话文件
-    metas = [
-        m
-        for m in await session_store.iter_novel_sessions(project.id)
-        if m.user_id == user["id"]
-    ]
-    for meta_m in metas:
-        grants = json.loads(meta_m.grants_json or "{}")
-        grants["tier"] = tier
-        await session_store.touch_session(meta_m, grants=grants)
-    if not metas:
-        await session_store.get_or_create_session(
-            user_id=user["id"], novel_id=project.id,
-            thread_key=session_store.sanitize_thread_key(body.get("thread")),
-        )
-    return {"ok": True, "tier": tier}
+    # 唯一来源＝书级 agent_book_grants；事件/审计由 set_book_grant 同事务写。
+    await scope_service.set_book_grant(
+        db, user_id=user["id"], novel_id=project.id, tier=normalized
+    )
+    await db.commit()
+    return {"ok": True, "tier": normalized}
 
 
 @router.post("/undo")

@@ -146,6 +146,7 @@ from assistant import agent_queue_service as queue_service
 from assistant import agent_repository as repo
 from assistant import agent_scope_service as scope_service
 from assistant import agent_write_effect_service as effect_service
+from assistant.agent_policy_snapshot import is_max_member
 from assistant.agent_repository import (
     ACTIVE_RUN_STATUSES,
     AgentNotFoundError,
@@ -1519,6 +1520,14 @@ async def _handle_auth(ctx: CommandContext) -> dict[str, Any]:
             "previous_tier": previous,
             "allowed_tiers": list(scope_service.GRANT_TIERS),
         }
+    # allow_book 仅有效 MAX 作者可设；降回 confirm_each/查询不设限。旧 allow_all
+    # 在 _norm_auth 已规范成 allow_book，同样在这里被拒绝。
+    if tier == scope_service.GRANT_TIER_ALLOW_BOOK and not is_max_member():
+        raise CommandRejectedError(
+            "自动执行是 MAX 专属；升级后我就能在本书内放手干活。",
+            code="max_required",
+            details={"feature": "assistant-execute", "tier_required": "max"},
+        )
     await _raise_if_fence_blocked(
         ctx.db, user_id=ctx.user_id, novel_id=novel_id
     )

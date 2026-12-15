@@ -95,8 +95,12 @@ def _session_path(meta: SessionMeta) -> Path:
 
 @dataclass
 class SessionMeta:
-    """会话元数据（文件 meta 行的内存形态；grants/compaction 保持 JSON 串——
-    router 既有 json.loads(session.grants_json) 调用面零变化）。"""
+    """会话元数据（文件 meta 行的内存形态；grants/compaction 保持 JSON 串）。
+
+    ``grants_json`` 只保留给旧数据迁移/导入和低层兼容（旧 session 文件格式）；
+    运行时授权档位唯一来源是 SQLite ``agent_book_grants``，新会话不再从这里
+    继承或读取授权。
+    """
 
     id: str
     user_id: str
@@ -298,8 +302,9 @@ async def get_or_create_session(
         novel_id=novel_id,
         thread_key=thread_key,
         page_cursor="",
-        # 新线程继承本书最近线程的授权档位（grants 书级语义——boss 拍板：切页签不重置）
-        grants_json=_latest_grants_in_novel(user_id, novel_id),
+        # 旧 session meta 的 grants 不再作为运行时来源（书级授权见
+        # agent_book_grants）；新文件留空，避免把历史档位再复制进来。
+        grants_json="{}",
         compaction_json="{}",
         created_at=now,
         updated_at=now,
@@ -309,22 +314,8 @@ async def get_or_create_session(
     return meta
 
 
-def _latest_grants_in_novel(user_id: str, novel_id: str) -> str:
-    best = ""
-    best_ts = ""
-    for path in _iter_novel_files(novel_id):
-        obj = _load_meta_obj(path)
-        if obj is None or obj.get("user_id") != user_id:
-            continue
-        ts = str(obj.get("updated_at") or "")
-        if ts > best_ts:
-            best_ts = ts
-            best = json.dumps(obj.get("grants") or {}, ensure_ascii=False)
-    return best or "{}"
-
-
 async def iter_novel_sessions(novel_id: str) -> list[SessionMeta]:
-    """本书全部会话（/mode、档位全量改写用）。"""
+    """本书全部会话（旧文件接口兼容；运行时授权不再依赖它全量改写）。"""
     out: list[SessionMeta] = []
     for path in _iter_novel_files(novel_id):
         obj = _load_meta_obj(path)
@@ -526,7 +517,8 @@ async def save_compaction_state(session: SessionMeta, state: Any | None) -> None
 
 async def reset_session(session: SessionMeta) -> SessionMeta:
     """/new 对齐 coding agent：新开会话＝新文件（新 id＋当日），旧文件留档。
-    grants 继承（授权档位跨会话）、page_cursor 继承（还在原页面）、compact 清零。"""
+    page_cursor 继承（还在原页面）、compact 清零；旧 meta grants 清空（运行时
+    /auth 与授权档位以书级 agent_book_grants 为唯一来源）。"""
     now = _now()
     fresh = SessionMeta(
         id=new_session_id(),
@@ -534,7 +526,7 @@ async def reset_session(session: SessionMeta) -> SessionMeta:
         novel_id=session.novel_id,
         thread_key=session.thread_key,
         page_cursor=session.page_cursor,
-        grants_json=session.grants_json,
+        grants_json="{}",
         compaction_json="{}",
         created_at=now,
         updated_at=now,

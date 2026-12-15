@@ -21,11 +21,30 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from assistant.agent_policy import GRANT_CONFIRM_EACH, PolicyContext
+from assistant.agent_policy import GRANT_CONFIRM_EACH, MAX_TIERS, PolicyContext
 
 logger = logging.getLogger(__name__)
 
 POLICY_SNAPSHOT_VERSION = 1
+
+
+def is_max_member(permission: Mapping[str, Any] | None = None) -> bool:
+    """当前有效会员是否为 MAX（仅 author 的 allow_book 档位变更/自动放行需要）。
+
+    与旧 router ``_is_max_member`` 同口径：必须同时 is_member 且 tier 属于
+    max/lifetime；过期/注销中的旧 MAX 不算。判定层异常按非 MAX 处理。
+    """
+    if permission is None:
+        try:
+            from auth_local import service as auth_service
+
+            permission = auth_service.check_permission()
+        except Exception:  # noqa: BLE001 - 判定不可用：不允许更高授权
+            return False
+    if not isinstance(permission, Mapping):
+        return False
+    tier = str(permission.get("tier") or "").strip()
+    return bool(permission.get("is_member", False)) and tier in MAX_TIERS
 
 
 def _effective_features(permission: Mapping[str, Any]) -> frozenset[str]:
@@ -159,5 +178,6 @@ __all__ = [
     "POLICY_SNAPSHOT_VERSION",
     "build_policy_snapshot",
     "capture_policy_snapshot",
+    "is_max_member",
     "policy_context_for_run",
 ]

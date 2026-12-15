@@ -91,8 +91,21 @@ def _chat(book_id: str, message: str) -> str:
         json={"message": message, "page": "工作台 · 卷纲", "thread": "vol"},
         headers={"Authorization": "Bearer tok-pageops"},
     ) as r:
-        assert r.status_code == 200, r.text[:200]
+        if r.status_code != 200:
+            raise AssertionError(
+                f"chat failed: {r.status_code} {r.read().decode('utf-8', 'replace')[:500]}"
+            )
         return "".join(chunk.decode("utf-8") for chunk in r.iter_bytes())
+
+
+def _session_grant(book_id: str, thread: str) -> dict:
+    r = client.get(
+        f"/api/novels/{book_id}/assistant/session",
+        params={"thread": thread},
+        headers={"Authorization": "Bearer tok-pageops"},
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["grants"]
 
 
 # ── /auth 专用命令 ────────────────────────────────────────────────────────
@@ -116,6 +129,76 @@ def test_auth_command_rejects_unknown_tier():
     out = _chat(book, "/auth all")
     assert "没这个档位" in out
     assert "/auth 确认" in out and "/auth 自动" in out
+
+
+def test_auth_command_book_grant_cross_thread_new_session_and_permission_tier():
+    book = _mk_book()
+    assert _session_grant(book, "vol")["tier"] == "confirm_each"
+    out = _chat(book, "/auth 自动")
+    assert "授权已切到「自动执行·本书内」" in out
+    # 书级唯一来源：不同线程、新会话都读同一个 agent_book_grants。
+    assert _session_grant(book, "ch:og")["tier"] == "allow_book"
+    assert _session_grant(book, "set:genre")["tier"] == "allow_book"
+
+    # 旧 UI 的 permission-tier 端点也写书级；legacy allow_all 归一 allow_book。
+    r = client.post(
+        f"/api/novels/{book}/assistant/permission-tier",
+        json={"tier": "allow_all"},
+        headers={"Authorization": "Bearer tok-pageops"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "tier": "allow_book"}
+    assert _session_grant(book, "ch:og")["tier"] == "allow_book"
+
+    r = client.post(
+        f"/api/novels/{book}/assistant/permission-tier",
+        json={"tier": "confirm_each"},
+        headers={"Authorization": "Bearer tok-pageops"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["tier"] == "confirm_each"
+    assert _session_grant(book, "vol")["tier"] == "confirm_each"
+
+    bad = client.post(
+        f"/api/novels/{book}/assistant/permission-tier",
+        json={"tier": "allow_everything"},
+        headers={"Authorization": "Bearer tok-pageops"},
+    )
+    assert bad.status_code == 422
+
+
+def test_non_max_cannot_raise_book_grant_but_can_lower(monkeypatch):
+    book = _mk_book()
+    r = client.post(
+        f"/api/novels/{book}/assistant/permission-tier",
+        json={"tier": "allow_book"},
+        headers={"Authorization": "Bearer tok-pageops"},
+    )
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(
+        _service,
+        "check_permission",
+        lambda: {"tier": "pro", "is_member": True, "expired": False},
+    )
+    refused = client.post(
+        f"/api/novels/{book}/assistant/permission-tier",
+        json={"tier": "allow_book"},
+        headers={"Authorization": "Bearer tok-pageops"},
+    )
+    assert refused.status_code == 403
+    assert refused.json()["detail"]["tier_required"] == "max"
+    assert refused.json()["detail"]["feature"] == "assistant-execute"
+    out = _chat(book, "/auth 自动")
+    assert "MAX 专属" in out
+    # 拒绝不改变原档位；降档不受 MAX 限制。
+    assert _session_grant(book, "vol")["tier"] == "allow_book"
+    lowered = client.post(
+        f"/api/novels/{book}/assistant/permission-tier",
+        json={"tier": "confirm_each"},
+        headers={"Authorization": "Bearer tok-pageops"},
+    )
+    assert lowered.status_code == 200, lowered.text
+    assert _session_grant(book, "vol")["tier"] == "confirm_each"
 
 
 # ── write_chapter_fields_cap ─────────────────────────────────────────────
