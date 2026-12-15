@@ -1385,19 +1385,35 @@ class AgentLoop:
                     violations = validate_args(tool, raw_args)
                 else:
                     raw_text = str(tc.get("args_raw") or "")
-                    # JSON 解析失败＝形状坏掉；最常见是长参数撞输出上限被截断
-                    # （2026-12-14 实锤：draft_prose_plan 回传 7000+ 字组装稿，
-                    # 两次 tokens_out=4096 恰好截断，报错卡却只说「参数不符」）。
-                    violations = [
-                        (
-                            f"arguments 不是合法 JSON（收到 {len(raw_text)} 字，"
-                            "常见于输出被长度上限截断或引号/换行未转义）——"
-                            "长文本不要硬塞进参数：精简，或改用支持服务端组装的"
-                            "长稿工具（如 draft_prose_plan 只传 chapter_ref）"
-                        )
-                        if raw_text.strip()
-                        else "arguments 为空或不是 JSON 对象"
-                    ]
+                    parsed_args: Any = None
+                    parsed_ok = False
+                    if raw_text.strip():
+                        try:
+                            parsed_args = json.loads(raw_text)
+                            parsed_ok = True
+                        except (TypeError, ValueError):
+                            parsed_ok = False
+                    if parsed_ok and isinstance(parsed_args, dict):
+                        # 字符串形态的合法对象（适配层未解析时兜底）
+                        args = parsed_args
+                        violations = validate_args(tool, parsed_args)
+                    elif parsed_ok:
+                        # 合法 JSON 但不是对象（[]/null/"x" 等）：形状错，不是截断
+                        violations = ["arguments 不是 JSON 对象"]
+                    elif raw_text.strip():
+                        # JSON 解析失败＝形状坏掉；最常见是长参数撞输出上限被截断
+                        # （2026-12-14 实锤：draft_prose_plan 回传 7000+ 字组装稿，
+                        # 两次 tokens_out=4096 恰好截断，报错卡却只说「参数不符」）。
+                        violations = [
+                            (
+                                f"arguments 不是合法 JSON（收到 {len(raw_text)} 字，"
+                                "常见于输出被长度上限截断或引号/换行未转义）——"
+                                "长文本不要硬塞进参数：精简，或改用支持服务端组装的"
+                                "长稿工具（如 draft_prose_plan 只传 chapter_ref）"
+                            )
+                        ]
+                    else:
+                        violations = ["arguments 为空或不是 JSON 对象"]
                 if violations:
                     self._arg_retries[name] = self._arg_retries.get(name, 0) + 1
                     self._arg_errors += 1

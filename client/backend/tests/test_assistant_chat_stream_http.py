@@ -906,9 +906,12 @@ def test_router_passes_model_output_limit_to_loop_config(monkeypatch):
 
 def test_router_defaults_step_max_tokens_when_client_has_no_limit(monkeypatch):
     """客户端未带模型上限时回落到 32K 默认（旧结构测试桩不破）。"""
+    import assistant.loop as loop_mod
     import assistant.router as router_mod
 
     monkeypatch.delenv("ASSISTANT_STEP_MAX_TOKENS", raising=False)
+    # 常量在 import 时读 env；钉平避免外部 shell 设了运维开关时测试误红。
+    monkeypatch.setattr(loop_mod, "STEP_MAX_TOKENS", 32768)
     bid = _mk_book()
     _patch_loop(
         monkeypatch,

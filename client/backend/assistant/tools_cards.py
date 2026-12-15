@@ -828,6 +828,12 @@ async def _draft_prose_plan(
                 "——只写作家本次的要求（写法/节奏/强调点），别把整份提示词塞进来。"
             ),
         )
+    # 字数线守卫只看服务端组装稿/自定义提示词本身；extra_requirements 是作家
+    # 自然语言增补（可能描述现有段落字数，如「第 1 段只有 300 字，扩写一下」），
+    # 拼进 prompt 后再扫会被逐节配额正则误拦。
+    conflict, word_warn = _word_target_check(prompt, target)
+    if conflict:
+        return ToolResult(ok=False, summary=conflict)
     if extra:
         prompt = (
             f"{prompt.rstrip()}\n\n"
@@ -849,9 +855,6 @@ async def _draft_prose_plan(
         )
     chapter_data = await load_chapter(ctx.root_path, chapter_ref) or {}
     has_prose = bool(str(chapter_data.get("prose") or "").strip())
-    conflict, word_warn = _word_target_check(prompt, target)
-    if conflict:
-        return ToolResult(ok=False, summary=conflict)
     payload = {
         "chapter_ref": chapter_ref,
         "chapter_title": str(ch.title or ""),
