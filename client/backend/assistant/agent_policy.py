@@ -113,6 +113,17 @@ KNOWN_FEATURES = frozenset(
     }
 )
 
+# 只对 MAX 档开放的特征（与旧 router 的 _MAX_ONLY 口径一致）。升级回执里的
+# tier_required 由这里派生，不改变旧 router 自己的升级文案/判定。
+MAX_ONLY_FEATURES = frozenset(
+    {"human-taste", "image-generate", "assistant-diverge", "ai-plot", "deconstruct-import"}
+)
+
+
+def tier_required_for_feature(feature: str | None) -> str:
+    """feature → 升级所需档位（只用于回执展示；授权与门禁仍由 features 判定）。"""
+    return "max" if str(feature or "") in MAX_ONLY_FEATURES else "pro"
+
 
 def _normalize_domain(value: Any) -> frozenset[str]:
     if isinstance(value, str):
@@ -247,6 +258,52 @@ class PolicyContext:
         object.__setattr__(self, "features", frozenset(self.features or ()))
 
 
+def policy_context_from_snapshot(
+    *,
+    user_id: str,
+    novel_id: str,
+    thread: str,
+    run_id: str = "",
+    snapshot: Mapping[str, Any] | None = None,
+) -> PolicyContext:
+    """run.policy_snapshot_json → PolicyContext（缺字段一律 fail-closed）。
+
+    快照形状由 ``agent_policy_snapshot.capture_policy_snapshot`` 写入：
+    ``{"tier", "features", "grants": {"tier": ...}, "is_member"}``。缺失/形状
+    不对时按 tier=free、features=空、grants=confirm_each 处理；不会读当前
+    全局权益或当前书级 grant（运行中切档/切授权不影响本 run）。
+    """
+    snap = snapshot if isinstance(snapshot, Mapping) else {}
+    raw_features = snap.get("features")
+    if isinstance(raw_features, (list, tuple, set, frozenset)):
+        features = frozenset(
+            str(item).strip() for item in raw_features if str(item or "").strip()
+        )
+    else:
+        features = frozenset()
+    tier_raw = snap.get("tier")
+    tier = str(tier_raw).strip() if isinstance(tier_raw, str) and tier_raw.strip() else "free"
+    if snap.get("is_member") is not True:
+        # 非会员/缺失 is_member 时，即使快照残留 max/features 也不得自动放行
+        # （与 check_permission 的过期/注销语义对齐；缺失字段 fail-closed）。
+        tier = "free"
+        features = frozenset()
+    grants_raw = snap.get("grants")
+    if isinstance(grants_raw, (Mapping, str)):
+        grants: BookGrants | Mapping[str, Any] | str = grants_raw
+    else:
+        grants = BookGrants()
+    return PolicyContext(
+        user_id=user_id,
+        novel_id=novel_id,
+        thread=thread,
+        tier=tier,
+        features=features,
+        grants=grants,
+        run_id=run_id,
+    )
+
+
 @dataclass(frozen=True)
 class PolicyDecision:
     """PolicyEngine.evaluate 的结果；所有入口只认 ``outcome``。"""
@@ -259,6 +316,7 @@ class PolicyDecision:
     feature: str | None = None
     required_features: tuple[str, ...] = ()
     missing_features: tuple[str, ...] = ()
+    tier_required: str | None = None
     approval: ApprovalLevel = ApprovalLevel.NEVER
     human_only: bool = False
     domain: frozenset[str] = frozenset()
@@ -380,6 +438,7 @@ class PolicyEngine:
                 args_hash,
                 feature=missing[0],
                 missing_features=missing,
+                tier_required=tier_required_for_feature(missing[0]),
             )
 
         if spec.human_only or spec.approval is ApprovalLevel.HARD_FLOOR:
@@ -740,6 +799,7 @@ __all__ = [
     "GRANT_CONFIRM_EACH",
     "KNOWN_FEATURES",
     "KNOWN_GRANT_TIERS",
+    "MAX_ONLY_FEATURES",
     "MAX_TIERS",
     "TOOL_SPECS",
     "ApprovalLevel",
@@ -756,5 +816,7 @@ __all__ = [
     "build_tool_spec_map",
     "evaluate_tool_policy",
     "hash_tool_args",
+    "policy_context_from_snapshot",
+    "tier_required_for_feature",
     "validate_tool_policy_matrix",
 ]

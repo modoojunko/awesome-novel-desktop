@@ -55,6 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_plan_snapshot as plan_snapshot_service
 from assistant import agent_repository as repo
+from assistant.agent_policy_snapshot import capture_policy_snapshot
 from assistant.agent_repository import (
     ACTIVE_RUN_STATUSES,
     INBOX_PENDING_STATUSES,
@@ -1477,6 +1478,12 @@ async def schedule_next_for_thread(
                 consumed_at=ts,
                 now=ts,
             )
+            # run 启动快照（c-agent-policy-approval 1.2）：此刻的用户档位/权益 +
+            # 书级授权档位冻结进 agent_runs.policy_snapshot_json；之后切档/改授权
+            # 只影响后续 run，executor 的 PolicyEngine 只读这份快照。
+            policy_snapshot = await capture_policy_snapshot(
+                db, user_id=user_id, novel_id=novel_id, now=ts
+            )
             run = await repo.create_run(
                 db,
                 user_id=user_id,
@@ -1486,6 +1493,7 @@ async def schedule_next_for_thread(
                 inbox_id=candidate.id,
                 maintenance_generation=generation,
                 run_id=run_id,
+                policy_snapshot_json=policy_snapshot,
                 now=ts,
             )
     except repo.InboxStatusConflictError:

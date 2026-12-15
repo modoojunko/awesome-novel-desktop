@@ -30,11 +30,14 @@
   （try/finally）都先 flush 并对 attempt 做 settlement。attempt status 取值：
   ``streaming``（运行中）/``done`` /``cancelled`` /``failed``；进程硬中断由
   ``agent_startup_service`` 统一收口为 ``interrupted``。
-- 写工具不绕过 write_gate：本切片 ``gate_fn`` 只放行 ``kind == 'read'`` 的工具，
-  其余一律拒绝（事件 + 给模型非诊断性拒绝语），不创建 pending approval，也不
-  自动接 ``resume_waiting`` 的审批恢复（下一段接入）。``resume_waiting`` 若
-  发现本 run 已有上次落库的步骤会被拒绝（``approval_resume_unsupported``），
-  避免把整轮重放成重复工具调用；尚无自有步骤的 waiting run 可按新 run 执行。
+- 统一策略 gate：``gate_fn`` 每个工具调用都走 ``evaluate_tool_policy``（读工具
+  同样按 feature 判定；空 thread/未知工具/域外 fail-closed）；run 启动时的
+  tier/features/书级 grants 只读 claim 的 ``policy_snapshot``。写工具在
+  confirm_each/非 MAX/human_only 时只 yield ``approval_required`` 的拒绝事件
+  （给模型非诊断性拒绝语），不执行 handler、不创建 pending approval，也不自动接
+  ``resume_waiting`` 的审批恢复（下一段接入）。``resume_waiting`` 若发现本 run
+  已有上次落库的步骤会被拒绝（``approval_resume_unsupported``），避免把整轮重放
+  成重复工具调用；尚无自有步骤的 waiting run 可按新 run 执行。
 - 2.7 单 run 资源预算（``agent_budget_service``）：主循环/自动 compact 经
   ``on_usage``、工具内部等经 ``ai_client`` ContextVar sink 计入同一 tracker；
   用量以 ``run.usage`` 增量事件（按 run_id）持久化并可跨恢复累计。在
@@ -98,6 +101,8 @@ from assistant.agent_context_service import (
 )
 from assistant.agent_fence_service import WorkerCommitRejectedError
 from assistant.agent_plan_snapshot import finalize_plan_for_terminal
+from assistant.agent_policy import PolicyDecision, PolicyOutcome, evaluate_tool_policy
+from assistant.agent_policy_snapshot import policy_context_for_run
 from assistant.agent_worker import (
     EVENT_RUN_USAGE,
     LeaseLostError,
@@ -112,8 +117,12 @@ from assistant.context import (
 )
 from assistant.loop import AgentLoop, LoopConfig, LoopHooks, resolve_harness
 from assistant.prompts import build_system_prompt
-from assistant.scopes import discipline_of_thread, domain_of_thread
-from assistant.tools import ToolContext, get_tool
+from assistant.scopes import (
+    discipline_of_thread,
+    domain_of_thread,
+    out_of_scope_guidance,
+)
+from assistant.tools import ToolContext, get_tool  # noqa: F401 - 兼容旧测试 monkeypatch
 from models.agent_runtime import AgentInbox, AgentMessage, AgentSession
 from models.api_config import ApiConfig
 from models.project import Novel
@@ -477,6 +486,40 @@ def _current_prompt_pack_version() -> str | None:
     except Exception:  # noqa: BLE001 - 缺包不致命，版本留空
         return None
     return None
+
+
+_POLICY_UPGRADE_REFUSAL = {
+    "assistant-execute": "动手的活要 PRO 档起我才能接。升级后我就能替你改设定、建章纲、收知识库。",
+    "assistant-diverge": "发散造人是 MAX 档的能力。升级后告诉我大概剧情，我就能自己添人添事给你出草案。",
+    "human-taste": "人味检测和逐行改法是 MAX 档的能力。升级后我就能替你查人味、给改法。",
+    "kb-official": "官方写作知识库是 PRO 档的能力。升级后我就能用 331 本书的写法帮你。",
+    "ai-generate": "写正文是 PRO 档的能力。升级后我就能在对话里出正文方案、整章生成。",
+}
+
+
+def _policy_refusal(decision: PolicyDecision, tool_name: str, thread: str) -> str:
+    """策略拒绝给模型的话术：不暴露内部策略/实体细节，只说明这一步没执行。"""
+    if decision.outcome is PolicyOutcome.UPGRADE_REQUIRED:
+        text = _POLICY_UPGRADE_REFUSAL.get(str(decision.feature or ""))
+        if text:
+            return text
+        if decision.tier_required == "max":
+            return "这个要 MAX 档才能让我接。"
+        return "这个要 PRO 档才能让我接。"
+    if decision.outcome is PolicyOutcome.OUT_OF_SCOPE:
+        return (
+            out_of_scope_guidance(tool_name, thread)
+            or "这个工具不在当前页签的能力范围内，这一步没有执行。"
+        )
+    if decision.outcome is PolicyOutcome.APPROVAL_REQUIRED:
+        return "这一步需要授权；审批恢复还没有接入运行时，这一步没有执行。"
+    if decision.reason == "unknown_tool":
+        return f"工具 {tool_name} 不在工具箱里，这一步没有执行。"
+    if decision.reason == "invalid_thread":
+        return "当前页签状态无效，这一步没有执行。"
+    if decision.reason == "invalid_context":
+        return "当前会话上下文无效，这一步没有执行。"
+    return "这一步没有通过策略检查，没有执行。"
 
 
 class AgentLoopExecutor:
@@ -1775,18 +1818,55 @@ class _RunLoopExecution:
             self._attempt_request_tokens_in += ti
             self._attempt_request_tokens_out += to
 
-    async def _gate_fn(self, tool_name: str, args: dict[str, Any]):
-        """只读放行；写/产卡工具一律拒绝（审批恢复下一段接入，不绕过 write_gate）。"""
-        tool = get_tool(tool_name)
-        if tool is not None and getattr(tool, "kind", "") == "read":
-            return
-        yield {
+    def _policy_context(self):
+        """本次 run 的不可变策略上下文：只读 claim 时的 run.policy_snapshot。"""
+        return policy_context_for_run(
+            user_id=self.ctx.user_id,
+            novel_id=self.ctx.novel_id,
+            thread=self.ctx.thread_key,
+            run_id=self.ctx.run_id,
+            snapshot=self.ctx.policy_snapshot,
+        )
+
+    def _policy_gate_event(
+        self, decision: PolicyDecision, tool_name: str
+    ) -> dict[str, Any]:
+        event: dict[str, Any] = {
             "type": "gate",
+            "outcome": decision.outcome.value,
             "approved": False,
             "tool": tool_name,
-            "reason": "approval_resume_unavailable",
-            "refusal": ("这一步需要授权；审批恢复还没有接入运行时，这一步没有执行。"),
+            "reason": decision.reason,
+            "effect": decision.effect.value if decision.effect is not None else None,
+            "feature": decision.feature,
+            "missing_features": list(decision.missing_features),
+            "tier_required": decision.tier_required,
+            "approval": decision.approval.value,
+            "human_only": decision.human_only,
+            "refusal": _policy_refusal(
+                decision, tool_name, str(self.ctx.thread_key or "")
+            ),
         }
+        if decision.outcome is PolicyOutcome.APPROVAL_REQUIRED:
+            # 审批卡/run waiting/resume 尚未接入本 executor 切片：明确告诉消费者
+            # 是 approval_required 而拒绝执行（不伪造成功，也不退化成普通 read 放行）。
+            event["reason"] = "approval_resume_unavailable"
+            event["policy_reason"] = decision.reason
+            event["approval_required"] = True
+        return event
+
+    async def _gate_fn(self, tool_name: str, args: dict[str, Any]):
+        """新 runtime 的统一策略门（c-agent-policy-approval 1.2）。
+
+        每个工具调用都经 PolicyEngine：未知工具/空 thread/域外/缺 feature 均
+        fail-closed；读工具只要声明了 feature 也照样检查（不再按 kind 提前放行）。
+        放行时不 yield；拒绝/升级/待审批时 yield ``gate`` 事件，loop 依据
+        ``approved=False`` 不执行 handler 并把非诊断性 refusal 回喂模型。
+        """
+        decision = evaluate_tool_policy(self._policy_context(), tool_name, args)
+        if decision.allowed:
+            return
+        yield self._policy_gate_event(decision, tool_name)
 
     # ── 收口 ────────────────────────────────────────────────────────
 

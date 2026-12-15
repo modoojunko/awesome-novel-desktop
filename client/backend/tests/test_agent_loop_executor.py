@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from sqlalchemy import event, select
@@ -21,15 +22,18 @@ from assistant import agent_command_service as cmd
 from assistant import agent_fence_service as fence
 from assistant import agent_loop_executor as exec_mod
 from assistant import agent_repository as repo
+from assistant import agent_scope_service as scope_service
 from assistant import loop as loop_mod
 from assistant import session_store
 from assistant.agent_loop_executor import AgentLoopExecutor
 from assistant.agent_worker import (
     AgentWorker,
+    RunContext,
     mark_run_waiting_approval,
     request_run_cancel,
 )
 from assistant.tools import Tool, ToolResult
+from auth_local import service as auth_service
 from db import Base
 from models.agent_runtime import (
     AgentAttempt,
@@ -202,7 +206,13 @@ def _patch_client(monkeypatch, client) -> None:
     monkeypatch.setattr(ai_client_mod, "get_ai_client_for_novel", _get)
 
 
-def _install_fake_tool(monkeypatch, *, kind: str = "read", called=None):
+def _install_fake_tool(
+    monkeypatch,
+    *,
+    kind: str = "read",
+    called=None,
+    name: str = "read_progress",
+):
     async def fake_run_tool(ctx, name, args):
         if called is not None:
             called.append(
@@ -215,19 +225,41 @@ def _install_fake_tool(monkeypatch, *, kind: str = "read", called=None):
         return ToolResult(ok=True, summary="读到的结果")
 
     tool = Tool(
-        name="read_progress",
+        name=name,
         kind=kind,
-        description="读进度",
+        description=f"假工具 {name}",
         fn=fake_run_tool,
     )
     monkeypatch.setattr(
-        loop_mod, "get_tool", lambda n: tool if n == "read_progress" else None
+        loop_mod, "get_tool", lambda n: tool if n == name else None
     )
     monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
-    monkeypatch.setattr(
-        exec_mod, "get_tool", lambda n: tool if n == "read_progress" else None
-    )
     return fake_run_tool
+
+
+def _set_permission(
+    monkeypatch,
+    *,
+    tier: str = "max",
+    features: set[str] | frozenset[str] = frozenset(),
+    is_member: bool = True,
+) -> None:
+    """测试权限判定层：run 创建时会快照这里的 tier/features。"""
+    feats = sorted(str(item) for item in features)
+
+    def _perm() -> dict:
+        return {
+            "allowed": True,
+            "tier": tier,
+            "is_member": is_member,
+            "expired": False,
+            "entitlement": {
+                "features": feats,
+                "limits": {"max_projects": None if is_member else 1},
+            },
+        }
+
+    monkeypatch.setattr(auth_service, "check_permission", _perm)
 
 
 def _worker(factory, executor, *, heartbeat_interval: float = 5, lease_ttl: float = 30):
@@ -238,6 +270,26 @@ def _worker(factory, executor, *, heartbeat_interval: float = 5, lease_ttl: floa
         lease_ttl=lease_ttl,
         heartbeat_interval=heartbeat_interval,
     )
+
+
+async def _policy_gate_events(
+    worker,
+    claimed,
+    *,
+    tool: str,
+    args: dict | None = None,
+    thread: str | None = None,
+    snapshot: dict | None = None,
+):
+    """直接驱动 executor 真实 _gate_fn（不经过模型/loop 的域预检查）。"""
+    overrides: dict = {}
+    if thread is not None:
+        overrides["thread_key"] = thread
+    if snapshot is not None:
+        overrides["policy_snapshot"] = snapshot
+    context = RunContext(worker=worker, claimed=replace(claimed, **overrides))
+    execution = exec_mod._RunLoopExecution(AgentLoopExecutor(), context)
+    return [event async for event in execution._gate_fn(tool, args or {})]
 
 
 async def _all_messages(factory) -> list[AgentMessage]:
@@ -837,11 +889,14 @@ def test_active_fence_rejects_commit_without_ghost_writes(tmp_path, monkeypatch)
 
 async def _write_tool_gate_scenario(factory, tmp_path, monkeypatch):
     await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="pro", features={"assistant-execute"})
     await _submit(factory, "帮我写一章", command_id="gate-1")
     called: list[dict] = []
-    _install_fake_tool(monkeypatch, kind="write", called=called)
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="confirm_chapter"
+    )
     client = _TextClient(
-        [_tool_action("read_progress", {"x": 1}), _final("那这一步先不写。")]
+        [_tool_action("confirm_chapter", {"x": 1}), _final("那这一步先不写。")]
     )
     _patch_client(monkeypatch, client)
     w = _worker(factory, AgentLoopExecutor())
@@ -866,6 +921,9 @@ async def _write_tool_gate_scenario(factory, tmp_path, monkeypatch):
     gate_payload = json.loads(gate_event.payload_json)
     assert gate_payload["gate_event"]["approved"] is False
     assert gate_payload["gate_event"]["reason"] == "approval_resume_unavailable"
+    assert gate_payload["gate_event"]["outcome"] == "approval_required"
+    assert gate_payload["gate_event"]["approval_required"] is True
+    assert gate_payload["gate_event"]["policy_reason"] == "confirmation_required"
     # 第二次模型调用收到拒绝语（非诊断性拒绝，工具没执行）。
     second_messages = json.dumps(
         client.calls[1].get("messages"), ensure_ascii=False
@@ -877,6 +935,321 @@ def test_write_tool_requires_gate_and_is_not_executed(tmp_path, monkeypatch):
     _run(
         tmp_path,
         lambda factory: _write_tool_gate_scenario(factory, tmp_path, monkeypatch),
+    )
+
+
+# ── 8a) 1.2/1.4：统一 PolicyEngine 接入 executor 真实 gate ───────────────
+
+
+async def _read_feature_gate_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="free", features=set(), is_member=False)
+    await _submit(factory, "看看问题行", command_id="read-feat-1")
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, called=called, name="read_prose_checks"
+    )
+    first_client = _TextClient(
+        [_tool_action("read_prose_checks", {}), _final("先不查。")]
+    )
+    _patch_client(monkeypatch, first_client)
+    w = _worker(factory, AgentLoopExecutor())
+    records = await w.run_until_idle()
+    assert [r.status for r in records] == ["completed"]
+    assert called == [], "无 human-taste 权益时读工具 handler 不得执行"
+    events = await _all_events(factory)
+    gates = [
+        json.loads(e.payload_json)["gate_event"]
+        for e in events
+        if e.type == "assistant.gate"
+    ]
+    assert len(gates) == 1
+    assert gates[0]["outcome"] == "upgrade_required"
+    assert gates[0]["feature"] == "human-taste"
+    assert gates[0]["tier_required"] == "max"
+    assert "tool.call" not in [e.type for e in events]
+    messages = await _all_messages(factory)
+    assert "人味检测" in messages[-1].content
+    assert "先不查。" in messages[-1].content
+
+    # 新 run 快照带 human-taste：同一读工具走到 handler；证明不是 kind=read 放行。
+    _set_permission(monkeypatch, tier="max", features={"human-taste"})
+    await _submit(factory, "查一下问题行", command_id="read-feat-2", now=_t(20))
+    second_client = _TextClient(
+        [_tool_action("read_prose_checks", {}), _final("查完了。")]
+    )
+    _patch_client(monkeypatch, second_client)
+    records = await w.run_until_idle()
+    assert [r.status for r in records] == ["completed"]
+    assert [item["name"] for item in called] == ["read_prose_checks"]
+
+
+def test_executor_read_feature_gate_denies_then_allows_with_entitlement(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _read_feature_gate_scenario(factory, tmp_path, monkeypatch),
+    )
+
+
+async def _all_read_feature_gate_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="free", features=set(), is_member=False)
+    await _submit(factory, "读能力探针", command_id="read-gate-all-1")
+    w = _worker(factory, AgentLoopExecutor())
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+
+    expected = {
+        "read_prose_checks": ("human-taste", "max"),
+        "kb_search_craft": ("kb-official", "pro"),
+        "kb_read": ("kb-official", "pro"),
+    }
+    blocked_snapshot = {"tier": "max", "is_member": True, "features": []}
+    for tool_name, (feature, tier_required) in expected.items():
+        events = await _policy_gate_events(
+            w,
+            claimed[0],
+            tool=tool_name,
+            thread="ch:prose",
+            snapshot=blocked_snapshot,
+        )
+        assert len(events) == 1, tool_name
+        event = events[0]
+        assert event["outcome"] == "upgrade_required", tool_name
+        assert event["feature"] == feature, tool_name
+        assert event["missing_features"] == [feature], tool_name
+        assert event["tier_required"] == tier_required, tool_name
+        assert event["approved"] is False, tool_name
+
+        allowed = await _policy_gate_events(
+            w,
+            claimed[0],
+            tool=tool_name,
+            thread="ch:prose",
+            snapshot={
+                "tier": "max",
+                "is_member": True,
+                "features": [feature],
+            },
+        )
+        assert allowed == [], tool_name
+
+
+def test_executor_gate_checks_all_three_read_features(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _all_read_feature_gate_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _gate_fail_closed_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="free", features=set(), is_member=False)
+    await _submit(factory, "策略 fail-closed", command_id="gate-closed-1")
+    w = _worker(factory, AgentLoopExecutor())
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+    snapshot = {
+        "tier": "max",
+        "is_member": True,
+        "features": ["assistant-execute", "ai-plan", "human-taste"],
+        "grants": {"tier": "confirm_each"},
+    }
+
+    invalid_thread = await _policy_gate_events(
+        w,
+        claimed[0],
+        tool="read_chapter",
+        thread="",
+        snapshot=snapshot,
+    )
+    assert len(invalid_thread) == 1
+    assert invalid_thread[0]["outcome"] == "deny"
+    assert invalid_thread[0]["reason"] == "invalid_thread"
+
+    out_of_scope = await _policy_gate_events(
+        w,
+        claimed[0],
+        tool="write_volume_fields",
+        thread="ch:prose",
+        snapshot=snapshot,
+    )
+    assert len(out_of_scope) == 1
+    assert out_of_scope[0]["outcome"] == "out_of_scope"
+    assert out_of_scope[0]["reason"] == "out_of_scope"
+
+    unknown = await _policy_gate_events(
+        w,
+        claimed[0],
+        tool="not_a_real_tool",
+        thread="ch:prose",
+        snapshot=snapshot,
+    )
+    assert len(unknown) == 1
+    assert unknown[0]["outcome"] == "deny"
+    assert unknown[0]["reason"] == "unknown_tool"
+
+    # Policy 放行的普通共享读：真实 gate 不产生拒绝事件。
+    allowed = await _policy_gate_events(
+        w,
+        claimed[0],
+        tool="read_chapter",
+        thread="ch:prose",
+        snapshot=snapshot,
+    )
+    assert allowed == []
+
+    # confirm_each：写工具停在这里（未接审批恢复 → 不执行）。
+    approval = await _policy_gate_events(
+        w,
+        claimed[0],
+        tool="confirm_chapter",
+        thread="ch:prose",
+        snapshot=snapshot,
+    )
+    assert len(approval) == 1
+    assert approval[0]["outcome"] == "approval_required"
+    assert approval[0]["policy_reason"] == "confirmation_required"
+    assert approval[0]["human_only"] is False
+
+    # allow_book 只在 run 快照的 tier=max 且 grants=allow_book 时自动放行。
+    allow_book = await _policy_gate_events(
+        w,
+        claimed[0],
+        tool="confirm_chapter",
+        thread="ch:prose",
+        snapshot={
+            **snapshot,
+            "grants": {"tier": "allow_book"},
+        },
+    )
+    assert allow_book == []
+    not_max = await _policy_gate_events(
+        w,
+        claimed[0],
+        tool="confirm_chapter",
+        thread="ch:prose",
+        snapshot={
+            **snapshot,
+            "tier": "pro",
+            "grants": {"tier": "allow_book"},
+        },
+    )
+    assert len(not_max) == 1
+    assert not_max[0]["outcome"] == "approval_required"
+
+
+def test_executor_gate_fail_closed_for_unknown_empty_thread_and_scope(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _gate_fail_closed_scenario(factory, tmp_path, monkeypatch),
+    )
+
+
+async def _snapshot_origin_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(
+        monkeypatch,
+        tier="max",
+        features={"assistant-execute", "ai-plan", "human-taste"},
+    )
+    async with factory() as db:
+        await scope_service.set_book_grant(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            tier="allow_all",
+            now=_t(0.5),
+        )
+        await db.commit()
+    await _submit(factory, "快照来源", command_id="snap-origin-1")
+    w = _worker(factory, AgentLoopExecutor())
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+    async with factory() as db:
+        runs = list((await db.scalars(select(AgentRun))).all())
+    assert len(runs) == 1
+    snapshot = json.loads(runs[0].policy_snapshot_json)
+    assert snapshot["version"] == 1
+    assert snapshot["tier"] == "max"
+    assert snapshot["is_member"] is True
+    assert set(snapshot["features"]) == {
+        "assistant-execute",
+        "ai-plan",
+        "human-taste",
+    }
+    # 书级 grants 来自 agent_book_grants；legacy allow_all 捕获即规范成 allow_book。
+    assert snapshot["grants"] == {"tier": "allow_book"}
+    assert isinstance(snapshot["captured_at"], str)
+
+
+def test_run_snapshot_captures_permission_and_book_grant(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _snapshot_origin_scenario(factory, tmp_path, monkeypatch),
+    )
+
+
+async def _snapshot_immutability_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="max", features={"assistant-execute"})
+    await _submit(factory, "快照冻结", command_id="snap-freeze-1")
+    w = _worker(factory, AgentLoopExecutor())
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+
+    # run 领取/启动后改 live 权限与书级授权：当前 run 必须仍按启动时快照判定。
+    _set_permission(monkeypatch, tier="max", features={"human-taste"})
+    async with factory() as db:
+        await scope_service.set_book_grant(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            tier="allow_book",
+            now=_t(2),
+        )
+        await db.commit()
+
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="confirm_chapter"
+    )
+    client = _TextClient(
+        [_tool_action("confirm_chapter", {}), _final("这一步先不写。")]
+    )
+    _patch_client(monkeypatch, client)
+    record = await w.execute_claimed(claimed[0])
+    assert record.status == "completed"
+    assert called == [], "当前 run 不得被 live allow_book/MAX 追上放行"
+    events = await _all_events(factory)
+    gate = next(
+        json.loads(e.payload_json)["gate_event"]
+        for e in events
+        if e.type == "assistant.gate"
+    )
+    assert gate["outcome"] == "approval_required"
+    assert gate["policy_reason"] == "confirmation_required"
+    async with factory() as db:
+        run = (await db.scalars(select(AgentRun))).one()
+    snapshot = json.loads(run.policy_snapshot_json)
+    assert snapshot["features"] == ["assistant-execute"]
+    assert snapshot["grants"] == {"tier": "confirm_each"}
+
+
+def test_executor_gate_uses_run_snapshot_not_live_permission_or_grant(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _snapshot_immutability_scenario(
+            factory, tmp_path, monkeypatch
+        ),
     )
 
 

@@ -17,8 +17,10 @@ from assistant.agent_policy import (
     ToolSpec,
     evaluate_tool_policy,
     hash_tool_args,
+    policy_context_from_snapshot,
     validate_tool_policy_matrix,
 )
+from assistant.agent_policy_snapshot import build_policy_snapshot
 from assistant.tools import TOOL_REGISTRY, Tool, get_tool
 
 
@@ -508,3 +510,99 @@ def test_validation_accepts_injected_consistent_subset():
     tool = _tool_all_of("write_chapter_fields")
     spec = _specs()["write_chapter_fields"]
     assert validate_tool_policy_matrix([tool], [spec]) == []
+
+
+# ── 1.2 run 快照 → PolicyContext 的 fail-closed 形状 ───────────────────────
+
+
+def test_policy_context_from_snapshot_missing_or_malformed_fields_fail_closed():
+    ctx = policy_context_from_snapshot(
+        user_id="u1", novel_id="n1", thread="ch:prose", snapshot=None
+    )
+    assert ctx.tier == "free"
+    assert ctx.features == frozenset()
+    assert evaluate_tool_policy(ctx, "kb_read").outcome is (
+        PolicyOutcome.UPGRADE_REQUIRED
+    )
+
+    malformed = policy_context_from_snapshot(
+        user_id="u1",
+        novel_id="n1",
+        thread="ch:prose",
+        snapshot={"tier": "max", "is_member": True, "features": "kb-official"},
+    )
+    assert malformed.features == frozenset(), "features 非集合形状必须 fail-closed"
+    assert (
+        evaluate_tool_policy(malformed, "kb_search_craft").outcome
+        is PolicyOutcome.UPGRADE_REQUIRED
+    )
+
+    missing_member = policy_context_from_snapshot(
+        user_id="u1",
+        novel_id="n1",
+        thread="ch:prose",
+        snapshot={
+            "tier": "max",
+            "features": ["assistant-execute"],
+            "grants": {"tier": "allow_book"},
+        },
+    )
+    assert missing_member.tier == "free"
+    assert missing_member.features == frozenset()
+    assert (
+        evaluate_tool_policy(missing_member, "confirm_chapter").outcome
+        is PolicyOutcome.UPGRADE_REQUIRED
+    )
+
+
+def test_policy_context_from_snapshot_non_member_cannot_keep_max_or_features():
+    ctx = policy_context_from_snapshot(
+        user_id="u1",
+        novel_id="n1",
+        thread="ch:prose",
+        snapshot={
+            "tier": "max",
+            "is_member": False,
+            "features": ["assistant-execute", "human-taste"],
+            "grants": {"tier": "allow_book"},
+        },
+    )
+    assert ctx.tier == "free"
+    assert ctx.features == frozenset()
+    d = evaluate_tool_policy(ctx, "confirm_chapter")
+    assert d.outcome is PolicyOutcome.UPGRADE_REQUIRED
+    assert d.missing_features == ("assistant-execute",)
+
+
+def test_build_policy_snapshot_normalizes_grants_and_non_member_entitlement():
+    snapshot = build_policy_snapshot(
+        permission={
+            "tier": "max",
+            "is_member": False,
+            "entitlement": {
+                "features": ["assistant-execute"],
+                "limits": {"max_projects": None},
+            },
+        },
+        grant_tier="allow_all",
+    )
+    assert snapshot["version"] == 1
+    assert snapshot["tier"] == "free"
+    assert snapshot["is_member"] is False
+    assert snapshot["features"] == []
+    assert snapshot["grants"] == {"tier": "allow_book"}
+
+    snapshot = build_policy_snapshot(
+        permission={
+            "tier": "max",
+            "is_member": True,
+            "entitlement": {
+                "features": ["human-taste", "assistant-execute"],
+                "limits": {"max_projects": None},
+            },
+        },
+        grant_tier="bogus",
+    )
+    assert snapshot["tier"] == "max"
+    assert snapshot["features"] == ["assistant-execute", "human-taste"]
+    assert snapshot["grants"] == {"tier": "confirm_each"}
