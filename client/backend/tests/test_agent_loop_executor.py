@@ -1074,6 +1074,116 @@ def test_write_tool_gate_waits_for_approval_then_executes_once(
     )
 
 
+async def _hard_floor_write_gate_scenario(factory, tmp_path, monkeypatch):
+    """2.5：无 effect adapter 的 archive_chapter 在 allow_book+MAX 下仍要人工确认。"""
+    await _seed_novel(factory, tmp_path)
+    _set_permission(
+        monkeypatch, tier="max", features={"assistant-execute"}
+    )
+    async with factory() as db:
+        await scope_service.set_book_grant(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            tier="allow_book",
+            now=_t(1),
+        )
+        await db.commit()
+    await _submit(factory, "归档第一章", command_id="gate-hardfloor-1")
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="archive_chapter"
+    )
+    client = _TextClient(
+        [
+            _tool_action("archive_chapter", {"chapter_ref": "vol-1-ch-1"}),
+            _final("已处理。"),
+        ]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02))
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        approval_id = await _wait_for_pending_approval(
+            factory, claimed[0].run_id
+        )
+        async with factory() as db:
+            row = await approval_service.get_approval(
+                db, approval_id, user_id="u1"
+            )
+            assert row is not None and row.status == "pending"
+            assert row.human_only is True
+            run = await repo.get_run(db, claimed[0].run_id)
+            assert run is not None and run.status == "waiting_approval"
+        assert called == []
+        async with factory() as db:
+            receipt = await cmd.dispatch_command(
+                db,
+                command_id="hardfloor-approve-1",
+                user_id="u1",
+                command_type="approve",
+                payload={"approval_id": approval_id},
+            )
+            await db.commit()
+            assert receipt.result["status"] == "approved"
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "completed"
+    assert len(called) == 1 and called[0]["name"] == "archive_chapter"
+
+
+def test_hard_floor_write_still_waits_for_approval_under_allow_book_max(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _hard_floor_write_gate_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _hard_floor_direct_gate_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="pro", features={"assistant-execute"})
+    await _submit(factory, "硬地板 gate", command_id="gate-hardfloor-direct-1")
+    w = _worker(factory, AgentLoopExecutor())
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+    snapshot = {
+        "tier": "max",
+        "is_member": True,
+        "features": ["assistant-execute"],
+        "grants": {"tier": "allow_book"},
+    }
+    for tool_name in ("archive_chapter", "add_volume", "add_chapter"):
+        events = await _policy_gate_events(
+            w,
+            claimed[0],
+            tool=tool_name,
+            thread="ch:prose",
+            snapshot=snapshot,
+        )
+        assert len(events) == 1, tool_name
+        assert events[0]["outcome"] == "approval_required", tool_name
+        assert events[0]["human_only"] is True, tool_name
+        assert events[0]["approval"] == "hard_floor", tool_name
+
+
+def test_hard_floor_three_tools_never_auto_allowed_at_gate(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _hard_floor_direct_gate_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
 async def _deny_approval_flow_scenario(factory, tmp_path, monkeypatch):
     await _seed_novel(factory, tmp_path)
     _set_permission(monkeypatch, tier="pro", features={"assistant-execute"})

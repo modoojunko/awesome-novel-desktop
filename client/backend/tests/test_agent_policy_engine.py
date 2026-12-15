@@ -8,6 +8,7 @@ from assistant import scopes
 from assistant.agent_policy import (
     KNOWN_FEATURES,
     TOOL_SPECS,
+    ApprovalLevel,
     BookGrants,
     PolicyContext,
     PolicyEngine,
@@ -16,6 +17,7 @@ from assistant.agent_policy import (
     ToolEffect,
     ToolSpec,
     evaluate_tool_policy,
+    hard_floor_tool_names,
     hash_tool_args,
     policy_context_from_snapshot,
     validate_tool_policy_matrix,
@@ -428,6 +430,37 @@ def test_hard_floor_and_human_only_cannot_be_auto_allowed():
         ).outcome
         is PolicyOutcome.DENY
     )
+
+
+def test_write_tools_without_runtime_effect_adapter_are_hard_floor():
+    """2.5：无同事务 effect/undo adapter 的 write 工具必须 hard_floor/human_only。"""
+    from assistant.agent_loop_executor import _RUNTIME_EFFECT_WRITE_TOOLS
+
+    write_tools = {tool.name for tool in TOOL_REGISTRY if tool.kind == "write"}
+    without_effect = write_tools - _RUNTIME_EFFECT_WRITE_TOOLS
+    assert without_effect == {
+        "archive_chapter",
+        "add_volume",
+        "add_chapter",
+    }
+    assert set(hard_floor_tool_names()) == without_effect
+    for name in without_effect:
+        spec = _specs()[name]
+        assert spec.approval is ApprovalLevel.HARD_FLOOR, name
+        assert spec.human_only is True, name
+    ctx = PolicyContext(
+        user_id="u1",
+        novel_id="n1",
+        thread="ch:prose",
+        tier="max",
+        features=frozenset(KNOWN_FEATURES),
+        grants=BookGrants("allow_book"),
+    )
+    for name in without_effect:
+        decision = evaluate_tool_policy(ctx, name)
+        assert decision.outcome is PolicyOutcome.APPROVAL_REQUIRED, name
+        assert decision.human_only is True, name
+        assert decision.reason == "hard_floor", name
 
 
 def test_future_hard_floor_tool_without_handler_is_rejected_by_startup_matrix():

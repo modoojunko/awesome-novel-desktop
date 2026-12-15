@@ -18,7 +18,7 @@
 - [x] 2.2a 模型输出 attempt 检查点（有界间隔/工具步边界/settlement）；停止/上游失败/进程重启收口先 flush 已交付前缀；客户端断线不结算；硬重启按最后检查点收口 interrupted（验证：断流/杀进程/前缀恢复、客户端断线不中断对照测试）
 - [x] 2.3 进程启动清理：上一实例所有 active run（running/waiting_approval/cancelling）→ interrupted、未闭合 turn 补 synthetic 结果、未决 approval → expired、全部待处理 inbox（含原 paused）→ held_after_restart/app_restart 且不自动运行（验证：各状态 + 未过期 lease 的启动测试）
 - [x] 2.4 持久化 approval 绑定、归属与 superseded：活动审批有非空 run_id 且 user/novel/thread/session/message 归属与 run 一致；旧 gate 历史行归属必填、run_id 可空且只读，不参与 pending 状态机/执行；args_hash/preview_hash/target_versions_json/tool_policy_hash/binding_hash/run 快照/expires；参数/实体版本/策略元数据变化 → 旧卡 superseded（不可操作/保留旧预览）并追加新 pending 关联；批准后执行前复核失败同语义；到期 expired、停止 cancelled 区分；不实现“撤销当前授权”命令/事件；批准幂等（验证：参数变化/版本冲突/策略元数据变化/旧卡不可批准/新卡/停止/过期/运行中切档/硬地板/重复批准 + 归属约束）
-- [ ] 2.5 写 effect 与业务写同事务或 outbox；文件型 caps（章纲/设定 YAML 等）补 effect adapter/staged apply；无法幂等/撤销的动作标为 hard-floor/人工确认；重复 tool call 不重放未知写；版本保护 `undo_effect` 在当前值仍等于 after 时成功，后续修改冲突拒绝，旧撤销不得二次执行（验证：每实体撤销矩阵、版本冲突、事务失败无半写、崩溃模拟不自动重试）
+- [x] 2.5 写 effect 与业务写同事务或 outbox；文件型 caps（章纲/设定 YAML 等）补 effect adapter/staged apply；无法幂等/撤销的动作标为 hard-floor/人工确认；重复 tool call 不重放未知写；版本保护 `undo_effect` 在当前值仍等于 after 时成功，后续修改冲突拒绝，旧撤销不得二次执行（验证：每实体撤销矩阵、版本冲突、事务失败无半写、崩溃模拟不自动重试）
 - [x] 2.6 计划快照只读，不实现旧计划续跑/自动触达；重启只收口 run 并保留计划快照；新 run 只由普通新消息创建（验证：旧 plan id 无续跑命令、重启不自动启动、终态计划项变未完成）
 - [x] 2.7 资源上限：按产品配置实现每用户 2/每书 1 并发、每线程队列 10、每 run token 1,000,000、成本上限可选默认关闭；作者无修改入口；计量含所有模型调用（工具内部/压缩/摘要）、不设步数/工具次数；队列满拒绝（不建项/消息/run，带 limit，移除后可重试）、并发满 queued 自动、预算耗尽下一步前收口 `budget_exhausted` 并暂停队列（验证：默认值/覆盖、计数含 waiting_approval/cancelling、触顶唯一行为与文案、成本关/开）
 - [x] 2.8 队列继续语义：`continue_one` 只释放队首一条且不自动下一条，`continue_all` 全转 queued 自动排空，遇到停止/失败/预算重新暂停；有活跃 run 拒绝；幂等/竞态（验证：暂停队列逐条/批量/重复点击/并发/队列满组合测试）

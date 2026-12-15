@@ -558,7 +558,10 @@ _CHAPTER_TARGET_TOOLS = frozenset(
     }
 )
 
-#: 2.5 已接入同事务 effect/回执写链的 runtime 工具（其余写工具仍走旧路径）。
+#: 2.5 已接入同事务 effect/回执写链的 runtime 工具。其余 write 工具
+#: （archive_chapter / add_volume / add_chapter）无幂等/撤销 adapter，已在
+#: TOOL_SPECS 标 hard_floor/human_only，永不由 allow_book 自动放行，也不走
+#: runtime effect 写链（approved 后仅执行这一次）。
 _RUNTIME_EFFECT_WRITE_TOOLS = frozenset(
     {
         "write_volume_fields",

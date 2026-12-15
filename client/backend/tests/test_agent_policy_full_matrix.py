@@ -180,3 +180,38 @@ def test_policy_engine_full_matrix_every_tool_tier_feature_domain_grant():
     assert outcomes[PolicyOutcome.UPGRADE_REQUIRED] > 0
     assert outcomes[PolicyOutcome.OUT_OF_SCOPE] > 0
     assert outcomes[PolicyOutcome.DENY] > 0
+
+
+def test_full_matrix_hard_floor_writes_never_auto_allow_under_allow_book():
+    hard_floor_names = {
+        spec.name
+        for spec in TOOL_SPECS
+        if spec.human_only or spec.approval is ApprovalLevel.HARD_FLOOR
+    }
+    assert hard_floor_names == {
+        "archive_chapter",
+        "add_volume",
+        "add_chapter",
+    }
+    features = frozenset(KNOWN_FEATURES)
+    for name in hard_floor_names:
+        for tier in ("max", "lifetime"):
+            for grant in ("allow_book", "allow_all"):
+                decision = evaluate_tool_policy(
+                    PolicyContext(
+                        user_id="u-hardfloor",
+                        novel_id="n-hardfloor",
+                        thread="ch:prose",
+                        tier=tier,
+                        features=features,
+                        grants=BookGrants(grant),
+                    ),
+                    name,
+                )
+                assert decision.outcome is PolicyOutcome.APPROVAL_REQUIRED, (
+                    name,
+                    tier,
+                    grant,
+                )
+                assert decision.human_only is True, (name, tier, grant)
+                assert decision.reason == "hard_floor", (name, tier, grant)
