@@ -81,6 +81,14 @@ def _old_ddl(with_new_columns: bool) -> dict[str, str]:
             " sections_json TEXT NOT NULL, paused BOOLEAN NOT NULL, updated_at TEXT NOT NULL"
             + new_profile + ")"
         ),
+        # 旧版动态上下文来源表：缺少 2.4 新列 content_ref_json /
+        # rendered_text_encrypted / rendered_text_bytes。
+        "agent_context_sources": (
+            "CREATE TABLE agent_context_sources (id TEXT PRIMARY KEY,"
+            " request_id TEXT NOT NULL, session_id TEXT NOT NULL,"
+            " source TEXT NOT NULL, revision TEXT, text_hash TEXT,"
+            " created_at TIMESTAMP)"
+        ),
     }
 
 
@@ -146,6 +154,12 @@ def _write_old_db(root: Path, *, with_new_columns: bool = False) -> Path:
         if with_new_columns:
             row["cleared_at"] = None
         _insert(con, "writer_profiles", row)
+    con.execute(
+        "INSERT INTO agent_context_sources (id, request_id, session_id, source,"
+        " revision, text_hash, created_at)"
+        " VALUES ('cs-old','req-old','s-old','memory','r1','hash-old',"
+        "'2026-01-01 00:00:00')"
+    )
     con.commit()
     con.close()
     return p
@@ -391,3 +405,52 @@ def test_repeated_carry_keeps_defaults_and_rows_missing_zero(sandbox):
     mem_fills = _entry(rep2, "book_agent_memory")["server_default_fills"]
     assert {"column": "kind", "value": "note", "rows": 3} in mem_fills
     assert len(snapshot["mem"]) == 3 and len(snapshot["kb"]) == 3
+
+
+
+def test_carry_old_context_sources_uses_new_column_defaults(sandbox):
+    """2.4: old agent_context_sources lacks rendered snapshot columns; the
+    generic column-intersection carry must fill the new DDL defaults (0 bytes),
+    keep NULL for nullable source refs/encrypted snapshot, and keep old rows."""
+    root, active = sandbox
+    _write_old_db(root, with_new_columns=False)
+    rep = run_migration(root, "novel.db", active)
+    assert rep["status"] == "ok", rep
+    assert rep["complete"] is True, rep
+    entry = _entry(rep, "agent_context_sources")
+    assert entry["rows_missing"] == 0, entry
+    fills = {f["column"]: f for f in entry["server_default_fills"]}
+    assert fills["rendered_text_bytes"] == {
+        "column": "rendered_text_bytes",
+        "value": "0",
+        "rows": 1,
+    }
+    assert "content_ref_json" not in fills
+    assert "rendered_text_encrypted" not in fills
+    assert _scalar_values(
+        active,
+        "agent_context_sources",
+        [
+            "id",
+            "request_id",
+            "session_id",
+            "source",
+            "revision",
+            "text_hash",
+            "content_ref_json",
+            "rendered_text_encrypted",
+            "rendered_text_bytes",
+        ],
+    ) == [
+        (
+            "cs-old",
+            "req-old",
+            "s-old",
+            "memory",
+            "r1",
+            "hash-old",
+            None,
+            None,
+            0,
+        )
+    ]

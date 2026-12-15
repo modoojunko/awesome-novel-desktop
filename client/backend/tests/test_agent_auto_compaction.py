@@ -26,6 +26,8 @@ from assistant import agent_command_service as cmd
 from assistant import agent_compaction_service as compaction_service
 from assistant import agent_context_service as context_service
 from assistant import agent_repository as repo
+from assistant import agent_snapshot_service as snapshot_service
+from assistant import agent_sync_service as sync_service
 from assistant.agent_budget_service import RunBudgetTracker
 from assistant.agent_loop_executor import AgentLoopExecutor
 from assistant.agent_runtime_limits import RuntimeLimits
@@ -372,6 +374,46 @@ async def _auto_two_compactions_scenario(factory, tmp_path, monkeypatch):
     request_total_in = sum(json.loads(r.usage_json).get("tokens_in", 0) for r in req2)
     request_total_out = sum(json.loads(r.usage_json).get("tokens_out", 0) for r in req2)
     assert request_total_in == 31 and request_total_out == 17
+
+    # 4.3：压缩事件经 client-sync 游标可见；snapshot 容量与当前 provider 一致，
+    # cursor 停在最新 durable seq；读完尾部没有漏读/重复。
+    async with factory() as db:
+        cap = await context_service.context_capacity_provider(
+            db=db,
+            user_id="u1",
+            novel_id="n1",
+            thread_key="ch:prose",
+        )
+        snap = await snapshot_service.get_thread_snapshot(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            thread_key="ch:prose",
+            context_provider=context_service.context_capacity_provider,
+        )
+        assert snap.snapshot_required is False
+        assert snap.snapshot is not None
+        assert snap.snapshot["context_capacity"] == cap
+        page = await sync_service.read_session_events_page(
+            db, user_id="u1", session_id=sid, after_seq=0, limit=200
+        )
+        event_types = [e["type"] for e in page["events"]]
+        assert event_types.count("compaction.start") == 2
+        assert event_types.count("compaction.summary") == 2
+        assert event_types.count("compaction.end") == 2
+        assert page["snapshot_required"] is False
+        assert page["next_after_seq"] == page["latest_seq"]
+        assert page["cursor"] == {"session_id": sid, "session_seq": page["latest_seq"]}
+        tail = await sync_service.read_session_events_page(
+            db,
+            user_id="u1",
+            session_id=sid,
+            after_seq=page["next_after_seq"],
+            limit=200,
+        )
+        assert tail["events"] == []
+        assert tail["next_after_seq"] == page["next_after_seq"]
+        assert tail["snapshot_required"] is False
 
 
 def test_auto_pressure_compacts_twice_with_real_window_and_counted_usage(
