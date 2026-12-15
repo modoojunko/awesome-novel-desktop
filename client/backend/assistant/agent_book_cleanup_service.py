@@ -67,7 +67,12 @@ from models.agent_runtime import (
     AgentThread,
     AgentWriteEffect,
 )
-from models.assistant import BookAgentMemory, BookDecision, WriterProfileEvent
+from models.assistant import (
+    BookAgentMemory,
+    BookDecision,
+    WriterProfileEvent,
+    WritingContextSnapshot,
+)
 from models.project import Novel
 
 # ── 清理矩阵 ─────────────────────────────────────────────────────────
@@ -94,6 +99,7 @@ BOOK_CLEANUP_TABLES: tuple[str, ...] = (
     "agent_migration_pending",
     "agent_backup_bindings",
     "writer_profile_events",
+    "writing_context_snapshots",
     "book_agent_memory",
     "book_decisions",
     "agent_maintenance_fences",
@@ -477,6 +483,11 @@ def _book_cleanup_ops(
             "writer_profile_events",
             WriterProfileEvent,
             (WriterProfileEvent.novel_id == nid,),
+        ),
+        (
+            "writing_context_snapshots",
+            WritingContextSnapshot,
+            (WritingContextSnapshot.novel_id == nid,),
         ),
         ("book_agent_memory", BookAgentMemory, (BookAgentMemory.novel_id == nid,)),
         ("book_decisions", BookDecision, (BookDecision.novel_id == nid,)),

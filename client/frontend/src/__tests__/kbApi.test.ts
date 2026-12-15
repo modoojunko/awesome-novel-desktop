@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kbApi } from "@/lib/kbApi";
 
 const {
-  bind, bindings, createEntry, deleteEntry, entries, entry, genres, libraries, syncBinding, unbind, concepts, updateEntry, usePrototype, graphAggregate, graphCell, pref, baselineOverride, clearBaselineOverride, baselineStatus, baselineSync, bookScopeImport, bookScopeDiff, bookScopeDecline,
+  bind, bindings, createEntry, deleteEntry, entries, entry, genres, libraries, syncBinding, unbind, concepts, updateEntry, usePrototype, graphAggregate, graphCell, pref, baselineOverride, clearBaselineOverride, baselineStatus, baselineSync, bookScopeImport, bookScopeDiff, bookScopeDecline, bookScopeSyncPreview, bookScopeSyncApply,
   instancesFlat, archiveEntry, restoreEntry, listInstances, addInstance,
   organize, summarize, refine, refineTasks, graphTree, treeSyncStatus, baselineProbe,
 } = kbApi;
@@ -184,6 +184,34 @@ describe("kbApi", () => {
     const lastDec = fetchMock.mock.calls.at(-1)!;
     expect(String(lastDec[0])).toBe("/api/kb/book-scope/decline");
     expect(JSON.parse(lastDec[1]!.body)).toEqual({ novel_id: "n1", declined: true });
+  });
+
+  it("书级知识同步：唯一 preview/apply 路由与 decisions 载荷（c-agent-kb-memory 1.5）", async () => {
+    fetchMock.mockReturnValueOnce(json({
+      novel_id: "n1", include_baseline: false, groups: [], pending_count: 0,
+      has_changes: false, summary: "暂无更新",
+    }));
+    const pv = await bookScopeSyncPreview("n1");
+    expect(pv.summary).toBe("暂无更新");
+    expect(String(fetchMock.mock.calls.at(-1)![0])).toBe(
+      "/api/kb/book-scope/sync-preview?novel_id=n1",
+    );
+    expect(fetchMock.mock.calls.at(-1)![1]?.method).toBe("GET");
+
+    const decisions = [
+      { source_key: "src-1", action: "add" },
+      { copy_id: "copy-1", action: "save_as_new" },
+    ];
+    fetchMock.mockReturnValueOnce(json({
+      novel_id: "n1", synced: 1, kept_local: 0, saved_as_new: 1, skipped: 0,
+      message: "已同步 1 条；保留本地 0 条；另存 1 条", saved_as_new_names: [], results: [],
+    }));
+    const applied = await bookScopeSyncApply("n1", decisions);
+    expect(applied.saved_as_new).toBe(1);
+    const [url, init] = fetchMock.mock.calls.at(-1)!;
+    expect(String(url)).toBe("/api/kb/book-scope/sync-apply");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(init!.body)).toEqual({ novel_id: "n1", decisions });
   });
 
   it("信封缺 data 抛错", async () => {

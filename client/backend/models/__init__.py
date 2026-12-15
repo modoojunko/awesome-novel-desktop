@@ -32,6 +32,7 @@ from models.assistant import (
     WriterProfile,
     WriterProfileEvent,
     WriterProfileSummaryJob,
+    WritingContextSnapshot,
 )
 
 # 注意：AssistantSession / AssistantMessage 属退役旧语义表，已隔离在
@@ -205,5 +206,6 @@ __all__ = [
     "WriterProfile",
     "WriterProfileEvent",
     "WriterProfileSummaryJob",
+    "WritingContextSnapshot",
     "ZhuqueResultArchive",
 ]

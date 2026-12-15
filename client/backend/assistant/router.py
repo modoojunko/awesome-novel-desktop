@@ -1705,18 +1705,41 @@ async def get_writer_profile(
     db: AsyncSession = Depends(get_db),
 ):
     """画像查看（四条件之一：可查看/可编辑/可清空/可暂停——本端点族承载）。"""
-    from assistant.profile import get_or_create_profile
+    from assistant import memory_management_service as management
 
     project = await get_novel(db, project_id, user["id"])
     if not project:
         raise HTTPException(404, "Project not found")
-    row = await get_or_create_profile(db, user["id"])
+    view = await management.profile_management_view(
+        db, user_id=user["id"], novel_id=str(project.id)
+    )
     return {
-        "sections": json.loads(row.sections_json or "{}"),
-        "paused": bool(row.paused),
-        "updatedAt": row.updated_at,
-        "clearedAt": row.cleared_at.isoformat() if row.cleared_at else None,
+        "sections": view["sections"],
+        "paused": view["paused"],
+        "updatedAt": view["updated_at"],
+        "clearedAt": view["cleared_at"],
+        "status": view["status"],
+        "has_content": view["has_content"],
+        "pending_proposals": view["pending_proposals"],
+        "entry": view["entry"],
     }
+
+
+@router.get("/profile/management")
+async def get_writer_profile_management(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """画像管理面（状态/暂停/清空入口 + pending 敏感提案）；先验书主权。"""
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    from assistant import memory_management_service as management
+
+    return await management.profile_management_view(
+        db, user_id=user["id"], novel_id=str(project.id)
+    )
 
 
 @router.post("/profile/update")
@@ -1737,6 +1760,9 @@ async def update_writer_profile(
     updates = body.get("updates")
     if not isinstance(updates, dict) or not updates:
         raise HTTPException(422, "updates 必填")
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
     from assistant.profile import update_sections
 
     result = await update_sections(
@@ -1752,10 +1778,13 @@ async def clear_writer_profile(
     db: AsyncSession = Depends(get_db),
 ):
     """一键清空画像（可清空是画像四条件之一）。"""
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
     from assistant.profile import clear_profile
 
     await clear_profile(db, user["id"])
-    return {"ok": True}
+    return {"ok": True, "cleared": True}
 
 
 @router.post("/profile/pause")
@@ -1774,10 +1803,148 @@ async def pause_writer_profile(
     except (ValueError, UnicodeDecodeError):
         body = {}
     paused = bool(body.get("paused"))
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
     from assistant.profile import set_paused
 
     await set_paused(db, user["id"], paused)
     return {"ok": True, "paused": paused}
+
+
+@router.get("/writing-context/snapshots")
+async def get_writing_context_snapshots(
+    project_id: str,
+    chapter_ref: str | None = None,
+    limit: int = 20,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """正文写作规矩注入来源快照（owner check；只读回看，不重新注入）。"""
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    from assistant.writing_context_snapshot_service import (
+        list_writing_context_snapshots,
+        writing_context_snapshot_to_dict,
+    )
+
+    rows = await list_writing_context_snapshots(
+        db, novel_id=str(project.id), chapter_ref=chapter_ref, limit=limit
+    )
+    return {
+        "ok": True,
+        "novel_id": str(project.id),
+        "items": [
+            writing_context_snapshot_to_dict(row, include_text=True) for row in rows
+        ],
+    }
+
+
+@router.get("/memory")
+async def get_book_memory_management(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """书级记忆主入口服务端投影：分組/来源/版本/有效状态/管理入口。
+
+    仅按当前 user 对 project 的 书主权读取；返回分组用于“设定 › 写作记忆”。
+    """
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    from assistant import memory_management_service as management
+
+    out = await management.book_memory_management_view(
+        db, novel_id=str(project.id)
+    )
+    pv = await management.profile_management_view(
+        db, user_id=user["id"], novel_id=str(project.id)
+    )
+    out["profile"] = {
+        "entry": pv["entry"], "status": pv["status"], "paused": pv["paused"],
+        "cleared": pv["cleared"], "cleared_at": pv["cleared_at"],
+        "has_content": pv["has_content"],
+        "pending_proposal_count": len(pv["pending_proposals"]),
+        "actions": pv["actions"],
+    }
+    return out
+
+
+@router.post("/memory/{memory_id}/disable")
+async def disable_book_memory_item(
+    project_id: str,
+    memory_id: str,
+    request: Request,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """逐条停用（body.disabled=false 时恢复）；条目必须属于当前书。"""
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    body: dict[str, Any] = {}
+    try:
+        raw = await request.json()
+        if isinstance(raw, dict):
+            body = raw
+    except (ValueError, UnicodeDecodeError):
+        body = {}
+    disabled = bool(body.get("disabled", True))
+    from assistant import memory_management_service as management
+
+    item = await management.disable_memory_item(
+        db, novel_id=str(project.id), item_id=memory_id, disabled=disabled
+    )
+    if item is None:
+        raise HTTPException(404, "Memory item not found")
+    await db.commit()
+    return {"ok": True, "item": item, "disabled": disabled}
+
+
+@router.post("/memory/{memory_id}/enable")
+async def enable_book_memory_item(
+    project_id: str,
+    memory_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """逐条恢复入口（等价 disable body disabled=false）。"""
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    from assistant import memory_management_service as management
+
+    item = await management.disable_memory_item(
+        db, novel_id=str(project.id), item_id=memory_id, disabled=False
+    )
+    if item is None:
+        raise HTTPException(404, "Memory item not found")
+    await db.commit()
+    return {"ok": True, "item": item, "disabled": False}
+
+
+@router.delete("/memory/{memory_id}")
+async def delete_book_memory_item(
+    project_id: str,
+    memory_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """逐条删除记忆/文件型项目决定（仅当前书归属；不是批量清空）。"""
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    from assistant import memory_management_service as management
+
+    deleted = await management.delete_memory_item(
+        db, novel_id=str(project.id), item_id=memory_id
+    )
+    if not deleted:
+        raise HTTPException(404, "Memory item not found")
+    await db.commit()
+    return {"ok": True, "id": memory_id, "deleted": True}
 
 
 @router.post("/memory/clear")

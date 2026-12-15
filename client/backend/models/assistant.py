@@ -25,6 +25,7 @@ from sqlalchemy import (
     DateTime,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -111,6 +112,48 @@ class WriterProfileEvent(Base):
     kind: Mapped[str] = mapped_column(String(24), nullable=False)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+
+class WritingContextSnapshot(Base):
+    """正文生成时写作规矩注入的受限渲染快照（c-agent-kb-memory 3.4）。
+
+    与助手请求的 agent_context_sources 同一口径：来源/版本/内容 hash/受限
+    加密渲染片段；但正文生成没有 agent request/session 行，故单独书级表。
+    owner 通过 Novel.user_id + novel_id 校验；随书清理时需删除。
+    """
+
+    __tablename__ = "writing_context_snapshots"
+    __table_args__ = (
+        Index("ix_writing_context_snapshots_novel", "novel_id"),
+        Index("ix_writing_context_snapshots_chapter", "chapter_ref"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    novel_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    chapter_ref: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    source: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="writing_rules"
+    )
+    revision: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    text_hash: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    content_ref_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default="{}"
+    )
+    rendered_text_encrypted: Mapped[bytes | None] = mapped_column(
+        LargeBinary, nullable=True
+    )
+    rendered_text_bytes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    omitted_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    budget: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
 
 class WriterProfileSummaryJob(Base):
     """画像后台总结的持久 job（c-agent-kb-memory 3.3）。

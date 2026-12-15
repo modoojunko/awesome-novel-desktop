@@ -686,3 +686,123 @@ def test_profile_is_not_injected_into_body_prompt():
         assert "PROFILE_SECRET_BODY_MARKER" not in ctx.writing_rules_section
 
     _run_async(_run())
+
+
+def test_writing_rules_context_snapshot_revision_and_stale_retention():
+    """3.4：正文写作规矩注入有来源快照/版本/预算；规则改动不篡改旧快照。"""
+
+    async def _run():
+        import hashlib
+        import json
+
+        from assistant import memory
+        from assistant.writing_context_snapshot_service import (
+            decrypt_writing_context_snapshot,
+            list_writing_context_snapshots,
+        )
+        from models.assistant import WritingContextSnapshot
+
+        project = await _new_project("cwc_rule_snapshot")
+        ref = await _make_chapter(project, 1, {"title": "快照章"})
+        async with async_session() as session:
+            await memory.upsert_memory(
+                session, project.id, "RULE SNAP 第一人称", kind="writing_rule"
+            )
+            await memory.upsert_memory(
+                session, project.id, "NOTE SNAP 不进正文", kind="note"
+            )
+        ctx = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        assert ctx.writing_rules_snapshot_id
+        assert ctx.writing_rules_revision.startswith("sha256:")
+        assert "RULE SNAP 第一人称" in ctx.writing_rules_section
+        assert "NOTE SNAP 不进正文" not in ctx.writing_rules_section
+        async with async_session() as session:
+            row = await session.get(
+                WritingContextSnapshot, ctx.writing_rules_snapshot_id
+            )
+            assert row is not None
+            assert row.novel_id == project.id and row.chapter_ref == ref
+            assert row.source == "writing_rules"
+            assert row.revision == ctx.writing_rules_revision
+            assert row.text_hash == hashlib.sha256(
+                ctx.writing_rules_section.encode("utf-8")
+            ).hexdigest()
+            content_ref = json.loads(row.content_ref_json or "{}")
+            assert content_ref["entity_type"] == "book_memory_section"
+            assert content_ref["scope"] == "chapter_body"
+            assert content_ref["budget"] == memory.MEMORY_CHAR_BUDGET
+            assert content_ref["entity_id"] == project.id
+            assert ctx.writing_rules_content_ref["memory_ids"] == content_ref["memory_ids"]
+            assert decrypt_writing_context_snapshot(row) == ctx.writing_rules_section
+            snapshots = await list_writing_context_snapshots(
+                session, novel_id=project.id, chapter_ref=ref
+            )
+            assert snapshots and snapshots[0].id == row.id
+            old_text = ctx.writing_rules_section
+
+        # 修改/新增确认规则 → 新 ctx 有新 revision，旧快照内容不变
+        async with async_session() as session:
+            await memory.upsert_memory(
+                session, project.id, "RULE SNAP 追加的新规则", kind="writing_rule"
+            )
+        ctx2 = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        assert ctx2.writing_rules_revision != ctx.writing_rules_revision
+        assert "RULE SNAP 追加的新规则" in ctx2.writing_rules_section
+        async with async_session() as session:
+            old = await session.get(WritingContextSnapshot, ctx.writing_rules_snapshot_id)
+            assert old.revision == ctx.writing_rules_revision
+            assert decrypt_writing_context_snapshot(old) == old_text
+            assert "RULE SNAP 追加的新规则" not in decrypt_writing_context_snapshot(old)
+
+    _run_async(_run())
+
+
+def test_writing_rules_budget_keeps_order_and_reports_omitted():
+    """3.4 预算：800 字以内保留最前规则；超限明确尾注不静默丢弃，并进快照。"""
+
+    async def _run():
+        import json
+
+        from assistant import memory
+        from models.assistant import WritingContextSnapshot
+
+        project = await _new_project("cwc_rule_budget")
+        ref = await _make_chapter(project, 1, {"title": "预算章"})
+        async with async_session() as session:
+            for i in range(12):
+                await memory.upsert_memory(
+                    session, project.id,
+                    f"RULE BUDGET {i} " + "规" * 90, kind="writing_rule",
+                )
+        ctx = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        text = ctx.writing_rules_section
+        # 新→旧保留最新规则；最旧规则被预算裁减并有明确尾注
+        assert "RULE BUDGET 11" in text
+        assert "RULE BUDGET 0" not in text
+        assert "超出预算未注入" in text
+        assert ctx.writing_rules_included_count >= 1
+        assert ctx.writing_rules_omitted_count == (
+            12 - ctx.writing_rules_included_count
+        )
+        assert ctx.writing_rules_omitted_count > 0
+        # 被省略的旧规则正文不在注入段里
+        assert "RULE BUDGET 0" not in text
+        async with async_session() as session:
+            row = await session.get(
+                WritingContextSnapshot, ctx.writing_rules_snapshot_id
+            )
+            assert row is not None
+            assert row.omitted_count == ctx.writing_rules_omitted_count
+            assert row.budget == memory.MEMORY_CHAR_BUDGET
+            ref_obj = json.loads(row.content_ref_json or "{}")
+            assert ref_obj["omitted_count"] == row.omitted_count
+            assert ref_obj["budget"] == row.budget
+            assert len(ref_obj["memory_ids"]) == ctx.writing_rules_included_count
+
+    _run_async(_run())

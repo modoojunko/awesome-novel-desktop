@@ -121,9 +121,17 @@ async def list_memories(
     return rows
 
 
-async def list_decisions(novel_id: str) -> list[DecisionRow]:
-    """该书全部项目决策（决策档案文件；按时间新→旧——注入与召回同一口径）。"""
-    return sorted(_read_decisions(novel_id), key=lambda d: (d.created_at, d.id), reverse=True)
+async def list_decisions(
+    novel_id: str, *, include_inactive: bool = False
+) -> list[DecisionRow]:
+    """该书项目决策（决策档案文件；按时间新→旧——注入与召回同一口径）。
+
+    默认只返回有效（未逐条停用）决策；管理投影可传 include_inactive=True。
+    """
+    rows = _read_decisions(novel_id)
+    if not include_inactive:
+        rows = [d for d in rows if not getattr(d, "disabled_at", "")]
+    return sorted(rows, key=lambda d: (d.created_at, d.id), reverse=True)
 
 
 @dataclass
@@ -134,6 +142,8 @@ class DecisionRow:
     decision: str
     reason: str
     created_at: str
+    # 3.5 逐条停用（NULL/空＝有效）；旧行缺字段默认有效。
+    disabled_at: str = ""
 
 
 def _decisions_path(novel_id: str) -> Path:
@@ -167,6 +177,7 @@ def _read_decisions(novel_id: str) -> list[DecisionRow]:
                     decision=str(obj.get("decision") or ""),
                     reason=str(obj.get("reason") or ""),
                     created_at=str(obj.get("created_at") or ""),
+                    disabled_at=str(obj.get("disabled_at") or ""),
                 )
             )
     return out
@@ -298,6 +309,47 @@ async def add_decision(novel_id: str, decision: str, reason: str = "") -> Decisi
             + "\n"
         )
     return row
+
+
+def _write_decisions(novel_id: str, rows: list[DecisionRow]) -> None:
+    path = _decisions_path(novel_id)
+    if not rows:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for row in rows:
+        obj = {
+            "id": row.id, "decision": row.decision, "reason": row.reason,
+            "created_at": row.created_at,
+        }
+        if getattr(row, "disabled_at", ""):
+            obj["disabled_at"] = row.disabled_at
+        lines.append(json.dumps(obj, ensure_ascii=False))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+async def set_decision_disabled(
+    novel_id: str, decision_id: str, *, disabled: bool = True,
+) -> DecisionRow | None:
+    """逐条停用/恢复项目决策（不删除审计，不提供批量入口）。"""
+    rows = _read_decisions(novel_id)
+    target = next((d for d in rows if d.id == decision_id), None)
+    if target is None:
+        return None
+    target.disabled_at = _now() if disabled else ""
+    _write_decisions(novel_id, rows)
+    return target
+
+
+async def delete_decision(novel_id: str, decision_id: str) -> bool:
+    """逐条删除一条项目决策（只删除指定 id；不批量、不碰其它决策/记忆）。"""
+    rows = _read_decisions(novel_id)
+    kept = [d for d in rows if d.id != decision_id]
+    if len(kept) == len(rows):
+        return False
+    _write_decisions(novel_id, kept)
+    return True
 
 
 async def delete_book_memory(
@@ -438,30 +490,85 @@ async def clear_notes(
     )
 
 
-def render_writing_rules_section(memories: list[BookAgentMemory]) -> str:
-    """正文与助手共用写作规矩段（唯一渲染入口）。
-
-    只取 *有效*（未清除/未停用）且 kind==writing_rule 的已确认规则；note、
-    decision、book_decisions 与未确认提案（尚在 agent_interactions）永不进入。
-    空规则返回空串——无规则时正文提示词逐字不变。
-    """
-    lines: list[str] = []
-    used = 0
+def _select_writing_rule_rows(
+    memories: list[BookAgentMemory],
+) -> tuple[list[tuple[BookAgentMemory, str]], int]:
+    """按唯一 800 字预算选有效 writing_rule；返回 (选中行, 超预算省略数)。"""
+    candidates: list[tuple[BookAgentMemory, str]] = []
     for m in memories or []:
         if memory_kind(m) != MEMORY_KIND_WRITING_RULE:
             continue
         if not is_memory_effective(m):
             continue
         text = (getattr(m, "content", "") or "").strip()
-        if not text:
-            continue
-        if used + len(text) > MEMORY_CHAR_BUDGET and lines:
+        if text:
+            candidates.append((m, text))
+    selected: list[tuple[BookAgentMemory, str]] = []
+    used = 0
+    omitted = 0
+    for idx, (m, text) in enumerate(candidates):
+        if used + len(text) > MEMORY_CHAR_BUDGET and selected:
+            omitted = len(candidates) - idx
             break
-        lines.append(f"- {text}")
+        selected.append((m, text))
         used += len(text)
-    if not lines:
+    return selected, omitted
+
+
+def render_writing_rules_section(memories: list[BookAgentMemory]) -> str:
+    """正文与助手共用写作规矩段（唯一渲染入口）。
+
+    只取 *有效*（未清除/未停用）且 kind==writing_rule 的已确认规则；note、
+    decision、book_decisions 与未确认提案（尚在 agent_interactions）永不进入。
+    预算 800 字：保留最靠前规则；超出预算不静默丢弃，明确尾注还有 N 条可在
+    管理入口查看。空规则返回空串——无规则时正文提示词逐字不变。
+    """
+    selected, omitted = _select_writing_rule_rows(memories)
+    if not selected:
         return ""
+    lines = [f"- {text}" for _m, text in selected]
+    if omitted > 0:
+        lines.append(
+            f"（另有 {omitted} 条写作规矩超出预算未注入，"
+            f"可在「{MEMORY_MANAGEMENT_LABEL}」查看完整。）"
+        )
     return WRITING_RULES_HEADER + "\n" + "\n".join(lines)
+
+
+async def load_writing_rules_context(db: AsyncSession, novel_id: str) -> dict:
+    """正文装配用的写作规矩段 + 来源/版本/预算信息（正文快照落库用）。"""
+    import hashlib
+
+    rows = await list_memories(db, novel_id, kind=MEMORY_KIND_WRITING_RULE)
+    selected, omitted = _select_writing_rule_rows(rows)
+    text = render_writing_rules_section(rows)
+    revision = (
+        "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        if text else ""
+    )
+    included_ids = [str(getattr(m, "id", "")) for m, _ in selected]
+    content_ref = None
+    if text:
+        content_ref = {
+            "entity_type": "book_memory_section",
+            "entity_id": str(novel_id),
+            "field": "writing_rules",
+            "version": revision,
+            "scope": "chapter_body",
+            "memory_ids": included_ids,
+            "included_count": len(selected),
+            "omitted_count": omitted,
+            "budget": MEMORY_CHAR_BUDGET,
+        }
+    return {
+        "text": text,
+        "revision": revision,
+        "included_ids": included_ids,
+        "included_count": len(selected),
+        "omitted_count": omitted,
+        "budget": MEMORY_CHAR_BUDGET,
+        "content_ref": content_ref,
+    }
 
 
 def _render_conversation_only_notes(
@@ -512,6 +619,8 @@ def render_memory_section(
     used = 0
     archive: list[str] = []  # 超全文预算的更早决策（索引层素材，新→旧）
     for d in decisions:
+        if getattr(d, "disabled_at", ""):
+            continue
         text = (d.decision or "").strip()
         if not text:
             continue

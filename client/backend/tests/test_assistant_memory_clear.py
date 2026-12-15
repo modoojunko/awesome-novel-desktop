@@ -398,3 +398,25 @@ def test_manual_clear_endpoint_only_exposes_two_groups(tmp_path):
                     raise AssertionError(f"bad group accepted: {bad}")
 
     _run(tmp_path, scenario, name="kb_memory_clear_api.db")
+
+
+def test_memory_profile_utc_timestamps_stable_under_tz_switch():
+    import os
+    import time
+
+    prev = os.environ.get("TZ")
+    try:
+        for tz in ("Asia/Shanghai", "America/New_York"):
+            os.environ["TZ"] = tz
+            time.tzset()
+            for fn in (memory._now, profile._now):
+                parsed = datetime.strptime(fn(), "%Y-%m-%d %H:%M:%S.%f")
+                assert abs(
+                    (parsed - datetime.now(UTC).replace(tzinfo=None)).total_seconds()
+                ) < 60, (tz, fn, parsed)
+    finally:
+        if prev is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = prev
+        time.tzset()
