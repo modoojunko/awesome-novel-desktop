@@ -40,7 +40,7 @@ import asyncio
 import inspect
 import json
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
@@ -641,11 +641,15 @@ class RunContext:
         prompt_pack_version: str | None = None,
         persona_hash: str | None = None,
         usage_json: Any = "{}",
+        context_sources: Sequence[Any] = (),
     ) -> str:
         """写一条模型请求头（归属当前 run/session/attempt；短事务 + fence 校验）。
 
         对应 ``agent_requests``：只保存请求身份/版本哈希与用量，不保存 system
         prompt 明文。attempt_id 必须属于本 run（与 update_attempt 同一归属校验）。
+        ``context_sources`` 在同一事务/同一 lease+fence 复核下写入
+        ``agent_context_sources``（请求级动态来源与 encrypted 快照）；请求行与来源
+        行要么一起提交，要么一起回滚。
         """
 
         async def _writer(db: AsyncSession, now: datetime) -> str:
@@ -672,6 +676,15 @@ class RunContext:
                 usage_json=usage_json,
                 user_id=self.user_id,
             )
+            if context_sources:
+                from assistant import agent_context_source_service as source_service
+
+                await source_service.record_context_sources(
+                    db,
+                    request_id=row.id,
+                    session_id=self.session_id,
+                    sources=context_sources,
+                )
             return row.id
 
         return await self._write(_writer)

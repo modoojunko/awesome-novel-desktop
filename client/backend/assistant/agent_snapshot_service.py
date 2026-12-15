@@ -49,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_account_service as account_service
 from assistant import agent_approval_service as approval_service
+from assistant import agent_context_source_service as context_source_service
 from assistant import agent_interaction_service as interaction_service
 from assistant import agent_repository as repo
 from assistant import agent_scope_service as scope_service
@@ -800,6 +801,7 @@ async def get_thread_snapshot(
     known_session_cursor: Any = None,
     known_scope_versions: Mapping[str, Any] | None = None,
     context_provider: ContextCapacityProvider | None = None,
+    context_source: str | None = None,
 ) -> SnapshotResult:
     """构建线程 snapshot（只读，同一读事务内取状态与版本）。
 
@@ -816,6 +818,8 @@ async def get_thread_snapshot(
     _check_str("novel_id", novel_id, max_len=36)
     _check_str("thread_key", thread_key, max_len=64)
     _check_optional_id("session_id", session_id, max_len=36)
+    if context_source is not None:
+        _check_str("context_source", context_source, max_len=64)
     msg_limit = _check_limit("message_limit", message_limit, default=_DEFAULT_MESSAGE_LIMIT)
     art_limit = _check_limit(
         "artifact_limit", artifact_limit, default=_DEFAULT_ARTIFACT_LIMIT
@@ -1044,6 +1048,24 @@ async def get_thread_snapshot(
             thread_key=thread_key,
             session_id=session.id if session is not None else None,
         )
+        # 动态上下文来源回看：取本会话最近一条带来源的请求并只读重建。只属于
+        # 当前账号（helper 内按 session.user_id 校验）；失败不影响 snapshot 本体。
+        context_sources_snapshot: dict[str, Any] | None = None
+        if session is not None:
+            try:
+                context_sources_snapshot = (
+                    await context_source_service.latest_context_sources_snapshot(
+                        db,
+                        session_id=session.id,
+                        user_id=user_id,
+                        source=context_source,
+                    )
+                )
+            except Exception:  # noqa: BLE001 - 回放失败降级为空，不炸 snapshot
+                logging.getLogger(__name__).warning(
+                    "context_sources snapshot failed", exc_info=True
+                )
+                context_sources_snapshot = None
         user_version, book_version, thread_version, thread_scope = (
             await _scope_versions(
                 db,
@@ -1180,6 +1202,16 @@ async def get_thread_snapshot(
             "profile_paused": bool(profile_paused_row),
             "profile_paused_configured": profile_paused_row is not None,
             "context_capacity": context_capacity,
+            "context_sources": (
+                context_sources_snapshot["items"]
+                if context_sources_snapshot is not None
+                else []
+            ),
+            "context_sources_request_id": (
+                context_sources_snapshot["request_id"]
+                if context_sources_snapshot is not None
+                else None
+            ),
             "maintenance": maintenance,
             "history_sessions": history_sessions,
             "history_page": history_page,

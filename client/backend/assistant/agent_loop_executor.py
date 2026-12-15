@@ -20,6 +20,11 @@
   attempt settle 时写 ``usage_json``，与 attempt/run.usage 同源不重复计。
   ``system_prompt_hash`` 只哈希稳定 system 前缀（动态 brief/page/画像在 user 尾）；
   自动压缩摘要请求仍待 2.2 统一计量接入。
+- 1.3 动态来源：每类拼进当前 user 消息尾的注入（page/progress/memory/profile/
+  unsaved/history_gap/tab，以及独立 latest_reminder 时间锚）构造为
+  ``context_sources`` 草稿，与请求在同一 RunContext 事务内写入
+  ``agent_context_sources``（revision/text_hash/content_ref 加密渲染快照）；
+  system 前缀不因动态源变化。
 - 2.2a attempt：模型文本/thinking/工具步按事件落库；文本前缀按字符/时间有界
   flush 到当前 attempt，工具步前、下一步前、正常结束以及取消/上游失败/异常
   （try/finally）都先 flush 并对 attempt 做 settlement。attempt status 取值：
@@ -64,13 +69,14 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from assistant import agent_context_source_service as context_source_service
 from assistant import agent_repository as repo
 from assistant import identity as identity_mod
 from assistant.agent_budget_service import (
@@ -163,6 +169,7 @@ class _Prepared:
     fallback_system_prompt_hash: str = ""
     prompt_pack_version: str | None = None
     persona_hash: str | None = None
+    context_sources: list[Any] = field(default_factory=list)
 
 
 def _parse_payload(raw: Any) -> dict[str, Any]:
@@ -700,36 +707,83 @@ class _RunLoopExecution:
                 unsaved = [str(x) for x in unsaved_raw]
             else:
                 unsaved = []
-            note = build_page_note(page, focus)
+            context_sources: list[Any] = []
+            note = ""
+
+            def _add_dynamic_part(source_draft: Any, separator: str = " ") -> None:
+                nonlocal note
+                if source_draft is None or not source_draft.rendered_text:
+                    return
+                if note:
+                    note += separator
+                note += source_draft.rendered_text
+                context_sources.append(source_draft)
+
+            page_note = build_page_note(page, focus)
+            if page_note:
+                _add_dynamic_part(
+                    context_source_service.page_source_draft(
+                        page_note,
+                        page=page,
+                        focus_ref=str((focus or {}).get("ref") or ""),
+                    )
+                )
             if unsaved:
-                note = (
-                    (note + " " if note else "")
-                    + f"［未保存：{'、'.join(unsaved)}——写改该页前先提醒作家，避免覆盖其未保存内容］"
+                _add_dynamic_part(
+                    context_source_service.unsaved_source_draft(
+                        f"［未保存：{'、'.join(unsaved)}——写改该页前先提醒作家，避免覆盖其未保存内容］",
+                        page=page,
+                        fields=unsaved,
+                    )
                 )
             try:
                 from assistant.profile import load_sections
 
                 sections = await load_sections(db, ctx.user_id)
                 if sections:
-                    from assistant.tools import _clip
-
-                    note = (
-                        (note + " " if note else "")
-                        + "［作家画像（体谅口味、避开雷点）："
-                        + _clip(json.dumps(sections, ensure_ascii=False), 400)
-                        + "］"
+                    profile_note = context_source_service.render_profile_context(
+                        sections
                     )
+                    if profile_note:
+                        _add_dynamic_part(
+                            context_source_service.profile_source_draft(
+                                profile_note, user_id=ctx.user_id
+                            )
+                        )
             except Exception:  # noqa: BLE001 - 画像缺席不致命
                 pass
             gap_note = _history_gap_note(history)
             if gap_note:
-                note = (note + " " if note else "") + gap_note
+                _add_dynamic_part(
+                    context_source_service.history_gap_source_draft(
+                        gap_note, session_id=ctx.session_id
+                    )
+                )
             tab_label = domain_of_thread(ctx.thread_key)
             if tab_label:
-                note = (note + " " if note else "") + f"［当前页签：{tab_label}］"
-            for part in (dynamic_brief, memory_section):
-                if part:
-                    note = (note + "\n\n" if note else "") + part
+                _add_dynamic_part(
+                    context_source_service.tab_source_draft(
+                        f"［当前页签：{tab_label}］", thread_key=ctx.thread_key
+                    )
+                )
+            if dynamic_brief:
+                _add_dynamic_part(
+                    context_source_service.progress_source_draft(
+                        dynamic_brief, novel_id=ctx.novel_id
+                    ),
+                    separator="\n\n",
+                )
+            if memory_section:
+                _add_dynamic_part(
+                    context_source_service.memory_source_draft(
+                        memory_section, novel_id=ctx.novel_id
+                    ),
+                    separator="\n\n",
+                )
+            if latest_reminder:
+                context_sources.append(
+                    context_source_service.time_anchor_source_draft(latest_reminder)
+                )
             message_for_model = f"{user_input}\n{note}" if note else user_input
 
             # 提交快照：prose_text 只进 ToolContext.page_prose，绝不进 prompt/DB。
@@ -796,6 +850,7 @@ class _RunLoopExecution:
                 ),
                 prompt_pack_version=_current_prompt_pack_version(),
                 persona_hash=_sha256_text(identity_section),
+                context_sources=context_sources,
             )
             return prepared
 
@@ -978,6 +1033,7 @@ class _RunLoopExecution:
                 system_prompt_hash=system_hash,
                 prompt_pack_version=prepared.prompt_pack_version,
                 persona_hash=prepared.persona_hash,
+                context_sources=prepared.context_sources,
             )
         await self._emit(
             EVENT_ASSISTANT_ATTEMPT_STARTED,

@@ -195,6 +195,7 @@ async def get_thread_snapshot(
     approval_limit: int | None = Query(default=None),
     interaction_limit: int | None = Query(default=None),
     history_limit: int | None = Query(default=None),
+    context_source: str | None = Query(default=None),
     known_session_cursor: str | None = Query(default=None),
     known_session_seq: int | None = Query(default=None),
     known_session_id: str | None = Query(default=None),
@@ -242,6 +243,7 @@ async def get_thread_snapshot(
             known_session_cursor=known_session,
             known_scope_versions=known_scopes,
             context_provider=context_capacity_provider,
+            context_source=context_source,
         )
     except Exception as exc:  # noqa: BLE001 - _raise_http 重新抛出未知异常
         _raise_http(exc)
