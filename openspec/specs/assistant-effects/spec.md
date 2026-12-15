@@ -5,52 +5,17 @@
 
 ## Requirements
 
-### Requirement: 写操作 Effect 系统
-
-agent 的每个写类工具 SHALL 声明 effect 元数据（domain；target 可选，字段类工具可只给 domain）。router 在 run_end 事件中注入 effects 数组。前端 Aui2Dock SHALL 在收到 run_end 时提取 effects 并调 onEffects 回调。NovelWorkspace SHALL 实现按域刷新（复用已有加载函数），SHALL NOT 全量重拉。
-
-写类工具命中当前可见页面字段时，Aui2Dock SHALL 先把该写步的可见填入/字段级保存排入 per-run 队列；到 run_end/onDone 时先等待本 run 的可见写入完成，再消费本 run 的 effects 做按域刷新。effects 无 target/step 身份，前端 SHALL NOT 按域跳过刷新；页面 dirty 守卫照常决定是否重载（可见写入只更新本次字段的快照，其它未保存编辑仍会挡住重载）。dirty 状态 SHALL NOT 阻止作家已显式采纳或已授权的可见填入；自动授权（非明确采纳）不得抢占聚焦/脏字段（见 assistant-visible-write）。
-
-volume 写工具 SHALL 声明 `effect_domain="volumes"`，宿主 SHALL 有对应的卷列表/卷详情刷新；其余结构动作的 effects 语义不变。
-
-#### Scenario: 确认章纲后树刷新
-
-- **WHEN** agent 执行 confirm_chapter 成功
-- **THEN** run_end 事件携带 effects（domain=chapters），Aui2Dock 调 onEffects，NovelWorkspace 刷新章节列表，左侧树第七章变绿
-
-#### Scenario: dirty 保护
-
-- **WHEN** 作家正在编辑某字段未保存，agent 执行写操作且目标不在当前可见页面
-- **THEN** 刷新跳过（NovelWorkspace 检查 dirty），对话内提示「有未保存的编辑」
-
-#### Scenario: 可见写先填入后刷新
-
-- **WHEN** agent 执行 write_settings_field 写简介，简介面板正开着
-- **THEN** 本 run 的可见填入与字段级保存先完成，Aui2Dock 再消费 effects；刷新按 dirty 守卫决定，不打断已完成填入
-
-#### Scenario: 可见与不可见混写
-
-- **WHEN** 同一 run 先后写当前页字段和别的页字段
-- **THEN** 当前页可见填入完成、别的页走后台写；onDone 等本 run 可见写完成后统一刷新，不丢另一页的刷新
-
-#### Scenario: 卷字段写刷新
-
-- **WHEN** agent 写卷纲字段成功
-- **THEN** run_end 携带 domain=volumes 的 effect，宿主刷新卷列表/当前卷详情
-
-#### Scenario: 停止/断网
-- **WHEN** 可见写未完成时 run 被停止或断网
-- **THEN** 可见写队列结算并清空，UI 不锁定；本 run 的 effects 不再延迟触发
-
 ### Requirement: 结构动作工具收编
 
-agent SHALL 提供六个结构管理写工具（confirm_chapter/unconfirm_chapter/archive_chapter/unarchive_chapter/add_volume/add_chapter），kind=write 走授权梯度，能力核走 caps/ 直调（与面板同源），写授权卡携带人话预览。
+agent SHALL 提供六个结构管理写工具（confirm_chapter/unconfirm_chapter/archive_chapter/unarchive_chapter/add_volume/add_chapter），kind=write SHALL 经统一 PolicyEngine 的两层授权与硬地板、能力核走 caps/ 直调（与面板同源），写授权卡携带人话预览。写成功后 SHALL 以写 effect/事件投影刷新树与卡片状态，前端 SHALL NOT 重放保存。
 
 #### Scenario: 确认章纲
+
 - **WHEN** 作家说「确认第七章章纲」
 - **THEN** agent 调 confirm_chapter → 授权卡→允许 → 章纲确认落库 → 回执＋树刷新
 
 #### Scenario: 新增一卷
+
 - **WHEN** 作家说「开第二卷」
 - **THEN** agent 调 add_volume → 授权卡→允许 → 卷创建落库 → 回执＋左侧树出现新卷
 
@@ -61,3 +26,27 @@ agent SHALL 提供世界观三件读/产卡工具（draft_worldbuilding/check_wo
 #### Scenario: 起草世界观
 - **WHEN** 作家说「帮我起草世界观」
 - **THEN** agent 产世界观候选卡，过目后由作家采纳
+
+### Requirement: 写效果声明与权威刷新
+
+写类工具 SHALL 声明 effect 元数据（domain，可选 target），服务端成功写入后 SHALL 以事件/权威结果发布影响，事件至少含 effectId、实体/字段、before/after、实体版本、undoable、回执身份；前端 SHALL 按域刷新读模型，不再执行可见写入重放、延迟字段保存或采纳后的二次重试写入。页面可见性 SHALL 不决定写是否发生；不可见目标只刷新读模型。停止/断线/重连后，已成功写入的 effect 仍 SHALL 可从前述事件/读模型恢复，未成功写入不得宣称已生效。只有 undoable effect 提供撤销；服务端未接 effect/undo adapter 的写入不得自动覆盖。effect 事件 SHALL 足以让客户端区分“可撤销”与“不可撤销”、按版本保护调用 `undo_effect`，并在后续修改导致冲突时显示可读冲突（见 `assistant-visible-write`）。`superseded` 审批旧卡被拒绝执行时 SHALL NOT 产生写 effect 或成功事件。
+
+#### Scenario: 确认章纲后刷新
+
+- **WHEN** 助手成功执行确认章纲
+- **THEN** 服务端发出 effect/事件，前端按章节域刷新，树状态更新
+
+#### Scenario: 失败不刷新为成功
+
+- **WHEN** 写工具失败或授权被拒/审批卡 `superseded`
+- **THEN** 事件标明失败/拒绝，前端不把目标显示成已改，不触发假刷新
+
+#### Scenario: 断线后重连
+
+- **WHEN** 写成功后客户端断线又重连
+- **THEN** 已写入内容与 effect 状态由快照/事件恢复，不丢刷新、不重复写
+
+#### Scenario: effect 事件携带可撤销依据
+
+- **WHEN** 服务端广播一次成功写入的 effect 事件
+- **THEN** 事件含 effectId、实体/字段、before/after、实体版本、undoable 与回执身份；客户端只据此决定是否显示“撤销助手这次更新”并可在页面卸载后从回执访问

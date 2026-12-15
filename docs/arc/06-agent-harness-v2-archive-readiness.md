@@ -1,8 +1,10 @@
 # AI Agent Harness v2 — 归档前检查清单
 
-> 日期：2026-12-16；分支：`c-agent-harness-v2`。
+> 日期：2026-12-16（第三轮）；分支：`c-agent-harness-v2`。
 > 对应任务：`c-agent-client-sync` 5.5（归档前清理受影响的旧 capability Purpose 占位与旧术语，完成实现侧 ADJUSTMENTS 登记与最终文档对拍）。
-> 结论：**尚不满足归档前条件**。本轮完成了 runtime-sqlite 4.2 的其余主规格 delta、3 个 Purpose 占位清理与 ADJUSTMENTS 登记；`c-agent-client-sync` 的主规格 delta 仍未落到主规格，旧术语与未勾任务仍在。**本文件不执行 archive，也不改 tasks 勾选。**
+> 结论：**主规格 delta 已全部落地**（含 `assistant-client-sync` 新增 capability 与全部 ADDED/MODIFIED/REMOVED），旧术语与 Purpose 占位已清理，ADJUSTMENTS 已登记；`openspec validate` 五个 change 均 valid、`--specs` 90 passed / 0 failed。**但整批 change 尚不能 archive**：实现侧仍有未勾任务（尤其 runtime 旧 JSONL/决策文件运行路径仍在，与 `SQLite 是唯一业务存储` 等主规格尚未全等）与真机/截图/e2e 专项残余。本文件不执行 archive，也不改 tasks 勾选。
+>
+> 5.5 的“文档 / 规格收尾”部分**已完成，可勾 5.5**；这把 5.5 当作文档验收，不等于归档总闸通过（见 §6）。
 
 ## 1. 主规格 delta 对拍状态
 
@@ -11,71 +13,42 @@
 | `c-agent-context-compaction` | 全部 delta 已落（`assistant-context` 新增 6 条、`writing-assistant` 移除「会话存储与 compact」） | valid |
 | `c-agent-policy-approval` | 全部 delta 已落（`assistant-policy` 新增 4 条、`assistant-tools` 新增/改写、`assistant-chat-ui` 书级选择器、`writing-assistant` 档位门控与旧授权退役） | valid |
 | `c-agent-kb-memory` | 全部 delta 已落（`knowledge-retrieval` 新增 3 条、`knowledge-base` 同步、`knowledge-baseline` 版本保护、`assistant-memory` / `assistant-decision-archive` / `writing-assistant` 旧要求退役与新增） | valid |
-| `c-agent-runtime-sqlite` | **本轮补齐 4.2 其余**：新增 `assistant-runtime`（13 条）与 `assistant-storage`（10 条）；`assistant-session-files` 4 条全部 REMOVED → 主规格文件删除（按 archive 惯例整 capability 退役）；`assistant-decision-archive` 移除文件契约/旧迁移、新增 SQLite 契约/存量导入；`backup-restore` 新增 4 条 + MODIFIED「双包格式契约 v1」；`db-generation` 新增 5 条 + MODIFIED「清理候选必须通过完整性校验」；`novel-delete` 新增 1 条；`frontend-auth-heal` 新增 1 条；`writing-assistant` 每页签条款 | valid |
-| `c-agent-client-sync` | **未落主规格**：`assistant-client-sync` 主 spec 缺失；24 条 ADDED/MODIFIED 要求缺失；9 条 MODIFIED 文本不同；15 条已 REMOVED 的旧 requirement 仍在主规格（`assistant-chat-ui`、`writing-assistant` 等）；`assistant-effects` / `assistant-visible-write` 的改写也未应用 | 见 §2 |
+| `c-agent-runtime-sqlite` | 全部 delta 已落：新增 `assistant-runtime`（13 条）与 `assistant-storage`（10 条）；`assistant-session-files` 4 条 REMOVED → 主 spec 删除（整 capability 退役）；`assistant-decision-archive` 改为 SQLite 契约；`backup-restore` / `db-generation` / `novel-delete` / `frontend-auth-heal` / `writing-assistant` 更新 | valid |
+| `c-agent-client-sync` | **本轮补齐**：新建 `assistant-client-sync`（13 条 ADDED）；`assistant-chat-ui` +5 / ~5 / -4；`assistant-effects` +1 / ~1 / -1；`assistant-visible-write` +4 / -8；`writing-assistant` ~3 / -2。全部 ADDED/MODIFIED/REMOVED 已应用 | valid |
 
-补充：`c-agent-runtime-sqlite` 的 `REMOVED` 检查现在只剩 `assistant-session-files` 主 spec 已按退役删除这一项（正常）；其余 ADDED / MODIFIED 文本与 delta 逐字一致（82 条 delta requirement 对拍无 mismatch，另行脚本核对）。
+脚本逐字核对（2026-12-16 第三轮）：
 
-## 2. `c-agent-client-sync` 主规格残余（5.5 不能勾的直接原因）
+```text
+c-agent-runtime-sqlite: add=36 mod=3 rem=6 | missing=1（assistant-session-files 主 spec 已按整 capability 退役删除，为预期） diff=0 removed-still=0
+c-agent-client-sync:   add=23 mod=9 rem=15 | missing=0 diff=0 removed-still=0
+c-agent-context-compaction: add=6 mod=0 rem=1 | missing=0 diff=0 removed-still=0
+c-agent-policy-approval: add=6 mod=6 rem=2 | missing=0 diff=0 removed-still=0
+c-agent-kb-memory: add=14 mod=1 rem=5 | missing=0 diff=0 removed-still=0
+```
 
-当前主规格仍保留 client-sync delta 要退役/改写的旧条款，例如：
+## 2. Purpose 占位与旧术语清理（本轮）
 
-- `openspec/specs/assistant-chat-ui/spec.md:8`「对话前端以 @agentscope-ai/chat 定版」
-- `openspec/specs/assistant-chat-ui/spec.md:67`「停止与打断（openwriter/coding agent 必备）」
-- `openspec/specs/assistant-chat-ui/spec.md:184`「`prose_text` … SHALL NOT 落库」
-- `openspec/specs/assistant-chat-ui/spec.md:91`「任务计划卡呈现与恢复」
-- `openspec/specs/assistant-effects/spec.md:8`「写操作 Effect 系统」
-- `openspec/specs/assistant-visible-write/spec.md:8`「可见填入与自动保存」、`:118`「字段级保存与串行」
-- `openspec/specs/writing-assistant/spec.md:145`「流式事件契约与生成中态」、`:464`「采纳与直接写的可见填入」
-- `openspec/specs/writing-assistant/spec.md:10`「每本书一个会话」、`:435`「计划卡…可从断点继续」
+- `assistant-chat-ui`、`assistant-memory`、`assistant-effects` 的 `TBD - created by archiving change … Update Purpose after archive.` 已在上轮替换为实际 Purpose。
+- 本轮再更新 `assistant-visible-write` 的旧 Purpose（原文描述「字段级自动保存 / 可见填入 / 不可见回退」），改为 **服务端唯一写入 + 可见呈现 + 本地草稿快照 / 非阻塞提示 + 服务端 effect 版本保护撤销** 的口径。
+- `assistant-client-sync` 新主 spec 的 Purpose 来自 change delta，已写入。
+- 受影响 capability 中已无 Purpose 占位：`assistant-chat-ui` / `assistant-client-sync` / `assistant-effects` / `assistant-visible-write` / `assistant-memory` / `assistant-decision-archive` / `assistant-context` / `assistant-policy` / `assistant-runtime` / `assistant-storage` / `writing-assistant` / `assistant-tools` / `knowledge-*`。
+- 旧条款清除（client-sync delta 落地后）：主规格中不再有「停止与打断（openwriter/coding agent 必备）」「对话前端以 @agentscope-ai/chat 定版」「换前端功能契约保持」「流式事件契约与生成中态」「采纳与直接写的可见填入」「写操作 Effect 系统」「可见填入与自动保存」「字段级保存与串行」「直接写工具的重放门禁」等旧 requirement 名（「任务计划卡呈现与恢复」为 MODIFIED 后保名的新语义）。`prose_text SHALL NOT 落库` 已改为「仅待处理队列项提交快照可落库」；「每本书一个会话」「可从断点继续」旧 prose 已改写。
+- 允许保留的命中：`@agentscope-ai/chat`（新 requirement「助手对话以 ChatAnywhere 渲染、store 为事实源」把 ChatAnywhere 限定为消息渲染层）、`write_log 不再作为撤销源`（负向场景）、`撤销当前授权`（负向断言）。
+- 仍属实现层的旧词（不是主规格条款）：后端旧 router/caps 的 `write_log`、旧 `session_store` / 决策文件路径（见 §5.1）；前端旧分支的 mirror / stop / reconcile / 重放（见 §5.2）。
 
-以上需要在归档前按 `openspec/changes/c-agent-client-sync/specs/**/spec.md` 对主规格执行 ADDED/MODIFIED/REMOVED（含新建 `assistant-client-sync`）。本轮未做，因为任务 5.5 的括号说明「本轮不改主规格与 docs/arc」且该 change 的 1.2/2.3/3.4/4.1/4.3 等实现任务仍未勾；是否提前落主规格由 lead 决定。**在它们落地前，旧术语清零与“最终文档对拍”不成立。**
+## 3. ADJUSTMENTS 登记确认
 
-## 3. 本轮已完成：Purpose 占位清理
-
-以下 3 个受影响 capability 的 `TBD - created by archiving change … Update Purpose after archive.` 已替换为实际 Purpose（其余受影响的 capability Purpose 本就有内容或上一轮已更新）：
-
-| capability | 新 Purpose（摘要） |
-|---|---|
-| `assistant-chat-ui` | 右栏写作助手对话的界面契约：对话流与思考/过程、能力盘、输入区（模型/思考/书级授权档位）、页面上下文、授权/产物/计划/记忆确认卡、线程队列/历史/同步状态呈现 |
-| `assistant-memory` | 写作助手记忆的分层与治理：四层 scope、记忆分类与作用域、授权与确认交互、软清除水位与分组清空、画像与总结、管理入口与记忆工具组 |
-| `assistant-effects` | 助手写操作的效果声明与呈现：写 effect 元数据、按域刷新、可见页面上的写入回执与撤销衔接 |
-
-`assistant-visible-write` 的 Purpose 仍描述旧的「字段级自动保存」口径（与 §2 旧条款同批待 client-sync 主规格落地时更新）；`assistant-decision-archive` / `writing-assistant` 的 Purpose 已在上一轮更新。
-
-## 4. 本轮已完成：实现侧 ADJUSTMENTS 登记
-
-在 `docs/design-c/prototypes/ADJUSTMENTS.md` 追加了
-`2026-12-16 · 写作助手 Harness v2（c-agent-runtime-sqlite / c-agent-client-sync / c-agent-context-compaction / c-agent-policy-approval / c-agent-kb-memory）`：
+`docs/design-c/prototypes/ADJUSTMENTS.md:2446` 已有
+`2026-12-16 · 写作助手 Harness v2（c-agent-runtime-sqlite / c-agent-client-sync / c-agent-context-compaction / c-agent-policy-approval / c-agent-kb-memory）`，内容确认如下：
 
 - 显式登记对 `docs/ux/design-language.html:341`「AI 覆盖已有内容必须 confirm」的**非阻塞提示 + 撤销**特例，以及两个动作的边界（本地草稿仅内存/仅挂载期；服务端撤销走 `undo_effect` 版本保护）；
 - 登记新状态（队列四态、历史只读、审批 superseded、记忆确认六态、账号清理、计划重新发起）复用既有 notice/pill/err 词表，不新增视觉体系；
 - 说明本批无新增助手对话框原型、不在 `design:check` parity 像素矩阵，原型更新/真机截图是残余；
 - 共享段零改动。
 
-## 5. 实现残余（不要连带勾）
+**1.2 原型残余**：`docs/design-c/drafts/` 下没有可更新的助手对话框 HTML 原型（`ai-novel-c端-写作助手对话框-原型.html` 不在仓）；本轮补了状态/文案目录 `docs/design-c/drafts/ai-novel-c端-写作助手对话-状态原型.md`（见 §8），但未新增/重画 HTML 原型，也未产出截图；1.2 的「原型先行」验收仍不成立（详见 §8）。
 
-### 5.1 runtime-sqlite
-
-未勾任务：**1.2、1.4、4.1、4.2、4.3、4.5**（以及 5.x 验收）。
-
-具体到本轮 4.2 的“按实现对齐”：
-
-- `client/backend/main.py` 启动仍在调用 `migrate_db_sessions()` 与 `migrate_book_decisions()`；
-- `assistant/router.py` 仍 import/调用 `session_store`（旧 JSONL）；旧路由 `/api/novels/{project_id}/assistant/chat`、`/assistant/session` 仍注册，`test_agent_sync_api.py::test_new_router_registered_old_route_kept_and_real_auth_required` 明确断言「旧对话路由原样保留（未改旧 router）」；
-- `assistant/memory.py` 仍 `_read_decisions` / `_write_decisions` 读写 `DATA_ROOT/decisions/<novel_id>.jsonl`（`list_decisions`、`add_decision` 仍走文件）；因此本轮已落的 `assistant-storage`「SQLite 是唯一业务存储」、`assistant-session-files` 整 spec 退役、`assistant-decision-archive` SQLite 契约主规格，**与当前实现尚未全等**（1.2/4.1/4.5 完成前不能宣称）。
-- 旧 `write_log` 仍出现在后端旧 router/caps 路径（`tools.py:634/681`、`tools_kb.py:323/385`、`caps/settings.py:615`、`loop.py:757` 等）；前端 `write_log` 已无。
-
-### 5.2 client-sync
-
-未勾任务：**1.2、1.3、2.3、3.4、4.1、4.3、5.2、5.3、5.4、5.5、6.1–6.6**。其中 1.3 的清单已在本轮新增（`openspec/changes/c-agent-client-sync/retirement-checklist.md`），但清单本身也注明 `adopt_artifact` deferred、旧 `useAssistantFieldFill` 仍 `saveFields`、旧 mirror/stop/reconcile/replay 仍在默认关闭的旧分支。**清单文件完成 ≠ 退役完成。**
-
-### 5.3 验证 / 手工残余
-
-- 本轮只跑自动化：前端 `assistantSync` 15 files / 183 tests，`Aui2DockSyncV2.test.tsx` 77 tests；后端 8 个 sync/cross 文件 97 passed；`openspec validate` 见 §6。
-- 未做真机手动切换 `assistantSyncV2` 的灰度演练，未做截图/真机走查；`c-agent-client-sync` 5.2 的 parity 矩阵、6.x e2e/性能/IME/账号清理/覆盖撤销专项均未勾。
-
-## 6. 本轮校验（standard）
+## 4. 本轮验证（standard）
 
 ```text
 openspec validate c-agent-context-compaction   → Change 'c-agent-context-compaction' is valid
@@ -83,23 +56,55 @@ openspec validate c-agent-policy-approval      → Change 'c-agent-policy-approv
 openspec validate c-agent-kb-memory            → Change 'c-agent-kb-memory' is valid
 openspec validate c-agent-runtime-sqlite       → Change 'c-agent-runtime-sqlite' is valid
 openspec validate c-agent-client-sync          → Change 'c-agent-client-sync' is valid
-openspec validate --specs                      → Totals: 89 passed, 0 failed (89 items)
+openspec validate --specs                      → Totals: 90 passed, 0 failed (90 items)
 ```
 
-（标准模式无 failed；`--strict` 因既有长文本 warning 汇总仍非 0，见上一轮报告与各 change 的 warning 列表。）
+（标准模式无 failed；`--strict` 因既有长文本 warning 汇总仍非 0。）
+此前实际跑过的自动化（2026-12-16）：前端 `assistantSync` 15 files / 183 tests、`Aui2DockSyncV2.test.tsx` 77 tests；后端 sync/cross 8 文件 97 passed。
 
-## 7. 归档检查清单（尚未通过）
+## 5. 实现残余（不要连带勾）
 
-- [ ] 五个 change 的全部 tasks 已勾（当前未勾项见 §5，另 `c-agent-runtime-sqlite` 5.x、`c-agent-client-sync` 5.4 由 lead 判定）。
-- [ ] `c-agent-client-sync` 主规格 delta 落地（含 `assistant-client-sync`），再跑 `openspec validate --specs`。
-- [ ] 旧术语 grep 清零（`@agentscope`、旧停止/打断、旧 prose_text 不落库、旧计划断点续跑、旧 write_log 撤销源、旧可见重放/二次采纳重试等）。
-- [ ] runtime 1.2/4.1/4.5 摘除旧 JSONL/决策文件运行路径后，`assistant-session-files` 退役与「SQLite 是唯一业务存储」才与实现一致。
-- [ ] 真机灰度/截图/走查与 e2e 专项（若归档门要求）。
+### 5.1 runtime-sqlite
+
+未勾任务：**1.2、1.4、4.1、4.3、4.5**（以及 5.x 验收）。
+
+- `client/backend/main.py` 启动仍在调用 `migrate_db_sessions()` 与 `migrate_book_decisions()`；
+- `assistant/router.py` 仍 import/调用 `session_store`（旧 JSONL）；旧路由 `/api/novels/{project_id}/assistant/chat`、`/assistant/session` 仍注册，`test_agent_sync_api.py::test_new_router_registered_old_route_kept_and_real_auth_required` 明确断言「旧对话路由原样保留（未改旧 router）」；
+- `assistant/memory.py` 仍 `_read_decisions` / `_write_decisions` 读写 `DATA_ROOT/decisions/<novel_id>.jsonl`（`list_decisions`、`add_decision` 仍走文件）；
+- 因此已落主规格的 `assistant-storage`「SQLite 是唯一业务存储」、`assistant-session-files` 整 spec 退役、`assistant-decision-archive` SQLite 契约，**与当前实现尚未全等**（1.2/4.1/4.5 完成前不能宣称实现已对齐）；
+- 旧 `write_log` 仍出现在后端旧 router/caps 路径（`tools.py:634/681`、`tools_kb.py:323/385`、`caps/settings.py:615`、`loop.py:757` 等）；前端 `write_log` 已无。
+
+### 5.2 client-sync
+
+未勾任务：**1.2、2.3、3.4、4.1、4.3、5.2、5.3、5.5、6.1–6.6**（1.3、5.4 已由 lead 勾）。其中：
+
+- 1.3 清单已建（`openspec/changes/c-agent-client-sync/retirement-checklist.md`），但清单本身注明 `adopt_artifact` deferred（`chatAdapter.test.ts:1353`）、旧 `useAssistantFieldFill.ts:293` 仍 `saveFields`、旧 mirror/stop/reconcile/replay 仍在默认关闭的旧分支；**清单文件完成 ≠ 退役完成**；
+- 1.2 原型未更新/无截图（见 §3）；
+- 2.3 命令入口对齐、3.4 产物卡/授权卡服务端驱动、4.1 删旧可见重放/二次保存/二次采纳重试、4.3 冲突矩阵、5.2 parity、5.3 删旧代码 grep 清零、6.x e2e/性能/IME/账号清理仍待办。
+
+### 5.3 验证 / 手工残余
+
+- 未做真机手动切换 `assistantSyncV2` 的灰度演练，未做截图/真机走查；`c-agent-client-sync` 5.2 的 parity 矩阵、6.x 专项均未勾。
+- 本轮未改代码/tests，也未重跑测试（复用上轮结果）。
+
+## 6. 归档检查清单（归档总闸尚未通过）
+
+- [x] 五个 change 的主规格 delta 已全部对拍（含 `assistant-client-sync`；runtime `assistant-session-files` 已按 4 条 REMOVED 整 spec 退役删除）。
+- [x] 受影响 Purpose 占位与旧术语已清理（§2）；ADJUSTMENTS 已登记（§3）。
+- [x] `openspec validate` 五个 change 均为 valid；`--specs` 90 passed / 0 failed。
+- [ ] 五个 change 的全部 tasks 已勾（runtime 1.2/1.4/4.1/4.3/4.5、client-sync 1.2/2.3/3.4/4.1/4.3/5.2/5.3/6.x 仍未勾；5.5 可勾见 §7）。
+- [ ] runtime 1.2/4.1/4.5 摘除旧 JSONL/决策文件运行路径，使「SQLite 是唯一业务存储」、`assistant-session-files` 退役、决策 SQLite 契约与实现一致。
+- [ ] 真机灰度/截图/走查（1.2 原型）与 e2e 专项（若归档门要求）。
 - [ ] 最后才由 lead 执行 `openspec archive`（本文件不执行，也未改 tasks 勾选）。
 
-## 8. 可勾性
+## 7. 是否可勾 5.5
 
-- `c-agent-client-sync` **5.5 不可勾**（主规格旧术语未清零，见 §2；ADJUSTMENTS 登记与 Purpose 占位清理已做，但这是部分）。
-- `c-agent-client-sync` **1.3 可勾**（清单 `openspec/changes/c-agent-client-sync/retirement-checklist.md` 已建，且有代码 grep 与测试清单；残余已如实标注）。
-- `c-agent-runtime-sqlite` **4.2 的“规格”部分已完成**：主规格 delta 已全部落地（含新增 `assistant-runtime` / `assistant-storage` 与删除 `assistant-session-files`）；但任务文字要求「规格与实现」，而 1.2/1.4/4.1/4.5 仍未勾且旧 JSONL 路径仍在，**建议 lead 决定是否拆开勾或等实现完成后一起勾**。
-- 上轮已建议的 `c-agent-context-compaction` 3.3、`c-agent-policy-approval` 1.5/3.3/3.4、`c-agent-kb-memory` 4.3、`c-agent-runtime-sqlite` 4.4 保持已勾。
+**规格/文档侧可勾**：5.5 列的「清理旧 Purpose 占位与旧术语 + ADJUSTMENTS 登记 + 最终文档对拍」均已做完并有 §1–§4 证据；`assistant-client-sync` 主规格 delta 已落地、`--specs` 90/0。建议 lead 勾 `c-agent-client-sync 5.5`，但**不要因此认为整批可 archive**：归档总闸仍被 §5 的实现残余与 §6 的未勾项挡住。
+
+其余可勾性不变：上轮已勾的 `c-agent-context-compaction` 3.3、`c-agent-policy-approval` 1.5/3.3/3.4、`c-agent-kb-memory` 4.3、`c-agent-runtime-sqlite` 4.4 保持已勾；`c-agent-runtime-sqlite` 4.2 已由 lead 勾（其实现残余 1.2/1.4/4.1/4.5 仍在）。`c-agent-client-sync` 1.3、5.4 已勾。
+
+## 8. 附加：1.2 状态原型文档（本轮补充，非完整原型）
+
+新增 `docs/design-c/drafts/ai-novel-c端-写作助手对话-状态原型.md`，把 1.2 要覆盖的状态/文案收成状态目录：队列四态与继续（固定文案、逐条/批量、暂停继承、队列满）、审批 `superseded` 旧卡只读与新卡追加、记忆确认/敏感画像提案六态（含修改后确认）、计划卡终态与「重新发起」、历史会话只读/继续/清空、非阻塞覆盖提示两个动作、账号清理页 vs 普通登录过期。ADJUSTMENTS 的「与原型关系」已指向该文档。
+
+**它只是文档，不是可交互 HTML 原型**：仓内没有助手对话框 HTML 原型，也未补截图/真机走查。`c-agent-client-sync` 1.2 仍需 lead 决定是否接受「状态文档」作为本轮证明；按任务字面（更新原型 + 截图对照）**1.2 仍不应勾**。

@@ -93,13 +93,13 @@ npx --yes @fission-ai/openspec validate --specs   （见 archive-readiness 记�
 
 ## 9. 残余 / 不可声称完成的部分
 
-1. **client-sync 主规格 delta 未落主规格**：`assistant-client-sync` 主 spec 尚未创建，`assistant-chat-ui` / `assistant-effects` / `assistant-visible-write` / `writing-assistant` 的 client-sync MODIFIED/REMOVED 也没有全部应用（详见 `06-agent-harness-v2-archive-readiness.md`）。因此“文档已对齐”不成立。
-2. **前端实现残余**：`c-agent-client-sync` 1.2/1.3/2.3/3.4/4.1/4.3/5.2/5.3/5.4/5.5/6.x 仍未勾；`adopt_artifact` 在新路径仍 deferred；`useAssistantFieldFill` 仍 `saveFields`；旧 mirror / 旧 stop / 旧 reconcile / 旧可见重放仍在默认关闭的旧分支。详见 `openspec/changes/c-agent-client-sync/retirement-checklist.md`。
+1. **client-sync 主规格 delta 已落（2026-12-16 第三轮补）**：`assistant-client-sync` 主 spec 已创建（13 条），`assistant-chat-ui` / `assistant-effects` / `assistant-visible-write` / `writing-assistant` 的 ADDED/MODIFIED/REMOVED 已全部应用，`openspec validate --specs` 90 passed / 0 failed；字段对拍以已落主规格为准（见 `06-agent-harness-v2-archive-readiness.md` §1–§2）。
+2. **前端实现残余**：`c-agent-client-sync` 未勾的是 1.2/2.3/3.4/4.1/4.3/5.2/5.3/6.x（1.3、5.4 已由 lead 勾）；`adopt_artifact` 在新路径仍 deferred；`useAssistantFieldFill` 仍 `saveFields`；旧 mirror / 旧 stop / 旧 reconcile / 旧可见重放仍在默认关闭的旧分支。详见 `openspec/changes/c-agent-client-sync/retirement-checklist.md`。
 3. **runtime 实现残余**：`c-agent-runtime-sqlite` 1.2 / 1.4 / 4.1 / 4.3 / 4.5（及 5.x 验收）仍未勾。旧 `/assistant/chat`、`/assistant/session` 仍注册，旧 `session_store` 仍写 JSONL、`memory.py` 仍读写 `DATA_ROOT/decisions/*.jsonl`、`main.py` 仍在启动时调用 `migrate_db_sessions` / `migrate_book_decisions`。已落的 runtime 主规格写「SQLite 是唯一业务存储」「`assistant-session-files` 退役」「决策 SQLite 契约」，在本轮实现下**尚未达到**；在 1.2/4.1 完成前不能宣称 runtime 主规格已与实现全等。
 4. **旧路径与灰度开关的细节**：后端没有 flag；flag off 时新 v2 runtime/前端均不生效，仍走旧 JSONL 链路，因此“新主规格已落地”不等于线上默认行为已切换。
 
 ## 10. 可勾性
 
 - **评审记录**：本文件完成（字段名/枚举冲突 = 未发现；开关可用性有代码 + 自动化证据）。
-- **5.4** 是否可勾：若按「评审记录 + 功能开关演练」的严格字面要求，**手工灰度演练尚未做，建议暂不勾**；若接受自动化开关用例作为演练证据，则可以勾，但不要连带勾 1.2/2.3/3.4/4.1/4.3/5.2/5.3/5.5/6.x。由 lead 决定。
-- **不要勾** 5.5（归档前清理未完成：client-sync 主规格 delta 未落，旧术语仍在）。
+- **5.4 已勾**（lead 已据此评审记录勾选；手工灰度演练仍未做，自动化开关用例见 §7）。
+- **5.5 规格/文档侧可勾**（第三轮已落 client-sync 主规格 delta、清旧术语/Purpose、登记 ADJUSTMENTS；详见 archive-readiness §1–§4/§7）；但整批 archive 总闸仍未通过（实现任务与 runtime JSONL 残余见 §9）。

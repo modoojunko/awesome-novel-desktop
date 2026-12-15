@@ -11,7 +11,6 @@
 | v2 已改写 | 开关打开时只走新契约，且已有对应自动化测试 |
 | 旧路径保留 | 旧实现仍在 `Aui2Dock` 旧分支 / `chatApi` / 旁路 hook 内（开关关闭时生效），尚待 4.1 / 5.3 删除 |
 | 未实现 | 新契约的对应 UI 或命令还没落地（不能当作已迁移） |
-| 未对拍 | 代码/v2 已变，但主规格里的旧条款因 `c-agent-client-sync` 主规格 delta 尚未落地而仍在 |
 
 ## 清单
 
@@ -69,15 +68,15 @@
 
 ### 9. 旧 `prose_text` SHALL NOT 落库
 
-- 旧：主规格 `openspec/specs/assistant-chat-ui/spec.md:184` 仍写「`prose_text` … SHALL NOT 落库」；前端旧路径仍按请求 `page_state.prose_text` 发送（`Aui2Dock.tsx:3717`、`3870`）。
+- 旧：主规格曾写「`prose_text` … SHALL NOT 落库」；前端旧路径仍按请求 `page_state.prose_text` 发送（`Aui2Dock.tsx:3717`、`3870`）。
 - 新契约（后端口径已在 `assistant-runtime` 主规格）：`prose_text` 只作为**待处理队列项**的提交快照存于 `agent_inbox.payload_json`，出队/移除/清空/删书/删号清除；不进提示词/消息/事件/摘要/日志/备份。协议已有 `has_prose_text` 影子字段（`assistantSync/protocol.ts:530-532`），队列测试 `assistantSyncQueue.test.ts` 覆盖快照编辑保留其它字段。
-- 结论：**未对拍**。`c-agent-client-sync` 的 `assistant-chat-ui` 主规格 delta（MODIFIED「页面态可携带屏上正文文本」等）尚未落到主规格；这是 5.5 的残余（见 `docs/arc/06-agent-harness-v2-archive-readiness.md`）。
+- 结论：**主规格已对拍**（2026-12-16 第三轮：`assistant-chat-ui`「页面态可携带屏上正文文本」等已按 client-sync delta MODIFIED）；旧 v1 路径仍发送 `page_state.prose_text`（见 4.1 残余）。
 
 ### 10. 旧计划断点续跑
 
 - 旧：`openspec/specs/writing-assistant/spec.md:435` 仍有「计划卡恢复最近快照，未完成项仍可见，可从断点继续」；v2 约束见 `assistantSync/chatAdapter.ts:648`（「重新发起只是可编辑预填说明…绝不带自动续跑语义」）与 `chatAdapter.test.ts:1108-1114`（断言预填不含「从断点继续」）。
 - 前端 v2：`Aui2Dock.tsx:1948` 的说明已改为「会新建一轮，不会从断点继续，也不会自动执行」。
-- 结论：v2 已改写；**主规格旧条款未对拍**（`c-agent-client-sync` 的 writing-assistant delta 未落），旧路径是否仍可续跑未在本轮确认（打开开关才走 v2）。
+- 结论：v2 已改写；**主规格已对拍**（2026-12-16 第三轮已落 client-sync 的 writing-assistant delta，旧「可从断点继续」已改为只读快照 + 手动重新发起）；旧路径是否仍可续跑未在本轮确认（打开开关才走 v2）。
 
 ### 11. 旧 `write_log` 撤销源
 
@@ -127,7 +126,7 @@ cd client/backend && python -m pytest -q \
 
 - e2e 6.1、6.2、6.3、6.4、6.5、6.6 均未勾（`tasks.md` 5.2 回归 parity 矩阵、6.x 专项仍是未完成）。
 - 4.1（删旧可见重放/二次保存/二次采纳重试）、5.3（删旧停止/旧流式/旧自动保存/旧镜像并 grep 零残留）未完成。
-- `c-agent-client-sync` 主规格 delta 未落主规格；v2 的 UI 也尚未接 `adopt_artifact`。
+- `c-agent-client-sync` 主规格 delta 已落（2026-12-16 第三轮）；v2 的 UI 仍尚未接 `adopt_artifact`。
 - 本轮没有真机/截图/手动 flag 演练；仅有上述自动化测试与默认关闭用例。
 
 ## grep 复现（2026-12-16）
