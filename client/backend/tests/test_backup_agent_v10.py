@@ -14,8 +14,9 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+import pytest
 import yaml
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from backup.format import FORMAT_VERSION
 from backup.importer import persist_package
@@ -491,6 +492,23 @@ async def _seed_book_kb_copy(uid: str, novel_id: str, tag: str) -> str:
         ))
         await db.commit()
     return entry_id
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_v10_book_copies():
+    """The shared test DB must not keep restored book KB copies between files."""
+    yield
+
+    async def _clean():
+        from models.kb import KbBookEntry
+
+        async with async_session() as db:
+            await db.execute(
+                delete(KbBookEntry).where(KbBookEntry.user_id.like("v10%"))
+            )
+            await db.commit()
+
+    asyncio.run(_clean())
 
 
 def test_full_backup_v10_contains_assistant_and_excludes_runtime(tmp_path):
