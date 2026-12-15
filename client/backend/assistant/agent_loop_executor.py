@@ -41,6 +41,12 @@
   拒绝/过期/取消不执行并回喂非诊断性“这一步没有执行”。不接跨进程
   ``resume_waiting``：该路径若发现本 run 已有上次落库的步骤会被拒绝
   （``approval_resume_unsupported``），避免把整轮重放成重复工具调用。
+- 2.5 写 effect：``write_volume_fields`` 放行后经 ToolContext 注入的
+  ``RunContext.write_transaction`` 在同一个 lease/fence 校验过的事务里写业务
+  值 + ``agent_write_effects`` + preallocated-id 的 ``tool_result`` 回执消息 +
+  ``write.effect`` 事件；工具通过 step_end 回传 receipt_message_id，executor
+  不再重复追加回执。其余写工具与旧 router 路径（ToolContext 无 runtime 注入）
+  仍走原 write_log 链。
 - 2.7 单 run 资源预算（``agent_budget_service``）：主循环/自动 compact 经
   ``on_usage``、工具内部等经 ``ai_client`` ContextVar sink 计入同一 tracker；
   用量以 ``run.usage`` 增量事件（按 run_id）持久化并可跨恢复累计。在
@@ -76,6 +82,7 @@ import inspect
 import json
 import logging
 import time
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -548,6 +555,9 @@ _CHAPTER_TARGET_TOOLS = frozenset(
     }
 )
 
+#: 2.5 已接入同事务 effect/回执写链的 runtime 工具（其余写工具仍走旧路径）。
+_RUNTIME_EFFECT_WRITE_TOOLS = frozenset({"write_volume_fields"})
+
 
 async def _target_versions_for_approval(
     db: AsyncSession,
@@ -1014,6 +1024,9 @@ class _RunLoopExecution:
                 page_unsaved=tuple(unsaved),
                 page_prose=page_prose,
             )
+            # 2.5：工具在 runtime 下经此入口用同一个 lease/fence 校验过的短事务
+            # 完成业务写 + effect + 回执；旧 router 不注入 callback。
+            tool_ctx.runtime_write_transaction = ctx.write_transaction
             thinking = _thinking_from_snapshot(snapshot, thread)
             config = LoopConfig(thinking=thinking, latest_reminder=latest_reminder)
 
@@ -1509,11 +1522,54 @@ class _RunLoopExecution:
         await self._checkpoint("pre_tool", info)
         # 预算在工具执行前生效：到量不写工具意图、不执行工具。
         await self._check_budget_before("pre_tool")
+        tool_name = str(info.get("tool") or "")
+        call_id = str(info.get("tool_call_id") or "")
         await self._ensure_tool_intent(
-            tool=str(info.get("tool") or ""),
+            tool=tool_name,
             args=info.get("args") if isinstance(info.get("args"), dict) else {},
-            call_id=str(info.get("tool_call_id") or ""),
+            call_id=call_id,
         )
+        self._bind_tool_runtime_context(
+            tool=tool_name,
+            call_id=call_id,
+            step=info.get("step"),
+            run_id=str(info.get("runId") or self.ctx.run_id),
+        )
+
+    def _bind_tool_runtime_context(
+        self, *, tool: str, call_id: str, step: Any, run_id: str
+    ) -> None:
+        """把当前工具调用的 runtime 上下文注入 ToolContext（仅本次调用）。
+
+        只有已接 effect 写链的工具才预分配 receipt_message_id；该 id 在
+        工具事务里作为 ``role=tool/kind=tool_result`` 回执消息的主键落库，
+        工具返回 meta 后经 step_end 事件回传，executor 不再重复插消息。
+        """
+        if self._prepared is None:
+            return
+        tool_ctx = self._prepared.tool_ctx
+        runtime_effect = tool in _RUNTIME_EFFECT_WRITE_TOOLS and bool(call_id)
+        # 只有已接 effect 写链的工具才启用 runtime 分支；其余工具（含 call_id
+        # 缺失的 fail-closed 情况）即使有事务回调也保持旧路径。
+        tool_ctx.runtime_run_id = self.ctx.run_id if runtime_effect else ""
+        tool_ctx.runtime_tool_call_id = call_id
+        tool_ctx.runtime_step_id = (
+            f"{run_id}-{step}" if step is not None and str(step) != "" else ""
+        )
+        tool_ctx.runtime_attempt_id = self._tool_call_attempts.get(call_id)
+        tool_ctx.runtime_receipt_message_id = (
+            str(uuid.uuid4()) if runtime_effect else ""
+        )
+
+    def _clear_tool_runtime_context(self) -> None:
+        if self._prepared is None:
+            return
+        tool_ctx = self._prepared.tool_ctx
+        tool_ctx.runtime_run_id = ""
+        tool_ctx.runtime_tool_call_id = ""
+        tool_ctx.runtime_step_id = ""
+        tool_ctx.runtime_attempt_id = None
+        tool_ctx.runtime_receipt_message_id = ""
 
     # ── attempt / message 写入 ──────────────────────────────────────
 
@@ -1859,8 +1915,13 @@ class _RunLoopExecution:
         note = str(event.get("resultNote") or "")
         if call_id and call_id not in self._tool_call_message_ids:
             await self._ensure_tool_intent(tool=tool, args=args, call_id=call_id)
+        receipt_id = str(event.get("receipt_message_id") or "")
         ref_id: str | None = None
-        if call_id:
+        if call_id and receipt_id and bool(event.get("ok")):
+            # 2.5：runtime 写工具在同一事务里已把 tool_result 回执落库（连接
+            # effect.receipt_message_id），这里沿用其 id，不能再追加重复消息。
+            ref_id = receipt_id
+        elif call_id:
             ref = await self.ctx.append_message(
                 role="tool",
                 kind="tool_result",
@@ -1943,6 +2004,7 @@ class _RunLoopExecution:
             attempt_id=self._tool_call_attempts.get(call_id),
             message_id=ref_id,
         )
+        self._clear_tool_runtime_context()
 
     async def _on_usage(self, tokens_in: int, tokens_out: int) -> None:
         try:

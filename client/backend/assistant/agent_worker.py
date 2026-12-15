@@ -489,6 +489,16 @@ class RunContext:
             await db.commit()
             return value
 
+    async def write_transaction(
+        self, writer: Callable[[AsyncSession, datetime], Any]
+    ) -> Any:
+        """经 lease/fence 校验的短事务入口，供工具做业务写 + effect + 回执。
+
+        与 :meth:`_write` 同一 BEGIN IMMEDIATE / lease+fence 复核 / commit 语义；
+        writer 抛错时不 commit（调用方按失败处理，不留下半写）。
+        """
+        return await self._write(writer)
+
     async def enter_approval_wait(
         self,
         *,

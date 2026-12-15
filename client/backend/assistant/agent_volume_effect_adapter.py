@@ -11,10 +11,13 @@
   adapter。实体版本来自 ``volumes.version``（每次 ORM UPDATE 自增），撤销时要求
   当前版本仍等于 ``version_after`` 且字段当前值仍等于 after，再用同一校验链
   恢复 before 并把新版本返回给 effect 服务。
+- :func:`write_volume_fields_with_runtime_receipt`：新 runtime executor 在审批
+  通过后经 ToolContext 注入的 ``RunContext.write_transaction`` 调用；同一事务
+  内做业务写 + effect + 预分配 id 的 ``tool_result`` 回执消息 + ``write.effect``
+  事件（工具结果消息不再由 executor 二次追加）。
 
-明确边界：不接旧 router 的 ``write_volume_fields`` 工具执行路径（它仍走原工具
-生命周期与 write_gate/approval），不改 executor 的写 gate；本写链是给运行时
-2.4/approval 接线完成后的真实执行器调用的服务层入口。
+明确边界：不改旧 router 的 ``write_volume_fields`` 工具执行路径——ToolContext
+没有 runtime 注入时仍走原 write_log 行为；不改 executor 的写 gate/审批。
 """
 
 from __future__ import annotations
@@ -201,6 +204,7 @@ async def write_volume_fields_with_effect(
     fields: dict[str, Any],
     tool_call_id: str | None = None,
     receipt_message_id: str | None = None,
+    emit_events: bool = True,
 ) -> dict[str, Any]:
     """同事务写卷字段 + ``agent_write_effects`` + ``write.effect`` 事件。
 
@@ -305,8 +309,9 @@ async def write_volume_fields_with_effect(
             receipt_message_id=receipt_message_id,
         )
         recorded.append(effect)
-    for effect in recorded:
-        await effects.emit_effect_event(db, effect, run=run)
+    if emit_events:
+        for effect in recorded:
+            await effects.emit_effect_event(db, effect, run=run)
     await db.flush()
 
     return {
@@ -323,6 +328,94 @@ async def write_volume_fields_with_effect(
     }
 
 
+async def write_volume_fields_with_runtime_receipt(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    user_id: str,
+    ref: str,
+    fields: dict[str, Any],
+    tool_call_id: str,
+    receipt_message_id: str,
+    step_id: str = "",
+    attempt_id: str | None = None,
+) -> dict[str, Any]:
+    """新 runtime 的 write_volume_fields 事务内写链：业务写 + effect + 回执 + 事件。
+
+    调用方（executor 注入的 ``RunContext.write_transaction``）提供同一事务的
+    ``db``；回执消息就是该工具步的 ``role=tool/kind=tool_result`` 消息（使用
+    executor 预分配的 message id），executor 的 step_end 消费者会用回执 id
+    跳过再次插消息，避免重复回执。先写业务/effect 并暂不 emit，创建回执消息
+    并 ``attach_receipt`` 后再 emit ``write.effect`` 事件，整个过程同一事务。
+    """
+    if not str(receipt_message_id or "").strip():
+        raise effects.WriteEffectValidationError("runtime 回执 message id 不能为空")
+    run = await repo.get_run(db, run_id, user_id=user_id)
+    if run is None:
+        raise effects.WriteEffectNotFoundError(
+            f"run 不存在或不属于该用户: {run_id}",
+            code="run_not_found",
+            details={"run_id": run_id},
+        )
+    out = await write_volume_fields_with_effect(
+        db,
+        run_id=run_id,
+        user_id=user_id,
+        ref=ref,
+        fields=fields,
+        tool_call_id=tool_call_id,
+        receipt_message_id=None,
+        emit_events=False,
+    )
+    from assistant.page_schema import volume_field_labels
+
+    labels = volume_field_labels()
+    names = "、".join(str(labels.get(k, k)) for k in fields)
+    summary = f"已写入 {out['entity_ref']}：{names}"
+    from assistant.scopes import domain_of_thread
+
+    receipt = await repo.append_message(
+        db,
+        run.session_id,
+        role="tool",
+        kind="tool_result",
+        content=summary,
+        payload_json={
+            "tool": "write_volume_fields",
+            "args": {"ref": ref, "fields": fields},
+            "ok": True,
+            "stepId": step_id,
+            "domain": domain_of_thread(str(run.thread_key or "")),
+            "run_id": run_id,
+        },
+        run_id=run_id,
+        attempt_id=attempt_id,
+        tool_call_id=tool_call_id,
+        user_id=user_id,
+        message_id=receipt_message_id,
+    )
+    attached: list[Any] = []
+    if out["effects"]:
+        attached = await effects.attach_receipt(
+            db,
+            effect_ids=[str(e["id"]) for e in out["effects"]],
+            receipt_message_id=receipt.id,
+        )
+        for row in attached:
+            await effects.emit_effect_event(db, row, run=run)
+    await db.flush()
+    return {
+        **out,
+        "summary": summary,
+        "receipt_message_id": receipt.id,
+        "effects": (
+            [effects.effect_to_dict(row) for row in attached]
+            if attached
+            else out["effects"]
+        ),
+    }
+
+
 def register_volume_effect_adapter() -> None:
     effects.register_adapter(VolumeEffectAdapter())
 
@@ -336,4 +429,5 @@ __all__ = [
     "VolumeEffectAdapter",
     "register_volume_effect_adapter",
     "write_volume_fields_with_effect",
+    "write_volume_fields_with_runtime_receipt",
 ]

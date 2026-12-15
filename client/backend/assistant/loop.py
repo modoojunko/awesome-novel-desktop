@@ -757,6 +757,12 @@ class AgentLoop:
         write_log = result.meta.get("write_log")
         if write_log:
             step_end["writeLog"] = write_log
+        # 2.5：runtime 写工具在同一事务里已把 tool_result 回执落库（含 effect
+        # receipt_message_id）；把该回执 id 交给 executor 的 step_end 消费者，
+        # 避免它再追加一条重复的 tool_result 消息。
+        runtime_receipt = result.meta.get("runtime_receipt_message_id")
+        if runtime_receipt:
+            step_end["receipt_message_id"] = str(runtime_receipt)
         yield ("event", step_end)
         if result.card:
             yield ("event", {

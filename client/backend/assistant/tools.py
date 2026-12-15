@@ -77,6 +77,15 @@ class ToolContext:
     page_prose: str = ""
     # 本 run 私有暂存（抽卡排除上次卡名等跨调用协作；随请求生灭）
     scratch: dict = field(default_factory=dict)
+    # c-agent-runtime-sqlite 2.5：executor 为当前顶层工具调用注入的 runtime 上下文。
+    # 旧 router 路径全为空/None（工具保持原 write_log 行为）。runtime_write_transaction
+    # 是 RunContext 经 lease+fence 校验的短事务入口：callable(writer(db, now)) -> result。
+    runtime_run_id: str = ""
+    runtime_tool_call_id: str = ""
+    runtime_step_id: str = ""
+    runtime_attempt_id: str | None = None
+    runtime_receipt_message_id: str = ""
+    runtime_write_transaction: Callable[..., Awaitable[Any]] | None = None
 
 
 @dataclass
@@ -619,7 +628,17 @@ async def _preview_write_volume_fields(args: dict, project):
 
 async def _write_volume_fields(ctx: ToolContext, ref: str, fields: dict[str, Any]) -> ToolResult:
     """改一卷的字段（白名单内）。走 volumes.service.update_volume 既有校验链；
-    写前抓 previous 值进 write_log（撤销=按 previous 回写）。"""
+    写前抓 previous 值进 write_log（撤销=按 previous 回写）。
+
+    新 runtime executor 注入 runtime_* 上下文时改走同事务写链（业务写 +
+    agent_write_effects + tool_result 回执 + write.effect 事件），旧 router
+    路径不注入这些字段，行为保持原样。
+    """
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_volume_fields_runtime(ctx, ref, fields)
+
     from assistant.page_schema import volume_field_labels
     from db import async_session
     from novels.service import get_novel
@@ -661,6 +680,50 @@ async def _write_volume_fields(ctx: ToolContext, ref: str, fields: dict[str, Any
                 "fields": fields,
                 "previous": _jsonable(previous),
             }
+        },
+    )
+
+
+async def _write_volume_fields_runtime(
+    ctx: ToolContext, ref: str, fields: dict[str, Any]
+) -> ToolResult:
+    """runtime 写卷字段：由 executor 注入的事务入口完成业务写 + effect + 回执。"""
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_volume_effect_adapter import (
+        write_volume_fields_with_runtime_receipt,
+    )
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not run_id or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await write_volume_fields_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            ref=ref,
+            fields=fields,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            )
         },
     )
 

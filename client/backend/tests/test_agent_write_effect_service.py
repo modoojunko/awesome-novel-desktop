@@ -780,6 +780,63 @@ def test_undo_effect_rejects_value_mismatch_at_same_entity_version(tmp_path):
     _run(tmp_path, _value_mismatch_scenario)
 
 
+async def _sibling_undo_limitation_scenario(factory):
+    env = await _seed(factory)
+    async with factory() as db:
+        out = await volume_effects.write_volume_fields_with_effect(
+            db,
+            run_id=env["run_id"],
+            user_id="u1",
+            ref="vol-1",
+            fields={"title": "新卷名", "summary": "新主旨"},
+            tool_call_id="call-multi",
+        )
+        await db.commit()
+        assert out["version_after"] == 2
+        by_field = {e["field_path"]: e["id"] for e in out["effects"]}
+        assert set(by_field) == {"title", "summary"}
+        title_id, summary_id = by_field["title"], by_field["summary"]
+
+    # 同一写入拆成逐字段 effect：撤销 title 后实体版本推进，兄弟 summary 的
+    # effect 按「实体被后续修改」版本冲突拒绝，不会覆盖/重复写（已记录的保守限制）。
+    async with factory() as db:
+        undo = await cmd.dispatch_command(
+            db,
+            command_id="undo-sibling-title",
+            user_id="u1",
+            command_type="undo_effect",
+            payload={"effect_id": title_id},
+            now=_t(20),
+        )
+        await db.commit()
+        assert undo.result["restored"] == "旧卷名"
+    async with factory() as db:
+        volume = await db.get(Volume, env["volume_id"])
+        assert volume is not None
+        assert volume.title == "旧卷名" and volume.summary == "新主旨"
+        assert volume.version == 3
+        with pytest.raises(cmd.CommandRejectedError) as exc_info:
+            await cmd.dispatch_command(
+                db,
+                command_id="undo-sibling-summary",
+                user_id="u1",
+                command_type="undo_effect",
+                payload={"effect_id": summary_id},
+                now=_t(21),
+            )
+        assert exc_info.value.code == "effect_version_conflict"
+        assert exc_info.value.details["reason"] == "version_mismatch"
+        await db.rollback()
+    async with factory() as db:
+        volume = await db.get(Volume, env["volume_id"])
+        assert volume is not None and volume.summary == "新主旨"
+        assert (await effects.get_effect(db, summary_id)).undone_at is None
+
+
+def test_multi_field_write_sibling_effect_undo_conflict_is_conservative(tmp_path):
+    _run(tmp_path, _sibling_undo_limitation_scenario)
+
+
 # ── 5. 未接 adapter / 不可撤销 / 归属 / 所有者校验 ─────────────────────
 
 
