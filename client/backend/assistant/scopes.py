@@ -177,6 +177,38 @@ def tools_for_thread(thread: str) -> set[str]:
     return set(_SHARED_TOOLS) | set(_domain_of_thread(thread)["tools"])
 
 
+def known_scope_keys() -> tuple[str, ...]:
+    """已知页签域键（``ch:og`` / ``set:`` / ``vol`` …）。供策略矩阵对拍使用。"""
+    return tuple(_DOMAIN_TOOLS)
+
+
+def shared_tool_names() -> frozenset[str]:
+    """全域共享工具名单（只读副本，防调用方改写）。"""
+    return _SHARED_TOOLS
+
+
+def tools_for_scope(scope_key: str) -> frozenset[str]:
+    """某个页签域键内**声明**的工具（不含共享集）。"""
+    spec = _DOMAIN_TOOLS.get(str(scope_key or "").strip())
+    return frozenset(spec["tools"]) if spec else frozenset()
+
+
+def scope_key_of_thread(thread: str) -> str | None:
+    """thread 前缀 → 页签域键；空 / 未匹配返回 None（策略层据此 fail-closed）。
+
+    与 :func:`_domain_of_thread` 的匹配规则保持一致，但把「默认域」显式返回
+    ``None``，避免策略层把空 thread 猜成共享全量。旧路由仍走原有默认域口径，
+    本函数只服务新 PolicyEngine 与启动对拍校验。
+    """
+    text = str(thread or "").strip()
+    if not text:
+        return None
+    for prefix in _DOMAIN_TOOLS:
+        if text == prefix or text.startswith(prefix):
+            return prefix
+    return None
+
+
 def tool_domain(tool: str) -> str:
     """工具的域归属（多域取第一个命中；仅共享读＝空串）。轨迹标签用。"""
     global _TOOL_DOMAINS

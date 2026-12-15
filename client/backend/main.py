@@ -163,6 +163,13 @@ async def lifespan(app: FastAPI):
     _contract_errs = validate_tool_contracts()
     if _contract_errs:
         raise RuntimeError("工具契约校验失败：" + "；".join(_contract_errs))
+    # 工具策略启动校验（c-agent-policy-approval 1.3）：注册表 × 策略表 × 页签域
+    # 双向对拍；缺声明/表外引用/重复冲突/空 thread 可解析到域等 fail loud。
+    from assistant.agent_policy import validate_tool_policy_matrix
+
+    _policy_errs = validate_tool_policy_matrix()
+    if _policy_errs:
+        raise RuntimeError("工具策略矩阵校验失败：" + "；".join(_policy_errs))
     _schema_fp = compute_schema_fingerprint(Base.metadata)
     _db_path = Path(DATABASE_URL.split("///")[-1])
     from db_lifecycle import boot_lifecycle as _boot_lifecycle

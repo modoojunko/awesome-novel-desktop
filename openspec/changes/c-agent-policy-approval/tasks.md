@@ -1,8 +1,8 @@
 ## 1. 策略模型与矩阵
 
-- [ ] 1.1 定义 ToolSpec 策略字段与 PolicyEngine 结果类型；把现有工具注册表逐项映射到 effect/feature/domain/risk/approval（验证：矩阵单测覆盖全部工具，无遗漏）
+- [x] 1.1 定义 ToolSpec 策略字段与 PolicyEngine 结果类型；把现有工具注册表逐项映射到 effect/feature/domain/risk/approval（验证：矩阵单测覆盖全部工具，无遗漏）
 - [ ] 1.2 接入所有工具/命令执行入口：移除按 `kind == "read"` 的提前放行；缺 feature/域/空 thread/未知工具 fail-closed（验证：read-feature、空 thread、域外、未知工具测试）
-- [ ] 1.3 启动校验：注册表 × 策略表双向对拍；未声明/引用表外工具/空 thread 解析失败阻止加载（验证：启动校验测试）
+- [x] 1.3 启动校验：注册表 × 策略表双向对拍；未声明/引用表外工具/空 thread 解析失败阻止加载（验证：启动校验测试）
 - [ ] 1.4 修正功能门边界：`read_prose_checks→human-taste`、`kb_search_craft`、`kb_read→kb-official` 按档位执行；补矩阵与升级卡测试；与 active tier change 的 specs 对拍（验证：feature gate/升级卡测试）
 - [ ] 1.5 以 MODIFIED requirement 改写旧 assistant-tools `正文检测问题行按需查询`/`题材目录选择工具`/`执行类工具声明所需能力键` 中“读类免付费/免档位”表述，以及 writing-assistant `档位门控与免费体验`：统一读工具 feature 矩阵，读类不再因 kind 免费（验证：`openspec validate` + 旧 requirement 文本 diff + 测试）
 - [ ] 1.6 启动矩阵/矩阵测试断言：带 feature 的读工具不得被声明成无 feature；读类仅 `assistant-execute` 豁免，不豁免 feature（验证：矩阵覆盖注册表 100%）
