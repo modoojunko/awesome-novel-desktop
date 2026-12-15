@@ -73,13 +73,22 @@ EVENT_COMPACTION_START = "compaction.start"
 EVENT_COMPACTION_SUMMARY = "compaction.summary"
 EVENT_COMPACTION_END = "compaction.end"
 EVENT_COMPACTION_FAILED = "compaction.failed"
+#: 工具结果先行的裁剪记录（不推进 covered seq、不替代摘要生命周期）。
+EVENT_COMPACTION_PRUNE = "compaction.prune"
 COMPACTION_EVENT_TYPES = frozenset(
     {
         EVENT_COMPACTION_START,
         EVENT_COMPACTION_SUMMARY,
         EVENT_COMPACTION_END,
         EVENT_COMPACTION_FAILED,
+        EVENT_COMPACTION_PRUNE,
     }
+)
+
+#: 工具结果裁剪：小于该字符数的结果不值得替换（占位文本反而更长）。
+PRUNE_MIN_CHARS = 80
+PRUNE_PLACEHOLDER = (
+    "［工具结果已裁剪（原 {before} 字{tool_note}）；需要细节时请重新调用工具读取。］"
 )
 
 TRIGGER_MANUAL = "manual"
@@ -170,6 +179,30 @@ class CompactionResult:
 
 
 # ── 小工具 ──────────────────────────────────────────────────────────
+
+
+@dataclass
+class PruneResult:
+    """一次工具结果裁剪的结果/审计摘要（无摘要调用，不改 covered seq）。"""
+
+    trigger: str
+    pruned_count: int = 0
+    message_ids: list[str] = field(default_factory=list)
+    message_seqs: list[int] = field(default_factory=list)
+    chars_before: int = 0
+    chars_after: int = 0
+    saved_chars: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "trigger": self.trigger,
+            "pruned_count": self.pruned_count,
+            "message_ids": list(self.message_ids),
+            "message_seqs": list(self.message_seqs),
+            "chars_before": self.chars_before,
+            "chars_after": self.chars_after,
+            "saved_chars": self.saved_chars,
+        }
 
 
 def _utcnow() -> datetime:
@@ -734,6 +767,112 @@ async def _emit_failed_event(
 # ── 主入口 ──────────────────────────────────────────────────────────
 
 
+async def prune_tool_results(
+    db: AsyncSession,
+    *,
+    session_id: str,
+    user_id: str,
+    trigger: str = TRIGGER_AUTO_PRESSURE,
+    run_id: str | None = None,
+    expected_generation: int | None = None,
+    keep_recent_current_run: int = 1,
+) -> PruneResult:
+    """工具结果优先裁剪：替换大的旧 tool_result 内容后可由调用方重新计量。
+
+    - 只改 ``agent_messages.content`` + payload 审计元数据，不删消息、不动
+      role/kind/tool_call_id（native tool call/result 配对不变）；
+    - 已 covered 的消息不再动；优先裁旧结果，当前 run 最近
+      ``keep_recent_current_run`` 条 tool 结果保留原文；
+    - 每次实际裁剪写 ``compaction.prune`` 事件（trigger/message_seqs/字符数），
+      不写 compaction 行、不调用摘要模型、不伪造摘要。
+    """
+    session = await db.get(AgentSession, session_id)
+    if (
+        session is None
+        or session.user_id != user_id
+        or session.cleared_at is not None
+    ):
+        raise CompactionRejectedError(
+            "会话不存在、已清空或不属于该用户",
+            code="session_unavailable",
+            details={"session_id": session_id},
+        )
+    if expected_generation is not None:
+        await _assert_fence_generation(
+            db,
+            user_id=user_id,
+            novel_id=session.novel_id,
+            generation=expected_generation,
+        )
+    messages = await _load_all_messages(db, session_id)
+    compactions = await _load_all_compactions(db, session_id)
+    prior = _latest_valid(compactions)
+    prior_covered = _int_or(_get(prior, "covered_through_seq", 0)) if prior else 0
+
+    candidates = [
+        row
+        for row in messages
+        if _seq_of(row) > prior_covered
+        and _role_of(row) == "tool"
+        and str(_get(row, "content", "") or "") and len(str(_get(row, "content", "") or "")) > PRUNE_MIN_CHARS
+    ]
+    # 当前 run 最近一条工具结果保留原文（模型刚看过）；更旧的结果优先裁。
+    current_run_id = str(run_id or "")
+    if current_run_id and keep_recent_current_run > 0:
+        current_tool_rows = [
+            row for row in candidates if str(_get(row, "run_id", "") or "") == current_run_id
+        ]
+        protected = {
+            str(_get(row, "id", "") or "")
+            for row in current_tool_rows[-keep_recent_current_run:]
+        }
+        candidates = [
+            row for row in candidates if str(_get(row, "id", "") or "") not in protected
+        ]
+
+    result = PruneResult(trigger=trigger)
+    for row in candidates:
+        content = str(_get(row, "content", "") or "")
+        if len(content) <= PRUNE_MIN_CHARS:
+            continue
+        payload = _payload_of(row)
+        tool_name = str(payload.get("tool") or "").strip()
+        tool_note = f"，{tool_name}" if tool_name else ""
+        placeholder = PRUNE_PLACEHOLDER.format(before=len(content), tool_note=tool_note)
+        if len(placeholder) >= len(content):
+            continue
+        before_sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        row.content = placeholder
+        payload["pruned"] = {
+            "by": "agent_context_pruner",
+            "trigger": trigger,
+            "chars_before": len(content),
+            "chars_after": len(placeholder),
+            "sha256_before": before_sha,
+        }
+        row.payload_json = json.dumps(payload, ensure_ascii=False)
+        result.pruned_count += 1
+        result.message_ids.append(str(_get(row, "id", "") or ""))
+        result.message_seqs.append(_seq_of(row))
+        result.chars_before += len(content)
+        result.chars_after += len(placeholder)
+    if result.pruned_count:
+        result.saved_chars = result.chars_before - result.chars_after
+        await db.flush()
+        await _emit_event(
+            db,
+            session_id,
+            user_id=user_id,
+            event_type=EVENT_COMPACTION_PRUNE,
+            payload={
+                **result.to_dict(),
+                "model": None,
+            },
+            run_id=run_id,
+        )
+    return result
+
+
 async def compact_session(
     db: AsyncSession,
     *,
@@ -984,11 +1123,26 @@ async def compact_session(
             operation=_SUMMARY_OPERATION,
         )
 
+    def _record_failed_usage(failed_usage: Mapping[str, Any]) -> dict[str, Any]:
+        """失败摘要若 provider 真回填了 usage，也要计入 run 预算（不伪成功）。"""
+        recorded = _recorded_usage(failed_usage)
+        if recorded:
+            tracker = usage_tracker
+            if tracker is None:
+                from assistant.agent_budget_service import current_run_usage_sink
+
+                tracker = current_run_usage_sink()
+            usage_tracker_for_compaction(
+                tracker, recorded_usage=recorded, model=resolved_model
+            )
+        return recorded
+
     try:
         summary = await compact_mod.summarize_span(
             _complete, transcript, prior_summary=prior_summary
         )
     except Exception as exc:
+        failed_usage = _record_failed_usage(usage_dict)
         await _emit_failed_event(
             db,
             session_id=session_id,
@@ -997,6 +1151,8 @@ async def compact_session(
                 **start_payload,
                 "reason": "summary_failed",
                 "error_type": type(exc).__name__,
+                "usage": failed_usage,
+                "usage_reported": bool(failed_usage),
             },
             run_id=run_id,
         )
@@ -1011,11 +1167,17 @@ async def compact_session(
 
     summary = str(summary or "").strip()
     if not summary:
+        failed_usage = _record_failed_usage(usage_dict)
         await _emit_failed_event(
             db,
             session_id=session_id,
             user_id=user_id,
-            payload={**start_payload, "reason": "empty_summary"},
+            payload={
+                **start_payload,
+                "reason": "empty_summary",
+                "usage": failed_usage,
+                "usage_reported": bool(failed_usage),
+            },
             run_id=run_id,
         )
         raise CompactionError(
@@ -1264,19 +1426,23 @@ __all__ = [
     "COMPACTION_EVENT_TYPES",
     "EVENT_COMPACTION_END",
     "EVENT_COMPACTION_FAILED",
+    "EVENT_COMPACTION_PRUNE",
     "EVENT_COMPACTION_START",
     "EVENT_COMPACTION_SUMMARY",
+    "PRUNE_MIN_CHARS",
     "TRIGGER_AUTO_PRESSURE",
     "TRIGGER_CONTEXT_OVERFLOW",
     "TRIGGER_MANUAL",
     "CompactionError",
     "CompactionRejectedError",
     "CompactionResult",
+    "PruneResult",
     "build_summary_transcript",
     "compact_session",
     "get_compaction_coverage",
     "get_latest_compaction",
     "is_compaction_valid",
     "list_compactions",
+    "prune_tool_results",
     "serialize_compaction",
 ]

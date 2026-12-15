@@ -176,6 +176,7 @@ EVENT_PROJECTION_POLICY: dict[str, ProjectionPolicy] = {
     ),
     "compaction.end": ProjectionPolicy(ACTION_DROP, "压缩生命周期事件，不进 prompt"),
     "compaction.failed": ProjectionPolicy(ACTION_DROP, "压缩失败事件，不进 prompt"),
+    "compaction.prune": ProjectionPolicy(ACTION_DROP, "工具结果裁剪审计事件，不进 prompt"),
 }
 
 #: 未知事件默认丢弃（未知来源不能静默进入模型上下文）。

@@ -1104,47 +1104,13 @@ class _RunLoopExecution:
         loop.transcript[:] = outbound
         loop.transcript_revision += 1
 
-    async def _compact_run_context(self, trigger: str) -> Any:
-        """自动压力/overflow 触发统一 compact_session；失败只降级、不伪完成。"""
+    def _capacity_for_harness(self, harness: str) -> dict[str, Any]:
         prepared = self._prepared
         if prepared is None:
-            return None
-        try:
-            async with self.ctx.worker.session_factory() as db:
-                result = await compaction_service.compact_session(
-                    db,
-                    session_id=self.ctx.session_id,
-                    user_id=self.ctx.user_id,
-                    novel_id=self.ctx.novel_id,
-                    thread_key=self.ctx.thread_key,
-                    trigger=trigger,
-                    run_id=self.ctx.run_id,
-                    require_idle=False,
-                    expected_generation=self.ctx.maintenance_generation,
-                    client=prepared.client,
-                    model=prepared.request_model,
-                    provider=prepared.request_provider,
-                    usage_tracker=self._budget,
-                    protect_from_seq=prepared.current_user_seq,
-                )
-                await db.commit()
-            return result
-        except Exception as exc:  # noqa: BLE001 - 压缩失败由调用方降级/报错
-            logger.warning("auto context compaction failed (%s): %s", trigger, exc)
-            return None
-
-    async def _maybe_auto_compact(self, info: Mapping[str, Any]) -> None:
-        """模型请求前按当前容量自动触发新压缩服务；成功后重投影 loop transcript。"""
-        prepared = self._prepared
-        loop = self._loop
-        if prepared is None or loop is None or info.get("compact"):
-            return
-        if len(loop.transcript) == self._auto_compact_skip_len:
-            return
-        harness = str(info.get("harness") or loop.harness)
+            return {}
         messages = self._capacity_messages_for_harness(harness)
         system, tools = self._harness_system_and_tools(harness)
-        capacity = context_capacity(
+        return context_capacity(
             messages=messages,
             system=system,
             tools=tools,
@@ -1152,8 +1118,105 @@ class _RunLoopExecution:
             provider=prepared.request_provider,
             vendor=prepared.request_vendor,
         )
+
+    async def _prune_run_tool_results(self, trigger: str) -> Any:
+        """超阈值时先裁剪旧工具结果（不调摘要模型）；返回 PruneResult 或 None。"""
+        prepared = self._prepared
+        if prepared is None:
+            return None
+        try:
+            async with self.ctx.worker.session_factory() as db:
+                result = await compaction_service.prune_tool_results(
+                    db,
+                    session_id=self.ctx.session_id,
+                    user_id=self.ctx.user_id,
+                    trigger=trigger,
+                    run_id=self.ctx.run_id,
+                    expected_generation=self.ctx.maintenance_generation,
+                )
+                await db.commit()
+            return result
+        except Exception as exc:  # noqa: BLE001 - 裁剪失败降级到摘要/原上下文
+            logger.warning("auto tool-result prune failed (%s): %s", trigger, exc)
+            return None
+
+    async def _compact_run_context(self, trigger: str, *, max_attempts: int = 2) -> Any:
+        """自动压力/overflow 触发统一 compact_session；失败重试 1 次不伪完成。
+
+        每个失败尝试由 compaction service 写 start+failed 事件，调用方必须在
+        异常后 commit 才能持久化“未完成/失败”记录（不会留下 compaction 行）。
+        """
+        prepared = self._prepared
+        if prepared is None:
+            return None
+        for attempt in range(max(1, int(max_attempts))):
+            try:
+                async with self.ctx.worker.session_factory() as db:
+                    try:
+                        result = await compaction_service.compact_session(
+                            db,
+                            session_id=self.ctx.session_id,
+                            user_id=self.ctx.user_id,
+                            novel_id=self.ctx.novel_id,
+                            thread_key=self.ctx.thread_key,
+                            trigger=trigger,
+                            run_id=self.ctx.run_id,
+                            require_idle=False,
+                            expected_generation=self.ctx.maintenance_generation,
+                            client=prepared.client,
+                            model=prepared.request_model,
+                            provider=prepared.request_provider,
+                            usage_tracker=self._budget,
+                            protect_from_seq=prepared.current_user_seq,
+                        )
+                        await db.commit()
+                        return result
+                    except compaction_service.CompactionError as exc:
+                        # 持久化失败的 start/failed 事件；不写 compaction/摘要行。
+                        await db.commit()
+                        logger.warning(
+                            "auto context compaction failed (%s attempt %s): %s",
+                            trigger,
+                            attempt + 1,
+                            exc,
+                        )
+            except Exception as exc:  # noqa: BLE001 - 压缩失败由调用方降级/报错
+                logger.warning(
+                    "auto context compaction unexpected error (%s): %s", trigger, exc
+                )
+                return None
+        return None
+
+    async def _maybe_auto_compact(self, info: Mapping[str, Any]) -> None:
+        """模型请求前按当前容量：先裁旧工具结果并重测，仍超阈值才摘要。"""
+        prepared = self._prepared
+        loop = self._loop
+        if prepared is None or loop is None or info.get("compact"):
+            return
+        if len(loop.transcript) == self._auto_compact_skip_len:
+            return
+        harness = str(info.get("harness") or loop.harness)
+        capacity = self._capacity_for_harness(harness)
         if not capacity.get("should_compact"):
             return
+
+        # 工具结果优先裁剪：裁剪后重投影 transcript 并按同一估算重新计量。
+        pruned = await self._prune_run_tool_results(
+            compaction_service.TRIGGER_AUTO_PRESSURE
+        )
+        if pruned is not None and getattr(pruned, "pruned_count", 0):
+            await self._reload_loop_transcript()
+            self._auto_compact_skip_len = -1
+            capacity = self._capacity_for_harness(harness)
+            if not capacity.get("should_compact"):
+                logger.info(
+                    "auto pressure prune sufficient session=%s pruned=%s",
+                    self.ctx.session_id,
+                    getattr(pruned, "pruned_count", 0),
+                )
+                return
+
+        # 仍不足才发起摘要；摘要失败已重试，最终降级（不伪完成）。
         result = await self._compact_run_context(
             compaction_service.TRIGGER_AUTO_PRESSURE
         )
@@ -1172,7 +1235,21 @@ class _RunLoopExecution:
             self._auto_compact_skip_len = len(loop.transcript)
 
     async def _on_context_overflow(self, info: Mapping[str, Any]) -> bool:
-        """context-overflow 错误后强制压缩，成功则让 loop 重试当前步骤一次。"""
+        """context-overflow 错误后先裁剪旧工具结果，仍不足再强制摘要并重试一次。"""
+        loop = self._loop
+        if loop is None:
+            return False
+        harness = str(info.get("harness") or loop.harness)
+        pruned = await self._prune_run_tool_results(
+            compaction_service.TRIGGER_CONTEXT_OVERFLOW
+        )
+        if pruned is not None and getattr(pruned, "pruned_count", 0):
+            await self._reload_loop_transcript()
+            self._auto_compact_skip_len = -1
+            # 只有重测后仍超阈值才发摘要；裁剪已足够则直接让 loop 重试一次。
+            if not self._capacity_for_harness(harness).get("should_compact"):
+                return True
+
         result = await self._compact_run_context(
             compaction_service.TRIGGER_CONTEXT_OVERFLOW
         )
