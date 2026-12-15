@@ -937,6 +937,8 @@ async def test_bad_tool_result_envelope_coerced_to_tool_error(monkeypatch):
 def test_resolve_step_max_tokens_defaults_to_32k_and_uses_model_limit(monkeypatch):
     """PR #1209：助手单步输出上限按当前模型解析（与写正文同源 32K 默认）。"""
     monkeypatch.delenv("ASSISTANT_STEP_MAX_TOKENS", raising=False)
+    # 常量在 import 时读 env；钉平避免外部 shell 设了运维开关时测试误红。
+    monkeypatch.setattr(loop_mod, "STEP_MAX_TOKENS", 32768)
 
     class _NoLimitClient:
         pass
@@ -946,7 +948,6 @@ def test_resolve_step_max_tokens_defaults_to_32k_and_uses_model_limit(monkeypatc
 
     assert loop_mod.resolve_step_max_tokens(_NoLimitClient()) == 32768
     assert loop_mod.resolve_step_max_tokens(_ModelLimitClient()) == 131072
-    assert LoopConfig().step_max_tokens == 32768
 
 
 def test_resolve_step_max_tokens_env_override(monkeypatch):

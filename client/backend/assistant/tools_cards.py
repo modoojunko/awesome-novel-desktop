@@ -981,25 +981,6 @@ async def _draft_prose_plan(
                 "——只写作家本次的要求（写法/节奏/强调点），别把整份提示词塞进来。"
             ),
         )
-    if extra:
-        prompt = (
-            f"{prompt.rstrip()}\n\n"
-            f"## 本次写作要求（作家补充，按此调整写法；章级红线与字数照守）\n{extra}"
-        )
-    if len(prompt) > _PROSE_PROMPT_MAX_CHARS:
-        # 组装稿超长时模型无从「精简」——问题在素材本身，话术要指对地方
-        fix = (
-            "本章素材（章纲/设定/文风）过长，先精简素材"
-            if server_assembled
-            else "提示词过长，先精简提示词"
-        )
-        return ToolResult(
-            ok=False,
-            summary=(
-                f"提示词超长（{len(prompt)} 字，上限 {_PROSE_PROMPT_MAX_CHARS}）"
-                f"——{fix}，或缩短 extra_requirements 后再出卡。"
-            ),
-        )
     chapter_data = await load_chapter(ctx.root_path, chapter_ref) or {}
     has_prose = bool(str(chapter_data.get("prose") or "").strip())
     if has_prose:
@@ -1020,11 +1001,33 @@ async def _draft_prose_plan(
                 ),
                 meta={"prose_scope": "continue"},
             )
+    # 字数线守卫只看服务端组装稿/自定义提示词本身；extra_requirements 是作家
+    # 自然语言增补（可能描述现有段落字数，如「第 1 段只有 300 字，扩写一下」），
+    # 拼进 prompt 后再扫会被逐节配额正则误拦。
     conflict, word_warn, low_line = _word_target_check(prompt, target)
     if low_line is not None:
         return await _resolve_prose_low_word_line(ctx, chapter_ref, target, low_line)
     if conflict:
         return ToolResult(ok=False, summary=conflict)
+    if extra:
+        prompt = (
+            f"{prompt.rstrip()}\n\n"
+            f"## 本次写作要求（作家补充，按此调整写法；章级红线与字数照守）\n{extra}"
+        )
+    if len(prompt) > _PROSE_PROMPT_MAX_CHARS:
+        # 组装稿超长时模型无从「精简」——问题在素材本身，话术要指对地方
+        fix = (
+            "本章素材（章纲/设定/文风）过长，先精简素材"
+            if server_assembled
+            else "提示词过长，先精简提示词"
+        )
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"提示词超长（{len(prompt)} 字，上限 {_PROSE_PROMPT_MAX_CHARS}）"
+                f"——{fix}，或缩短 extra_requirements 后再出卡。"
+            ),
+        )
     payload = {
         "chapter_ref": chapter_ref,
         "chapter_title": str(ch.title or ""),

@@ -741,6 +741,20 @@ def test_draft_prose_plan_extra_requirements_附在组装稿末尾():
     assert prompt.index("体温计") < prompt.index("本次写作要求")
 
 
+def test_draft_prose_plan_extra_requirements_描述性段长不误拦():
+    """作家补充里描述现有段落字数（非配额指令）不得被字数线正则误拒。"""
+    _uid, _nid, ctx, _ids = _run(_seed())
+
+    async def _go():
+        return await _draft_prose_plan(
+            ctx, "vol-1-ch-1", extra_requirements="第 1 段只有 300 字，扩写一下；多写对话"
+        )
+
+    res = _run(_go())
+    assert res.ok and res.card is not None
+    assert "第 1 段只有 300 字" in res.card["payload"]["prompt"]
+
+
 def test_draft_prose_plan_extra_requirements_超长拒收():
     _uid, _nid, ctx, _ids = _run(_seed())
 
