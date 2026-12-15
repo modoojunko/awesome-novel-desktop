@@ -41,12 +41,12 @@
   拒绝/过期/取消不执行并回喂非诊断性“这一步没有执行”。不接跨进程
   ``resume_waiting``：该路径若发现本 run 已有上次落库的步骤会被拒绝
   （``approval_resume_unsupported``），避免把整轮重放成重复工具调用。
-- 2.5 写 effect：``write_volume_fields`` 放行后经 ToolContext 注入的
-  ``RunContext.write_transaction`` 在同一个 lease/fence 校验过的事务里写业务
-  值 + ``agent_write_effects`` + preallocated-id 的 ``tool_result`` 回执消息 +
-  ``write.effect`` 事件；工具通过 step_end 回传 receipt_message_id，executor
-  不再重复追加回执。其余写工具与旧 router 路径（ToolContext 无 runtime 注入）
-  仍走原 write_log 链。
+- 2.5 写 effect：``write_volume_fields``、``kb_create_entry``、``kb_update_entry``
+  放行后经 ToolContext 注入的 ``RunContext.write_transaction`` 在同一个
+  lease/fence 校验过的事务里写业务值 + ``agent_write_effects`` + preallocated-id
+  的 ``tool_result`` 回执消息 + ``write.effect`` 事件；工具通过 step_end 回传
+  receipt_message_id，executor 不再重复追加回执。其余写工具与旧 router 路径
+  （ToolContext 无 runtime 注入）仍走原 write_log 链。
 - 2.7 单 run 资源预算（``agent_budget_service``）：主循环/自动 compact 经
   ``on_usage``、工具内部等经 ``ai_client`` ContextVar sink 计入同一 tracker；
   用量以 ``run.usage`` 增量事件（按 run_id）持久化并可跨恢复累计。在
@@ -557,7 +557,9 @@ _CHAPTER_TARGET_TOOLS = frozenset(
 )
 
 #: 2.5 已接入同事务 effect/回执写链的 runtime 工具（其余写工具仍走旧路径）。
-_RUNTIME_EFFECT_WRITE_TOOLS = frozenset({"write_volume_fields"})
+_RUNTIME_EFFECT_WRITE_TOOLS = frozenset(
+    {"write_volume_fields", "kb_create_entry", "kb_update_entry"}
+)
 
 
 async def _target_versions_for_approval(
@@ -566,6 +568,7 @@ async def _target_versions_for_approval(
     novel_id: str,
     tool_name: str,
     args: Mapping[str, Any],
+    user_id: str = "",
 ) -> dict[str, Any]:
     """最小目标实体版本集合（供 approval 绑定/执行前复核）。
 
@@ -626,13 +629,21 @@ async def _target_versions_for_approval(
     if tool_name in ("kb_update_entry", "kb_forget_entry"):
         entry_id = str(args.get("entry_id") or args.get("id") or "").strip()
         if entry_id:
-            from models.kb import KbBookEntry
+            from models.kb import KbBookEntry, KbEntry
 
-            entry = await db.get(KbBookEntry, entry_id)
-            if entry is not None and entry.novel_id == novel_id:
+            stmt = select(KbEntry).where(KbEntry.id == entry_id)
+            if user_id:
+                stmt = stmt.where(KbEntry.user_id == user_id)
+            entry = (await db.scalars(stmt)).first()
+            if entry is None:
+                book_entry = await db.get(KbBookEntry, entry_id)
+                if book_entry is None or book_entry.novel_id != novel_id:
+                    book_entry = None
+                entry = book_entry
+            if entry is not None:
                 out[f"kb_entry:{entry_id}"] = {
                     "id": entry.id,
-                    "version": int(entry.version or 0),
+                    "version": int(entry.rev or 0),
                 }
     return out
 
@@ -2082,6 +2093,7 @@ class _RunLoopExecution:
                 novel_id=self.ctx.novel_id,
                 tool_name=tool_name,
                 args=args,
+                user_id=self.ctx.user_id,
             )
         fallback = write_gate._preview(tool_name, args)
         preview: dict[str, Any] = fallback

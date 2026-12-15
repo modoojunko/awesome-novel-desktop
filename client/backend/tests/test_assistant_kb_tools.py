@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import delete, func, select
 
 from assistant.tools import TOOL_REGISTRY, ToolContext
-from assistant.tools_kb import _kb_read, _kb_search
+from assistant.tools_kb import _kb_create_entry, _kb_read, _kb_search, _kb_update_entry
 from db import async_session
 from kb.router import add_instance_api, list_instances_api
 from kb.service import add_instance, list_instances
@@ -479,3 +479,94 @@ def test_kb_tools_policy_matrix_and_feature_gates():
             ctx("set:", features={"assistant-execute", "ai-plan"},
                 tier="max", grants=BookGrants("allow_book")), name)
         assert d.outcome is PolicyOutcome.ALLOW, name
+
+
+def test_kb_create_entry_returns_real_entity_and_failure_leaves_no_row(kb_env):
+    uid = kb_env["uid"]
+    ctx = _ctx(kb_env)
+
+    async def count_title(title: str) -> int:
+        async with async_session() as db:
+            return int((await db.execute(
+                select(func.count()).select_from(KbEntry).where(
+                    KbEntry.user_id == uid, KbEntry.title == title
+                )
+            )).scalar() or 0)
+
+    # 概念拒收：先校验后落库，失败没有行
+    bad = _run(_kb_create_entry(
+        ctx, "都市", "情节", "坏概念标题",
+        {"instruction": "不该落库", "scene": "日常"}, "不该落库",
+    ))
+    assert bad.ok is False
+    assert _run(count_title("坏概念标题")) == 0
+
+    # payload 校验失败：没有半条记录（修复旧代码 tuple 拆错 / 提交后报错）
+    bad2 = _run(_kb_create_entry(
+        ctx, "都市", "手法", "坏载荷标题", {"unknown": 1}, "坏载荷",
+    ))
+    assert bad2.ok is False
+    assert "校验" in bad2.summary or "不完整" in bad2.summary
+    assert _run(count_title("坏载荷标题")) == 0
+
+    good = _run(_kb_create_entry(
+        ctx, "都市", "手法", "好条目标题",
+        {"instruction": "交手先守后攻。", "scene": "打斗"},
+        "交手先守后攻。",
+    ))
+    assert good.ok is True, good.summary
+    eid = good.meta["entry_id"]
+    assert eid and int(good.meta["rev"]) >= 1
+    assert eid in good.summary and "rev:" in good.summary
+
+    async def load(entry_id: str):
+        async with async_session() as db:
+            return await db.get(KbEntry, entry_id)
+
+    row = _run(load(eid))
+    assert row is not None and row.title == "好条目标题" and row.user_id == uid
+
+
+def test_kb_update_entry_rev_conflict_and_success(kb_env):
+    ctx = _ctx(kb_env)
+    created = _run(_kb_create_entry(
+        ctx, "都市", "手法", "更新前标题",
+        {"instruction": "交手先守后攻。", "scene": "打斗"},
+        "交手先守后攻。",
+    ))
+    assert created.ok
+    eid = created.meta["entry_id"]
+    rev1 = int(created.meta["rev"])
+
+    ok = _run(_kb_update_entry(ctx, eid, {"title": "更新后标题"}, rev=rev1))
+    assert ok.ok is True, ok.summary
+    assert ok.meta["entry_id"] == eid and int(ok.meta["rev"]) == rev1 + 1
+    assert f"rev {rev1}→{rev1 + 1}" in ok.summary
+
+    # 旧 rev 冲突：不静默覆盖，返回可操作错误
+    stale = _run(_kb_update_entry(ctx, eid, {"title": "冲突标题"}, rev=rev1))
+    assert stale.ok is False
+    assert "rev=" in stale.summary and "重新读取" in stale.summary
+
+    async def load():
+        async with async_session() as db:
+            return await db.get(KbEntry, eid)
+
+    row = _run(load())
+    assert row.title == "更新后标题" and row.rev == rev1 + 1
+
+    # 不给 rev 时用刚读到的 rev 做 CAS；payload 非法不落库不推进 rev
+    bad_payload = _run(_kb_update_entry(
+        ctx, eid, {"payload": {"not": "valid"}}, rev=rev1 + 1,
+    ))
+    assert bad_payload.ok is False
+    row = _run(load())
+    assert row.title == "更新后标题" and row.rev == rev1 + 1
+
+    ok2 = _run(_kb_update_entry(ctx, eid, {"title": "最终标题"}))
+    assert ok2.ok is True
+    row = _run(load())
+    assert row.title == "最终标题" and row.rev == rev1 + 2
+
+    missing = _run(_kb_update_entry(ctx, "no-such-entry", {"title": "x"}, rev=1))
+    assert missing.ok is False and "不存在" in missing.summary

@@ -44,6 +44,7 @@ async def create_entry(
     definition: str = "",
     as_material: bool = False,
     as_knowledge: bool = False,
+    commit: bool = True,
 ) -> tuple[KbEntry | None, GateResult, dict | None]:
     """入库一条知识：闸门→payload 校验→标签物化→默认库生成。
     返回 (entry, gate_result, error_dict)。error_dict 非 None 表示入库失败。
@@ -84,7 +85,8 @@ async def create_entry(
         )
         db.add(entry)
         await db.flush()
-        await db.commit()
+        if commit:
+            await db.commit()
         return entry, GateResult(ok=True, errors={}), None
 
     # 概念推断（如果未指定）
@@ -173,7 +175,10 @@ async def create_entry(
     # 默认库生成
     await ensure_default_library(db, user_id, genre, concept)
 
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return entry, gate, None
 
 
@@ -303,6 +308,7 @@ async def update_entry(
     when_json: dict | None = None,
     genre: str | None = None,
     src_novel_name: str | None = None,
+    commit: bool = True,
 ) -> tuple[KbEntry | None, GateResult, dict | None]:
     """编辑条目（c-kb-character-migration 刀2a）：闸门复用＋乐观并发。
 
@@ -352,8 +358,11 @@ async def update_entry(
         e.src_novel_name = src_novel_name[:100]
     e.rev += 1
     await _materialize_tags(db, e, _json_of(e.payload_json), _json_of(e.when_json))
-    await db.commit()
-    await db.refresh(e)  # commit 后属性过期，router 读列需重载
+    if commit:
+        await db.commit()
+        await db.refresh(e)  # commit 后属性过期，router 读列需重载
+    else:
+        await db.flush()
     return e, gate, None
 
 

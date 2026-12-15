@@ -16,12 +16,14 @@
 
 实体接入走 :class:`WriteEffectAdapter` 注册表（``register_adapter``）；未注册
 adapter 的实体类型不能记成 ``undoable=True``，撤销时也会明确拒绝，绝不自动
-覆盖。当前已接 adapter 的只有 ``volume``（见
-``assistant.agent_volume_effect_adapter`` 的 7 个卷字段白名单）；其余写工具
-（write_chapter_fields/write_settings_field/confirm_chapter/unconfirm_chapter/
-archive_chapter/unarchive_chapter/add_volume/add_chapter/kb_create_entry/
-kb_update_entry 等）尚未接 adapter，不得把它们的写入标成 undoable。文件型
-staged apply 原语在 ``assistant.agent_staged_apply``，尚未接任何 caps adapter。
+覆盖。当前已接 adapter 的有 ``volume``（``assistant.agent_volume_effect_adapter`` 的
+7 个卷字段白名单）与 ``kb_entry``（``assistant.agent_kb_effect_adapter``：
+title/instruction/payload/example/negative_example/genre 的字段恢复 + 新建
+``__created__`` 的软归档撤销）；其余写工具（write_chapter_fields/
+write_settings_field/confirm_chapter/unconfirm_chapter/archive_chapter/
+unarchive_chapter/add_volume/add_chapter 等）尚未接 adapter，不得把它们的写入
+标成 undoable。文件型 staged apply 原语在 ``assistant.agent_staged_apply``，
+尚未接任何 caps adapter。
 表结构仍是既有 ``agent_write_effects``，没有新增列/表：回执 message id
 在该表 ``receipt_message_id``，撤销回执消息与事件里的 effect id 提供反向审计。
 
@@ -209,7 +211,10 @@ class WriteEffectAdapter(ABC):
 
 
 _ADAPTERS: dict[str, WriteEffectAdapter] = {}
-_BUILTIN_ADAPTER_MODULES = ("assistant.agent_volume_effect_adapter",)
+_BUILTIN_ADAPTER_MODULES = (
+    "assistant.agent_volume_effect_adapter",
+    "assistant.agent_kb_effect_adapter",
+)
 _builtins_loaded = False
 
 

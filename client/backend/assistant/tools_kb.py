@@ -161,6 +161,113 @@ async def _kb_read(ctx: ToolContext, entry_id: str, scope: str = "merged") -> To
     )
 
 
+def _kb_validation_summary(gate: Any, detail: Any) -> str:
+    """把 GateResult/detail 转成模型可读的错误（不泄露内部 tuple/异常）。"""
+    data = detail if isinstance(detail, dict) else {}
+    code = str(data.get("code") or "")
+    if code == "rev_conflict":
+        return (
+            f"条目已被修改（当前 rev={data.get('current_rev')}），"
+            "请先用 kb_read 重新读取后再更新；未覆盖任何内容。"
+        )
+    if code == "not_found":
+        return "条目不存在或不属于当前账号。"
+    if code == "payload":
+        return f"条目内容校验未通过：{data.get('message') or 'payload 不合法'}"
+    errors = getattr(gate, "errors", None) or {}
+    if isinstance(errors, dict) and errors:
+        return "条目校验未通过：" + "；".join(str(v) for v in errors.values())
+    return "条目校验未通过。"
+
+
+def _kb_runtime_ready(ctx: ToolContext) -> bool:
+    return (
+        getattr(ctx, "runtime_write_transaction", None) is not None
+        and bool(str(getattr(ctx, "runtime_run_id", "") or ""))
+    )
+
+
+async def _kb_create_entry_runtime(
+    ctx: ToolContext, genre: str, concept: str, title: str,
+    payload: dict[str, Any], instruction: str, example: str,
+) -> ToolResult:
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_kb_effect_adapter import create_kb_entry_with_runtime_receipt
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await create_kb_entry_with_runtime_receipt(
+            db, run_id=run_id, user_id=ctx.user_id,
+            genre=genre, concept=concept, title=title, payload=payload,
+            instruction=instruction, example=example,
+            tool_call_id=tool_call_id, receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            ),
+            "entry_id": str(result.get("entity_id") or ""),
+            "rev": int(result.get("rev") or 0),
+        },
+    )
+
+
+async def _kb_update_entry_runtime(
+    ctx: ToolContext, entry_id: str, fields: dict[str, Any],
+    rev: int | None,
+) -> ToolResult:
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_kb_effect_adapter import update_kb_entry_with_runtime_receipt
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await update_kb_entry_with_runtime_receipt(
+            db, run_id=run_id, user_id=ctx.user_id,
+            entry_id=entry_id, fields=fields, rev=rev,
+            tool_call_id=tool_call_id, receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            ),
+            "entry_id": str(result.get("entity_id") or entry_id),
+            "rev": int(result.get("rev") or 0),
+        },
+    )
+
+
 async def _kb_create_entry(
     ctx: ToolContext,
     genre: str,
@@ -170,20 +277,32 @@ async def _kb_create_entry(
     instruction: str = "",
     example: str = "",
 ) -> ToolResult:
-    """新建知识库条目（写类：write_gate 授权梯度；走既有 create_entry 校验链）。"""
-    from db import async_session
-    from kb.service import create_entry
+    """新建知识库条目（写类：write_gate 授权梯度；走既有 create_entry 校验链）。
 
-    if not str(genre or "").strip() or not str(concept or "").strip():
+    2.2：create_entry 返回真实 (entry, gate, error) 实体（不再把 tuple 当条目）；
+    参数/闸门失败先返回可读错误且不落行；运行时由 executor 注入的事务入口完成
+    业务写 + effect + 回执同事务。
+    """
+    genre = str(genre or "").strip()
+    concept = str(concept or "").strip()
+    if not genre or not concept:
         return ToolResult(ok=False, summary="genre 与 concept 必填（先 read_settings/kb_search 确认题材与概念归属）。")
     if not isinstance(payload, dict) or not payload:
         return ToolResult(ok=False, summary="payload 必须是非空对象（条目内容）。")
+    if _kb_runtime_ready(ctx):
+        return await _kb_create_entry_runtime(
+            ctx, genre, concept, str(title or ""), payload,
+            str(instruction or ""), str(example or ""),
+        )
+    from db import async_session
+    from kb.service import create_entry
+
     async with async_session() as session:
-        entry = await create_entry(
+        entry, gate, detail = await create_entry(
             session,
             user_id=ctx.user_id,
-            genre=str(genre).strip(),
-            concept=str(concept).strip(),
+            genre=genre,
+            concept=concept,
             title=str(title or "").strip(),
             payload=payload,
             instruction=str(instruction or ""),
@@ -191,18 +310,36 @@ async def _kb_create_entry(
             src_kind="assistant",
             src_ref="c-writing-agent",
         )
+    if entry is None or detail is not None or not getattr(gate, "ok", False):
+        return ToolResult(ok=False, summary=_kb_validation_summary(gate, detail))
     return ToolResult(
         ok=True,
-        summary=f"已新建知识库条目（{genre}/{concept}）：{_clip(str(title) or str(entry.id), 60)}",
-        meta={"write_log": {"entity": f"kb:{entry.id}", "fields": {"genre": genre, "concept": concept, "payload": payload}, "previous": None}},
+        summary=(
+            f"已新建知识库条目（{entry.genre}/{entry.concept}）："
+            f"{_clip(str(entry.title) or entry.id, 60)}"
+            f"（id: {entry.id}，rev: {entry.rev}）"
+        ),
+        meta={
+            "write_log": {
+                "entity": f"kb:{entry.id}",
+                "fields": {"genre": genre, "concept": concept, "payload": payload},
+                "previous": None,
+            },
+            "entry_id": entry.id,
+            "rev": int(entry.rev or 0),
+        },
     )
 
 
-async def _kb_update_entry(ctx: ToolContext, entry_id: str, fields: dict[str, Any]) -> ToolResult:
-    """改知识库条目（写类：授权梯度；既有闸门 GateResult＋乐观并发原样生效）。"""
-    from db import async_session
-    from kb.service import get_entry, update_entry
+async def _kb_update_entry(
+    ctx: ToolContext, entry_id: str, fields: dict[str, Any],
+    rev: int | None = None,
+) -> ToolResult:
+    """改知识库条目（写类：授权梯度；既有闸门 GateResult＋乐观并发原样生效）。
 
+    2.2：显式 rev 可选；未给时使用刚读到的 rev（同样做 CAS）。冲突/闸门失败返回
+    可操作错误，不静默覆盖作者编辑。运行时走同一个 lease/fence 事务写 effect。
+    """
     entry_id = str(entry_id or "").strip()
     fields = fields or {}
     if not fields:
@@ -211,6 +348,17 @@ async def _kb_update_entry(ctx: ToolContext, entry_id: str, fields: dict[str, An
     bad = [k for k in fields if k not in allowed]
     if bad:
         return ToolResult(ok=False, summary=f"字段不在白名单：{bad}（可改：{list(allowed)}）")
+    if "payload" in fields and not isinstance(fields["payload"], dict):
+        return ToolResult(ok=False, summary="payload 必须是对象。")
+    try:
+        rev_value = None if rev is None else int(rev)
+    except (TypeError, ValueError):
+        return ToolResult(ok=False, summary="rev 必须是整数。")
+    if _kb_runtime_ready(ctx):
+        return await _kb_update_entry_runtime(ctx, entry_id, dict(fields), rev_value)
+
+    from db import async_session
+    from kb.service import get_entry, update_entry
 
     async with async_session() as session:
         from kb.router import _entry_dict
@@ -220,23 +368,27 @@ async def _kb_update_entry(ctx: ToolContext, entry_id: str, fields: dict[str, An
             return ToolResult(ok=False, summary=f"条目不存在：{entry_id}")
         prev = _entry_dict(entry)
         previous = {k: prev.get(k) for k in fields}
-        entry2, gate, _detail = await update_entry(
+        expected_rev = rev_value if rev_value is not None else int(entry.rev or 0)
+        entry2, gate, detail = await update_entry(
             session, user_id=ctx.user_id, entry_id=entry_id,
-            **{k: fields[k] for k in fields},
+            rev=expected_rev, **{k: fields[k] for k in fields},
         )
-        if gate is not None and not getattr(gate, "ok", True):
-            return ToolResult(ok=False, summary=f"闸门未通过：{getattr(gate, 'reasons', '') or '条目校验未过'}")
-        if entry2 is None:
-            return ToolResult(ok=False, summary="更新失败（并发冲突或条目已删）。")
+    if entry2 is None or detail is not None or not getattr(gate, "ok", False):
+        return ToolResult(ok=False, summary=_kb_validation_summary(gate, detail))
     return ToolResult(
         ok=True,
-        summary=f"已更新条目 {entry_id}：{'、'.join(fields)}",
+        summary=(
+            f"已更新条目 {entry_id}（id: {entry2.id}，rev {expected_rev}→{entry2.rev}）："
+            f"{'、'.join(fields)}"
+        ),
         meta={
             "write_log": {
                 "entity": f"kb:{entry_id}",
                 "fields": fields,
                 "previous": {k: _jsonable(v) for k, v in previous.items()},
-            }
+            },
+            "entry_id": entry2.id,
+            "rev": int(entry2.rev or 0),
         },
     )
 
@@ -748,6 +900,7 @@ KB_TOOLS: tuple[Tool, ...] = (
                 "title": {"type": "string", "description": "标题"},
                 "payload": {"type": "object", "description": "条目内容（对象）"},
                 "instruction": {"type": "string", "description": "补充说明（可空）"},
+                "example": {"type": "string", "description": "例句（可空）"},
             },
             "required": ["genre", "concept", "title", "payload"],
         },
@@ -770,8 +923,12 @@ KB_TOOLS: tuple[Tool, ...] = (
                         "title": {"type": "string"},
                         "instruction": {"type": "string"},
                         "payload": {"type": "object"},
+                        "example": {"type": "string"},
+                        "negative_example": {"type": "string"},
+                        "genre": {"type": "string"},
                     },
                 },
+                "rev": {"type": "integer", "description": "条目当前 rev（来自 kb_read；可空＝使用刚读到的 rev 做 CAS）"},
             },
             "required": ["entry_id", "fields"],
         },
