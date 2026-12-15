@@ -35,6 +35,7 @@ from ai_client import (
     api_calls_begin,
     api_calls_drain,
 )
+from api_configs.model_limits import DEFAULT_MODEL_OUTPUT_TOKENS
 from assistant import compact as compact_mod
 from assistant.actions import (
     ACT_SENTINEL,
@@ -87,9 +88,30 @@ def _env_int(name: str, default: int) -> int:
 
 WALL_CLOCK_SECONDS = _env_float("ASSISTANT_TURN_DEADLINE", 1800.0)
 STEP_FIRST_CONTENT_TIMEOUT = _env_float("ASSISTANT_STEP_FIRST_CONTENT_TIMEOUT", 90.0)
-# 4096：默认开思考后 reasoning 与动作 JSON 共用 max_tokens——2048 可能被思考吃掉
-# 导致 JSON 截断（c-agent-thinking-bubbles）。env 仍可收紧。
-STEP_MAX_TOKENS = _env_int("ASSISTANT_STEP_MAX_TOKENS", 4096)
+# 单步输出上限：思考与动作 JSON 共用 max_tokens（c-agent-thinking-bubbles）。
+# 默认与写正文同源 32K（ApiConfig.model_output_limits，未显式配置统一 32K）；
+# 具体模型值由 router 经 AIClient.max_output_tokens 解析传入。
+# env ASSISTANT_STEP_MAX_TOKENS 显式设置时优先（运维收紧口）。
+STEP_MAX_TOKENS = _env_int("ASSISTANT_STEP_MAX_TOKENS", DEFAULT_MODEL_OUTPUT_TOKENS)
+
+
+def resolve_step_max_tokens(client: Any) -> int:
+    """助手单步输出上限（PR #1209）：env 显式覆盖 > 当前模型解析值 > 默认 32K。
+
+    与写正文共用模型级输出上限（ApiConfig.model_output_limits）：模型选什么、
+    上限配多少，助手对话同步生效；旧版固定 4096 会把带思考的长工具参数截断。
+    """
+    env_raw = (os.environ.get("ASSISTANT_STEP_MAX_TOKENS") or "").strip()
+    if env_raw:
+        try:
+            env_value = int(env_raw)
+        except ValueError:
+            env_value = 0
+        if env_value > 0:
+            return env_value
+    resolved = int(getattr(client, "max_output_tokens", 0) or 0)
+    return resolved if resolved > 0 else STEP_MAX_TOKENS
+
 
 _RETRY_NUDGE = (
     "刚才那步的格式坏了，重来一次。只写两段：一小段给作家看的话（可以为空），"
@@ -445,7 +467,9 @@ class AgentLoop:
                     "content": f"[tool result] {format_arg_error(tool, violations)}",
                 }
             )
-            for ev in self._arg_error_events(run_id, 1, tool_name, args):
+            for ev in self._arg_error_events(
+                run_id, 1, tool_name, args, reason=violations[0] if violations else ""
+            ):
                 yield ev
             return
 
@@ -537,13 +561,24 @@ class AgentLoop:
         }
 
     def _arg_error_events(
-        self, run_id: str, step_no: int | str, tool_name: str, args: dict[str, Any]
+        self,
+        run_id: str,
+        step_no: int | str,
+        tool_name: str,
+        args: dict[str, Any],
+        reason: str = "",
     ) -> list[dict[str, Any]]:
-        """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。"""
+        """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。
+
+        reason 非空时把具体违规写进结果行——截断类失败只显示「参数不符合格式」
+        作家看不懂（2026-12-14 实锤：长文本回传被输出上限截断）。"""
         from assistant.scopes import domain_of_thread
 
         step_id = f"{run_id}-{step_no}"
         domain = domain_of_thread(str(getattr(self.tool_ctx, "thread", "") or ""))
+        note = "参数不符合格式，未执行"
+        if reason:
+            note += "：" + " ".join(str(reason).split())[:120]
         start: dict[str, Any] = {
             "type": "step_start",
             "runId": run_id,
@@ -556,7 +591,7 @@ class AgentLoop:
             "runId": run_id,
             "stepId": step_id,
             "tool": tool_name,
-            "resultNote": "参数不符合格式，未执行",
+            "resultNote": note,
             "ok": False,
             "args": args,
         }
@@ -931,7 +966,8 @@ class AgentLoop:
                     }
                 )
                 for ev in self._arg_error_events(
-                    run_id, step_no, action.tool, action.args
+                    run_id, step_no, action.tool, action.args,
+                    reason=violations[0] if violations else "",
                 ):
                     yield ev
                 if (
@@ -1345,11 +1381,39 @@ class AgentLoop:
 
                 # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体
                 # 错误＋该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
-                violations = (
-                    validate_args(tool, raw_args)
-                    if isinstance(raw_args, dict)
-                    else ["arguments 不是 JSON 对象"]
-                )
+                if isinstance(raw_args, dict):
+                    violations = validate_args(tool, raw_args)
+                else:
+                    raw_text = str(tc.get("args_raw") or "")
+                    parsed_args: Any = None
+                    parsed_ok = False
+                    if raw_text.strip():
+                        try:
+                            parsed_args = json.loads(raw_text)
+                            parsed_ok = True
+                        except (TypeError, ValueError):
+                            parsed_ok = False
+                    if parsed_ok and isinstance(parsed_args, dict):
+                        # 字符串形态的合法对象（适配层未解析时兜底）
+                        args = parsed_args
+                        violations = validate_args(tool, parsed_args)
+                    elif parsed_ok:
+                        # 合法 JSON 但不是对象（[]/null/"x" 等）：形状错，不是截断
+                        violations = ["arguments 不是 JSON 对象"]
+                    elif raw_text.strip():
+                        # JSON 解析失败＝形状坏掉；最常见是长参数撞输出上限被截断
+                        # （2026-12-14 实锤：draft_prose_plan 回传 7000+ 字组装稿，
+                        # 两次 tokens_out=4096 恰好截断，报错卡却只说「参数不符」）。
+                        violations = [
+                            (
+                                f"arguments 不是合法 JSON（收到 {len(raw_text)} 字，"
+                                "常见于输出被长度上限截断或引号/换行未转义）——"
+                                "长文本不要硬塞进参数：精简，或改用支持服务端组装的"
+                                "长稿工具（如 draft_prose_plan 只传 chapter_ref）"
+                            )
+                        ]
+                    else:
+                        violations = ["arguments 为空或不是 JSON 对象"]
                 if violations:
                     self._arg_retries[name] = self._arg_retries.get(name, 0) + 1
                     self._arg_errors += 1
@@ -1366,7 +1430,10 @@ class AgentLoop:
                             "content": format_arg_error(tool, violations),
                         }
                     )
-                    for ev in self._arg_error_events(run_id, call_step, name, args):
+                    for ev in self._arg_error_events(
+                        run_id, call_step, name, args,
+                        reason=violations[0] if violations else "",
+                    ):
                         yield ev
                     if (
                         self._arg_retries[name] > ARG_RETRY_LIMIT

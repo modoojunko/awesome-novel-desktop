@@ -93,6 +93,26 @@ def test_contract_examples_only_required_fields():
     assert "vol_no" not in vol_plan
 
 
+def test_draft_prose_plan_minimal_call_only_chapter_ref():
+    """提示词不进 tool args（2026-12-14 实锤：模型回传 7000+ 字组装稿撞
+    4096 输出上限，JSON 截断→「参数不符合格式」连败）。prompt 必须可选，
+    最小合法调用只有 chapter_ref；错误示例只提示 chapter_ref，不示范长文本。"""
+    tool = get_tool("draft_prose_plan")
+    assert validate_args(tool, {"chapter_ref": "vol-1-ch-1"}) == []
+    assert (
+        validate_args(
+            tool, {"chapter_ref": "vol-1-ch-1", "extra_requirements": "多写对话"}
+        )
+        == []
+    )
+    # 显式整份 custom prompt 仍可传（老路径），但不带 chapter_ref 一律拒绝
+    assert validate_args(tool, {"chapter_ref": "vol-1-ch-1", "prompt": "整份"}) == []
+    assert any("chapter_ref" in e for e in validate_args(tool, {"prompt": "整份"}))
+    assert CONTRACTS["draft_prose_plan"].input_examples == (
+        {"chapter_ref": "vol-1-ch-7"},
+    )
+
+
 def test_required_container_examples_are_non_empty():
     """required 自由对象/数组不能被工具自身以“空”拒绝。"""
     assert CONTRACTS["write_volume_fields"].input_examples[0]["fields"]
