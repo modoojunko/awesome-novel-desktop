@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import Modal from '@/components/design/Modal';
 import AssistantMigrationPanel from '@/components/AssistantMigrationPanel';
+import { ASSISTANT_MIGRATION_BOUNDARY } from '@/lib/assistantMigration';
 import { api } from '@/lib/api';
 import { toast } from '@/lib/toast';
 import { finishDialog } from '@/lib/dialogQueue';
@@ -245,7 +246,9 @@ export default function CarryDialog({
             </li>
             <li style={{ display: 'flex', gap: 10 }}>
               <b style={{ fontSize: 13, fontWeight: 500 }}>旧文件一个字不动</b>
-              <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>上一版的数据文件原位保留，随时可以装回旧版本。</span>
+              <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                上一版的数据文件原位保留；{ASSISTANT_MIGRATION_BOUNDARY}
+              </span>
             </li>
             <li style={{ display: 'flex', gap: 10 }}>
               <b style={{ fontSize: 13, fontWeight: 500 }}>Key 不用重新粘贴</b>
@@ -291,7 +294,7 @@ export default function CarryDialog({
               </p>
               {/* 书数取在场数（present）：重迁移幂等下「本次插入」恒 0，用户要的是总共迁移几本 */}
               <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 0' }}>
-                已迁移 <span className="num">{report.book_count_present ?? report.book_count_migrated ?? '?'}</span> 本书{m && m.configs_total > 0 && <> · <span className="num">{m.configs_total}</span> 条模型配置</>}；旧文件仍在原位置，随时可以装回旧版本。
+                已迁移 <span className="num">{report.book_count_present ?? report.book_count_migrated ?? '?'}</span> 本书{m && m.configs_total > 0 && <> · <span className="num">{m.configs_total}</span> 条模型配置</>}；旧文件仍在原位置。{ASSISTANT_MIGRATION_BOUNDARY}
               </p>
               {(report.notes ?? []).filter((n) => !n.includes('API Key')).map((n) => (
                 <p key={n} style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 0' }}>{n}</p>

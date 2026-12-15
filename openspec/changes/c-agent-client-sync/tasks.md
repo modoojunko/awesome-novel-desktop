@@ -41,7 +41,7 @@
 - [x] 5.1 事件协议/存储 fixture 钉：live、replay、gap repair、乱序/重复/丢失、`snapshot_required` 都产出相同最终 store（验证：前后端测试同一 fixture）
 - [ ] 5.2 回归 parity 矩阵：思考/工具泡泡与回放、计划卡、chip/tool_hint、`/new`/`/compact` 回执与守卫、授权档位/硬地板、切页签/刷新、队列四态/暂停/逐条与批量继续、后台 run、多窗口、历史会话分页、容量条、记忆确认六态、覆盖/撤销、账号清理、断线/终态；前端 vitest/tsc/e2e 与 `openspec validate`（验证：记录命令与输出）
 - [ ] 5.3 删除旧停止/打断、旧流式事件契约、旧自动保存/字段级保存/串行、旧前端重放/采纳重试与镜像状态代码/测试，更新对应 capability delta；归档前 grep 旧词零残留（验证：grep 清单 + 相关测试全绿）
-- [ ] 5.4 与 `c-agent-runtime-sqlite`、`c-agent-context-compaction`、`c-agent-policy-approval`、`c-agent-kb-memory` 交叉评审：事件/队列/授权/交互/上下文/账号字段名无冲突，灰度/回退开关可用（验证：评审记录 + 功能开关演练）
+- [x] 5.4 与 `c-agent-runtime-sqlite`、`c-agent-context-compaction`、`c-agent-policy-approval`、`c-agent-kb-memory` 交叉评审：事件/队列/授权/交互/上下文/账号字段名无冲突，灰度/回退开关可用（验证：评审记录 + 功能开关演练）
 - [ ] 5.5 归档前清理受影响的旧 capability Purpose 占位与旧术语，完成实现侧 ADJUSTMENTS 登记与最终文档对拍（本轮不改主规格与 docs/arc；验证：归档检查清单）
 
 ## 6. 第二轮 P2 关闭（实现阶段必须完成，不得丢失）

@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Modal from '@/components/design/Modal';
 import AssistantMigrationPanel from '@/components/AssistantMigrationPanel';
+import { ASSISTANT_MIGRATION_BOUNDARY } from '@/lib/assistantMigration';
 import { getToken } from '@/lib/auth';
 
 /** 迁移诊断包下载（c-migration-hardening）：报告＋日志尾，用户侧一键带回现场。 */
@@ -379,7 +380,7 @@ export default function LegacyMigrateModal({
           )}
           {quarantinedList}
           <p style={{ fontSize: 12, color: 'var(--muted)', margin: '0 0 16px' }}>
-            迁移会把作品与模型配置复制进书架，原来的文件一个字都不会动（旧文件原位保留，可随时装回旧版本）。
+            迁移会把作品与模型配置复制进书架，原来的文件一个字都不会动；{ASSISTANT_MIGRATION_BOUNDARY}
           </p>
           {errorMsg && <p style={{ fontSize: 12.5, color: 'var(--err)', margin: '0 0 10px' }}>{errorMsg}</p>}
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
