@@ -33,8 +33,20 @@ export const DRAFT_LOAD_HELPER =
 let seq = 0;
 let state: LocalDraftSnapshotState = { entries: [], notice: null };
 const listeners = new Set<() => void>();
-type LocalDraftCapture = (label?: string) => { fields: string[]; restore: () => void } | null;
+type LocalDraftCapture = (label?: string) => {
+  fields: string[];
+  values: Record<string, unknown>;
+  restore: () => void;
+  scope: string;
+} | null;
 const captureRegistry = new Map<string, LocalDraftCapture>();
+type LocalDraftValueApplier = {
+  fields: string[];
+  writeValues: (values: Record<string, unknown>) => void;
+};
+const applierRegistry = new Map<string, LocalDraftValueApplier>();
+/** 跨 DataEnter 重挂的刷新快照：先挂此 owner，新 hook 挂载后 adopt 回自己的 owner。 */
+export const REFRESH_DRAFT_OWNER = "__assistant-refresh__";
 
 function publish(next: LocalDraftSnapshotState): void {
   state = next;
@@ -59,6 +71,81 @@ export function registerLocalDraftCapture(
   return () => {
     if (captureRegistry.get(ownerId) === capture) captureRegistry.delete(ownerId);
   };
+}
+
+/** hook 注册“给定 field 值与 restore 均可写回当前挂载表单”的 applier。 */
+export function registerLocalDraftApplier(
+  ownerId: string,
+  applier: LocalDraftValueApplier,
+): () => void {
+  applierRegistry.set(ownerId, applier);
+  return () => {
+    if (applierRegistry.get(ownerId) === applier) applierRegistry.delete(ownerId);
+  };
+}
+
+function applyLocalDraftValues(
+  fields: string[],
+  values: Record<string, unknown>,
+): void {
+  for (const applier of applierRegistry.values()) {
+    if (!fields.every((field) => applier.fields.includes(field))) continue;
+    const patch: Record<string, unknown> = {};
+    for (const field of fields) patch[field] = values[field];
+    applier.writeValues(patch);
+    return;
+  }
+  // 新表单尚未挂载/字段不在当前表单：保留快照，等待可应用的挂载实例。
+  throw new Error("当前表单尚未挂载，无法载入草稿");
+}
+
+/**
+ * 4.2：settingsDirty 时 effect-refresh 前调用：深拷贝所有仍 dirty 的字段并
+ * 转成可跨 DataEnter 重挂的 detached snapshot（owner=REFRESH_DRAFT_OWNER）。
+ * 新 hook 挂载后通过 adoptRefreshDraftSnapshots 接管 owner；restore 动态找
+ * 当前 applier 写入表单，不会调用旧实例的 write 或 saveFields。
+ */
+export function captureLocalDraftSnapshotsForRefresh(
+  label?: string,
+  scope?: string,
+): number {
+  clearLocalDraftSnapshotsForOwner(REFRESH_DRAFT_OWNER);
+  let count = 0;
+  for (const capture of captureRegistry.values()) {
+    const captured = capture(label);
+    if (!captured || captured.fields.length === 0) continue;
+    // 4.2 的 settings effect-refresh 只抓当前设置页的 hook；隐藏的卷/章表单
+    // 不因 settings 域刷新被误 snapshot。
+    if (scope !== undefined && captured.scope !== scope) continue;
+    const values = captured.values;
+    pushLocalDraftSnapshot({
+      ownerId: REFRESH_DRAFT_OWNER,
+      fields: captured.fields,
+      prompt: `助手已更新「${label?.trim() || captured.fields.join("、")}」。你没保存的草稿已在本页保留。`,
+      restore: () => applyLocalDraftValues(captured.fields, values),
+    });
+    count += 1;
+  }
+  return count;
+}
+
+/** 刷新重挂后的新 hook 接管匹配 fields 的 detached snapshot（之后卸载会清它）。 */
+export function adoptRefreshDraftSnapshots(
+  ownerId: string,
+  supportedFields: string[],
+): void {
+  let changed = false;
+  const entries = state.entries.map((entry) => {
+    if (
+      entry.ownerId !== REFRESH_DRAFT_OWNER ||
+      !entry.fields.every((field) => supportedFields.includes(field))
+    ) {
+      return entry;
+    }
+    changed = true;
+    return { ...entry, ownerId };
+  });
+  if (changed) publish({ entries, notice: state.notice });
 }
 
 /** 4.4：点“撤销助手这次更新”前，先把当前表单仍 dirty 的字段再快照一次。 */

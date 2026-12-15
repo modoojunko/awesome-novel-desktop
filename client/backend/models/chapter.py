@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -78,6 +79,11 @@ class Chapter(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now()
+    )
+    # 写 effect/版本保护撤销用实体版本：任何 ORM UPDATE 自增（含直接改状态字段）；
+    # 子表-only 的 save_chapter 写入由 store.save_chapter 显式推进（见模型末尾监听）。
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
     )
 
     # ── 章纲标量字段（章纲设定指南；全部可空，建章后逐步填充）──────────
@@ -431,3 +437,9 @@ class ChapterVersion(Base):
     comment: Mapped[str | None] = mapped_column(String(150))
     snapshot: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+@event.listens_for(Chapter, "before_update")
+def _bump_chapter_version(_mapper, _connection, target) -> None:
+    """章行任何 ORM 修改都推进版本（确认/归档/保存等路径统一失效旧 effect）。"""
+    target.version = int(getattr(target, "version", 0) or 0) + 1

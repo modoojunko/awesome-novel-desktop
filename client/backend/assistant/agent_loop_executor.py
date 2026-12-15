@@ -41,7 +41,8 @@
   拒绝/过期/取消不执行并回喂非诊断性“这一步没有执行”。不接跨进程
   ``resume_waiting``：该路径若发现本 run 已有上次落库的步骤会被拒绝
   （``approval_resume_unsupported``），避免把整轮重放成重复工具调用。
-- 2.5 写 effect：``write_volume_fields``、``kb_create_entry``、``kb_update_entry``
+- 2.5 写 effect：``write_volume_fields``、``kb_create_entry``、``kb_update_entry``、
+  ``write_chapter_fields``、``write_settings_field``
   放行后经 ToolContext 注入的 ``RunContext.write_transaction`` 在同一个
   lease/fence 校验过的事务里写业务值 + ``agent_write_effects`` + preallocated-id
   的 ``tool_result`` 回执消息 + ``write.effect`` 事件；工具通过 step_end 回传
@@ -558,7 +559,13 @@ _CHAPTER_TARGET_TOOLS = frozenset(
 
 #: 2.5 已接入同事务 effect/回执写链的 runtime 工具（其余写工具仍走旧路径）。
 _RUNTIME_EFFECT_WRITE_TOOLS = frozenset(
-    {"write_volume_fields", "kb_create_entry", "kb_update_entry"}
+    {
+        "write_volume_fields",
+        "kb_create_entry",
+        "kb_update_entry",
+        "write_chapter_fields",
+        "write_settings_field",
+    }
 )
 
 
@@ -599,6 +606,7 @@ async def _target_versions_for_approval(
         if chapter is not None:
             out[f"chapter:{chapter_ref}"] = {
                 "id": chapter.id,
+                "version": int(chapter.version or 0),
                 "updated_at": _iso_or_none(chapter.updated_at),
                 "status": chapter.status,
             }
@@ -644,6 +652,20 @@ async def _target_versions_for_approval(
                 out[f"kb_entry:{entry_id}"] = {
                     "id": entry.id,
                     "version": int(entry.rev or 0),
+                }
+    if tool_name == "write_settings_field":
+        from assistant.agent_setting_effect_adapter import setting_target_version
+
+        stype = str(args.get("stype") or "").strip()
+        field = str(args.get("field") or "").strip()
+        if stype and field:
+            version = await setting_target_version(
+                db, novel_id=novel_id, stype=stype, field=field
+            )
+            if version is not None:
+                out[f"setting:{stype}.{field}"] = {
+                    "novel_id": novel_id,
+                    "version": int(version),
                 }
     return out
 

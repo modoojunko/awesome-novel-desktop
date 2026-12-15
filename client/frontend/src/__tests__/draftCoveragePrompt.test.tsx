@@ -6,6 +6,7 @@ import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import DraftCoveragePrompt from "@/components/novel/settings/DraftCoveragePrompt";
 import {
   captureLocalDraftSnapshotBeforeUndo,
+  captureLocalDraftSnapshotsForRefresh,
   clearAllLocalDraftSnapshots,
   getLocalDraftSnapshotState,
 } from "@/lib/localDraftSnapshots";
@@ -163,5 +164,62 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
     expect(save).not.toHaveBeenCalled();
     prompt.unmount();
     hook.unmount();
+  });
+
+  it("effect-refresh dirty snapshot 跨越 DataEnter 重挂：新 hook 接管，载入只写新表单且不保存", async () => {
+    const prompt = render(<DraftCoveragePrompt />);
+    const oldForm = { current: { synopsis: "作家旧草稿" } as Record<string, unknown> };
+    const oldHook = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { synopsis: { kind: "text" } },
+        read: () => oldForm.current,
+        write: (patch) => {
+          oldForm.current = { ...oldForm.current, ...patch };
+        },
+        saveFields: async () => {},
+        resolveElement: () => document.createElement("div"),
+        resetKey: "project-a",
+        isFieldDirty: () => true,
+      }),
+    );
+    // 模拟 effect-refresh 入口：settings 域 scope 只抓当前设置表单。
+    let captured = 0;
+    act(() => {
+      captured = captureLocalDraftSnapshotsForRefresh("设定", "project-a");
+    });
+    expect(captured).toBe(1);
+    expect(screen.getByTestId("draft-coverage-prompt").textContent).toContain(
+      "助手已更新「设定」。你没保存的草稿已在本页保留。",
+    );
+    // 旧 DataEnter 子实例卸载；detached snapshot 不能被 owner cleanup 清掉。
+    oldHook.unmount();
+    expect(screen.getByTestId("draft-coverage-prompt")).toBeTruthy();
+
+    const newForm = { current: { synopsis: "助手新值" } as Record<string, unknown> };
+    const newSave = vi.fn(async () => {});
+    const newHook = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { synopsis: { kind: "text" } },
+        read: () => newForm.current,
+        write: (patch) => {
+          newForm.current = { ...newForm.current, ...patch };
+        },
+        saveFields: newSave,
+        resolveElement: () => document.createElement("div"),
+        resetKey: "project-a",
+        isFieldDirty: () => newForm.current.synopsis !== "助手新值",
+      }),
+    );
+    // 新 hook mount 后 adopt snapshot，仍可从同一提示里载入旧草稿。
+    fireEvent.click(screen.getByRole("button", { name: "载入我的未保存草稿" }));
+    await waitFor(() => expect(newForm.current.synopsis).toBe("作家旧草稿"));
+    expect(newSave).not.toHaveBeenCalled();
+    expect(newForm.current.synopsis).not.toBe("助手新值"); // 只回表单，仍 dirty
+    expect(screen.getByTestId("draft-coverage-notice").textContent).toBe(
+      "已载入你的未保存草稿（还没有保存）。",
+    );
+    newHook.unmount();
+    await waitFor(() => expect(screen.queryByTestId("draft-coverage-prompt")).toBeNull());
+    prompt.unmount();
   });
 });

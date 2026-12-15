@@ -2277,6 +2277,11 @@ async def _preview_write_settings_field(args: dict, project):
 
 
 async def _write_chapter_fields(ctx, chapter_ref: str = "", fields: dict | None = None):
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_chapter_fields_runtime(ctx, chapter_ref, fields)
+
     from assistant.caps.chapter import write_chapter_fields_cap
 
     ref = str(chapter_ref or "").strip()
@@ -2293,7 +2298,56 @@ async def _write_chapter_fields(ctx, chapter_ref: str = "", fields: dict | None 
     )
 
 
+async def _write_chapter_fields_runtime(
+    ctx: ToolContext, chapter_ref: str = "", fields: dict | None = None
+) -> ToolResult:
+    """runtime 写章纲字段：executor 注入的短事务里业务写 + effect + 回执。"""
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_chapter_effect_adapter import (
+        write_chapter_fields_with_runtime_receipt,
+    )
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not run_id or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await write_chapter_fields_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            chapter_ref=str(chapter_ref or ""),
+            fields=fields if isinstance(fields, dict) else {},
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            )
+        },
+    )
+
+
 async def _write_settings_field(ctx, stype: str = "", field: str = "", value=None):
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_settings_field_runtime(ctx, stype, field, value)
+
     from assistant.caps.settings import write_settings_field_cap
 
     st = str(stype or "").strip()
@@ -2308,6 +2362,51 @@ async def _write_settings_field(ctx, stype: str = "", field: str = "", value=Non
         ok=True,
         summary=f"已写入：{where}。",
         meta={"write_log": {"entity": res["entity"], "changes": [{"field": fd, "before": res["before"], "after": res["after"]}]}},
+    )
+
+
+async def _write_settings_field_runtime(
+    ctx: ToolContext, stype: str = "", field: str = "", value=None
+) -> ToolResult:
+    """runtime 写设定字段：executor 注入的短事务里业务写 + effect + 回执。"""
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_setting_effect_adapter import (
+        write_settings_field_with_runtime_receipt,
+    )
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not run_id or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await write_settings_field_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            stype=str(stype or ""),
+            field=str(field or ""),
+            value=value,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            )
+        },
     )
 
 

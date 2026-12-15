@@ -9,7 +9,10 @@ import VolumeWorkspace, { type VolumeRailData } from "@/components/novel/workben
 import ChapterWorkspace from "@/components/novel/workbench/ChapterWorkspace";
 import SettingsView from "@/components/novel/workbench/SettingsView";
 import DraftCoveragePrompt from "@/components/novel/settings/DraftCoveragePrompt";
-import { clearAllLocalDraftSnapshots } from "@/lib/localDraftSnapshots";
+import {
+  captureLocalDraftSnapshotsForRefresh,
+  clearAllLocalDraftSnapshots,
+} from "@/lib/localDraftSnapshots";
 import PreviewView from "@/components/novel/workbench/PreviewView";
 import ManuscriptDownloadModal from "@/components/novel/workbench/ManuscriptDownloadModal";
 import type { RailChapterData } from "@/components/novel/workbench/railData";
@@ -126,7 +129,23 @@ export default function NovelWorkspace() {
       if (d === "chapters") setChatRefreshSeq((n) => n + 1);
       if (d === "settings" && view === "advanced-settings") {
         if (settingsDirtyRef.current) {
-          setSettingsRefreshNote(true);
+          // 4.2：effect 驱动的刷新不再一刀切地挡 dirty 表单。刷新前按字段
+          // 深拷贝全部会被替换的本地 dirty 值到仅内存快照栈，并让 DataEnter
+          // 重挂；新 form hook 会接管 snapshot 的 restore（见 adopt...）。
+          const captured = captureLocalDraftSnapshotsForRefresh(
+            "设定",
+            projectId,
+          );
+          if (captured > 0) {
+            settingsDirtyRef.current = false;
+            setSettingsDirty(false);
+            setSettingsRefreshNote(false);
+            setSettingsRefreshSeq((n) => n + 1);
+          } else {
+            // 没有可快照的字段（非 useAssistantFieldFill 表单/强制脏等）：
+            // 沿用旧保护，不静默丢未覆盖数据。
+            setSettingsRefreshNote(true);
+          }
         } else {
           setSettingsRefreshSeq((n) => n + 1);
         }

@@ -60,6 +60,10 @@ class NovelGenre(Base):
     promise_note: Mapped[str | None] = mapped_column(String(200), nullable=True)
     cost_ratio: Mapped[int | None] = mapped_column(Integer, nullable=True)
     track: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # 写 effect / 版本保护撤销：put_novel_genre 每次写显式推进（子表-only 改也变）。
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now()
     )

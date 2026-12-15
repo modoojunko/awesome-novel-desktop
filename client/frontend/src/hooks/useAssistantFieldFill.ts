@@ -5,8 +5,10 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import {
+  adoptRefreshDraftSnapshots,
   clearLocalDraftSnapshotsForOwner,
   pushLocalDraftSnapshot,
+  registerLocalDraftApplier,
   registerLocalDraftCapture,
 } from "@/lib/localDraftSnapshots";
 import {
@@ -80,6 +82,8 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
   const recordRef = useRef(options.record);
   const resolveRef = useRef(options.resolveElement ?? defaultResolve);
   const dirtyRef = useRef(options.isFieldDirty);
+  const resetKeyRef = useRef(options.resetKey);
+  resetKeyRef.current = options.resetKey;
   const ownerIdRef = useRef<string | null>(null);
   if (!ownerIdRef.current) {
     nextDraftOwnerId += 1;
@@ -123,7 +127,7 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
   useEffect(() => {
     // 4.4：undo_effect 前宿主可调用 capture：读所有当前 dirty 字段，restore 只
     // write 回表单、不 save。hook 卸载/切页后注册随 cleanup 删除。
-    return registerLocalDraftCapture(ownerId, (label) => {
+    const offCapture = registerLocalDraftCapture(ownerId, (label) => {
       const current = readRef.current();
       const dirtyFields = Object.keys(specsRef.current).filter(
         (field) => dirtyRef.current?.(field) === true,
@@ -138,11 +142,25 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
       }
       return {
         fields: dirtyFields,
+        values,
+        scope: String(resetKeyRef.current ?? ""),
         restore: () => {
           if (mountedRef.current) writeRef.current(values);
         },
       };
     });
+    const offApplier = registerLocalDraftApplier(ownerId, {
+      fields: Object.keys(specsRef.current),
+      writeValues: (values) => {
+        if (mountedRef.current) writeRef.current(values);
+      },
+    });
+    // 4.2：DataEnter 刷新重挂后，新的 hook 实例接管 detached snapshot。
+    adoptRefreshDraftSnapshots(ownerId, Object.keys(specsRef.current));
+    return () => {
+      offCapture();
+      offApplier();
+    };
   }, [ownerId]);
 
   const runApply = useCallback(

@@ -232,7 +232,7 @@ async def _record_query_scenario(factory):
             await effects.record_effect(
                 db,
                 run_id=env["run_id"],
-                entity_type="chapter",
+                entity_type="character",
                 entity_id="ch-1",
                 field_path="summary",
                 before="a",
@@ -266,7 +266,7 @@ async def _record_query_scenario(factory):
         audit = await effects.record_effect(
             db,
             run_id=env["run_id"],
-            entity_type="chapter",
+            entity_type="character",
             entity_id="ch-1",
             field_path="summary",
             before="a",
@@ -1027,7 +1027,9 @@ def test_volume_effect_fields_match_existing_tool_whitelist():
     assert set(VOLUME_FIELD_WHITELIST) == set(volume_effects.VOLUME_EFFECT_FIELDS)
     assert effects.supports_effect("volume", "title") is True
     assert effects.supports_effect("volume", "not_a_field") is False
-    assert effects.supports_effect("chapter", "summary") is False
+    assert effects.supports_effect("character", "summary") is False
+    assert effects.supports_effect("chapter", "summary") is True
+    assert effects.supports_effect("setting", "story.synopsis") is True
     assert "volume" in effects.registered_entity_types()
 
 

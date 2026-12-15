@@ -31,6 +31,7 @@ import ImportChoiceModal from "@/components/novel/settings/ImportChoiceModal";
 import BookScopeSyncPanel, { type BookScopeSummary } from "@/components/novel/settings/BookScopeSyncPanel";
 import WritingMemoryPanel from "@/components/novel/settings/WritingMemoryPanel";
 import { kbApi } from "@/lib/kbApi";
+import { clearAllLocalDraftSnapshots } from "@/lib/localDraftSnapshots";
 import KbSourceStrip from "@/components/novel/settings/KbSourceStrip";
 import { type CharAiCtx } from "@/lib/characterModel";
 import CharacterManager, { type CharGateHint } from "@/components/novel/settings/CharacterManager";
@@ -159,6 +160,10 @@ export default function SettingsView({
   useEffect(() => {
     onPanelChange?.(panel);
   }, [panel, onPanelChange]);
+
+  // 4.2：settings 卸载（切视图/关闭）时，挂载期草稿动作与快速刷新 detached
+  // snapshot 一并丢弃；不写任何持久存储、不在刷新后假恢复。
+  useEffect(() => () => clearAllLocalDraftSnapshots(), []);
   /** 改动回执（用户 2026-09-10）：三面板里"一键改变内容"的动作在脚部留一条 + 一步撤销。 */
   const [receipt, setReceipt] = useState<ChangeReceiptState | null>(null);
   const handleReceiptChange = useCallback((r: ChangeReceiptState | null) => setReceipt(r), []);
