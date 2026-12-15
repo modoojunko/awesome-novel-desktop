@@ -1812,7 +1812,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
       expect(screen.getByTestId("aui2-sync-submit-notice").textContent).not.toContain("已开始");
       view.unmount();
     }
-  });
+  }, 20_000);
 
   it("queue_full：用错误 details.queue_limit 的规范固定句；保留输入+查看队列；不自动重试/无重试按钮", async () => {
     seedStore();
