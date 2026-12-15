@@ -10,9 +10,9 @@ conversations.py L206-219），代码自研 ≈360 行，判定顺序照 evaluat
   allow_book        ——本书内实体写自动放行（写完落回执＋撤销 chip，审计 stage=auto_allowed）
   allow_all         ——跨书小变更也放行（一期工具面全在本书内，行为与 allow_book 等价，留位）
 
-硬地板（任何档位不可越，永远弹卡 human_only）：删除全书 / 批量删章 / 覆盖已确认
-设定 / 变更授权档位本身。「agent 不能给自己授权」= 结构性缺席：档位变更不进工具
-注册表，入口只在设置页。
+硬地板（任何档位不可越，永远弹卡 human_only）：由 PolicyEngine 策略矩阵中
+``approval=hard_floor`` / ``human_only`` 的工具派生，不再手写未注册名称。
+「agent 不能给自己授权」= 结构性缺席：档位变更不进工具注册表，入口只在设置页。
 
 停车-恢复：asyncio.Event waiter（openwriter inbox.py L104/L334-368 的核心 ~40 行）
 ＋ POST /approve resolve；待决授权持久化走 router _consume 的 permission_required
@@ -29,6 +29,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from assistant.agent_policy import hard_floor_tool_names
+
 # 授权档位常量（运行时唯一来源＝SQLite agent_book_grants；allow_all 仅存量读取
 # 别名，新写入归一 allow_book。旧 session meta grants 不再参与运行时判定。）
 TIER_CONFIRM_EACH = "confirm_each"
@@ -36,11 +38,10 @@ TIER_ALLOW_BOOK = "allow_book"
 TIER_ALLOW_ALL = "allow_all"
 KNOWN_TIERS = (TIER_CONFIRM_EACH, TIER_ALLOW_BOOK, TIER_ALLOW_ALL)
 
-# 硬地板工具名（任何档位都弹卡；「改档位」结构性缺席——不注册进 TOOL_REGISTRY，
-# 此处列名仅为授权卡文案与文档引用）
-HARD_FLOOR_TOOLS = frozenset(
-    {"delete_book", "batch_delete_chapters", "overwrite_confirmed_setting", "set_permission_tier"}
-)
+# 硬地板工具名＝策略矩阵中显式标 hard_floor/human_only 且注册表有 handler 的
+# 工具（当前为空——旧未注册的删除全书/批量删章/覆盖设定/改档位名字已清理；
+# 未来 destructive 工具必须先进入注册表 + 策略矩阵，启动对拍强制 handler）。
+HARD_FLOOR_TOOLS = hard_floor_tool_names()
 
 
 @dataclass

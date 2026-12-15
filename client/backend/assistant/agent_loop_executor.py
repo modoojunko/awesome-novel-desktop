@@ -141,6 +141,7 @@ from assistant.scopes import (
     domain_of_thread,
     out_of_scope_guidance,
 )
+from assistant.tool_contracts import format_arg_error, validate_args
 from assistant.tools import (  # noqa: F401 - 兼容旧测试 monkeypatch
     PreviewRejected,
     ToolContext,
@@ -2060,7 +2061,20 @@ class _RunLoopExecution:
     async def _prepare_approval_inputs(
         self, tool_name: str, args: dict[str, Any]
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """构造人话 preview + 目标实体版本集合（2.3 的当前可用最小实现）。"""
+        """构造人话 preview + 目标实体版本集合（2.3）。
+
+        授权卡前先走工具注册表的参数 schema 校验（``validate_args``）——与
+        AgentLoop 的契约校验同源；schema 不过／preview_builder 的写链校验抛
+        ``PreviewRejected`` 时统一上抛，由 gate 回喂人话且不创建 pending
+        approval。字段级写的 preview_builder 再按真实写链构造字段前后对比；
+        没有 preview_builder 的写工具继续用 write_gate._preview 的人话摘要。
+        """
+        tool = get_tool(tool_name)
+        if tool is None:
+            raise PreviewRejected("这个工具现在不可用，这一步没有执行。")
+        violations = validate_args(tool, args)
+        if violations:
+            raise PreviewRejected(format_arg_error(tool, violations))
         async with self.ctx.worker.session_factory() as db:
             project = await db.get(Novel, self.ctx.novel_id)
             targets = await _target_versions_for_approval(
@@ -2071,8 +2085,7 @@ class _RunLoopExecution:
             )
         fallback = write_gate._preview(tool_name, args)
         preview: dict[str, Any] = fallback
-        tool = get_tool(tool_name)
-        builder = getattr(tool, "preview_builder", None) if tool is not None else None
+        builder = getattr(tool, "preview_builder", None)
         if builder is not None:
             try:
                 built = builder(args, project)

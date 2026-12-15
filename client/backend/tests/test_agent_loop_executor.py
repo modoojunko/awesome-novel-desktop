@@ -13,6 +13,7 @@ import json
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+import pytest
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -33,7 +34,7 @@ from assistant.agent_worker import (
     mark_run_waiting_approval,
     request_run_cancel,
 )
-from assistant.tools import Tool, ToolResult
+from assistant.tools import PreviewRejected, Tool, ToolResult
 from auth_local import service as auth_service
 from db import Base
 from models.agent_runtime import (
@@ -236,6 +237,11 @@ def _install_fake_tool(
         loop_mod, "get_tool", lambda n: tool if n == name else None
     )
     monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    # 审批 preview/schema 校验也走 executor 的 get_tool；假工具必须同时被两边
+    # 看见（否则真注册表的 schema 会拒绝假工具用的占位参数）。
+    monkeypatch.setattr(
+        exec_mod, "get_tool", lambda n: tool if n == name else None
+    )
     return fake_run_tool
 
 
@@ -292,6 +298,43 @@ async def _policy_gate_events(
     context = RunContext(worker=worker, claimed=replace(claimed, **overrides))
     execution = exec_mod._RunLoopExecution(AgentLoopExecutor(), context)
     return [event async for event in execution._gate_fn(tool, args or {})]
+
+
+async def _prepare_approval_schema_rejects_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(
+        monkeypatch, tier="pro", features={"assistant-execute", "ai-plan"}
+    )
+    await _submit(
+        factory,
+        "改一下卷名",
+        command_id="prepare-schema-1",
+        thread="vol",
+    )
+    w = _worker(factory, AgentLoopExecutor())
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+    context = RunContext(worker=w, claimed=claimed[0])
+    execution = exec_mod._RunLoopExecution(AgentLoopExecutor(), context)
+    with pytest.raises(PreviewRejected) as excinfo:
+        await execution._prepare_approval_inputs(
+            "write_volume_fields", {"ref": "vol-1"}
+        )
+    message = str(excinfo.value)
+    assert "不符合声明" in message
+    assert "fields" in message
+
+
+def test_prepare_approval_inputs_validates_schema_before_preview(
+    tmp_path, monkeypatch
+):
+    """2.3：即使绕过 loop 的参数预校验，preview/gate 也在建卡前拒绝 schema 非法参数。"""
+    _run(
+        tmp_path,
+        lambda factory: _prepare_approval_schema_rejects_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
 
 
 async def _all_messages(factory) -> list[AgentMessage]:

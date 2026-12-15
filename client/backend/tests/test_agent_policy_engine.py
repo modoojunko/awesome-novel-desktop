@@ -129,6 +129,45 @@ def test_read_feature_mapping_is_complete_and_never_free_by_kind():
         assert specs[name].feature == _tool_all_of(name).feature_key
 
 
+def test_1_6_startup_matrix_read_exempt_only_assistant_execute_never_feature():
+    """读类只豁免 assistant-execute；带 feature 的读工具不得声明成无 feature。"""
+    specs = _specs()
+    read_tools = [tool for tool in TOOL_REGISTRY if tool.kind == "read"]
+    assert read_tools
+    declared_read_feature = set()
+    for tool in read_tools:
+        spec = specs[tool.name]
+        assert tool.requires_feature == "", tool.name
+        assert spec.requires_execute is False, tool.name
+        if tool.feature_key:
+            declared_read_feature.add(tool.name)
+            assert spec.feature == tool.feature_key, (
+                f"{tool.name} 带 feature_key 但策略表未声明对应 feature"
+            )
+        if spec.feature:
+            assert spec.feature in KNOWN_FEATURES
+            assert (
+                evaluate_tool_policy(_ctx("ch:prose"), tool.name).outcome
+                is PolicyOutcome.UPGRADE_REQUIRED
+            ), tool.name
+    assert declared_read_feature == {
+        "read_prose_checks",
+        "kb_search_craft",
+    }
+    # kb_read 的注册表旧 feature_key 为空，策略矩阵仍必须显式声明 kb-official。
+    assert specs["kb_read"].feature == "kb-official"
+    assert set(specs) == {tool.name for tool in TOOL_REGISTRY}
+    assert validate_tool_policy_matrix() == []
+    dropped_kb_read = [
+        replace(spec, feature=None) if spec.name == "kb_read" else spec
+        for spec in TOOL_SPECS
+    ]
+    errs = validate_tool_policy_matrix(TOOL_REGISTRY, dropped_kb_read)
+    assert any(
+        "kb_read" in error and "不得声明成无 feature" in error for error in errs
+    ), errs
+
+
 # ── PolicyEngine 规范化结果矩阵 ────────────────────────────────────────────
 
 
@@ -389,6 +428,25 @@ def test_hard_floor_and_human_only_cannot_be_auto_allowed():
         ).outcome
         is PolicyOutcome.DENY
     )
+
+
+def test_future_hard_floor_tool_without_handler_is_rejected_by_startup_matrix():
+    from assistant.agent_policy import hard_floor_tool_names
+
+    floor_spec = replace(
+        _specs()["write_volume_fields"], approval="hard_floor", human_only=True
+    )
+    tools = [
+        replace(tool, fn=None) if tool.name == "write_volume_fields" else tool
+        for tool in TOOL_REGISTRY
+    ]
+    specs = [
+        floor_spec if spec.name == "write_volume_fields" else spec
+        for spec in TOOL_SPECS
+    ]
+    errs = validate_tool_policy_matrix(tools, specs)
+    assert any("write_volume_fields" in e and "handler" in e for e in errs), errs
+    assert hard_floor_tool_names([floor_spec]) == {"write_volume_fields"}
 
 
 def test_args_are_part_of_decision_fingerprint_and_order_insensitive():

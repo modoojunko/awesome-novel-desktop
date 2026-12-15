@@ -45,19 +45,43 @@ def test_unknown_tier_falls_back_to_confirm_each():
     assert d.needs_user is True
 
 
-def test_hard_floor_always_asks_regardless_of_tier():
-    for tool in HARD_FLOOR_TOOLS:
-        for tier in (TIER_CONFIRM_EACH, TIER_ALLOW_BOOK, TIER_ALLOW_ALL):
-            d = evaluate(tool, {}, tier=tier)
-            assert d.needs_user is True, (tool, tier)
-            assert d.human_only is True
-            assert d.allowed is False
+def test_hard_floor_evaluate_branch_always_asks_regardless_of_tier(monkeypatch):
+    import assistant.write_gate as write_gate_mod
+
+    monkeypatch.setattr(
+        write_gate_mod, "HARD_FLOOR_TOOLS", frozenset({"synthetic_floor"})
+    )
+    for tier in (TIER_CONFIRM_EACH, TIER_ALLOW_BOOK, TIER_ALLOW_ALL):
+        d = write_gate_mod.evaluate("synthetic_floor", {}, tier=tier)
+        assert d.needs_user is True, tier
+        assert d.human_only is True
+        assert d.allowed is False
 
 
-def test_set_permission_tier_is_hard_floor():
-    # 「agent 不能给自己授权」：改档位永远弹卡（且结构性不在工具注册表）
-    d = evaluate("set_permission_tier", {"tier": "allow_all"}, tier=TIER_ALLOW_ALL)
-    assert d.human_only is True
+def test_hard_floor_set_matches_registered_policy_matrix():
+    """2.5：HARD_FLOOR_TOOLS 由策略矩阵派生，不再含未注册/无 handler 的名字。"""
+    from assistant.agent_policy import TOOL_SPECS, ApprovalLevel
+    from assistant.tools import TOOL_REGISTRY, get_tool
+
+    expected = {
+        spec.name
+        for spec in TOOL_SPECS
+        if spec.human_only or spec.approval is ApprovalLevel.HARD_FLOOR
+    }
+    assert set(HARD_FLOOR_TOOLS) == expected
+    registry_names = {tool.name for tool in TOOL_REGISTRY}
+    assert set(HARD_FLOOR_TOOLS) <= registry_names
+    for name in HARD_FLOOR_TOOLS:
+        tool = get_tool(name)
+        assert tool is not None and tool.fn is not None, name
+    for legacy in (
+        "delete_book",
+        "batch_delete_chapters",
+        "overwrite_confirmed_setting",
+        "set_permission_tier",
+    ):
+        assert legacy not in HARD_FLOOR_TOOLS
+        assert get_tool(legacy) is None
 
 
 def test_preview_carries_tool_and_args():

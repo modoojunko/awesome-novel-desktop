@@ -119,10 +119,35 @@ MAX_ONLY_FEATURES = frozenset(
     {"human-taste", "image-generate", "assistant-diverge", "ai-plot", "deconstruct-import"}
 )
 
+# 产品口径要求必须带 feature 的读工具（1.4/1.6）。启动对拍按此断言，防止未来
+# 把读类工具误声明成「无 feature」而重新走免档位旁路。
+_REQUIRED_READ_FEATURES = {
+    "read_prose_checks": "human-taste",
+    "kb_search_craft": "kb-official",
+    "kb_read": "kb-official",
+}
+
 
 def tier_required_for_feature(feature: str | None) -> str:
     """feature → 升级所需档位（只用于回执展示；授权与门禁仍由 features 判定）。"""
     return "max" if str(feature or "") in MAX_ONLY_FEATURES else "pro"
+
+
+def hard_floor_tool_names(
+    specs: Iterable[ToolSpec] | None = None,
+) -> frozenset[str]:
+    """已注册策略中必须人工确认（hard_floor / human_only）的工具名集合。
+
+    旧 write_gate 的硬地板名单也由这里派生，不再维护一份可能引用不存在
+    handler 的手写名字清单；未来 destructive 工具须进入 TOOL_SPECS 并标
+    approval=hard_floor + human_only，启动对拍会要求它有真实 handler。
+    """
+    items = TOOL_SPECS if specs is None else specs
+    return frozenset(
+        spec.name
+        for spec in items
+        if spec.human_only or spec.approval is ApprovalLevel.HARD_FLOOR
+    )
 
 
 def _normalize_domain(value: Any) -> frozenset[str]:
@@ -783,6 +808,14 @@ def validate_tool_policy_matrix(
         errs.extend(_validate_against_tool(tool, spec))
         errs.extend(_scope_error(name, spec))
 
+    for name, feature in _REQUIRED_READ_FEATURES.items():
+        spec = spec_by_name.get(name)
+        if spec is not None and spec.feature != feature:
+            errs.append(
+                f"{name}: 带 feature 的读工具不得声明成无 feature；"
+                f"矩阵必须声明 feature={feature!r}（当前 {spec.feature!r}）"
+            )
+
     # 空/非法 thread 必须解析失败：任何前缀匹配到域都说明策略层会误开工具。
     if scopes.scope_key_of_thread("") is not None:
         errs.append("空 thread 解析到了域：必须 fail-closed（不可放开全量工具）")
@@ -815,6 +848,7 @@ __all__ = [
     "ToolSpec",
     "build_tool_spec_map",
     "evaluate_tool_policy",
+    "hard_floor_tool_names",
     "hash_tool_args",
     "policy_context_from_snapshot",
     "tier_required_for_feature",

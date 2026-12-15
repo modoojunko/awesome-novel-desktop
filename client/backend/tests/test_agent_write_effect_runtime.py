@@ -652,3 +652,116 @@ def test_absent_runtime_transaction_still_uses_legacy_path(tmp_path, monkeypatch
             factory, tmp_path, monkeypatch
         ),
     )
+
+
+# ── 6. 2.3：不合法参数不创建 pending approval、不弹卡、回喂人话 ────────────
+
+
+async def _invalid_preview_no_approval_scenario(factory, tmp_path, monkeypatch):
+    monkeypatch.setattr(db_mod, "async_session", factory)
+    volume_id = await _seed_novel_with_volume(factory, tmp_path)
+    _set_permission(monkeypatch)
+    await _submit(factory, "帮我改第一卷", command_id="vol-preview-bad-1")
+    client = _TextClient(
+        [
+            _tool_action(
+                "write_volume_fields",
+                # schema 形状合法（string），但真实写链 VolumeUpdate 校验不通过
+                # （title min_length=1）→ preview_builder 抛 PreviewRejected。
+                {"ref": "vol-1", "fields": {"title": ""}},
+            ),
+            _final("参数不合法，这一步先不写。"),
+        ]
+    )
+    _patch_client(monkeypatch, client)
+    worker = _worker(factory, AgentLoopExecutor())
+    claimed = await worker.claim_due()
+    assert len(claimed) == 1
+    record = await worker.execute_claimed(claimed[0])
+    assert record.status == "completed"
+    assert len(client.calls) == 2
+    async with factory() as db:
+        assert await _count(db, AgentWriteEffect) == 0
+        volume = await db.get(Volume, volume_id)
+        assert volume is not None and volume.title == "旧卷名"
+        assert (
+            await approval_service.list_approvals_for_run(
+                db, claimed[0].run_id
+            )
+            == []
+        )
+    events = await _all_events(factory)
+    types = [event.type for event in events]
+    assert "approval.created" not in types
+    assert "tool.step_started" not in types
+    gate = next(
+        json.loads(event.payload_json)["gate_event"]
+        for event in events
+        if event.type == "assistant.gate"
+    )
+    assert gate["approved"] is False
+    assert gate["outcome"] == "approval_required"
+    assert gate["reason"] == "preview_rejected"
+    assert "卷纲字段校验不过" in gate["refusal"]
+    assert "太短" in gate["refusal"]
+    second_call = json.dumps(client.calls[1].get("messages"), ensure_ascii=False)
+    assert "卷纲字段校验不过" in second_call
+
+
+def test_invalid_real_preview_does_not_create_pending_approval(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _invalid_preview_no_approval_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _schema_invalid_no_approval_scenario(factory, tmp_path, monkeypatch):
+    monkeypatch.setattr(db_mod, "async_session", factory)
+    volume_id = await _seed_novel_with_volume(factory, tmp_path)
+    _set_permission(monkeypatch)
+    await _submit(factory, "帮我改第一卷", command_id="vol-schema-bad-1")
+    client = _TextClient(
+        [
+            _tool_action("write_volume_fields", {"ref": "vol-1"}),
+            _final("参数缺字段，这一步先不写。"),
+        ]
+    )
+    _patch_client(monkeypatch, client)
+    worker = _worker(factory, AgentLoopExecutor())
+    claimed = await worker.claim_due()
+    assert len(claimed) == 1
+    record = await worker.execute_claimed(claimed[0])
+    assert record.status == "completed"
+    assert len(client.calls) == 2
+    async with factory() as db:
+        assert await _count(db, AgentWriteEffect) == 0
+        volume = await db.get(Volume, volume_id)
+        assert volume is not None and volume.title == "旧卷名"
+        assert (
+            await approval_service.list_approvals_for_run(
+                db, claimed[0].run_id
+            )
+            == []
+        )
+    events = await _all_events(factory)
+    types = [event.type for event in events]
+    assert "approval.created" not in types
+    assert "assistant.gate" not in types
+    second_call = json.dumps(client.calls[1].get("messages"), ensure_ascii=False)
+    assert "不符合声明" in second_call
+    assert "fields" in second_call
+
+
+def test_schema_invalid_args_do_not_create_pending_approval(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _schema_invalid_no_approval_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
