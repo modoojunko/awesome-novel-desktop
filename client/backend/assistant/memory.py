@@ -22,7 +22,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import delete as sa_delete
@@ -74,9 +74,19 @@ def is_memory_effective(row: object) -> bool:
     )
 
 
-def _now() -> str:
+def _utc_naive(value: datetime | None = None) -> datetime:
+    """全仓 SQLite 的 naive UTC 口径；aware datetime 转成 naive UTC 再比较。"""
+    if value is None:
+        return datetime.now(UTC).replace(tzinfo=None)
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
+
+
+def _now(value: datetime | None = None) -> str:
     # 微秒精度（决策同秒追加的倒序稳定——平局由 id 兜底仍可能翻，先提精度）
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+    # 3.3 起统一 UTC naive（字符串格式与旧数据兼容）。
+    return _utc_naive(value).strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
 def _new_id() -> str:
@@ -255,7 +265,7 @@ async def set_memory_disabled(
     ).scalars().first()
     if row is None:
         return None
-    row.disabled_at = datetime.now() if disabled else None
+    row.disabled_at = _utc_naive() if disabled else None
     row.updated_at = _now()
     if commit:
         await db.commit()
@@ -307,6 +317,125 @@ async def delete_book_memory(
         _decisions_path(novel_id).unlink(missing_ok=True)
     except OSError:
         pass
+
+
+# ── 分组软清空（3.3）：只写 cleared_at 水位，不删审计，不碰其它组 ────────
+
+MEMORY_GROUP_CLEAR_WRITING_RULES = "clear_writing_rules"
+MEMORY_GROUP_CLEAR_NOTES = "clear_notes"
+MEMORY_CLEAR_GROUP_KINDS = {
+    MEMORY_GROUP_CLEAR_WRITING_RULES: MEMORY_KIND_WRITING_RULE,
+    MEMORY_GROUP_CLEAR_NOTES: MEMORY_KIND_NOTE,
+}
+
+
+async def clear_memory_group(
+    db: AsyncSession,
+    novel_id: str,
+    memory_group: str = "",
+    *,
+    group: str | None = None,
+    user_id: str | None = None,
+    now: datetime | None = None,
+    commit: bool = True,
+) -> dict:
+    """按组写 cleared_at 水位（保留审计；不物理删除；不碰其它组/决策/画像）。
+
+    - ``clear_writing_rules``：只清本书有效/停用中的 writing_rule，并撤该书
+      pending 的 writing_rule_confirm（该范围确认卡 → withdrawn）。
+    - ``clear_notes``：只清 note；不撤任何 pending（笔记无确认卡，且不得顺手撤
+      写作规矩/画像），不碰 decision 记忆/book_decisions/画像/知识/书稿。
+    - 已 cleared 的行不重复写；重复清空幂等。旧行 cleared 后不会被 upsert
+      重新激活——author 必须显式新写/确认才会产生新的有效记忆。
+    """
+    chosen = group if group is not None else memory_group
+    if chosen not in MEMORY_CLEAR_GROUP_KINDS:
+        raise ValueError(
+            f"未知/禁止的记忆清空分组: {chosen!r}（只允许 clear_writing_rules / clear_notes）"
+        )
+    kind = MEMORY_CLEAR_GROUP_KINDS[chosen]
+    ts = _utc_naive(now)
+    ts_text = _now(ts)
+
+    # 读侧归一是 note（旧 NULL kind 也属于 clear_notes 范围），不能只靠 SQL =。
+    all_rows = list((await db.execute(
+        select(BookAgentMemory).where(BookAgentMemory.novel_id == novel_id)
+    )).scalars())
+    target = [
+        row for row in all_rows
+        if memory_kind(row) == kind and row.cleared_at is None
+    ]
+    for row in target:
+        row.cleared_at = ts
+        row.updated_at = ts_text
+    if target:
+        await db.flush()
+
+    withdrawn_ids: list[str] = []
+    if chosen == MEMORY_GROUP_CLEAR_WRITING_RULES:
+        from assistant import agent_interaction_service as interactions
+        from models.agent_runtime import AgentInteraction
+
+        candidates: list[str] = []
+        if user_id:
+            candidates.append(user_id)
+        else:
+            # 没有给 user_id 时（服务层/测试调用）按本书 pending 的实际归属撤；
+            # 正常 HTTP 路径会传已验证归属的 user_id。
+            rows = await db.scalars(
+                select(AgentInteraction.user_id)
+                .where(
+                    AgentInteraction.novel_id == novel_id,
+                    AgentInteraction.kind == interactions.KIND_WRITING_RULE_CONFIRM,
+                    AgentInteraction.status == interactions.STATUS_PENDING,
+                )
+                .distinct()
+            )
+            candidates = [str(u) for u in rows.all() if u]
+        for uid in candidates:
+            removed = await interactions.withdraw_pending_for_memory_clear(
+                db, user_id=uid, memory_group=chosen,
+                novel_id=novel_id, now=ts,
+            )
+            withdrawn_ids.extend(str(r.id) for r in removed)
+
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
+    return {
+        "ok": True,
+        "memory_group": chosen,
+        "novel_id": novel_id,
+        "kind": kind,
+        "cleared": len(target),
+        "cleared_ids": [r.id for r in target],
+        "withdrawn": len(withdrawn_ids),
+        "withdrawn_ids": withdrawn_ids,
+        "cleared_at": ts.isoformat() if target or withdrawn_ids else None,
+    }
+
+
+async def clear_writing_rules(
+    db: AsyncSession, novel_id: str, *, user_id: str | None = None,
+    now: datetime | None = None, commit: bool = True,
+) -> dict:
+    """只清“用于正文的写作规矩”（writing_rule）及该范围 pending。"""
+    return await clear_memory_group(
+        db, novel_id, MEMORY_GROUP_CLEAR_WRITING_RULES,
+        user_id=user_id, now=now, commit=commit,
+    )
+
+
+async def clear_notes(
+    db: AsyncSession, novel_id: str, *, user_id: str | None = None,
+    now: datetime | None = None, commit: bool = True,
+) -> dict:
+    """只清对话笔记（note）；不碰 decision / book_decisions / 画像。"""
+    return await clear_memory_group(
+        db, novel_id, MEMORY_GROUP_CLEAR_NOTES,
+        user_id=user_id, now=now, commit=commit,
+    )
 
 
 def render_writing_rules_section(memories: list[BookAgentMemory]) -> str:

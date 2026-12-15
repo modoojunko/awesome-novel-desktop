@@ -54,8 +54,16 @@ def _utcnow() -> datetime:
 
 
 def _profile_now() -> str:
-    # 旧 writer_profiles.updated_at 为字符串（与 assistant.profile._now 同格式）。
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # UTC naive 微秒格式（与 assistant.profile._now 同源；3.3 统一 UTC）。
+    return datetime.now(UTC).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
+def _utc_naive_now(value: datetime | None) -> datetime:
+    if value is None:
+        return _utcnow()
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
 
 
 def _check_id(name: str, value: Any, max_len: int) -> str:
@@ -200,9 +208,19 @@ def _sections_has_content(sections_json: str | None) -> bool:
     return bool(parsed)
 
 
-async def clear_profile_state(db: AsyncSession, *, user_id: str) -> bool:
-    """清空作家画像内容并写 ``user.profile_cleared``；返回是否真实清空。"""
+async def clear_profile_state(
+    db: AsyncSession, *, user_id: str, now: datetime | None = None
+) -> bool:
+    """清空作家画像内容、写 cleared_at 水位并撤回 pending profile_proposal。
+
+    只作用于画像（user 级）：不动书级 writing_rule/note/决策/知识/书稿。
+    水位之前的画像事件保留审计，但不再注入/总结（assistant.profile 过滤）。
+    返回是否真实清掉了内容（重复清空幂等）。
+    """
     _check_id("user_id", user_id, 64)
+    ts = _utc_naive_now(now)
+    from assistant import agent_interaction_service as interactions
+
     row = await db.scalar(
         select(WriterProfile).where(WriterProfile.user_id == user_id)
     )
@@ -211,20 +229,32 @@ async def clear_profile_state(db: AsyncSession, *, user_id: str) -> bool:
             user_id=user_id,
             sections_json="{}",
             paused=False,
+            cleared_at=ts,
             updated_at=_profile_now(),
         )
         db.add(row)
         await db.flush()
+        await interactions.withdraw_pending_for_memory_clear(
+            db, user_id=user_id,
+            memory_group=interactions.MEMORY_GROUP_CLEAR_PROFILE, now=ts,
+        )
         return False
     had_content = _sections_has_content(row.sections_json)
     if not had_content:
         if row.sections_json != "{}":
             row.sections_json = "{}"
             row.updated_at = _profile_now()
-            await db.flush()
+        if row.cleared_at is None:
+            row.cleared_at = ts
+        await db.flush()
+        await interactions.withdraw_pending_for_memory_clear(
+            db, user_id=user_id,
+            memory_group=interactions.MEMORY_GROUP_CLEAR_PROFILE, now=ts,
+        )
         return False
     row.sections_json = "{}"
     row.updated_at = _profile_now()
+    row.cleared_at = ts
     await db.flush()
     # 事件只证明清空发生，不携带画像正文。
     await repo.append_scope_event(
@@ -232,7 +262,11 @@ async def clear_profile_state(db: AsyncSession, *, user_id: str) -> bool:
         scope_type="user",
         scope_id=user_id,
         event_type=EVENT_USER_PROFILE_CLEARED,
-        payload_json={"action": "cleared"},
+        payload_json={"action": "cleared", "cleared_at": ts.isoformat()},
+    )
+    await interactions.withdraw_pending_for_memory_clear(
+        db, user_id=user_id,
+        memory_group=interactions.MEMORY_GROUP_CLEAR_PROFILE, now=ts,
     )
     return True
 

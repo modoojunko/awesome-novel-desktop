@@ -1715,6 +1715,7 @@ async def get_writer_profile(
         "sections": json.loads(row.sections_json or "{}"),
         "paused": bool(row.paused),
         "updatedAt": row.updated_at,
+        "clearedAt": row.cleared_at.isoformat() if row.cleared_at else None,
     }
 
 
@@ -1777,6 +1778,39 @@ async def pause_writer_profile(
 
     await set_paused(db, user["id"], paused)
     return {"ok": True, "paused": paused}
+
+
+@router.post("/memory/clear")
+async def clear_book_memory_group(
+    project_id: str,
+    request: Request,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """手动按组软清空书级记忆（3.3；只允许 clear_writing_rules / clear_notes）。
+
+    只写 cleared_at 水位，保留审计；该组 pending 同事务转 withdrawn；不碰其它
+    记忆组/book_decisions/画像/知识/书稿。不接受 clear_all / 清项目决策。
+    """
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    body: dict[str, Any] = {}
+    try:
+        raw = await request.json()
+        if isinstance(raw, dict):
+            body = raw
+    except (ValueError, UnicodeDecodeError):
+        body = {}
+    group = str(body.get("group") or body.get("memory_group") or "").strip()
+    if group not in ("clear_writing_rules", "clear_notes"):
+        raise HTTPException(422, "group 必填，且只能是 clear_writing_rules 或 clear_notes")
+    from assistant import memory
+
+    result = await memory.clear_memory_group(
+        db, str(project.id), group, user_id=user["id"]
+    )
+    return result
 
 
 @router.post("/diagnostics/sse-ledger")

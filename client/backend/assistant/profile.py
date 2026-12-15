@@ -17,10 +17,10 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.assistant import WriterProfile, WriterProfileEvent
@@ -37,7 +37,23 @@ _PROFILE_SECTIONS = ("naming", "pet_peeves", "pacing", "style", "freeform")
 
 
 def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # 3.3 起统一 UTC naive；微秒精度让“清空水位 → 新事件”同秒也不误判。
+    return datetime.now(UTC).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
+def _parse_event_time(text: str) -> datetime | None:
+    raw = (text or "").strip().replace("T", " ")
+    if not raw:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(raw[:26], fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
 
 
 async def get_or_create_profile(db: AsyncSession, user_id: str) -> WriterProfile:
@@ -127,11 +143,13 @@ async def update_sections(
     return {"ok": True, "notice": notice, "sensitive": bool(sensitive_hit)}
 
 
-async def clear_profile(db: AsyncSession, user_id: str) -> None:
-    """一键清空（可清空是画像四条件之一）。"""
+async def clear_profile(
+    db: AsyncSession, user_id: str, *, now: datetime | None = None
+) -> None:
+    """一键清空（写 cleared_at 水位；待处理画像提案转 withdrawn）。"""
     from assistant.agent_scope_service import clear_profile_state
 
-    await clear_profile_state(db, user_id=user_id)
+    await clear_profile_state(db, user_id=user_id, now=now)
     await db.commit()
 
 
@@ -159,30 +177,29 @@ async def maybe_summarize(
     row = await get_or_create_profile(db, user_id)
     if row.paused:
         return {"skipped": "paused"}
-    pending = (
-        await db.scalars(
-            select(func.count())
-            .select_from(WriterProfileEvent)
-            .where(
-                WriterProfileEvent.user_id == user_id,
-                WriterProfileEvent.kind.not_in(("summary",)),
-            )
-        )
-    ).first()
-    pending = int(pending or 0)
+    cleared_before = row.cleared_at
+    # cleared_at 之前的画像事件保留审计但绝不参与总结；旧事件清空后不复活。
+    ev_stmt = select(WriterProfileEvent).where(
+        WriterProfileEvent.user_id == user_id,
+        WriterProfileEvent.kind.not_in(("summary",)),
+    )
+    all_events = list((await db.scalars(
+        ev_stmt.order_by(WriterProfileEvent.created_at, WriterProfileEvent.id)
+    )).all())
+    if row.cleared_at is not None:
+        events_after_clear = []
+        for e in all_events:
+            created = _parse_event_time(e.created_at)
+            if created is None:
+                # 无法判时的旧事件不拿来重建已清画像（保守排除）。
+                continue
+            if created > row.cleared_at:
+                events_after_clear.append(e)
+        all_events = events_after_clear
+    pending = len(all_events)
     if pending < SUMMARY_EVERY_EVENTS:
         return {"skipped": "below_threshold", "pending": pending}
-    events = (
-        await db.scalars(
-            select(WriterProfileEvent)
-            .where(
-                WriterProfileEvent.user_id == user_id,
-                WriterProfileEvent.kind.not_in(("summary",)),
-            )
-            .order_by(WriterProfileEvent.created_at)
-            .limit(60)
-        )
-    ).all()
+    events = all_events[:60]
     digest = "\n".join(
         f"- [{e.kind}] {e.payload_json[:180]}" for e in events
     )
@@ -214,6 +231,10 @@ async def maybe_summarize(
     except Exception as e:  # noqa: BLE001——总结失败静默（不阻塞对话、不冒泡）
         logger.info("profile summarize failed (silent): %s", e)
         return {"error": str(e)}
+    # 总结生成期间作者清空/暂停画像 → 本次结果作废（旧内容不复活）。
+    await db.refresh(row)
+    if row.paused or row.cleared_at != cleared_before:
+        return {"skipped": "cleared_during_summary"}
     result = await update_sections(
         db, user_id=user_id, novel_id=novel_id, updates=parsed, kind="summary"
     )
