@@ -486,6 +486,7 @@ def project_canonical_context(
     current_run_id: str | None = None,
     include_cross_turn_tools: bool = False,
     dynamic_suffix: str = "",
+    preserve_input_order: bool = False,
 ) -> ProjectionResult:
     """canonical durable 记录 → outbound prompt 消息（纯函数，不改输入）。
 
@@ -507,17 +508,23 @@ def project_canonical_context(
             新口径跨轮不默认回传历史 tool_calls）。
         dynamic_suffix: 可选的本轮动态上下文后缀（页面/进度/画像等），拼到末条
             user 消息尾部并记一条 dynamic 决策。
+        preserve_input_order: True＝不按 seq 重排，按传入顺序投影（executor 用
+            ``_history_for_turn`` 重排后的队列顺序；compaction 仍用 seq 过滤）。
+            默认 False＝按 seq 升序（canonical 日志的天然顺序）。
 
     Returns:
         :class:`ProjectionResult`，包含 outbound ``messages`` 与逐条判决。
     """
     decisions: list[ProjectionDecision] = []
     rows = list(messages or ())
-    ordered = sorted(
-        enumerate(rows),
-        key=lambda pair: (_seq_of(pair[1], pair[0] + 1), pair[0]),
-    )
-    normalized = [(idx, row, _seq_of(row, idx + 1)) for idx, row in ordered]
+    if preserve_input_order:
+        normalized = [(idx, row, _seq_of(row, idx + 1)) for idx, row in enumerate(rows)]
+    else:
+        ordered = sorted(
+            enumerate(rows),
+            key=lambda pair: (_seq_of(pair[1], pair[0] + 1), pair[0]),
+        )
+        normalized = [(idx, row, _seq_of(row, idx + 1)) for idx, row in ordered]
     latest_seq = max((seq for _, _, seq in normalized), default=0)
 
     # ── compaction：最新摘要块 + 未覆盖消息 ────────────────────────

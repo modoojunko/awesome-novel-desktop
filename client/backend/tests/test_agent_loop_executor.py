@@ -448,19 +448,28 @@ async def _native_and_history_scenario(factory, tmp_path, monkeypatch):
     assert any("第一轮问题" in t for t in first_run_texts)
     assert not any("第二轮问题" in t for t in first_run_texts)
 
-    # 第二轮从 agent_messages 重建：上一轮 assistant tool_call + tool 结果都在。
+    # 第二轮从 agent_messages + canonical projector 重建：跨轮按既有 user/
+    # assistant 文本口径，不默认回传上一轮 tool_calls / tool 结果；上一轮
+    # assistant 文本保留。当前 run 的工具配对见第一轮第二步请求。
     second_messages = client.calls[2]["messages"]
-    assert any(
-        m.get("role") == "tool" and m.get("content") == "读到的结果"
-        for m in second_messages
-    )
-    assert any(
+    assert not any(m.get("role") == "tool" for m in second_messages)
+    assert not any(
         m.get("role") == "assistant" and m.get("tool_calls")
         for m in second_messages
     )
+    second_texts = [str(m.get("content") or "") for m in second_messages]
+    assert any("我先看看进度。" in t for t in second_texts)
+    assert any("看完啦。" in t for t in second_texts)
     assert any(
         m.get("role") == "user" and "第二轮问题" in str(m.get("content") or "")
         for m in second_messages
+    )
+    # 第一轮第二步（当前 run）内仍保留配对的 tool_calls + tool 结果。
+    first_second_step = client.calls[1]["messages"]
+    assert any(m.get("role") == "tool" and m.get("content") == "读到的结果" for m in first_second_step)
+    assert any(
+        m.get("role") == "assistant" and m.get("tool_calls")
+        for m in first_second_step
     )
     assert client.calls[1].get("tools")
 

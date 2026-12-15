@@ -67,6 +67,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -76,6 +77,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from assistant import agent_compaction_service as compaction_service
 from assistant import agent_context_source_service as context_source_service
 from assistant import agent_repository as repo
 from assistant import identity as identity_mod
@@ -88,7 +90,10 @@ from assistant.agent_budget_service import (
     reset_run_usage_sink,
 )
 from assistant.agent_context_service import (
+    context_capacity,
+    project_canonical_context,
     resolve_context_window,
+    tool_manifest_for_thread,
     tool_manifest_hash,
 )
 from assistant.agent_fence_service import WorkerCommitRejectedError
@@ -101,6 +106,7 @@ from assistant.agent_worker import (
 )
 from assistant.context import (
     build_book_brief_parts,
+    build_outbound_window,
     build_page_note,
     latest_reminder_text,
 )
@@ -108,9 +114,11 @@ from assistant.loop import AgentLoop, LoopConfig, LoopHooks, resolve_harness
 from assistant.prompts import build_system_prompt
 from assistant.scopes import discipline_of_thread, domain_of_thread
 from assistant.tools import ToolContext, get_tool
-from models.agent_runtime import AgentInbox, AgentSession
+from models.agent_runtime import AgentInbox, AgentMessage, AgentSession
 from models.api_config import ApiConfig
 from models.project import Novel
+
+logger = logging.getLogger(__name__)
 
 # ── event types（新 runtime 的 assistant 域事件）────────────────────────
 
@@ -170,6 +178,16 @@ class _Prepared:
     prompt_pack_version: str | None = None
     persona_hash: str | None = None
     context_sources: list[Any] = field(default_factory=list)
+    # 3.2 自动压缩/重投影：保留本 run 可见的 canonical message id（历史顺序 +
+    # 当前 user），避免重投影时带入更晚入队的 user；当前 user 的 seq 用于自动
+    # 压缩 protect_from_seq（不覆盖活跃轮次）。
+    request_vendor: str = ""
+    request_tools: list[dict[str, Any]] = field(default_factory=list)
+    echo_reasoning: bool = False
+    history_ids: tuple[str, ...] = ()
+    current_message_id: str = ""
+    current_user_content: str = ""
+    current_user_seq: int | None = None
 
 
 def _parse_payload(raw: Any) -> dict[str, Any]:
@@ -538,7 +556,11 @@ class _RunLoopExecution:
             next_step=self._on_next_step,
             pre_model=self._on_pre_model,
             pre_tool=self._on_pre_tool,
+            context_overflow=self._on_context_overflow,
         )
+        # 自动压力压缩：上一次 no_content 时的 transcript 长度（避免同一上下文
+        # 每个 step 反复 no_content 查询；上下文/步骤增长后再试）。
+        self._auto_compact_skip_len: int = -1
 
     # ── 准备 ────────────────────────────────────────────────────────
 
@@ -642,9 +664,30 @@ class _RunLoopExecution:
                 requires = getattr(client, "requires_reasoning_echo", None)
                 echo_reasoning = bool(requires()) if callable(requires) else False
 
-            transcript = build_transcript_from_messages(
-                history, native=harness == "native", echo_reasoning=echo_reasoning
+            history_ids = tuple(
+                str(getattr(row, "id", "") or "")
+                for row in history
+                if getattr(row, "id", None)
             )
+            current_message_id = str(getattr(current, "id", "") or "")
+            raw_current_seq = getattr(current, "seq", None)
+            current_user_seq = (
+                int(raw_current_seq) if raw_current_seq is not None else None
+            )
+            # 1.1/3.2：canonical 投影替代旧 transcript builder。最新 compaction
+            # 摘要作为首块进入 outbound；跨轮只留文本（不默认回传历史 tool_calls），
+            # 当前 run 的 tool call/result 由 run_id 配对。preserve_input_order 保留
+            # _history_for_turn 对排队轮次的重排（seq 仍用于 compaction 过滤）。
+            compactions = await compaction_service.list_compactions(db, ctx.session_id)
+            projection = project_canonical_context(
+                history,
+                compactions=compactions,
+                native=harness == "native",
+                echo_reasoning=echo_reasoning,
+                current_run_id=ctx.run_id,
+                preserve_input_order=True,
+            )
+            transcript = projection.messages
 
             # prompt：身份/书级 brief/域纪律与旧 router 同源，只从新表读历史。
             identity = await identity_mod.load_identity_for_user(db, ctx.user_id)
@@ -830,6 +873,7 @@ class _RunLoopExecution:
                 vendor=request_vendor,
                 model=request_model,
             )
+            request_tools = tool_manifest_for_thread(ctx.thread_key)
             prepared = _Prepared(
                 user_input=message_for_model,
                 transcript=transcript,
@@ -851,6 +895,13 @@ class _RunLoopExecution:
                 prompt_pack_version=_current_prompt_pack_version(),
                 persona_hash=_sha256_text(identity_section),
                 context_sources=context_sources,
+                request_vendor=request_vendor,
+                request_tools=request_tools,
+                echo_reasoning=echo_reasoning,
+                history_ids=history_ids,
+                current_message_id=current_message_id,
+                current_user_content=user_input,
+                current_user_seq=current_user_seq,
             )
             return prepared
 
@@ -906,6 +957,8 @@ class _RunLoopExecution:
                 cancel_event=self.ctx.cancel_event,
                 harness=prepared.harness,
                 hooks=self._hooks,
+                context_window=prepared.request_context_window,
+                auto_compact=False,
             )
             self._loop = loop
             gen = loop.run(prepared.user_input, prime=prepared.prime)
@@ -974,6 +1027,164 @@ class _RunLoopExecution:
             self._budget_stop = status
             raise BudgetExhaustedError(status)
 
+    def _harness_system_and_tools(
+        self, harness: str
+    ) -> tuple[str, list[dict[str, Any]]]:
+        prepared = self._prepared
+        if prepared is None:
+            return "", []
+        system = prepared.system
+        if harness != prepared.harness:
+            system = prepared.fallback_system or prepared.system
+        tools = prepared.request_tools if harness == "native" else []
+        return system, tools
+
+    def _capacity_messages_for_harness(self, harness: str) -> list[dict[str, Any]]:
+        loop = self._loop
+        prepared = self._prepared
+        if loop is None or prepared is None:
+            return []
+        messages, _ = build_outbound_window(
+            loop.transcript,
+            compaction_state=None,
+            native=(harness == "native"),
+            reminder=prepared.config.latest_reminder,
+        )
+        return messages
+
+    async def _reload_loop_transcript(self) -> None:
+        """压缩后从 canonical messages + 最新摘要重建 loop 外发转写（保住当前 run）。"""
+        prepared = self._prepared
+        loop = self._loop
+        if prepared is None or loop is None:
+            return
+        async with self.ctx.worker.session_factory() as db:
+            all_rows = list(
+                (
+                    await db.scalars(
+                        select(AgentMessage)
+                        .where(AgentMessage.session_id == self.ctx.session_id)
+                        .order_by(AgentMessage.seq.asc())
+                    )
+                ).all()
+            )
+            compactions = await compaction_service.list_compactions(
+                db, self.ctx.session_id
+            )
+        by_id = {str(row.id): row for row in all_rows}
+        ordered = [by_id[mid] for mid in prepared.history_ids if mid in by_id]
+        current_row = by_id.get(prepared.current_message_id)
+        if current_row is not None:
+            ordered.append(current_row)
+        seen = {str(row.id) for row in ordered}
+        for row in all_rows:
+            if str(row.id) in seen:
+                continue
+            # 当前 run 新落库的 assistant tool_call / tool 行（run_id=当前 run）；
+            # 更晚入队的 user 行不在 history_ids 且 run_id 为空，排除在本轮外。
+            if str(getattr(row, "run_id", "") or "") == self.ctx.run_id:
+                ordered.append(row)
+        projected = project_canonical_context(
+            ordered,
+            compactions=compactions,
+            native=(loop.harness == "native"),
+            echo_reasoning=prepared.echo_reasoning,
+            current_run_id=self.ctx.run_id,
+            preserve_input_order=True,
+        )
+        outbound = projected.messages
+        raw_current = prepared.current_user_content
+        for idx in range(len(outbound) - 1, -1, -1):
+            if (
+                outbound[idx].get("role") == "user"
+                and outbound[idx].get("content") == raw_current
+            ):
+                outbound[idx] = {**outbound[idx], "content": prepared.user_input}
+                break
+        loop.transcript[:] = outbound
+        loop.transcript_revision += 1
+
+    async def _compact_run_context(self, trigger: str) -> Any:
+        """自动压力/overflow 触发统一 compact_session；失败只降级、不伪完成。"""
+        prepared = self._prepared
+        if prepared is None:
+            return None
+        try:
+            async with self.ctx.worker.session_factory() as db:
+                result = await compaction_service.compact_session(
+                    db,
+                    session_id=self.ctx.session_id,
+                    user_id=self.ctx.user_id,
+                    novel_id=self.ctx.novel_id,
+                    thread_key=self.ctx.thread_key,
+                    trigger=trigger,
+                    run_id=self.ctx.run_id,
+                    require_idle=False,
+                    expected_generation=self.ctx.maintenance_generation,
+                    client=prepared.client,
+                    model=prepared.request_model,
+                    provider=prepared.request_provider,
+                    usage_tracker=self._budget,
+                    protect_from_seq=prepared.current_user_seq,
+                )
+                await db.commit()
+            return result
+        except Exception as exc:  # noqa: BLE001 - 压缩失败由调用方降级/报错
+            logger.warning("auto context compaction failed (%s): %s", trigger, exc)
+            return None
+
+    async def _maybe_auto_compact(self, info: Mapping[str, Any]) -> None:
+        """模型请求前按当前容量自动触发新压缩服务；成功后重投影 loop transcript。"""
+        prepared = self._prepared
+        loop = self._loop
+        if prepared is None or loop is None or info.get("compact"):
+            return
+        if len(loop.transcript) == self._auto_compact_skip_len:
+            return
+        harness = str(info.get("harness") or loop.harness)
+        messages = self._capacity_messages_for_harness(harness)
+        system, tools = self._harness_system_and_tools(harness)
+        capacity = context_capacity(
+            messages=messages,
+            system=system,
+            tools=tools,
+            model=prepared.request_model,
+            provider=prepared.request_provider,
+            vendor=prepared.request_vendor,
+        )
+        if not capacity.get("should_compact"):
+            return
+        result = await self._compact_run_context(
+            compaction_service.TRIGGER_AUTO_PRESSURE
+        )
+        if result is None:
+            self._auto_compact_skip_len = len(loop.transcript)
+            return
+        if getattr(result, "outcome", "") == "compacted":
+            await self._reload_loop_transcript()
+            self._auto_compact_skip_len = -1
+            logger.info(
+                "auto pressure compaction applied session=%s covered=%s",
+                self.ctx.session_id,
+                getattr(result, "covered_through_seq", None),
+            )
+        else:
+            self._auto_compact_skip_len = len(loop.transcript)
+
+    async def _on_context_overflow(self, info: Mapping[str, Any]) -> bool:
+        """context-overflow 错误后强制压缩，成功则让 loop 重试当前步骤一次。"""
+        result = await self._compact_run_context(
+            compaction_service.TRIGGER_CONTEXT_OVERFLOW
+        )
+        if result is None:
+            return False
+        if getattr(result, "outcome", "") == "compacted":
+            await self._reload_loop_transcript()
+            self._auto_compact_skip_len = -1
+            return True
+        # no_content 也允许 loop 受控重试一次；不写假 compaction/摘要行。
+        return getattr(result, "outcome", "") == "no_content"
+
     async def _on_next_step(self, info: Mapping[str, Any]) -> None:
         self._current_step = info.get("step")
         # 进入下一步前，先把上一步已交付前缀 flush/settle。
@@ -995,6 +1206,10 @@ class _RunLoopExecution:
         await self._settle_active_attempt("done")
         await self._checkpoint("pre_model", info)
         # 每次模型请求前（含 text 重试/自动 compact）检查预算；到量不建新 attempt。
+        await self._check_budget_before("pre_model")
+        # 3.2：模型请求前按真实模型窗口/容量检查自动触发新压缩服务（新表/摘要
+        # 事件），成功后原地重投影 transcript；摘要调用已计入预算，再查一次。
+        await self._maybe_auto_compact(info)
         await self._check_budget_before("pre_model")
         # attempt 行 = 模型请求前的 durable checkpoint；写失败则模型不调用。
         attempt_id = await self.ctx.create_attempt(status="streaming", content="")

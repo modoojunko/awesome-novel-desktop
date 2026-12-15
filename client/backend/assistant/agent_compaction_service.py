@@ -753,6 +753,7 @@ async def compact_session(
     run_id: str | None = None,
     attempt_id: str | None = None,
     usage_tracker: Any | None = None,
+    protect_from_seq: int | None = None,
 ) -> CompactionResult:
     """对会话做一次安全压缩。
 
@@ -760,6 +761,9 @@ async def compact_session(
       事件、请求用量行。
     - 成功：写 ``agent_compactions`` 与 start/summary/end 事件，返回前后容量。
     - 失败 / 并发冲突：不写 compaction 行，抛 :class:`CompactionError`。
+    - ``protect_from_seq``：自动压缩在活跃 run 内执行时，禁止覆盖 >= 该 seq 的
+      消息（当前轮 user 消息可能 run_id 为空而被误判已收口；保护它与其后的
+      当前轮步骤）。默认 None（手动 /compact 无此保护，要求线程空闲）。
     """
     session = await db.get(AgentSession, session_id)
     if (
@@ -864,6 +868,10 @@ async def compact_session(
         active_run_ids=active_run_ids,
         running_attempt_ids=running_attempt_ids,
     )
+    if protect_from_seq is not None:
+        eligible_max = min(
+            eligible_max, max(prior_covered, int(protect_from_seq) - 1)
+        )
     candidates = _safe_boundaries(
         messages, start_seq=prior_covered, eligible_max_seq=eligible_max
     )

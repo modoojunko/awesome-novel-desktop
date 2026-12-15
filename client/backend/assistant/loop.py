@@ -238,6 +238,9 @@ class LoopHooks:
     pre_model: Callable[[dict[str, Any]], Awaitable[None]] | None = None
     # 顶层工具实际执行前（gate 放行后）：{"runId","step","tool","args","tool_call_id"}
     pre_tool: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    # 识别 context-overflow 后由 executor 强制压缩/裁剪；返回 True 则 loop 重试
+    # 当前步骤一次（executor 可原地替换 loop.transcript，loop 随后重建 messages）。
+    context_overflow: Callable[[dict[str, Any]], Awaitable[bool]] | None = None
 
 
 _CAPS_UNSET = object()
@@ -295,6 +298,9 @@ class AgentLoop:
         harness: str = "",
         # c-agent-runtime-sqlite 2.2/2.2a：可选持久检查点回调；None＝旧行为
         hooks: LoopHooks | None = None,
+        # c-agent-context-compaction 3.2：False＝旧 loop 内自动 compact 停用，
+        # 由 executor 在 pre_model/overflow hook 走 agent_compaction_service。
+        auto_compact: bool = True,
     ) -> None:
         self.client = client
         # provider 能力描述（c-agent-native-tools）：harness 只读能力位，不认 vendor。
@@ -322,6 +328,11 @@ class AgentLoop:
         self.on_usage = on_usage
         self.context_window = context_window
         self.hooks = hooks
+        self.auto_compact = auto_compact
+        self._overflow_retried = False
+        # executor 压缩后原地替换 transcript 时递增；text 协议重试临时追加的
+        # retry nudge 只在 transcript 没被压缩时保留。
+        self.transcript_revision = 0
         # 显式参数 > env 强制 > provider 能力位自动（env 判定在 loop 层做一份——
         # 假客户端没有 capabilities/supports_native_tools 也要能被 env 抬进 native 测试）
         if harness:
@@ -377,6 +388,7 @@ class AgentLoop:
         run_id = uuid.uuid4().hex[:12]
         self._active_run_id = run_id
         self.result = LoopResult()
+        self._overflow_retried = False
         # 工具参数格式重试账（per run，按工具名计数；成功执行/换工具不受影响）
         self._arg_retries: dict[str, int] = {}
         self._arg_errors = 0
@@ -766,12 +778,13 @@ class AgentLoop:
             # ── 一步：流式调用（thinking 实时透传；正文增量攒全量）─────────
             action, retry_left, stream_error = None, 1, ""
             full_text = ""
+            cancelled_hit = False
+            transcript_revision = self.transcript_revision
             messages, _ = build_outbound_window(
                 self.transcript,
                 compaction_state=self.compaction_state,
                 reminder=self.cfg.latest_reminder,
             )
-            cancelled_hit = False
             for attempt in range(1 + retry_left):
                 full_text = ""
                 streamed_upto, frozen = 0, False
@@ -784,6 +797,16 @@ class AgentLoop:
                             "attempt": attempt + 1,
                             "harness": "text",
                         },
+                    )
+                # pre_model hook 若触发自动压缩并原地替换 transcript（revision
+                # 递增），重建外发窗口；否则保留上一轮协议重试临时追加的
+                # assistant/nudge messages（只在本步 retry 内有效，不入 transcript）。
+                if self.transcript_revision != transcript_revision:
+                    transcript_revision = self.transcript_revision
+                    messages, _ = build_outbound_window(
+                        self.transcript,
+                        compaction_state=self.compaction_state,
+                        reminder=self.cfg.latest_reminder,
                     )
                 try:
                     async for ev in self.client.chat_stream(
@@ -883,6 +906,8 @@ class AgentLoop:
                 break
 
             if stream_error:
+                if await self._try_context_overflow_retry(stream_error):
+                    continue
                 yield {"type": "error", "message": stream_error}
                 break
             if action is None:  # 理论不可达（parse 恒返回 Action）
@@ -1097,7 +1122,28 @@ class AgentLoop:
             )
 
     # -- compact ----------------------------------------------------------------
+    async def _try_context_overflow_retry(self, stream_error: str) -> bool:
+        """context-overflow 错误 → executor 强制压缩/裁剪后重试当前步骤一次。"""
+        if self._overflow_retried:
+            return False
+        if self.hooks is None or self.hooks.context_overflow is None:
+            return False
+        if not compact_mod.is_context_overflow(RuntimeError(stream_error)):
+            return False
+        self._overflow_retried = True
+        handled = await self.hooks.context_overflow(
+            {
+                "runId": self._active_run_id,
+                "step": self.result.steps,
+                "harness": self.harness,
+                "error": stream_error[:2000],
+            }
+        )
+        return bool(handled)
+
     async def _maybe_compact(self) -> str:
+        if not self.auto_compact:
+            return ""
         """自动压缩（openworker engine._compact_now 同口径）：keep 只留触发线的
         KEEP_RECENT_FRACTION 份；summarizer 失败重试一次再降级裁剪。返回作家可见
         回执（视图没变＝空串，不空发）。native harness 下按原生形态装配（带
@@ -1213,12 +1259,6 @@ class AgentLoop:
             if notice:
                 yield {"type": "narration", "text": notice}
 
-            messages, _ = build_outbound_window(
-                self.transcript,
-                compaction_state=self.compaction_state,
-                native=True,
-                reminder=self.cfg.latest_reminder,
-            )
             full_text = ""
             step_reasoning = ""
             native_calls: list[dict] = []
@@ -1238,6 +1278,13 @@ class AgentLoop:
                         "harness": "native",
                     },
                 )
+            # 同 text：pre_model hook 可能触发压缩并替换 transcript，hook 后重建。
+            messages, _ = build_outbound_window(
+                self.transcript,
+                compaction_state=self.compaction_state,
+                native=True,
+                reminder=self.cfg.latest_reminder,
+            )
             try:
                 async for ev in self._interruptible(
                     self.client.chat_stream(
@@ -1296,6 +1343,8 @@ class AgentLoop:
                 # 这里补一次检查，否则 partial 会被当自然收口。
                 cancelled_hit = True
             if stream_error:
+                if await self._try_context_overflow_retry(stream_error):
+                    continue
                 yield {"type": "error", "message": stream_error}
                 break
             if cancelled_hit:
