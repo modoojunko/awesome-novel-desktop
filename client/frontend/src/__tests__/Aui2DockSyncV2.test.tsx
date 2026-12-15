@@ -603,14 +603,19 @@ describe("Aui2Dock 3.2/3.4 v2 卡片服务端驱动（授权可操作，产物�
     expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
   });
 
-  it("v2 下授权档位 pill 禁用旧 setPermissionTier 端点", async () => {
+  it("v2 授权 pill 可打开，只能看到书级两层选项；不提供第三档 allow_all", async () => {
     render(
       <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
     );
     await screen.findByTestId("aui2-auth-pill");
     const pill = screen.getByTestId("aui2-auth-pill") as HTMLButtonElement;
-    expect(pill.disabled).toBe(true);
+    expect(pill.disabled).toBe(false);
     fireEvent.click(pill);
+    expect(screen.getByTestId("aui2-auth-menu")).toBeTruthy();
+    expect(screen.getByTestId("aui2-auth-item-confirm_each")).toBeTruthy();
+    expect(screen.getByTestId("aui2-auth-item-allow_book")).toBeTruthy();
+    expect(screen.queryByTestId("aui2-auth-item-allow_all")).toBeNull();
+    expect(screen.getByTestId("aui2-auth-item-allow_book").getAttribute("data-max-only")).toBe("true");
     expect(chatApiState.setPermissionTier).not.toHaveBeenCalled();
   });
 });
@@ -2798,5 +2803,376 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
     expect(within(gateCardById("ap-cancelled")!).queryByTestId("aui2-gate-approve")).toBeNull();
     expect(within(gateCardById("ap-cancelled")!).queryByTestId("aui2-gate-deny")).toBeNull();
     expect(screen.queryByText(/撤销当前授权|撤销本次授权/)).toBeNull();
+  });
+});
+
+// ── c-agent-policy-approval 3.1/3.2：书级两层授权、失败提示、策略/升级/硬地板卡 ──
+function authReceiptFor(
+  command: { command_id: string; command_type: string },
+  result: Record<string, unknown>,
+): CommandReceipt {
+  return {
+    ...interactionReceipt("auth", {
+      outcome: "changed",
+      applied: true,
+      novel_id: "p1",
+      tier: "allow_book",
+      previous_tier: "confirm_each",
+      allowed_tiers: ["confirm_each", "allow_book"],
+      ...result,
+    }),
+    command_id: command.command_id,
+    command_type: "auth",
+  } as CommandReceipt;
+}
+
+function policySessionEvent(
+  store: AssistantSyncStore,
+  type: string,
+  payload: Record<string, unknown>,
+): SessionEventEnvelope {
+  const session = store.getState().sessions["s-current"]!;
+  const seq = session.cursor.session_seq + 1;
+  return {
+    kind: "session_event",
+    session_id: "s-current",
+    session_seq: seq,
+    scope_type: null,
+    scope_id: null,
+    scope_seq: null,
+    thread_key: null,
+    global_id: 99000 + seq,
+    run_id: "run-1",
+    type,
+    payload,
+    created_at: "2026-12-15T10:10:00",
+    durable: true,
+    cursor: { session_id: "s-current", session_seq: seq },
+  };
+}
+
+describe("Aui2Dock 书级授权（c-agent-policy-approval 3.1）", () => {
+  it("选择器走 /auth 命令：书级 grant 更新、两层选项、显示新档位从下一轮生效；不走旧 permission-tier", async () => {
+    const store = seedStore();
+    syncRuntimeMock.postCommand.mockImplementation(async (command?: unknown) => {
+      const cmd = command as { command_id: string; command_type: string; payload: Record<string, unknown> };
+      const receipt = authReceiptFor(cmd, {});
+      store.dispatch({ type: "command_receipt", receipt });
+      return receipt;
+    });
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("每写必确认"),
+    );
+    fireEvent.click(screen.getByTestId("aui2-auth-pill"));
+    fireEvent.click(screen.getByTestId("aui2-auth-item-allow_book"));
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("自动执行·本书内"),
+    );
+    expect(screen.getByTestId("aui2-auth-notice").textContent).toBe(
+      "新档位从下一轮对话生效；正在进行的一轮仍按开始时的授权设置执行。",
+    );
+    expect(store.getState().books.p1!.grants.tier).toBe("allow_book");
+    const command = syncRuntimeMock.postCommand.mock.calls[0]![0] as {
+      command_type: string;
+      command_id: string;
+      payload: Record<string, unknown>;
+    };
+    expect(command.command_type).toBe("auth");
+    expect(command.command_id).toMatch(/^auth_/);
+    expect(command.payload).toEqual({ novel_id: "p1", tier: "allow_book" });
+    expect(syncRuntimeMock.refreshBook).toHaveBeenCalled();
+    expect(chatApiState.setPermissionTier).not.toHaveBeenCalled();
+  });
+
+  it("MAX 不足 / 409 拒绝：回滚显示并给可点击重试；重试复用同一 command id，成功后才切档", async () => {
+    const store = seedStore();
+    let calls = 0;
+    syncRuntimeMock.postCommand.mockImplementation(async (command?: unknown) => {
+      const cmd = command as { command_id: string; command_type: string };
+      calls += 1;
+      if (calls === 1) {
+        throw Object.assign(new Error("自动执行是 MAX 专属；升级后我就能在本书内放手干活。"), {
+          status: 409,
+          code: "max_required",
+          details: { feature: "assistant-execute", tier_required: "max" },
+        });
+      }
+      const receipt = authReceiptFor(cmd, {});
+      store.dispatch({ type: "command_receipt", receipt });
+      return receipt;
+    });
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("每写必确认"),
+    );
+    fireEvent.click(screen.getByTestId("aui2-auth-pill"));
+    fireEvent.click(screen.getByTestId("aui2-auth-item-allow_book"));
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-error").textContent).toContain("MAX 专属"),
+    );
+    expect(screen.getByTestId("aui2-auth-error").getAttribute("data-status")).toBe("max_required");
+    expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("每写必确认");
+    expect(screen.getByTestId("aui2-auth-retry")).toBeTruthy();
+    expect(store.getState().books.p1!.grants.tier).toBe("confirm_each");
+    expect(screen.queryByTestId("aui2-auth-notice")).toBeNull();
+    const first = syncRuntimeMock.postCommand.mock.calls[0]![0] as { command_id: string };
+    fireEvent.click(screen.getByTestId("aui2-auth-retry"));
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("自动执行·本书内"),
+    );
+    expect(syncRuntimeMock.postCommand).toHaveBeenCalledTimes(2);
+    expect((syncRuntimeMock.postCommand.mock.calls[1]![0] as { command_id: string }).command_id).toBe(
+      first.command_id,
+    );
+    expect(screen.getByTestId("aui2-auth-notice").textContent).toBe(
+      "新档位从下一轮对话生效；正在进行的一轮仍按开始时的授权设置执行。",
+    );
+    expect(screen.queryByTestId("aui2-auth-error")).toBeNull();
+    expect(chatApiState.setPermissionTier).not.toHaveBeenCalled();
+  });
+
+  it("网络错误明确提示且回滚，不伪造成拒绝或成功；保留重试出口", async () => {
+    syncRuntimeMock.postCommand.mockRejectedValueOnce(new Error("Failed to fetch"));
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("每写必确认"),
+    );
+    fireEvent.click(screen.getByTestId("aui2-auth-pill"));
+    fireEvent.click(screen.getByTestId("aui2-auth-item-allow_book"));
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-error").textContent).toContain("授权档位切换失败"),
+    );
+    expect(screen.getByTestId("aui2-auth-error").getAttribute("data-status")).toBe("failed");
+    expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("每写必确认");
+    expect(screen.getByTestId("aui2-auth-retry")).toBeTruthy();
+    expect(screen.queryByTestId("aui2-auth-notice")).toBeNull();
+    expect(screen.queryByText(/已拒绝/)).toBeNull();
+    expect(chatApiState.setPermissionTier).not.toHaveBeenCalled();
+  });
+
+  it("存量 allow_all 读作自动档（不出现第三档）", async () => {
+    seedStore((r) => {
+      const grants = r.snapshot!.grants as unknown as { tier: string; raw_tier: string };
+      grants.tier = "allow_all";
+      grants.raw_tier = "allow_all";
+    });
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("自动执行·本书内"),
+    );
+    fireEvent.click(screen.getByTestId("aui2-auth-pill"));
+    expect(screen.queryByTestId("aui2-auth-item-allow_all")).toBeNull();
+    expect(document.querySelectorAll("[data-testid^='aui2-auth-item-']")).toHaveLength(2);
+  });
+});
+
+describe("Aui2Dock 策略 gate 卡（c-agent-policy-approval 3.2）", () => {
+  it("assistant.gate upgrade_required → 升级卡显示服务端 refusal/tier_required，不显示执行成功", async () => {
+    const store = seedStore();
+    const { rerender } = render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    const event = policySessionEvent(store, "assistant.gate", {
+      gate_event: {
+        type: "gate",
+        outcome: "upgrade_required",
+        approved: false,
+        tool: "read_prose_checks",
+        reason: "feature_required",
+        effect: "read",
+        feature: "human-taste",
+        missing_features: ["human-taste"],
+        tier_required: "max",
+        approval: "never",
+        human_only: false,
+        refusal: "人味检测和逐行改法是 MAX 档的能力。升级后我就能替你查人味、给改法。",
+      },
+    });
+    act(() => {
+      store.dispatch({ type: "session_event", event });
+    });
+    rerender(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() => expect(screen.getByTestId("aui2-upgrade-card")).toBeTruthy());
+    expect(screen.getByTestId("aui2-policy-gate-message").textContent).toBe(
+      "人味检测和逐行改法是 MAX 档的能力。升级后我就能替你查人味、给改法。",
+    );
+    expect(screen.getByTestId("aui2-upgrade-card").getAttribute("data-outcome")).toBe(
+      "upgrade_required",
+    );
+    expect(screen.getByTestId("aui2-upgrade-tier").textContent).toContain("MAX");
+    expect(screen.queryByText(/已执行|已完成/)).toBeNull();
+  });
+
+  it("硬地板 gate 事件无审批行时先显示硬地板卡；approval.created 到来后由真实审批卡接管", async () => {
+    const store = seedStore();
+    const { rerender } = render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    const gate = policySessionEvent(store, "assistant.gate", {
+      gate_event: {
+        type: "gate",
+        outcome: "approval_required",
+        approved: false,
+        tool: "delete_whole_book",
+        reason: "hard_floor",
+        effect: "write",
+        approval: "hard_floor",
+        human_only: true,
+        approval_id: "ap-hard",
+        refusal: "这一步需要授权，批准后才会执行。",
+      },
+    });
+    act(() => {
+      store.dispatch({ type: "session_event", event: gate });
+    });
+    rerender(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() => expect(screen.getByTestId("aui2-hard-floor-card")).toBeTruthy());
+    expect(screen.getByTestId("aui2-hard-floor-card").getAttribute("data-human-only")).toBe("true");
+    expect(screen.getByTestId("aui2-policy-gate-human-only").textContent).toContain("本人确认");
+    expect(screen.getByTestId("aui2-policy-gate-message").textContent).toBe(
+      "这一步需要授权，批准后才会执行。",
+    );
+    expect(
+      within(screen.getByTestId("aui2-hard-floor-card")).queryByTestId("aui2-gate-approve"),
+    ).toBeNull();
+
+    const template = snapshotResponse().snapshot!.pending_approvals[0]!;
+    const approvalEvent = policySessionEvent(store, "approval.created", {
+      ...template,
+      id: "ap-hard",
+      approval_id: "ap-hard",
+      human_only: true,
+      status: "pending",
+      action: "created",
+    });
+    act(() => {
+      store.dispatch({ type: "session_event", event: approvalEvent });
+    });
+    rerender(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[data-approval-id="ap-hard"]')).toBeTruthy(),
+    );
+    expect(screen.queryByTestId("aui2-hard-floor-card")).toBeNull();
+    expect(
+      document.querySelector('[data-approval-id="ap-hard"]')!.getAttribute("data-hard-floor"),
+    ).toBe("true");
+  });
+
+  it("授权命令网络失败不把 pending 卡误标为已拒绝：仍可重试，显示明确错误", async () => {
+    seedStore();
+    syncRuntimeMock.postCommand.mockRejectedValueOnce(new Error("网络连接失败"));
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() => expect(gateCardById("ap-new")).toBeTruthy());
+    const card = gateCardById("ap-new")!;
+    fireEvent.click(within(card).getByTestId("aui2-gate-approve"));
+    await waitFor(() =>
+      expect(within(card).getByTestId("aui2-gate-error").textContent).toContain(
+        "网络连接失败",
+      ),
+    );
+    expect(within(card).getByTestId("aui2-gate-approve")).toBeTruthy();
+    expect(card.textContent).not.toContain("已拒绝 · 这一步没有执行");
+    expect(card.textContent).not.toContain("已允许");
+    expect(chatApiState.approveGate).not.toHaveBeenCalled();
+    expect(syncRuntimeMock.refreshThread).toHaveBeenCalled();
+  });
+});
+
+describe("Aui2Dock v2 /auth 命令（书级档位与选择器共用）", () => {
+  it("裸 /auth 走 auth 查询（无 tier），回执显示当前授权；不进 submit_input/消息历史", async () => {
+    const store = seedStore();
+    syncRuntimeMock.postCommand.mockResolvedValueOnce(
+      authReceiptFor(
+        { command_id: "auth-query", command_type: "auth" },
+        {
+          outcome: "queried",
+          applied: false,
+          tier: "confirm_each",
+          previous_tier: "confirm_each",
+        },
+      ),
+    );
+    const before = store.getState().sessions["s-current"]!.messages.length;
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/auth" }} />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-notice").textContent).toContain(
+        "当前授权：每写必确认（默认）。",
+      ),
+    );
+    expect(screen.getByTestId("aui2-auth-notice").textContent).toContain(
+      "切换：/auth 确认（每写必确认）｜/auth 自动（自动执行·本书内）。",
+    );
+    expect(syncRuntimeMock.postCommand).toHaveBeenCalledTimes(1);
+    const command = syncRuntimeMock.postCommand.mock.calls[0]![0] as {
+      command_type: string;
+      payload: Record<string, unknown>;
+    };
+    expect(command.command_type).toBe("auth");
+    expect(command.payload).toEqual({ novel_id: "p1" });
+    expect(syncRuntimeMock.submitInput).not.toHaveBeenCalled();
+    expect(store.getState().sessions["s-current"]!.messages.length).toBe(before);
+    expect(document.querySelectorAll('[id^="local:"]')).toHaveLength(0);
+  });
+
+  it("/auth allow_book 走同一书级 auth command 并显示切换结果/下一轮提示", async () => {
+    const store = seedStore();
+    syncRuntimeMock.postCommand.mockImplementationOnce(async (command?: unknown) => {
+      const cmd = command as { command_id: string; command_type: string };
+      const receipt = authReceiptFor(cmd, {});
+      store.dispatch({ type: "command_receipt", receipt });
+      return receipt;
+    });
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/auth allow_book" }} />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-notice").textContent).toContain(
+        "授权已切到「自动执行·本书内」——对这本书的所有页签生效。",
+      ),
+    );
+    expect(screen.getByTestId("aui2-auth-notice").textContent).toContain(
+      "新档位从下一轮对话生效；正在进行的一轮仍按开始时的授权设置执行。",
+    );
+    const command = syncRuntimeMock.postCommand.mock.calls[0]![0] as {
+      command_type: string;
+      payload: Record<string, unknown>;
+    };
+    expect(command.command_type).toBe("auth");
+    expect(command.payload).toEqual({ novel_id: "p1", tier: "allow_book" });
+    expect(store.getState().books.p1!.grants.tier).toBe("allow_book");
+    expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("自动执行·本书内");
+    expect(syncRuntimeMock.submitInput).not.toHaveBeenCalled();
+  });
+
+  it("/auth 非法参数给固定提示且不发命令；MAX 不足报错保留重试", async () => {
+    seedStore();
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/auth weird" }} />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-auth-notice").textContent).toBe(
+        "没这个档位——/auth 确认（每写必确认）｜/auth 自动（自动执行·本书内）。",
+      ),
+    );
+    expect(syncRuntimeMock.postCommand).not.toHaveBeenCalled();
   });
 });

@@ -217,6 +217,22 @@ export interface ChatArtifactCardData {
   origin: string | null;
 }
 
+export interface ChatPolicyGateCardData {
+  gateId: string;
+  outcome: string;
+  refusal: string;
+  tool: string | null;
+  feature: string | null;
+  missingFeatures: string[];
+  tierRequired: string | null;
+  effect: string | null;
+  approval: string | null;
+  approvalId: string | null;
+  humanOnly: boolean;
+  policyReason: string | null;
+  readOnly: boolean;
+}
+
 export interface ChatPlanCardData {
   /** items 已归一为旧 PlanCard 认识的 pending/active/done/failed。 */
   plan: PlanDocument & { items: PlanItem[] };
@@ -1708,6 +1724,69 @@ function buildViewWithCache(
           readOnly: card.readOnly,
           requestId: null,
           runId: state.runId,
+          attemptId: null,
+        },
+      })),
+    );
+  }
+
+  // 3.2：策略 gate 事件（升级/硬地板/策略拒绝）。有 approval 记录可投影的
+  // approval_required 由 approvals 的 GateCard 承载，避免重复卡；没有审批行时
+  // 仍用服务端拒绝/升级文案显示，绝不自行推断拒绝或过期。
+  const policyGates = (session?.policyGates ?? []).filter((gate) => {
+    if (gate.outcome === "allow") return false;
+    if (
+      gate.outcome === "approval_required" &&
+      gate.approvalId &&
+      approvalsRaw.some((approval) => approval.id === gate.approvalId)
+    ) {
+      return false;
+    }
+    return true;
+  });
+  for (const gate of policyGates) {
+    const id = `adapter:policy-gate:${gate.id}`;
+    const inputs: unknown[] = [gate, readOnly, projectId ?? null];
+    built.push(
+      take(id, inputs, () => ({
+        id,
+        role: "assistant",
+        content: "",
+        msgStatus: "finished",
+        ...(readOnly ? { history: true } : {}),
+        cards: [
+          {
+            code: "policy_gate",
+            id: gate.id,
+            data: {
+              gateId: gate.id,
+              outcome: gate.outcome,
+              refusal: gate.refusal,
+              tool: gate.tool,
+              feature: gate.feature,
+              missingFeatures: gate.missingFeatures,
+              tierRequired: gate.tierRequired,
+              effect: gate.effect,
+              approval: gate.approval,
+              approvalId: gate.approvalId,
+              humanOnly: gate.humanOnly,
+              policyReason: gate.policyReason,
+              readOnly,
+            } satisfies ChatPolicyGateCardData,
+          },
+        ],
+        meta: {
+          source: "card",
+          seq: null,
+          kind: "policy_gate",
+          status: gate.outcome,
+          terminalStatus: null,
+          incomplete: false,
+          incompleteLabel: null,
+          streaming: false,
+          readOnly,
+          requestId: null,
+          runId: null,
           attemptId: null,
         },
       })),

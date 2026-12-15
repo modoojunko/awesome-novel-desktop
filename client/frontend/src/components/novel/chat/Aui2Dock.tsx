@@ -90,6 +90,7 @@ import type {
   AssistantLocalEcho,
   ChatInteractionCardData,
   ChatPlanCardData,
+  ChatPolicyGateCardData,
   ChatTerminalNoticeData,
 } from "@/lib/assistantSync/chatAdapter";
 import {
@@ -102,6 +103,17 @@ import {
   buildApprovalCommand,
   type ApprovalDecision,
 } from "@/lib/assistantSync/assistantSyncApproval";
+import {
+  AUTH_NEXT_RUN_NOTICE,
+  AUTH_TIER_OPTIONS,
+  authCommandIdFromRequestId,
+  authReceiptPatch,
+  buildAuthCommand,
+  classifyAuthFailure,
+  normalizePolicyTier,
+  type AuthFailureView,
+  type PolicyTier,
+} from "@/lib/assistantSync/assistantSyncAuth";
 import { createSyncRequestId } from "@/lib/assistantSync/assistantSyncManager";
 import type { CommandReceipt, JsonObject, JsonValue } from "@/lib/assistantSync/protocol";
 import type { AssistantSyncCommandEnvelope } from "@/lib/assistantSync/assistantSyncTransport";
@@ -161,23 +173,34 @@ const AUTH_OPTIONS: {
   label: string;
   selectedLabel: string;
   tooltip: string;
-}[] = [
-  {
-    value: "confirm_each",
-    icon: <span aria-hidden>🛡️</span>,
-    label: "每写必确认",
-    selectedLabel: "每写必确认",
-    tooltip: "每次写入前弹授权卡，你允许了才执行",
-  },
-  {
-    value: "allow_book",
-    icon: <span aria-hidden>⚡</span>,
-    label: "自动执行·本书内",
-    selectedLabel: "自动执行·本书内",
-    tooltip: "写入不再逐次询问；归档等危险操作仍会弹卡确认",
-  },
-];
+  maxOnly?: boolean;
+}[] = AUTH_TIER_OPTIONS.map((option) => ({
+  value: option.value,
+  icon: <span aria-hidden>{option.value === "allow_book" ? "⚡" : "🛡️"}</span>,
+  label: option.label,
+  selectedLabel: option.label,
+  tooltip: option.tooltip,
+  maxOnly: option.maxOnly,
+}));
 type Tier = keyof typeof TIER_LABEL;
+
+const AUTH_SLASH_TIER: Record<string, Tier> = {
+  confirm: "confirm_each",
+  each: "confirm_each",
+  confirm_each: "confirm_each",
+  "确认": "confirm_each",
+  "每写必确认": "confirm_each",
+  auto: "allow_book",
+  book: "allow_book",
+  allow_book: "allow_book",
+  allow_all: "allow_book",
+  "自动": "allow_book",
+  "自动执行": "allow_book",
+};
+const AUTH_SLASH_NAMES: Record<Tier, string> = {
+  confirm_each: "每写必确认（默认）",
+  allow_book: "自动执行·本书内",
+};
 
 type CardMsg = { code: string; data: unknown };
 
@@ -965,20 +988,8 @@ function GateCard(props: { data: GateCardViewData; id?: string }) {
         });
       }
     } catch (e) {
-      if (id && ctx) {
-        ctx.up({
-          id,
-          role: "assistant",
-          content: "",
-          msgStatus: "finished",
-          cards: [
-            {
-              code: "gate",
-              data: { ...data, resolved: "denied", failNote: (e as Error)?.message ?? "" },
-            },
-          ],
-        });
-      }
+      // 网络/409 失败不等于作者拒绝：保持卡面为真实 pending 状态，只显示可读错误。
+      setActionError((e as Error)?.message || "授权操作没有完成，请稍后重试。");
     } finally {
       setBusy(false);
     }
@@ -1005,6 +1016,7 @@ function GateCard(props: { data: GateCardViewData; id?: string }) {
       data-testid="aui2-auth-card"
       data-approval-id={data.approvalId ?? data.gateId}
       data-status={data.status}
+      data-hard-floor={data.humanOnly ? "true" : undefined}
       tabIndex={-1}
       onClick={(event) => {
         if (!superseded) return;
@@ -1145,6 +1157,69 @@ function GateCard(props: { data: GateCardViewData; id?: string }) {
           >
             拒绝
           </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 3.2 策略 gate 事件卡：升级/硬地板/策略拒绝都直接显示服务端 refusal 与结果，
+ * 不在前端猜测拒绝或过期。有 approval 记录的审批/硬地板仍由 GateCard 呈现。 */
+function PolicyGateCard({ data }: { data: ChatPolicyGateCardData; id?: string }) {
+  const upgraded = data.outcome === "upgrade_required";
+  const approvalRequired = data.outcome === "approval_required";
+  const title = upgraded
+    ? "升级后可用"
+    : approvalRequired
+      ? "需要你确认"
+      : "这一步没有执行";
+  const fallback = upgraded
+    ? data.tierRequired === "max"
+      ? "这个要 MAX 档才能让我接。"
+      : "这个要 PRO 档才能让我接。"
+    : approvalRequired
+      ? "这一步需要授权，批准后才会执行。"
+      : "这一步没有执行。";
+  return (
+    <div
+      className="cd-card gate"
+      data-testid={
+        upgraded
+          ? "aui2-upgrade-card"
+          : approvalRequired && data.humanOnly
+            ? "aui2-hard-floor-card"
+            : "aui2-policy-gate-card"
+      }
+      data-outcome={data.outcome}
+      data-feature={data.feature ?? undefined}
+      data-tier-required={data.tierRequired ?? undefined}
+      data-human-only={data.humanOnly ? "true" : undefined}
+    >
+      <div className="cd-card-head">
+        <b>{title}</b>
+      </div>
+      <div
+        data-testid="aui2-policy-gate-message"
+        style={{ fontSize: 13, lineHeight: 1.65 }}
+      >
+        {data.refusal || fallback}
+      </div>
+      {upgraded && data.tierRequired && (
+        <div
+          data-testid="aui2-upgrade-tier"
+          className="cd-dim"
+          style={{ fontSize: 12 }}
+        >
+          需要 {String(data.tierRequired).toUpperCase()} 档
+        </div>
+      )}
+      {data.humanOnly && (
+        <div
+          data-testid="aui2-policy-gate-human-only"
+          className="cd-dim"
+          style={{ fontSize: 12 }}
+        >
+          始终需要你本人确认
         </div>
       )}
     </div>
@@ -2075,6 +2150,7 @@ function InteractionCard(props: { data: ChatInteractionCardData; id?: string }) 
 const CARD_REGISTRY = {
   artifact: ArtifactCard,
   gate: GateCard,
+  policy_gate: PolicyGateCard,
   interaction: InteractionCard,
   terminal_notice: TerminalNoticeCard,
   trace: TraceCard,
@@ -2358,6 +2434,12 @@ export function Aui2Dock({
   /** 授权档位芯片（会话级 grants；切换即时生效＋持久化，失败回滚上一档） */
   const [tier, setTierState] = useState<Tier>("confirm_each");
   const tierRef = useRef<Tier>("confirm_each");
+  // 3.1：书级档位切换走 /auth 命令；失败回滚并给同一 command id 的重试出口。
+  const [syncAuthError, setSyncAuthError] = useState<AuthFailureView | null>(null);
+  const [syncAuthNotice, setSyncAuthNotice] = useState<string | null>(null);
+  const [syncAuthBusy, setSyncAuthBusy] = useState(false);
+  const syncAuthRetryRef = useRef<{ target: Tier; commandId: string } | null>(null);
+  const syncAuthInFlightRef = useRef<string | null>(null);
   const [authOpen, setAuthOpen] = useState(false); // 授权菜单展开态（输入框底栏 pill）
   const authWrapRef = useRef<HTMLDivElement | null>(null);
   const authMenuRef = useRef<HTMLDivElement | null>(null);
@@ -2450,12 +2532,7 @@ export function Aui2Dock({
   useEffect(() => {
     if (!syncV2Enabled) return;
     const raw = syncRuntime.state.books[projectId]?.grants.tier;
-    const next: Tier | null =
-      raw === "allow_book"
-        ? "allow_book"
-        : raw === "confirm_each"
-          ? "confirm_each"
-          : null;
+    const next = normalizePolicyTier(raw) as Tier | null;
     if (next && tierRef.current !== next) {
       tierRef.current = next;
       setTierState(next);
@@ -2949,19 +3026,145 @@ export function Aui2Dock({
 
   const switchTier = useCallback(
     (next: Tier) => {
-      // v2：档位切换仍属旧 /assistant/permission-tier 端点，灰度路径禁用（3.4/3.8 接）。
-      if (syncV2Enabled) return;
+      if (syncV2Enabled) {
+        // 3.1：书级档位由服务端 /auth 确认；不使用旧的 per-session permission-tier。
+        const target = normalizePolicyTier(next) as Tier | null;
+        if (!target) return;
+        if (syncAuthInFlightRef.current) return;
+        const previous = tierRef.current;
+        const retrying = syncAuthRetryRef.current?.target === target;
+        if (target === previous && !retrying) {
+          setAuthOpen(false);
+          return;
+        }
+        setAuthOpen(false);
+        const pending = syncAuthRetryRef.current;
+        const commandId =
+          pending && pending.target === target
+            ? pending.commandId
+            : authCommandIdFromRequestId(createSyncRequestId());
+        syncAuthInFlightRef.current = commandId;
+        syncAuthRetryRef.current = { target, commandId };
+        setSyncAuthBusy(true);
+        setSyncAuthError(null);
+        setSyncAuthNotice(null);
+        // 乐观显示目标档，失败回滚到服务端确认的旧档；真正结果以回执/快照为准。
+        setTierState(target);
+        tierRef.current = target;
+        void (async () => {
+          try {
+            const receipt = await syncRuntime.postCommand(
+              buildAuthCommand(projectId, target as PolicyTier, commandId),
+            );
+            if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
+            if ((receipt as { ok?: boolean }).ok === false) throw receipt;
+            const patch = authReceiptPatch(receipt);
+            const confirmed =
+              (normalizePolicyTier(patch?.tier) as Tier | null) ?? target;
+            tierRef.current = confirmed;
+            setTierState(confirmed);
+            syncAuthRetryRef.current = null;
+            setSyncAuthNotice(AUTH_NEXT_RUN_NOTICE);
+            try {
+              await syncRuntime.refreshBook();
+            } catch {
+              /* 回执已确认；书级快照失败由 scope/重连补齐 */
+            }
+          } catch (error) {
+            tierRef.current = previous;
+            setTierState(previous);
+            setSyncAuthError(classifyAuthFailure(error));
+            setSyncAuthNotice(null);
+          } finally {
+            if (syncAuthInFlightRef.current === commandId) {
+              syncAuthInFlightRef.current = null;
+            }
+            setSyncAuthBusy(false);
+          }
+        })();
+        return;
+      }
       const prev = tierRef.current;
       setAuthOpen(false);
       setTierState(next);
       tierRef.current = next;
-      setPermissionTier(projectId, next as "confirm_each" | "allow_book" | "allow_all").catch(() => {
+      setPermissionTier(
+        projectId,
+        next as "confirm_each" | "allow_book" | "allow_all",
+      ).catch(() => {
         // 失败回滚到切换前档位（不打断对话；下次打开下拉可见真实档位）
         setTierState(prev);
         tierRef.current = prev;
       });
     },
-    [projectId, syncV2Enabled],
+    [projectId, syncV2Enabled, syncRuntime],
+  );
+
+  const retrySyncAuth = useCallback(() => {
+    const pending = syncAuthRetryRef.current;
+    if (!pending) return;
+    switchTier(pending.target);
+  }, [switchTier]);
+
+  /** `/auth` 命令在 v2 也走同一个书级 auth command（查询或切换，不进消息历史）。 */
+  const runAuthSlashCommand = useCallback(
+    async (query: string) => {
+      if (syncAuthInFlightRef.current) return;
+      const arg = query.slice(5).trim().toLowerCase();
+      const target: Tier | null = arg ? AUTH_SLASH_TIER[arg] ?? null : null;
+      setSyncAuthError(null);
+      setSyncAuthNotice(null);
+      if (arg && !target) {
+        setSyncAuthNotice(
+          "没这个档位——/auth 确认（每写必确认）｜/auth 自动（自动执行·本书内）。",
+        );
+        return;
+      }
+      const commandId = authCommandIdFromRequestId(createSyncRequestId());
+      syncAuthRetryRef.current = null;
+      syncAuthInFlightRef.current = commandId;
+      setSyncAuthBusy(true);
+      try {
+        const receipt = await syncRuntime.postCommand(
+          buildAuthCommand(projectId, target as PolicyTier | null, commandId),
+        );
+        if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
+        if ((receipt as { ok?: boolean }).ok === false) throw receipt;
+        const patch = authReceiptPatch(receipt);
+        const confirmed = normalizePolicyTier(patch?.tier) as Tier | null;
+        if (confirmed) {
+          tierRef.current = confirmed;
+          setTierState(confirmed);
+        }
+        if (target) {
+          const label = AUTH_SLASH_NAMES[confirmed ?? target];
+          setSyncAuthNotice(
+            `授权已切到「${label}」——对这本书的所有页签生效。${AUTH_NEXT_RUN_NOTICE}`,
+          );
+        } else {
+          const current = confirmed ?? tierRef.current;
+          setSyncAuthNotice(
+            `当前授权：${AUTH_SLASH_NAMES[current]}。切换：/auth 确认（每写必确认）｜/auth 自动（自动执行·本书内）。`,
+          );
+        }
+        try {
+          await syncRuntime.refreshBook();
+        } catch {
+          /* 回执已确认；快照失败由 scope/重连补齐 */
+        }
+      } catch (error) {
+        if (target) {
+          syncAuthRetryRef.current = { target, commandId };
+        }
+        setSyncAuthError(classifyAuthFailure(error));
+      } finally {
+        if (syncAuthInFlightRef.current === commandId) {
+          syncAuthInFlightRef.current = null;
+        }
+        setSyncAuthBusy(false);
+      }
+    },
+    [projectId, syncRuntime],
   );
 
   const showSyncSubmitFailure = useCallback((failure: SubmitFailureView) => {
@@ -3283,6 +3486,10 @@ export function Aui2Dock({
         await runStructureSlashCommand(query, requestId, submitScopeKey);
         return;
       }
+      if (query === "/auth" || query.startsWith("/auth ")) {
+        await runAuthSlashCommand(query);
+        return;
+      }
       // hint 一次性（同旧口径）；模型按会话覆盖、页面未保存/屏上正文随行。
       const pendingHint = pendingHintRef.current;
       pendingHintRef.current = null;
@@ -3386,6 +3593,7 @@ export function Aui2Dock({
       syncView.sessionId,
       syncRuntime,
       runStructureSlashCommand,
+      runAuthSlashCommand,
       showSyncSubmitFailure,
       restoreSyncInput,
       projectId,
@@ -4480,11 +4688,12 @@ export function Aui2Dock({
                     data-testid="aui2-auth-pill"
                     aria-haspopup="menu"
                     aria-expanded={authOpen}
-                    aria-label="授权模式"
-                    disabled={syncV2Enabled}
+                    aria-label="授权模式（书级）"
+                    disabled={syncAuthBusy}
+                    aria-busy={syncAuthBusy || undefined}
                     title={
                       syncV2Enabled
-                        ? "新同步路径下授权档位切换暂未接入（只读展示）"
+                        ? "书级授权档位，本书内跨线程生效"
                         : undefined
                     }
                     onClick={() => {
@@ -4510,6 +4719,41 @@ export function Aui2Dock({
                     </span>
                   </button>
                   </div>
+                  {syncV2Enabled && (syncAuthError || syncAuthNotice) && (
+                    <div
+                      className="cd-auth-feedback"
+                      style={{ fontSize: 12 }}
+                      data-testid="aui2-auth-feedback"
+                    >
+                      {syncAuthError && (
+                        <div
+                          role="alert"
+                          data-testid="aui2-auth-error"
+                          data-code={syncAuthError.code ?? ""}
+                          data-status={syncAuthError.kind}
+                          style={{ color: "var(--err)" }}
+                        >
+                          {syncAuthError.message}
+                          <button
+                            type="button"
+                            className="text-btn"
+                            data-testid="aui2-auth-retry"
+                            onClick={retrySyncAuth}
+                          >
+                            重试
+                          </button>
+                        </div>
+                      )}
+                      {syncAuthNotice && (
+                        <div
+                          role="status"
+                          data-testid="aui2-auth-notice"
+                        >
+                          {syncAuthNotice}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ),
             }}
@@ -4538,6 +4782,7 @@ export function Aui2Dock({
                 aria-checked={tier === o.value}
                 className={`cd-auth-item${tier === o.value ? " on" : ""}`}
                 data-testid={`aui2-auth-item-${o.value}`}
+                data-max-only={o.maxOnly === true ? "true" : undefined}
                 onClick={() => {
                   switchTier(o.value as Tier);
                   setAuthOpen(false);

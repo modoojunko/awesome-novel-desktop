@@ -104,6 +104,11 @@ import {
   isTransientSessionEventType,
 } from "./protocol";
 import { approvalReceiptPatch } from "./assistantSyncApproval";
+import {
+  authReceiptPatch,
+  isLegacyAllowAllTier,
+  normalizePolicyTier,
+} from "./assistantSyncAuth";
 
 // ── state 形状 ────────────────────────────────────────────────────────
 
@@ -214,6 +219,23 @@ export interface LastTerminalState {
   budget: JsonObject | null;
 }
 
+export interface SessionPolicyGateState {
+  id: string;
+  seq: number | null;
+  outcome: string;
+  refusal: string;
+  tool: string | null;
+  feature: string | null;
+  missingFeatures: string[];
+  tierRequired: string | null;
+  effect: string | null;
+  approval: string | null;
+  approvalId: string | null;
+  humanOnly: boolean;
+  policyReason: string | null;
+  createdAt: string | null;
+}
+
 export interface SessionSyncState {
   id: string;
   novelId: string;
@@ -244,6 +266,8 @@ export interface SessionSyncState {
   lastTerminal: LastTerminalState | null;
   /** 无 attempt 归属的 durable assistant.text 累积（旧/边界事件兜底）。 */
   durableText: string;
+  /** 3.2 policy gate 事件（升级/硬地板/策略拒绝卡；approval 卡仍以 approvals 为准）。 */
+  policyGates: SessionPolicyGateState[];
 }
 
 export interface TransientTextSegment {
@@ -720,6 +744,21 @@ function snapshotCurrentSummary(
     : null;
 }
 
+function normalizeBookGrants(grants: BookGrants): BookGrants {
+  const raw = (grants as unknown as { tier?: unknown }).tier;
+  if (!isLegacyAllowAllTier(raw)) return grants;
+  return {
+    ...grants,
+    tier: "allow_book",
+    raw_tier:
+      typeof grants.raw_tier === "string" && grants.raw_tier
+        ? grants.raw_tier
+        : "allow_all",
+    configured: true,
+    legacy_mapped: true,
+  };
+}
+
 /** 把 snapshot 内的新会话状态合并进既有 state。调用方已通过游标新鲜度检查。 */
 function applyThreadSnapshot(
   prev: AssistantSyncState,
@@ -784,7 +823,7 @@ function applyThreadSnapshot(
       prevBook?.pendingScopeEvents,
       snapshot.scopes.book.version,
     ),
-    grants: snapshot.grants,
+    grants: normalizeBookGrants(snapshot.grants),
     activeFence: snapshot.maintenance?.book_fence
       ? fenceFromSnapshot(snapshot.maintenance.book_fence)
       : null,
@@ -913,6 +952,7 @@ function applyThreadSnapshot(
       contextCapacity: snapshot.context_capacity,
       lastTerminal: null,
       durableText: existing?.durableText ?? "",
+      policyGates: existing?.policyGates ?? [],
     };
     state = withSession(state, session);
 
@@ -1227,6 +1267,59 @@ function sessionCursorSeq(session: SessionSyncState): number {
 }
 
 /** 应用单个 session 事件（已通过序号连续性检查）。调用方负责游标推进/缓冲。 */
+function policyGateFromEvent(
+  event: SessionEventEnvelope,
+  payload: Record<string, unknown>,
+): SessionPolicyGateState | null {
+  const raw = payload.gate_event;
+  const gate = raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : payload;
+  const outcome =
+    typeof gate.outcome === "string" && gate.outcome ? gate.outcome : null;
+  if (!outcome) return null;
+  const refusal =
+    typeof gate.refusal === "string"
+      ? gate.refusal
+      : typeof gate.message === "string"
+        ? gate.message
+        : "";
+  const text = (value: unknown) => (typeof value === "string" && value ? value : null);
+  return {
+    id: `policy-gate-${event.session_seq}`,
+    seq: event.session_seq,
+    outcome,
+    refusal,
+    tool: text(gate.tool),
+    feature: text(gate.feature),
+    missingFeatures: Array.isArray(gate.missing_features)
+      ? gate.missing_features.filter((item): item is string => typeof item === "string")
+      : [],
+    tierRequired: text(gate.tier_required),
+    effect: text(gate.effect),
+    approval: text(gate.approval),
+    approvalId: text(gate.approval_id),
+    humanOnly: gate.human_only === true || gate.humanOnly === true,
+    policyReason: text(gate.policy_reason) ?? text(gate.reason),
+    createdAt: event.created_at ?? null,
+  };
+}
+
+function applyPolicyGateEvent(
+  prev: AssistantSyncState,
+  session: SessionSyncState,
+  event: SessionEventEnvelope,
+  payload: Record<string, unknown>,
+): AssistantSyncState {
+  const gate = policyGateFromEvent(event, payload);
+  if (!gate) return prev;
+  if (session.policyGates.some((item) => item.id === gate.id)) return prev;
+  return withSession(prev, {
+    ...session,
+    policyGates: [...session.policyGates, gate],
+  });
+}
+
 function applySessionEventPayload(
   prev: AssistantSyncState,
   event: SessionEventEnvelope,
@@ -1534,6 +1627,10 @@ function applySessionEventPayload(
       return applyApprovalEvent(prev, session, event, payload as ApprovalEventPayload);
     }
 
+    case "assistant.gate": {
+      return applyPolicyGateEvent(prev, session, event, payload);
+    }
+
     case "interaction.changed": {
       return applyInteractionChanged(
         prev,
@@ -1798,6 +1895,40 @@ export function applyInteractionCommandReceipt(
  * 时不动 state，交给事件/snapshot。旧卡被 superseded 时 replacement id 来自服务端
  * （新卡正文与 supersedes 关系需刷新 snapshot 才能补全）。
  */
+/**
+ * 3.1：auth 命令回执先到（scope grants.changed 随后）——书级档位立即用回执的
+ * 服务端 tier，旧 allow_all 归一为 allow_book；不本地猜测升级资格。
+ */
+export function applyAuthCommandReceipt(
+  books: AssistantSyncState["books"],
+  receipt: CommandReceipt,
+): AssistantSyncState["books"] {
+  const patch = authReceiptPatch(receipt);
+  if (!patch || !patch.novelId || !patch.tier) return books;
+  const book = books[patch.novelId];
+  if (!book) return books;
+  if (
+    book.grants.tier === patch.tier &&
+    book.grants.raw_tier === patch.tier &&
+    book.grants.configured
+  ) {
+    return books;
+  }
+  return {
+    ...books,
+    [patch.novelId]: {
+      ...book,
+      grants: {
+        ...book.grants,
+        tier: patch.tier,
+        raw_tier: patch.tier,
+        configured: true,
+        legacy_mapped: false,
+      },
+    },
+  };
+}
+
 export function applyApprovalCommandReceipt(
   approvals: Record<string, AgentApproval>,
   receipt: CommandReceipt,
@@ -2393,20 +2524,18 @@ function applyScopePayload(
       const book = prev.books[event.scope_id];
       if (!book) return prev;
       const grantPayload = payload as GrantsChangedPayload;
-      const tier =
-        grantPayload.tier === "allow_book"
-          ? "allow_book"
-          : grantPayload.tier === "confirm_each"
-            ? "confirm_each"
-            : book.grants.tier;
+      const rawIncoming = (grantPayload as unknown as { tier?: unknown }).tier;
+      const incoming = normalizePolicyTier(rawIncoming);
+      const tier = incoming ?? book.grants.tier;
+      const legacy = isLegacyAllowAllTier(rawIncoming);
       return withBook(prev, {
         ...book,
         grants: {
           ...book.grants,
           tier,
-          raw_tier: tier,
+          raw_tier: legacy ? "allow_all" : tier,
           configured: true,
-          legacy_mapped: false,
+          legacy_mapped: legacy,
           updated_at:
             typeof payload.updated_at === "string"
               ? payload.updated_at
@@ -2840,10 +2969,12 @@ export function syncReducer(
         receipt,
       );
       const approvals = applyApprovalCommandReceipt(prev.approvals, receipt);
+      const books = applyAuthCommandReceipt(prev.books, receipt);
       const next: AssistantSyncState = {
         ...prev,
         interactions,
         approvals,
+        books,
         receipts: { ...prev.receipts, [key]: receipt },
       };
       return transition(prev, next);

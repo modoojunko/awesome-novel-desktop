@@ -18,8 +18,8 @@
 
 ## 3. 前端与规格退役
 
-- [ ] 3.1 授权选择器改为书级状态、两层；`/auth` 命令与选择器共用同一策略；切线程/新会话/重启状态一致（验证：前端单测 + e2e）
-- [ ] 3.2 授权/升级/硬地板卡按服务端事件显示；失败 409/网络错误不误标为拒绝（验证：卡状态矩阵 + client-sync fixture）
+- [x] 3.1 授权选择器改为书级状态、两层；`/auth` 命令与选择器共用同一策略；切线程/新会话/重启状态一致（验证：前端单测 + e2e）
+- [x] 3.2 授权/升级/硬地板卡按服务端事件显示；失败 409/网络错误不误标为拒绝（验证：卡状态矩阵 + client-sync fixture）
 - [ ] 3.3 更新/退役 `writing-assistant` 旧三档授权 requirement 与 `assistant-chat-ui` 会话级授权 requirement（验证：`openspec validate` + 相关回归）
 - [ ] 3.4 更新 `assistant-tools` 策略元数据 requirement 与相关启动校验（验证：tool contract/registry 测试）
 
