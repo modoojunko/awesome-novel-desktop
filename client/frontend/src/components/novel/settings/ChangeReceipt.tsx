@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useState } from "react";
+import DraftCoveragePrompt from "./DraftCoveragePrompt";
 
 export interface ChangeReceiptState {
   /** 作者视角的改动说明，如「已把吃苦指数从 6 调到 8」。 */
@@ -61,25 +62,31 @@ export function useChangeReceipt(onChange?: (r: ChangeReceiptState | null) => vo
 
 /** 面板脚部渲染的回执行（回执在左、主按钮在右）。 */
 export function ChangeReceiptBar({ receipt }: { receipt: ChangeReceiptState | null }) {
-  if (!receipt) return null;
   return (
-    // role=status + aria-live：这条回执就是「改了知道」本身，读屏也得听得到
-    <span className="receipt" data-od-id="panel-receipt" role="status" aria-live="polite">
-      {/* 长回执单行截断（脚部不许折行，见 book.css），全文走 title 悬浮可读 */}
-      <span className="rt" title={receipt.text}>
-        {receipt.text}
-      </span>
-      <button
-        type="button"
-        className="undo"
-        data-od-id="panel-undo"
-        onClick={() => void receipt.undo()}
-        title="回到这次改动之前"
-        aria-label={`撤销：${receipt.text}`}
-      >
-        撤销
-      </button>
-    </span>
+    <>
+      {receipt && (
+        // role=status + aria-live：这条回执就是「改了知道」本身，读屏也得听得到
+        <span className="receipt" data-od-id="panel-receipt" role="status" aria-live="polite">
+          {/* 长回执单行截断（脚部不许折行，见 book.css），全文走 title 悬浮可读 */}
+          <span className="rt" title={receipt.text}>
+            {receipt.text}
+          </span>
+          <button
+            type="button"
+            className="undo"
+            data-od-id="panel-undo"
+            onClick={() => void receipt.undo()}
+            title="回到这次改动之前"
+            aria-label={`撤销：${receipt.text}`}
+          >
+            撤销
+          </button>
+        </span>
+      )}
+      {/* 4.2/4.4：未保存草稿快照只在页面挂载期；不提供第二个“撤销助手这次更新”
+          （那是 Aui2Dock write.effect 回执卡的独立动作）。 */}
+      <DraftCoveragePrompt />
+    </>
   );
 }
 

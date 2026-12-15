@@ -8,6 +8,8 @@ import OutlineTree from "@/components/novel/workbench/OutlineTree";
 import VolumeWorkspace, { type VolumeRailData } from "@/components/novel/workbench/VolumeWorkspace";
 import ChapterWorkspace from "@/components/novel/workbench/ChapterWorkspace";
 import SettingsView from "@/components/novel/workbench/SettingsView";
+import DraftCoveragePrompt from "@/components/novel/settings/DraftCoveragePrompt";
+import { clearAllLocalDraftSnapshots } from "@/lib/localDraftSnapshots";
 import PreviewView from "@/components/novel/workbench/PreviewView";
 import ManuscriptDownloadModal from "@/components/novel/workbench/ManuscriptDownloadModal";
 import type { RailChapterData } from "@/components/novel/workbench/railData";
@@ -227,6 +229,12 @@ export default function NovelWorkspace() {
   const [chatStreaming, setChatStreaming] = useState(false);
   const chatStreamingRef = useRef(false);
   const [settingsPanel, setSettingsPanel] = useState<string | undefined>(undefined);
+  // 4.2：本地 dirty 草稿只属于当前页面挂载期——切页/切书/离开工作台即丢，
+  // 不跨视图保留旧“载入我的未保存草稿”动作。各 hook 卸载时也会清自己的 owner。
+  useEffect(() => {
+    clearAllLocalDraftSnapshots();
+  }, [view, projectId, chapterRef, volumeSelId, settingsPanel]);
+  useEffect(() => () => clearAllLocalDraftSnapshots(), []);
   // 窄屏抽屉开关（步⑤：≤840px 时右栏变抽屉，FAB 唤出；桌面恒开）
   const [assistantOpen, setAssistantOpen] = useState(true); // 桌面恒开；窄屏由 sync 纠正
   const [assistantNarrow, setAssistantNarrow] = useState(false);
@@ -1615,6 +1623,7 @@ export default function NovelWorkspace() {
           onOpenWriterProfile={() => setShowProfile(true)}
         />
       )}
+      {view !== "advanced-settings" && <DraftCoveragePrompt />}
       {/* 预览：三栏阅读器（preview-reader，c-preview-reader） */}
       {view === "archives" && (
         <PreviewView

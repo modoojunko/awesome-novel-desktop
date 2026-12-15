@@ -7,6 +7,11 @@ import {
   FieldNotVisibleError,
   useAssistantFieldFill,
 } from "@/hooks/useAssistantFieldFill";
+import {
+  clearAllLocalDraftSnapshots,
+  getLocalDraftSnapshotState,
+  loadLocalDraftSnapshot,
+} from "@/lib/localDraftSnapshots";
 
 function motion(reduced: boolean) {
   vi.stubGlobal("matchMedia", (q: string) => ({
@@ -21,7 +26,10 @@ function motion(reduced: boolean) {
   }));
 }
 
-beforeEach(() => motion(true));
+beforeEach(() => {
+  motion(true);
+  clearAllLocalDraftSnapshots();
+});
 afterEach(() => {
   vi.unstubAllGlobals();
   document.body.innerHTML = "";
@@ -304,10 +312,11 @@ describe("useAssistantFieldFill · 自动授权写不抢聚焦字段", () => {
   });
 });
 
-describe("useAssistantFieldFill · 自动授权写不抢有未保存编辑的字段", () => {
-  it("source=auto 且字段 dirty：跳过；显式采纳照常", async () => {
+describe("useAssistantFieldFill · dirty 字段覆盖先快照（4.2/4.4）", () => {
+  it("source=auto 且字段 dirty：允许覆盖并保存，草稿快照可只回表单、不再次保存", async () => {
     motion(true);
     const save = vi.fn().mockResolvedValue(undefined);
+    let baseline = "原值";
     const form = { current: { synopsis: "作家正在改" } as Record<string, unknown> };
     const el = document.createElement("div");
     Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
@@ -319,32 +328,40 @@ describe("useAssistantFieldFill · 自动授权写不抢有未保存编辑的字
         write: (patch) => {
           form.current = { ...form.current, ...patch };
         },
-        saveFields: save,
+        saveFields: async (fields) => {
+          baseline = String(fields.synopsis);
+          await save(fields);
+        },
         resolveElement: () => el,
-        isFieldDirty: () => true,
+        isFieldDirty: () => form.current.synopsis !== baseline,
       }),
     );
-    await expect(
-      result.current.applyPatchVisible(
-        { synopsis: "自动写" },
-        { receipt: "x", source: "auto" },
-      ),
-    ).rejects.toBeInstanceOf(AutoWriteSkippedError);
-    expect(save).not.toHaveBeenCalled();
-
     await act(async () => {
       await result.current.applyPatchVisible(
-        { synopsis: "采纳写" },
-        { receipt: "已写进。", source: "adopt" },
+        { synopsis: "自动写" },
+        { receipt: "写进简介。", label: "简介", source: "auto" },
       );
     });
-    expect(form.current.synopsis).toBe("采纳写");
-    expect(save).toHaveBeenCalledWith({ synopsis: "采纳写" });
+    expect(form.current.synopsis).toBe("自动写");
+    expect(save).toHaveBeenCalledWith({ synopsis: "自动写" });
+    const snapshot = getLocalDraftSnapshotState().entries[0]!;
+    expect(snapshot.fields).toEqual(["synopsis"]);
+    expect(snapshot.prompt).toContain("助手已更新「简介」");
+    expect(snapshot.prompt).toContain("你没保存的草稿已在本页保留");
+    expect(snapshot.helper).toContain("只把草稿放回表单");
+
+    expect(loadLocalDraftSnapshot(snapshot.id)).toBe(true);
+    expect(form.current.synopsis).toBe("作家正在改");
+    expect(save).toHaveBeenCalledTimes(1); // 载入草稿没有第二次保存/请求
+    expect(form.current.synopsis !== baseline).toBe(true); // 仍是 dirty
+    expect(getLocalDraftSnapshotState().notice?.text).toBe(
+      "已载入你的未保存草稿（还没有保存）。",
+    );
   });
 });
 
-describe("useAssistantFieldFill · 自动写按字段让位（同批不整批放弃）", () => {
-  it("一脏一净：净字段照常落入并保存，脏字段不动，回执点名", async () => {
+describe("useAssistantFieldFill · 一批里只 snapshot 被覆盖的 dirty 字段", () => {
+  it("dirty 字段也照常被覆盖保存；快照只含 dirty 字段，干净字段不重复", async () => {
     motion(true);
     const save = vi.fn().mockResolvedValue(undefined);
     const record = vi.fn();
@@ -372,19 +389,19 @@ describe("useAssistantFieldFill · 自动写按字段让位（同批不整批放
       }),
     );
 
-    let receipt = "";
     await act(async () => {
-      receipt = await result.current.applyPatchVisible(
+      await result.current.applyPatchVisible(
         { summary: "AI 概要", challenge: "AI 挑战" },
-        { receipt: "已写进章纲并保存。", source: "auto" },
+        { receipt: "已写进章纲并保存。", source: "auto", label: "章纲" },
       );
     });
 
-    expect(form.current.summary).toBe("作家在改");
+    expect(form.current.summary).toBe("AI 概要");
     expect(form.current.challenge).toBe("AI 挑战");
-    expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith({ challenge: "AI 挑战" });
-    expect(receipt).toContain("另有 1 格你正在改");
-    expect(record).toHaveBeenCalledWith(receipt, expect.any(Function));
+    expect(save).toHaveBeenCalledWith({ summary: "AI 概要", challenge: "AI 挑战" });
+    const snap = getLocalDraftSnapshotState().entries[0]!;
+    expect(snap.fields).toEqual(["summary"]);
+    expect(snap.helper).toContain("不会撤销助手已写入的内容");
+    expect(record).not.toHaveBeenCalled();
   });
 });

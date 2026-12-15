@@ -116,6 +116,7 @@ import {
   loadPersistedWriteEffects,
   savePersistedWriteEffects,
 } from "@/lib/assistantSync/assistantSyncEffectStorage";
+import { captureLocalDraftSnapshotBeforeUndo } from "@/lib/localDraftSnapshots";
 import {
   AUTH_NEXT_RUN_NOTICE,
   AUTH_TIER_OPTIONS,
@@ -1211,7 +1212,12 @@ function WriteEffectCard({ data }: { data: ChatWriteEffectCardData; id?: string 
     }
     setBusy(true);
     setError(null);
+    // 4.4：撤销前若表单还有 dirty（含已载入草稿），先按同一规则抓一次
+    // 本地内存快照；实际恢复服务端 before 仍由 undo_effect 版本保护决定。
     try {
+      captureLocalDraftSnapshotBeforeUndo(
+        `${writeEffectEntityLabel(data.entityType)} · ${data.fieldPath}`,
+      );
       const receipt = await ctx.postCommand(
         buildUndoEffectCommand(data.effectId, data.versionAfter),
       );

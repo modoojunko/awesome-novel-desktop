@@ -5,6 +5,11 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import {
+  clearLocalDraftSnapshotsForOwner,
+  pushLocalDraftSnapshot,
+  registerLocalDraftCapture,
+} from "@/lib/localDraftSnapshots";
+import {
   FieldFillSpec,
   FillAbortedError,
   animateNumber,
@@ -65,6 +70,8 @@ function defaultResolve(field: string): Element | null {
   return document.querySelector(`[data-ai-field="${field}"]`);
 }
 
+let nextDraftOwnerId = 0;
+
 export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
   const specsRef = useRef(options.specs);
   const readRef = useRef(options.read);
@@ -73,6 +80,12 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
   const recordRef = useRef(options.record);
   const resolveRef = useRef(options.resolveElement ?? defaultResolve);
   const dirtyRef = useRef(options.isFieldDirty);
+  const ownerIdRef = useRef<string | null>(null);
+  if (!ownerIdRef.current) {
+    nextDraftOwnerId += 1;
+    ownerIdRef.current = `assistant-fill-${nextDraftOwnerId}`;
+  }
+  const ownerId = ownerIdRef.current;
   specsRef.current = options.specs;
   readRef.current = options.read;
   writeRef.current = options.write;
@@ -96,10 +109,41 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
   }, []);
 
   useEffect(() => {
+    // 页面卸载/切页/切书：本地草稿快照和“载入我的未保存草稿”立即消失。
+    return () => clearLocalDraftSnapshotsForOwner(ownerId);
+  }, [ownerId]);
+
+  useEffect(() => {
+    clearLocalDraftSnapshotsForOwner(ownerId);
     generationRef.current += 1;
     abortRef.current?.abort();
     chainRef.current = Promise.resolve();
-  }, [options.resetKey]);
+  }, [options.resetKey, ownerId]);
+
+  useEffect(() => {
+    // 4.4：undo_effect 前宿主可调用 capture：读所有当前 dirty 字段，restore 只
+    // write 回表单、不 save。hook 卸载/切页后注册随 cleanup 删除。
+    return registerLocalDraftCapture(ownerId, (label) => {
+      const current = readRef.current();
+      const dirtyFields = Object.keys(specsRef.current).filter(
+        (field) => dirtyRef.current?.(field) === true,
+      );
+      if (dirtyFields.length === 0) return null;
+      const values: Record<string, unknown> = {};
+      for (const field of dirtyFields) {
+        const value = current[field];
+        values[field] = value && typeof value === "object"
+          ? (JSON.parse(JSON.stringify(value)) as unknown)
+          : value;
+      }
+      return {
+        fields: dirtyFields,
+        restore: () => {
+          if (mountedRef.current) writeRef.current(values);
+        },
+      };
+    });
+  }, [ownerId]);
 
   const runApply = useCallback(
     async (patch: Record<string, unknown>, meta: ApplyMeta): Promise<string> => {
@@ -118,20 +162,24 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
       // 整批放弃会让同批其它字段的落库结果被作家下一次保存静默改回去。
       const skipped: string[] = [];
       const fillFields: string[] = [];
+      const dirtyFields: string[] = [];
       for (const field of fields) {
         const el = resolveRef.current(field);
-        if (
-          meta.source === "auto" &&
-          ((el &&
-            (el === document.activeElement || el.contains(document.activeElement))) ||
-            dirtyRef.current?.(field))
-        ) {
+        const dirty = dirtyRef.current?.(field) === true;
+        const focused = Boolean(
+          el &&
+            (el === document.activeElement || el.contains(document.activeElement)),
+        );
+        // 4.2：dirty 字段不再让位（覆盖被允许），但稍后先快照再应用。
+        // 仅“聚焦但尚无未保存编辑”保留旧的不抢焦点保护。
+        if (meta.source === "auto" && focused && !dirty) {
           skipped.push(field);
           continue;
         }
         // 可见性：折叠先展开、视口外先滚入；仍不可见按不可见回退（调用方 catch）
         if (!ensureVisible(el)) throw new FieldNotVisibleError(field);
         fillFields.push(field);
+        if (dirty) dirtyFields.push(field);
       }
       if (fillFields.length === 0) {
         throw new AutoWriteSkippedError(skipped[0] ?? "");
@@ -164,6 +212,27 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
       };
       const before: Record<string, unknown> = {};
       for (const field of fillFields) before[field] = readRef.current()[field];
+      // 4.2/4.4：在任何表单写入/保存发生之前，把将被替换的 local dirty 值
+      // 捕获到仅内存的页面挂载期快照（不落 localStorage/server/queue/backup）。
+      const dirtyBefore: Record<string, unknown> = {};
+      for (const field of dirtyFields) {
+        const value = before[field];
+        dirtyBefore[field] = value && typeof value === "object"
+          ? (JSON.parse(JSON.stringify(value)) as unknown)
+          : value;
+      }
+      if (dirtyFields.length > 0) {
+        const label = meta.label?.trim() || dirtyFields.join("、");
+        pushLocalDraftSnapshot({
+          ownerId,
+          fields: dirtyFields,
+          prompt: `助手已更新「${label}」。你没保存的草稿已在本页保留。`,
+          // 只回表单、不保存：restore 只写 writeRef（不调 saveFields / API）。
+          restore: () => {
+            if (mountedRef.current) writeRef.current(dirtyBefore);
+          },
+        });
+      }
 
       const generation = generationAtStart;
       const controller = new AbortController();
@@ -204,11 +273,13 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
         // 填入的字段——跳过的字段不能带进保存，否则会覆盖作家正在改的内容。
         writeRef.current(effectivePatch);
         await saveRef.current(effectivePatch);
-        const finalBefore = Object.fromEntries(fillFields.map((f) => [f, before[f]]));
-        recordRef.current?.(recordText, async () => {
-          writeRef.current(finalBefore);
-          await saveRef.current(finalBefore);
-        });
+        if (dirtyFields.length === 0) {
+          const finalBefore = Object.fromEntries(fillFields.map((f) => [f, before[f]]));
+          recordRef.current?.(recordText, async () => {
+            writeRef.current(finalBefore);
+            await saveRef.current(finalBefore);
+          });
+        }
         announce(meta.announce ?? recordText);
         return receiptText;
       } finally {
