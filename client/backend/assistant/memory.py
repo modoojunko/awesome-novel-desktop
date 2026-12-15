@@ -36,6 +36,42 @@ from models.assistant import BookAgentMemory, BookDecision
 MEMORY_CHAR_BUDGET = 800
 DECISION_CHAR_BUDGET = 1200
 DECISION_INDEX_BUDGET = 600  # 索引行预算（日期+首句一行约 40 字 ≈ 15 条）
+MAX_MEMORY_CONTENT_LENGTH = 2000
+
+# 书级记忆的分类（c-agent-kb-memory 3.1）：
+#   writing_rule —— 已确认的写作规则，正文生成 + 助手对话都注入
+#   decision     —— 只用于对话的项目决定（book_decisions 文件档案仍是另一来源）
+#   note         —— 只用于对话的笔记（旧库搬迁默认；历史数据绝不自动进正文）
+MEMORY_KIND_WRITING_RULE = "writing_rule"
+MEMORY_KIND_DECISION = "decision"
+MEMORY_KIND_NOTE = "note"
+MEMORY_KINDS = (MEMORY_KIND_WRITING_RULE, MEMORY_KIND_DECISION, MEMORY_KIND_NOTE)
+#: 共享写作规矩段的固定标题（正文与助手对话必须逐字同源）。
+WRITING_RULES_HEADER = "── 本书写作规矩（作者已确认）──"
+#: 卡片/回执定位的主管理入口（4.x UI 实装前先由服务端文案定位）。
+MEMORY_MANAGEMENT_LABEL = "每本书 → 设定 → 写作记忆"
+
+
+def normalize_memory_kind(kind: str | None) -> str:
+    """写入时校验分类；旧行/缺失（NULL/空）一律按 note 读，不自动成规矩。"""
+    value = str(kind or "").strip()
+    if value not in MEMORY_KINDS:
+        raise ValueError(f"未知记忆分类: {kind!r}（可选: {', '.join(MEMORY_KINDS)}）")
+    return value
+
+
+def memory_kind(row: object) -> str:
+    """读侧归一：旧库缺列/空值默认 note（绝不默认 writing_rule）。"""
+    value = str(getattr(row, "kind", "") or "").strip()
+    return value if value in MEMORY_KINDS else MEMORY_KIND_NOTE
+
+
+def is_memory_effective(row: object) -> bool:
+    """未被软清除且未被单条停用＝当前有效。"""
+    return (
+        getattr(row, "cleared_at", None) is None
+        and getattr(row, "disabled_at", None) is None
+    )
 
 
 def _now() -> str:
@@ -47,14 +83,32 @@ def _new_id() -> str:
     return uuid.uuid4().hex
 
 
-async def list_memories(db: AsyncSession, novel_id: str) -> list[BookAgentMemory]:
-    """该书全部 agent 记忆（按更新时间新→旧）。"""
-    rows = await db.execute(
-        select(BookAgentMemory)
-        .where(BookAgentMemory.novel_id == novel_id)
-        .order_by(BookAgentMemory.updated_at.desc())
-    )
-    return list(rows.scalars())
+async def list_memories(
+    db: AsyncSession,
+    novel_id: str,
+    *,
+    include_inactive: bool = False,
+    kind: str | None = None,
+) -> list[BookAgentMemory]:
+    """该书记忆（按更新时间新→旧）。
+
+    默认只返回有效条目（未 cleared_at 且未停用）——工具召回/注入都用此口径，
+    不能说已清除/停用的记忆还生效。管理面可传 ``include_inactive=True`` 看
+    全量审计；``kind`` 过滤按读侧归一（旧 NULL kind = note）。
+    """
+    stmt = select(BookAgentMemory).where(BookAgentMemory.novel_id == novel_id)
+    if not include_inactive:
+        stmt = stmt.where(
+            BookAgentMemory.cleared_at.is_(None),
+            BookAgentMemory.disabled_at.is_(None),
+        )
+    rows = list((await db.execute(
+        stmt.order_by(BookAgentMemory.updated_at.desc())
+    )).scalars())
+    if kind is not None:
+        want = str(kind)
+        rows = [r for r in rows if memory_kind(r) == want]
+    return rows
 
 
 async def list_decisions(novel_id: str) -> list[DecisionRow]:
@@ -109,12 +163,30 @@ def _read_decisions(novel_id: str) -> list[DecisionRow]:
 
 
 async def upsert_memory(
-    db: AsyncSession, novel_id: str, content: str, memory_id: str | None = None
+    db: AsyncSession,
+    novel_id: str,
+    content: str,
+    memory_id: str | None = None,
+    *,
+    kind: str | None = None,
+    commit: bool = True,
+    source_message_id: str | None = None,
+    source_interaction_id: str | None = None,
+    consent_kind: str | None = None,
 ) -> BookAgentMemory:
-    """增/改一条 agent 记忆（带 id 即改；内容剥空白，空内容拒绝）。"""
+    """增/改一条书级记忆（写协议入口；内容剥空白，空/超长拒绝）。
+
+    - 新建不传 ``kind`` 默认 ``note``（只用于对话，绝不默认 writing_rule）。
+    - 带 id 更新：``kind=None`` 保留原分类；显式传 kind 才改分类。
+    - ``source_message_id`` / ``source_interaction_id`` / ``consent_kind`` 是
+      服务端记录的来源证据（只有 3.2 的校验通过路径才会写 writing_rule）。
+    - ``commit=False`` 供调用方把记忆写入与交互/证据事件放进同一事务。
+    """
     text = (content or "").strip()
     if not text:
         raise ValueError("记忆内容不能为空")
+    if len(text) > MAX_MEMORY_CONTENT_LENGTH:
+        raise ValueError(f"记忆内容过长（最多 {MAX_MEMORY_CONTENT_LENGTH} 字）")
     row: BookAgentMemory | None = None
     if memory_id:
         found = await db.execute(
@@ -124,18 +196,36 @@ async def upsert_memory(
             )
         )
         row = found.scalars().first()
+    now = _now()
     if row is None:
+        chosen = normalize_memory_kind(kind if kind is not None else MEMORY_KIND_NOTE)
         row = BookAgentMemory(
-            id=_new_id(), novel_id=novel_id, content=text, created_at=_now()
+            id=_new_id(), novel_id=novel_id, content=text, kind=chosen,
+            created_at=now, updated_at=now,
         )
         db.add(row)
-    row.content = text
-    row.updated_at = _now()
-    await db.commit()
+    else:
+        if kind is not None:
+            row.kind = normalize_memory_kind(kind)
+        row.content = text
+        row.updated_at = now
+    if source_message_id is not None:
+        row.source_message_id = source_message_id
+    if source_interaction_id is not None:
+        row.source_interaction_id = source_interaction_id
+    if consent_kind is not None:
+        row.consent_kind = consent_kind
+    if commit:
+        await db.commit()
+        await db.refresh(row)
+    else:
+        await db.flush()
     return row
 
 
-async def delete_memory(db: AsyncSession, novel_id: str, memory_id: str) -> bool:
+async def delete_memory(
+    db: AsyncSession, novel_id: str, memory_id: str, *, commit: bool = True
+) -> bool:
     """删一条 agent 记忆（id 不存在或非本书＝False，工具层回人话）。"""
     result = await db.execute(
         sa_delete(BookAgentMemory).where(
@@ -143,8 +233,36 @@ async def delete_memory(db: AsyncSession, novel_id: str, memory_id: str) -> bool
             BookAgentMemory.novel_id == novel_id,
         )
     )
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return bool(result.rowcount)
+
+
+async def set_memory_disabled(
+    db: AsyncSession, novel_id: str, memory_id: str, *,
+    disabled: bool = True, commit: bool = True,
+) -> BookAgentMemory | None:
+    """逐条停用/恢复（停用立即影响后续注入；不删除审计行）。"""
+    row = (
+        await db.execute(
+            select(BookAgentMemory).where(
+                BookAgentMemory.id == memory_id,
+                BookAgentMemory.novel_id == novel_id,
+            )
+        )
+    ).scalars().first()
+    if row is None:
+        return None
+    row.disabled_at = datetime.now() if disabled else None
+    row.updated_at = _now()
+    if commit:
+        await db.commit()
+        await db.refresh(row)
+    else:
+        await db.flush()
+    return row
 
 
 async def add_decision(novel_id: str, decision: str, reason: str = "") -> DecisionRow:
@@ -191,26 +309,75 @@ async def delete_book_memory(
         pass
 
 
-def render_memory_section(
-    memories: list[BookAgentMemory], decisions: list[DecisionRow]
-) -> str:
-    """书级记忆段（注入 L1；纯函数——容量护栏可单测）。
+def render_writing_rules_section(memories: list[BookAgentMemory]) -> str:
+    """正文与助手共用写作规矩段（唯一渲染入口）。
 
-    记忆按预算逐条保留（新→旧）；决策分层（c-agent-decision-archive）：预算内
-    最近决策全文→更早决策降级「[日期] 一句话」索引行（索引自身预算封顶）→仍
-    超限的以尾注告知在档总数——**不静默丢弃**（旧截断行为退役：半年前的决定
-    不再被预算挤掉，agent 按索引/召回工具可取回全文）。两源皆空返回空串。
+    只取 *有效*（未清除/未停用）且 kind==writing_rule 的已确认规则；note、
+    decision、book_decisions 与未确认提案（尚在 agent_interactions）永不进入。
+    空规则返回空串——无规则时正文提示词逐字不变。
     """
     lines: list[str] = []
     used = 0
-    for m in memories:
-        text = (m.content or "").strip()
+    for m in memories or []:
+        if memory_kind(m) != MEMORY_KIND_WRITING_RULE:
+            continue
+        if not is_memory_effective(m):
+            continue
+        text = (getattr(m, "content", "") or "").strip()
         if not text:
             continue
         if used + len(text) > MEMORY_CHAR_BUDGET and lines:
             break
         lines.append(f"- {text}")
         used += len(text)
+    if not lines:
+        return ""
+    return WRITING_RULES_HEADER + "\n" + "\n".join(lines)
+
+
+def _render_conversation_only_notes(
+    memories: list[BookAgentMemory], kind: str,
+) -> list[str]:
+    """只用于助手对话的记忆块（note/decision）；有效条目按预算新→旧。"""
+    lines: list[str] = []
+    used = 0
+    for m in memories or []:
+        if memory_kind(m) != kind or not is_memory_effective(m):
+            continue
+        text = (getattr(m, "content", "") or "").strip()
+        if not text:
+            continue
+        if used + len(text) > MEMORY_CHAR_BUDGET and lines:
+            break
+        lines.append(f"- {text}")
+        used += len(text)
+    return lines
+
+
+def render_memory_section(
+    memories: list[BookAgentMemory], decisions: list[DecisionRow]
+) -> str:
+    """书级记忆段（助手对话注入；纯函数——容量护栏可单测）。
+
+    3.1 分类边界：有效 writing_rule 与 note/decision 都供助手读（写作规矩段
+    与正文同源于 render_writing_rules_section）；note/decision 与书稿、决策
+    档案只用于助手，不进正文。决策分层（c-agent-decision-archive）：预算内最近
+    决策全文→更早决策降级索引→尾注总数——不静默丢弃。全部无效/无内容空串。
+    """
+    block_parts: list[str] = []
+    rules_text = render_writing_rules_section(memories)
+    if rules_text:
+        block_parts.append(rules_text)
+    note_lines = _render_conversation_only_notes(memories, MEMORY_KIND_NOTE)
+    if note_lines:
+        block_parts.append("笔记（只用于对话，不进正文）：\n" + "\n".join(note_lines))
+    decision_memory_lines = _render_conversation_only_notes(
+        memories, MEMORY_KIND_DECISION
+    )
+    if decision_memory_lines:
+        block_parts.append(
+            "项目决定记忆（只用于对话，不进正文）：\n" + "\n".join(decision_memory_lines)
+        )
 
     decision_lines: list[str] = []
     used = 0
@@ -241,30 +408,30 @@ def render_memory_section(
     indexed = len(index_lines)
     older = len(archive) - indexed
 
-    if not lines and not decision_lines and not index_lines:
-        return ""
-    parts: list[str] = ["── 这本书我们定下的规矩与决定 ──"]
-    if lines:
-        parts.append("写作规矩（我记下的）：")
-        parts.extend(lines)
     if decision_lines:
-        parts.append("项目决定（旧的也在档，可随时查）：")
-        parts.extend(decision_lines)
+        block_parts.append("项目决定（旧的也在档，可随时查）：\n" + "\n".join(decision_lines))
     if index_lines:
-        parts.append("更早的决定（索引）：")
-        parts.extend(index_lines)
+        block_parts.append("更早的决定（索引）：\n" + "\n".join(index_lines))
     if older > 0:
-        parts.append(
+        block_parts.append(
             f"（另有 {older} 条更早的决定在档——作家提起旧决定时用 recall_decisions 查。）"
         )
-    return "\n".join(parts)
+    if not block_parts:
+        return ""
+    return "── 这本书我们定下的规矩与决定 ──\n" + "\n\n".join(block_parts)
 
 
 async def load_book_memory_section(db: AsyncSession, novel_id: str) -> str:
-    """按书装载记忆段（注入与工具读同源；空书空串）。"""
+    """按书装载助手记忆段（注入与工具读同源；已清除/停用不注入；空书空串）。"""
     memories = await list_memories(db, novel_id)
     decisions = await list_decisions(novel_id)
     return render_memory_section(memories, decisions)
+
+
+async def load_writing_rules_section(db: AsyncSession, novel_id: str) -> str:
+    """正文生成用：只装载有效、已确认的 writing_rule；绝不包含 note/decision。"""
+    memories = await list_memories(db, novel_id, kind=MEMORY_KIND_WRITING_RULE)
+    return render_writing_rules_section(memories)
 
 
 async def migrate_book_decisions() -> dict[str, int]:

@@ -59,7 +59,9 @@ INTERACTION_FIELDS = (
     "superseded_by_id", "revision",
 )
 MEMORY_FIELDS = (
-    "id", "content", "kind", "cleared_at", "created_at", "updated_at",
+    "id", "content", "kind", "cleared_at", "disabled_at",
+    "source_message_id", "source_interaction_id", "consent_kind",
+    "created_at", "updated_at",
 )
 DECISION_FIELDS = ("id", "decision", "reason", "created_at")
 

@@ -243,7 +243,8 @@ def test_create_all_ddl_fills_missing_new_columns_with_server_defaults(tmp_path)
             "source_state", "resolved_source_version"} <= {
         c["name"] for c in inspector.get_columns("kb_book_entries")
     }
-    assert {"kind", "cleared_at"} <= {
+    assert {"kind", "cleared_at", "disabled_at", "source_message_id",
+            "source_interaction_id", "consent_kind"} <= {
         c["name"] for c in inspector.get_columns("book_agent_memory")
     }
     assert "cleared_at" in {
@@ -289,6 +290,20 @@ def test_carry_old_db_missing_new_columns_uses_semantic_defaults(sandbox):
     mem_fills = _entry(rep, "book_agent_memory")["server_default_fills"]
     assert {"column": "kind", "value": "note", "rows": 3} in mem_fills
     assert all(f["column"] != "cleared_at" for f in mem_fills)  # 可空、默认 NULL
+    # 3.1/3.2 的停用/来源证据列也须在旧库搬运后存在且默认 NULL
+    con_mem = sqlite3.connect(f"file:{active}?mode=ro", uri=True)
+    try:
+        mem_cols = {
+            row[1] for row in con_mem.execute("PRAGMA table_info(book_agent_memory)")
+        }
+        assert {"disabled_at", "source_message_id", "source_interaction_id",
+                "consent_kind"} <= mem_cols
+        assert con_mem.execute(
+            "SELECT disabled_at, source_message_id, source_interaction_id, consent_kind"
+            " FROM book_agent_memory WHERE id='m1'"
+        ).fetchone() == (None, None, None, None)
+    finally:
+        con_mem.close()
     kb_fills = {f["column"]: f for f in _entry(rep, "kb_book_entries")["server_default_fills"]}
     assert kb_fills["source_version"] == {
         "column": "source_version", "value": "0", "rows": 3}

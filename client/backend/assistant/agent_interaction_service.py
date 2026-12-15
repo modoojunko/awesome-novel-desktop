@@ -1008,6 +1008,15 @@ async def approve_interaction(
         previous_status=STATUS_PENDING,
         now=ts,
     )
+    if interaction.kind == KIND_WRITING_RULE_CONFIRM and interaction.novel_id:
+        # 3.2：作者确认（含改后确认）终稿 → 同事务写 writing_rule memory；
+        # 只影响后续 run/生成。幂等：终态重试不会走到这里，重复调用由
+        # source_interaction_id 去重（见 memory_consent_service）。
+        from assistant import memory_consent_service
+
+        await memory_consent_service.apply_approved_writing_rule(
+            db, interaction, now=ts
+        )
     return InteractionResult(
         interaction=interaction,
         applied=True,
@@ -1575,7 +1584,7 @@ async def command_approve_interaction(
     payload = _command_payload(interaction_id, revision, final_text)
 
     async def _op(_interaction: AgentInteraction) -> InteractionResult:
-        return await approve_interaction(
+        result = await approve_interaction(
             db,
             interaction_id,
             user_id=user_id,
@@ -1583,6 +1592,15 @@ async def command_approve_interaction(
             expected_revision=revision,
             now=now,
         )
+        if result.applied and result.interaction.status == STATUS_APPROVED:
+            # 3.2：同事务写 writing_rule memory（只影响后续 run/生成）。
+            # 延迟导入避免 interaction_service ↔ memory_consent_service 循环。
+            from assistant import memory_consent_service
+
+            await memory_consent_service.apply_approved_writing_rule(
+                db, result.interaction, now=now
+            )
+        return result
 
     return await _execute_interaction_command(
         db,

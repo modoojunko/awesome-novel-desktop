@@ -137,6 +137,12 @@ class BookAgentMemory(Base):
     )
     # 软清除水位（NULL＝未清空）；旧库缺列搬入后为 NULL
     cleared_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 单条停用（NULL＝有效）；停用/已清除的条目都不再注入，不删除审计
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 来源/证据：作者消息明确“记住/记下”直写，或 UI 确认交互终态 approved。
+    source_message_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_interaction_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    consent_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     updated_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")

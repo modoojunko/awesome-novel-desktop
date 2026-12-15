@@ -1574,7 +1574,9 @@ async def _handle_interaction(ctx: CommandContext) -> dict[str, Any]:
             now=ctx.now,
         )
     elif command_type == COMMAND_INTERACTION_APPROVE:
-        result = await interaction_service.approve_interaction(
+        from assistant import memory_consent_service
+
+        result, memory_row = await memory_consent_service.approve_interaction_with_memory(
             ctx.db,
             interaction_id,
             user_id=ctx.user_id,
@@ -1600,7 +1602,16 @@ async def _handle_interaction(ctx: CommandContext) -> dict[str, Any]:
         )
     # 与既有 interaction command_* 落库的 result_json 保持同一形状，使两条
     # 幂等入口（本 dispatcher 与既有 command_*）可互相重放彼此的记录。
-    return interaction_service._command_result_document(result)
+    document = interaction_service._command_result_document(result)
+    if (
+        command_type == COMMAND_INTERACTION_APPROVE
+        and result.applied
+        and memory_row is not None
+    ):
+        # 作者确认 writing_rule 的终稿 → memory 行 id（后续管理/回执可定位）。
+        document["memory_id"] = memory_row.id
+        document["memory_kind"] = memory_row.kind
+    return document
 
 
 # ── handler：账号生命周期 ───────────────────────────────────────────

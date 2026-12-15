@@ -85,6 +85,9 @@ class ToolContext:
     runtime_step_id: str = ""
     runtime_attempt_id: str | None = None
     runtime_receipt_message_id: str = ""
+    # 本 run 的当前作者消息 id（服务端从会话/请求 request_id 定位后注入，只读）。
+    # 记忆写入用它验证“记住/记下”证据，不能由模型工具参数伪造。
+    runtime_user_message_id: str = ""
     runtime_write_transaction: Callable[..., Awaitable[Any]] | None = None
 
 
@@ -1067,8 +1070,16 @@ async def _read_chapter_versions(ctx: ToolContext, chapter_ref: str = "") -> Too
 # risk_level="high"＝串行保序。
 
 async def _memory_recall(ctx: ToolContext) -> ToolResult:
-    """读本书我记下的全部写作规矩与项目决定（自证口径）。"""
-    from assistant.memory import list_decisions, list_memories
+    """读本书当前有效的书级记忆与项目决定（自证口径：已清除/停用不列）。"""
+    from assistant.memory import (
+        MEMORY_KIND_DECISION,
+        MEMORY_KIND_NOTE,
+        MEMORY_KIND_WRITING_RULE,
+        MEMORY_MANAGEMENT_LABEL,
+        list_decisions,
+        list_memories,
+        memory_kind,
+    )
     from db import async_session
 
     async with async_session() as session:
@@ -1076,35 +1087,134 @@ async def _memory_recall(ctx: ToolContext) -> ToolResult:
     decisions = await list_decisions(ctx.novel_id)
     if not memories and not decisions:
         return ToolResult(ok=True, summary="（这本书我还没记下什么规矩或决定。）")
-    lines = [f"- 记忆：{m.content}" for m in memories]
+    labels = {
+        MEMORY_KIND_WRITING_RULE: "写作规矩（用于正文）",
+        MEMORY_KIND_NOTE: "笔记（只用于对话）",
+        MEMORY_KIND_DECISION: "决定（只用于对话）",
+    }
+    lines = [
+        f"- [{labels.get(memory_kind(m), '笔记（只用于对话）')}] {m.content}"
+        f"（id: {m.id}）"
+        for m in memories
+    ]
     lines += [
-        f"- 决定：{d.decision}" + (f"（理由：{d.reason}）" if d.reason else "")
+        f"- [项目决定] {d.decision}"
+        + (f"（理由：{d.reason}）" if d.reason else "")
         for d in decisions
     ]
-    return ToolResult(ok=True, summary="这本书我记着：\n" + "\n".join(lines[:20]))
+    return ToolResult(
+        ok=True,
+        summary=(
+            "这本书我记着：\n" + "\n".join(lines[:20])
+            + f"\n（可在「{MEMORY_MANAGEMENT_LABEL}」查看、停用或删除。）"
+        ),
+    )
 
 
-async def _memory_remember(ctx: ToolContext, content: str, memory_id: str = "") -> ToolResult:
-    """记/改一条本书写作规矩（透明告知一句随返回摘要给作家）。"""
-    from assistant.memory import upsert_memory
+async def _memory_remember(
+    ctx: ToolContext, content: str, memory_id: str = "",
+    kind: str | None = None, memory_kind: str | None = None,
+    **_ignored: Any,
+) -> ToolResult:
+    """记/改一条书级记忆（3.1 分类 + 3.2 writing_rule 确认/证据协议）。
+
+    note/decision 不打扰式直写（只用于对话）；writing_rule 只有服务端验证到
+    作者当前消息的明确“记住/记下”指令才直写，否则生成待确认卡（不写、不注入、
+    不阻塞 run）。工具参数里自报的同意/证据一律忽略（**_ignored）。
+    """
+    from assistant.memory import (
+        MEMORY_KIND_DECISION,
+        MEMORY_KIND_WRITING_RULE,
+        MEMORY_MANAGEMENT_LABEL,
+    )
+    from assistant.memory import memory_kind as memory_kind_of
+    from assistant.memory_consent_service import MANAGEMENT_ENTRY, remember_memory
     from db import async_session
 
-    async with async_session() as session:
-        row = await upsert_memory(session, ctx.novel_id, content, memory_id or None)
-    verb = "更新了" if memory_id else "记下了"
-    return ToolResult(ok=True, summary=f"{verb}一条规矩：「{row.content[:60]}」。之后我都按这个来。")
+    message_id = str(getattr(ctx, "runtime_user_message_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    if kind is None:
+        kind = memory_kind
+    try:
+        async with async_session() as session:
+            result = await remember_memory(
+                session,
+                user_id=ctx.user_id,
+                novel_id=ctx.novel_id,
+                content=content,
+                kind=kind,
+                memory_id=memory_id or None,
+                message_id=message_id or None,
+                run_id=run_id or None,
+            )
+    except ValueError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+
+    if result.get("outcome") == "pending":
+        interaction = result.get("interaction")
+        iid = str(getattr(interaction, "id", "") or "")
+        return ToolResult(
+            ok=True,
+            summary=(
+                "这条写作规矩需要你确认后才会生效（待确认卡 "
+                f"{iid}；确认前不会写入，也不会进入正文或后续对话）。"
+                f"确认后从下一次生成/下一轮对话起生效；可在「{MEMORY_MANAGEMENT_LABEL}」"
+                "查看、停用或删除。"
+            ),
+            meta={
+                "kind": MEMORY_KIND_WRITING_RULE,
+                "status": "pending",
+                "pending": True,
+                "interaction_id": iid,
+                "management_entry": MANAGEMENT_ENTRY,
+            },
+        )
+
+    row = result.get("memory")
+    row_kind = memory_kind_of(row)
+    is_update = bool(memory_id)
+    if row_kind == MEMORY_KIND_WRITING_RULE:
+        summary = (
+            f"{'更新了' if is_update else '记下了'}一条已确认的写作规矩："
+            f"「{row.content[:60]}」。下一轮对话 / 下一次正文生成起生效；"
+            f"可在「{MEMORY_MANAGEMENT_LABEL}」查看、停用或删除。"
+        )
+    elif row_kind == MEMORY_KIND_DECISION:
+        summary = (
+            f"{'更新了' if is_update else '记下了'}一条决定（只用于对话）："
+            f"「{row.content[:60]}」。可在「{MEMORY_MANAGEMENT_LABEL}」查看。"
+        )
+    else:
+        summary = (
+            f"{'更新了' if is_update else '记下了'}一条笔记（只用于对话，不进正文）："
+            f"「{row.content[:60]}」。可在「{MEMORY_MANAGEMENT_LABEL}」查看。"
+        )
+    return ToolResult(
+        ok=True,
+        summary=summary,
+        meta={
+            "kind": row_kind,
+            "status": "saved",
+            "memory_id": row.id,
+            "entry_id": row.id,
+            "management_entry": MANAGEMENT_ENTRY,
+        },
+    )
 
 
 async def _memory_forget(ctx: ToolContext, memory_id: str) -> ToolResult:
-    """删一条本书写作规矩。"""
-    from assistant.memory import delete_memory
+    """删一条本书记忆。"""
+    from assistant.memory import MEMORY_MANAGEMENT_LABEL, delete_memory
     from db import async_session
 
     async with async_session() as session:
         removed = await delete_memory(session, ctx.novel_id, memory_id)
     if not removed:
-        return ToolResult(ok=False, summary="这条规矩没找到（可能已经删过了）。")
-    return ToolResult(ok=True, summary="好，这条规矩我不再记着了。")
+        return ToolResult(ok=False, summary="这条记忆没找到（可能已经删过了）。")
+    return ToolResult(
+        ok=True,
+        summary=f"好，这条记忆我不再记着了（可在「{MEMORY_MANAGEMENT_LABEL}」查看其它有效条目）。",
+    )
 
 
 async def _memory_decide(ctx: ToolContext, decision: str, reason: str = "") -> ToolResult:
@@ -1175,19 +1285,30 @@ MEMORY_TOOLS: tuple[Tool, ...] = (
             "properties": {
                 "content": {
                     "type": "string",
-                    "description": "要长期记住的写作规矩或特化知识（如：全程第一人称；结尾留钩子）",
+                    "description": "要长期记住的内容（如：全程第一人称；结尾留钩子）",
                 },
                 "memory_id": {
                     "type": "string",
                     "description": "要修改的已有记忆 id（来自 recall；空＝新增）",
                 },
+                "kind": {
+                    "type": "string",
+                    "enum": ["writing_rule", "decision", "note"],
+                    "description": (
+                        "记忆分类：writing_rule＝写作规矩（影响正文，须作者确认或"
+                        "当前作者消息明确记住）；note＝只用于对话的笔记（默认）；"
+                        "decision＝只用于对话的决定"
+                    ),
+                },
             },
             "required": ["content"],
         },
         description=(
-            "作家说「记住……」「以后都……」类要求时，把规矩记到这本书上（增改皆此工具）。"
-            "写入后透明告知一句。只记长期成立的约定（视角/禁忌/手法这类），"
-            "一次性任务指令不进记忆——任务活在当前会话里。"
+            "作家明确要求记住/记下或要沉淀一条写作约定时调用。kind=writing_rule "
+            "会进入正文，必须有服务端验证的作者确认：当前作者消息明确说「记住/记下」"
+            "才可直接写入，否则生成待确认卡（不写、不注入、不阻塞对话）；"
+            "kind=note/decision 只用于助手对话。只记长期成立的约定，"
+            "一次性任务指令不进记忆。成功回执告知可在「设定 › 写作记忆」管理。"
         ),
         fn=_memory_remember,
     ),
@@ -1721,7 +1842,7 @@ def _struct_ok(msg: str):
 
 
 # 书结构总览读工具并入（零内容元数据——agent 不拉全文也能答进度/状态问题）
-from assistant.tools import Tool as _ToolCls  # noqa: E402
+_ToolCls = Tool  # 同模块别名（避免自导入）
 
 
 async def _read_book_structure(ctx: ToolContext) -> ToolResult:

@@ -745,6 +745,12 @@ async def restore_book_assistant(
             continue
         new_id = str(uuid.uuid4())
         try:
+            target_source_message = await _mapped_ref(
+                KIND_MESSAGE, memory.get("source_message_id")
+            )
+            target_source_interaction = await _mapped_ref(
+                KIND_INTERACTION, memory.get("source_interaction_id")
+            )
             kwargs = {
                 "id": new_id,
                 "novel_id": novel_id,
@@ -752,8 +758,12 @@ async def restore_book_assistant(
                 "content": _text(memory.get("content")),
                 "created_at": _text(memory.get("created_at")),
                 "updated_at": _text(memory.get("updated_at")),
+                "source_message_id": target_source_message,
+                "source_interaction_id": target_source_interaction,
+                "consent_kind": memory.get("consent_kind") or None,
             }
             _opt_dt(kwargs, "cleared_at", memory.get("cleared_at"))
+            _opt_dt(kwargs, "disabled_at", memory.get("disabled_at"))
             async with db.begin_nested():
                 db.add(BookAgentMemory(**kwargs))
                 await db.flush()

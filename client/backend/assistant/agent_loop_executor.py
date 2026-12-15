@@ -1035,6 +1035,7 @@ class _RunLoopExecution:
                 thread=ctx.thread_key,
                 page_unsaved=tuple(unsaved),
                 page_prose=page_prose,
+                runtime_user_message_id=current_message_id,
             )
             # 2.5：工具在 runtime 下经此入口用同一个 lease/fence 校验过的短事务
             # 完成业务写 + effect + 回执；旧 router 不注入 callback。

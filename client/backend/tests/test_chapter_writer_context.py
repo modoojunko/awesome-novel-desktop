@@ -10,6 +10,7 @@
 """
 
 import asyncio
+import datetime
 import os
 import re
 import tempfile
@@ -581,5 +582,82 @@ def test_build_context_word_target_from_chapter():
         ctx = await build_chapter_context(project.root_path, ref1, "暗流")
         assert ctx.word_target == 1800
         assert "写故事至少 1800 字" in ctx.to_user_material()
+
+    _run_async(_run())
+
+
+def test_build_context_writing_rules_only_confirmed_and_effective():
+    """c-agent-kb-memory 3.1：正文只注入有效 writing_rule，note/decision 不进。"""
+
+    async def _run():
+        from assistant import memory
+
+        project = await _new_project("cwc_memory_kind")
+        ref = await _make_chapter(project, 1, {"title": "记忆边界章"})
+        async with async_session() as session:
+            await memory.upsert_memory(
+                session, project.id, "RULE 正文第一人称", kind="writing_rule"
+            )
+            await memory.upsert_memory(
+                session, project.id, "NOTE 只给助手", kind="note"
+            )
+            await memory.upsert_memory(
+                session, project.id, "DECISION 只给助手", kind="decision"
+            )
+            cleared = await memory.upsert_memory(
+                session, project.id, "CLEARED 已清不进正文", kind="writing_rule"
+            )
+            cleared.cleared_at = datetime.datetime.now()
+            disabled = await memory.upsert_memory(
+                session, project.id, "DISABLED 停用不进正文", kind="writing_rule"
+            )
+            await memory.set_memory_disabled(
+                session, project.id, disabled.id, disabled=True
+            )
+            await session.commit()
+            assistant_section = await memory.load_book_memory_section(
+                session, project.id
+            )
+            assert "NOTE 只给助手" in assistant_section
+            assert "DECISION 只给助手" in assistant_section
+            assert "CLEARED 已清不进正文" not in assistant_section
+            assert "DISABLED 停用不进正文" not in assistant_section
+
+        ctx = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        prompt = ctx.to_user_material()
+        assert "RULE 正文第一人称" in prompt
+        assert "NOTE 只给助手" not in prompt
+        assert "DECISION 只给助手" not in prompt
+        assert "CLEARED 已清不进正文" not in prompt
+        assert "DISABLED 停用不进正文" not in prompt
+        assert ctx.writing_rules_section in prompt
+        assert "RULE 正文第一人称" in ctx.material_markdown()
+
+        # 新确认 / 修改 / 停用后存量 write-prompt 必须按当前快照重组。
+        from assistant.memory import WRITING_RULES_HEADER
+        from write.chapter_writer import should_refresh_stored_prompt
+
+        stored = "旧存稿，没有字数与场景分量节。"
+        assert should_refresh_stored_prompt(stored, ctx) is True
+        assert should_refresh_stored_prompt("x 字数与场景分量 " + ctx.writing_rules_section, ctx) is False
+        # 停用后：旧存稿里还带已确认写作规矩 → 必须刷新，后续生成不再带
+        async with async_session() as session:
+            rows = await memory.list_memories(
+                session, project.id, kind="writing_rule"
+            )
+            rule = next(r for r in rows if r.content.startswith("RULE "))
+            await memory.set_memory_disabled(
+                session, project.id, rule.id, disabled=True
+            )
+        ctx2 = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        assert ctx2.writing_rules_section == ""
+        assert "RULE 正文第一人称" not in ctx2.to_user_material()
+        stale_with_rules = "x 字数与场景分量 " + ctx.writing_rules_section
+        assert should_refresh_stored_prompt(stale_with_rules, ctx2) is True
+        assert WRITING_RULES_HEADER not in ctx2.to_user_material()
 
     _run_async(_run())

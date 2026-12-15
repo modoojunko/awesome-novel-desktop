@@ -104,12 +104,14 @@ def test_layered_injection_tail_note_counts_rest():
 
 
 def test_layered_injection_memory_section_untouched():
-    """写作规矩段（800 字层）零变化：规矩照常全文注入。"""
+    """3.1 起旧行/未设 kind 默认 note：仍全文注入助手对话，但不当写作规矩。"""
     from models.assistant import BookAgentMemory
 
     m = BookAgentMemory(id="mem1", novel_id="n", content="短句口语禁 AI 腔", created_at="2026-11-18 10:00:00")
     sec = mem.render_memory_section([m], [])
-    assert "短句口语禁 AI 腔" in sec and "写作规矩" in sec
+    assert "短句口语禁 AI 腔" in sec
+    assert "笔记（只用于对话，不进正文）" in sec
+    assert "写作规矩" not in sec
 
 
 @pytest.mark.asyncio

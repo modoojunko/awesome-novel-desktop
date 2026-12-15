@@ -15,6 +15,7 @@ from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import ai_client as ai_client_mod
+import db as db_mod
 import models  # noqa: F401
 from assistant import agent_approval_service as approval_service
 from assistant import agent_command_service as cmd
@@ -510,3 +511,142 @@ async def _adapter_version_protection_scenario(factory, tmp_path):
 
 def test_kb_adapter_undo_version_protection(tmp_path):
     _run(tmp_path, lambda factory: _adapter_version_protection_scenario(factory, tmp_path))
+
+
+async def _run_memory_tool_turn(factory, tmp_path, monkeypatch, *,
+                                user_text: str, command_id: str, tool_args: dict):
+    from models.agent_runtime import AgentEvent, AgentInteraction, AgentMessage
+    from models.assistant import BookAgentMemory
+
+    monkeypatch.setattr(db_mod, "async_session", factory)
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch)
+    await _submit(factory, user_text, command_id=command_id)
+    client = _TextClient([
+        _tool_action("remember_book_memory", tool_args),
+        _final("记住了。"),
+    ])
+    _patch_client(monkeypatch, client)
+    worker = _worker(factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02))
+    claimed = await worker.claim_due()
+    task = asyncio.create_task(worker.execute_claimed(claimed[0]))
+    record = await asyncio.wait_for(task, 5)
+    async with factory() as db:
+        memories = list((await db.scalars(select(BookAgentMemory))).all())
+        interactions = list((await db.scalars(select(AgentInteraction))).all())
+        events = list((await db.scalars(select(AgentEvent))).all())
+        user_msg = (await db.scalars(
+            select(AgentMessage).where(
+                AgentMessage.session_id == claimed[0].session_id,
+                AgentMessage.role == "user",
+            )
+        )).first()
+    return record, memories, interactions, events, user_msg, client, claimed[0]
+
+
+async def _executor_direct_memory_consent_scenario(factory, tmp_path, monkeypatch):
+    from assistant import memory
+    from assistant import memory_consent_service as consent
+
+    record, memories, interactions, events, user_msg, client, _claimed = (
+        await _run_memory_tool_turn(
+            factory, tmp_path, monkeypatch,
+            user_text="记住：本书全程第一人称。",
+            command_id="mem-direct-run-1",
+            tool_args={"kind": "writing_rule", "content": "本书全程第一人称"},
+        )
+    )
+    assert record.status == "completed"
+    assert interactions == []
+    assert len(memories) == 1
+    row = memories[0]
+    assert row.kind == "writing_rule" and row.content == "本书全程第一人称"
+    assert row.source_message_id == user_msg.id
+    assert row.consent_kind == consent.CONSENT_KIND_USER_MESSAGE
+    consent_events = [
+        e for e in events if e.type == consent.EVENT_MEMORY_CONSENT
+    ]
+    assert len(consent_events) == 1
+    p = json.loads(consent_events[0].payload_json)
+    assert p["source_message_id"] == user_msg.id and p["memory_id"] == row.id
+    # 本 run 的 system 上下文是 run 开始时的快照；刚直写的规则从后续 run 起才进
+    # （direct write 发生在 token 输出之后，不能回头改已组装的 system）。
+    assert memory.WRITING_RULES_HEADER not in str(client.calls[0].get("messages", ""))
+
+
+def test_executor_writing_rule_explicit_consent_writes_with_evidence(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _executor_direct_memory_consent_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+        name="memory_consent_runtime.db",
+    )
+
+
+async def _executor_pending_confirmation_does_not_block_run_scenario(
+    factory, tmp_path, monkeypatch
+):
+    from assistant import memory
+    from models.agent_runtime import AgentApproval, AgentInteraction
+    from models.assistant import BookAgentMemory
+
+    record, memories, interactions, _events, user_msg, client, _claimed = (
+        await _run_memory_tool_turn(
+            factory, tmp_path, monkeypatch,
+            user_text="我同意把第一人称写进规矩里，你看着办。",
+            command_id="mem-pending-run-1",
+            tool_args={"kind": "writing_rule", "content": "本书全程第一人称"},
+        )
+    )
+    # pending 卡不阻塞 run：run 已完成，且没有 waiting_approval/审批行
+    assert record.status == "completed"
+    assert memories == []
+    assert len(interactions) == 1
+    it = interactions[0]
+    assert it.kind == "writing_rule_confirm" and it.status == "pending"
+    assert it.source_message_id == user_msg.id
+    async with factory() as db:
+        assert await _count(db, AgentApproval) == 0
+        assert await memory.load_writing_rules_section(db, "n1") == ""
+        assert memory.WRITING_RULES_HEADER not in str(client.calls[0].get("messages", ""))
+        # 持久 pending 在新的 session 仍可操作（不因刷新丢失）
+        again = await db.get(AgentInteraction, it.id)
+        assert again is not None and again.status == "pending" and again.revision == 1
+        approved = await cmd.dispatch_command(
+            db, command_id="mem-pending-approve-1", user_id="u1",
+            command_type="interaction_approve",
+            payload={"interaction_id": it.id, "revision": 1},
+        )
+        await db.commit()
+        assert approved.result["status"] == "approved"
+        row = await db.get(BookAgentMemory, approved.result["memory_id"])
+        assert row is not None and row.kind == "writing_rule"
+        assert row.content == "本书全程第一人称"
+        assert "本书全程第一人称" in await memory.load_writing_rules_section(db, "n1")
+
+    # 确认后下一个 run 的 system 快照才包含这条写作规矩
+    await _submit(factory, "继续", command_id="mem-pending-run-2")
+    client2 = _TextClient([_final("好。")])
+    _patch_client(monkeypatch, client2)
+    worker2 = _worker(factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02))
+    claimed2 = await worker2.claim_due()
+    record2 = await asyncio.wait_for(worker2.execute_claimed(claimed2[0]), 5)
+    assert record2.status == "completed"
+    messages2 = str(client2.calls[0].get("messages", ""))
+    assert memory.WRITING_RULES_HEADER in messages2
+    assert "本书全程第一人称" in messages2
+
+
+def test_executor_writing_rule_pending_does_not_block_and_approved_next_run(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _executor_pending_confirmation_does_not_block_run_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+        name="memory_pending_runtime.db",
+    )
