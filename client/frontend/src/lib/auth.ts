@@ -23,8 +23,14 @@ export function isLoggedIn(): boolean {
   return !!getToken();
 }
 
-/** 手动退出（区别于会话过期）：清凭据并回首页。权益缓存同批清——
- *  换账号登录不得沿用上一账号的 verify 快照（c-silent-data-guards）。 */
+/**
+ * 本地凭据/缓存收尾（不是受控登出入口）：清凭据并回首页。权益缓存同批清——
+ * 换账号登录不得沿用上一账号的 verify 快照（c-silent-data-guards）。
+ *
+ * c-agent-client-sync 3.9：主动登出/换号必须先 POST /api/auth/account/logout |
+ * /switch 成功（后端已 fence/取消 run/队列 held/保留历史），再调用本函数；失败
+ * 不得提前调用。普通 401 走 handleAuthExpiry，不走这里。
+ */
 export function logout() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USERNAME_KEY);

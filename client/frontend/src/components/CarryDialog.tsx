@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import Modal from '@/components/design/Modal';
+import AssistantMigrationPanel from '@/components/AssistantMigrationPanel';
 import { api } from '@/lib/api';
 import { toast } from '@/lib/toast';
 import { finishDialog } from '@/lib/dialogQueue';
@@ -376,6 +377,12 @@ export default function CarryDialog({
           </div>
         </div>
       )}
+      <AssistantMigrationPanel
+        open={open}
+        refreshKey={step}
+        onRetry={() => void start()}
+        retryDisabled={step === 'progress'}
+      />
     </Modal>
   );
 }

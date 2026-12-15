@@ -154,6 +154,46 @@ describe("ClientShell 壳层稳定性", () => {
     expect(expiry.compareDocumentPosition(kid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+
+
+  it("deleted 清理状态：全屏清理页替代壳层与正常页面（未成功前不渲染子路由）", async () => {
+    vi.doMock("@/hooks/useAccountCleanup", () => ({
+      useAccountCleanup: () => ({
+        ...{
+          phase: "pending" as const,
+          user_id: "u1",
+          cleanup_status: "pending" as const,
+          cleanup_attempts: 0,
+          last_error: null,
+          signal_version: 1,
+          deleted_at: null,
+          busy: true,
+        },
+        active: true,
+        retry: vi.fn(async () => {}),
+        acknowledge: vi.fn(),
+        refresh: vi.fn(async () => {}),
+      }),
+    }));
+    const mod = await import("@/components/ClientShell");
+    const ui = render(
+      <QueryClientProvider client={makeClient()}>
+        <MemoryRouter initialEntries={["/novels"]}>
+          <mod.default>
+            <div data-testid="kid">内容</div>
+          </mod.default>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(ui.getByTestId("account-cleanup-page")).toBeTruthy();
+    expect(ui.getByTestId("account-cleanup-pending").textContent).toBe(
+      "正在清理本机助手数据……",
+    );
+    expect(ui.queryByTestId("kid")).toBeNull();
+    expect(ui.queryByTestId("update-notice")).toBeNull();
+    vi.doUnmock("@/hooks/useAccountCleanup");
+  });
+
   it("书内态（/novel/*）：壳层顶栏与两条提示条整组让位", async () => {
     const mod = await import("@/components/ClientShell");
     const ui = render(

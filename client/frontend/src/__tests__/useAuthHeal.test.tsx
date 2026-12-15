@@ -140,3 +140,57 @@ describe("useAuthHeal 冷启动重试", () => {
     expect(requestMock).toHaveBeenCalledTimes(4);
   });
 });
+
+describe("useAuthHeal 3.9：deleted 与普通会话失效分流", () => {
+  it("code 1 + deleted：只清本地登录凭据并广播清理发现，不写普通过期提示、不回登录页", async () => {
+    localStorage.setItem("auth_token", "stale-token");
+    localStorage.setItem("auth_username", "writer");
+    sessionStorage.setItem("auth_notice", "旧提示");
+    window.location.hash = "";
+    let refreshEvents = 0;
+    const onRefresh = () => {
+      refreshEvents += 1;
+    };
+    window.addEventListener("account-cleanup-refresh", onRefresh);
+    requestMock.mockResolvedValue({
+      code: 1,
+      data: {
+        session_invalid: true,
+        deleted: true,
+        user_id: "writer",
+        cleanup_status: "pending",
+      },
+    });
+    await mountHeal();
+    await vi.waitFor(() => expect(localStorage.getItem("auth_token")).toBeNull());
+    expect(localStorage.getItem("auth_username")).toBeNull();
+    expect(sessionStorage.getItem("auth_notice")).toBeNull();
+    expect(window.location.hash).not.toBe("#/login");
+    expect(refreshEvents).toBeGreaterThan(0);
+    expect(setTokenMock).not.toHaveBeenCalled();
+    window.removeEventListener("account-cleanup-refresh", onRefresh);
+  });
+
+  it("普通 session_invalid（无 deleted）：固定过期提示 + 回登录页，不广播清理事件", async () => {
+    localStorage.setItem("auth_token", "stale-token");
+    localStorage.setItem("auth_username", "writer");
+    window.location.hash = "";
+    let refreshEvents = 0;
+    const onRefresh = () => {
+      refreshEvents += 1;
+    };
+    window.addEventListener("account-cleanup-refresh", onRefresh);
+    requestMock.mockResolvedValue({
+      code: 1,
+      data: { session_invalid: true, deleted: false, message: "会话失效" },
+    });
+    await mountHeal();
+    await vi.waitFor(() =>
+      expect(sessionStorage.getItem("auth_notice")).toBe("登录已过期，请重新登录。"),
+    );
+    expect(localStorage.getItem("auth_token")).toBeNull();
+    expect(window.location.hash).toBe("#/login");
+    expect(refreshEvents).toBe(0);
+    window.removeEventListener("account-cleanup-refresh", onRefresh);
+  });
+});

@@ -40,13 +40,22 @@ export function useAuthHeal() {
             return;
           }
           if (res.code === 1) {
-            // 会话失效（account-deletion：账号已注销/服务端会话作废）＋配对失效
-            // （c-pack-auth-selfheal D8：pair/exchange 终局失败，后端已清凭据）：
-            // 清本地凭据回登录入口，登录页展示失效提示（作品仅存本地，不受影响）
+            // 显式 deleted（本地后端持久信号/check-auth 重放）：进入清理页，不混入
+            // 普通登录失效提示。只有这个分支才允许后续清助手数据。
+            if (res.data?.deleted === true) {
+              localStorage.removeItem("auth_token");
+              localStorage.removeItem("auth_username");
+              sessionStorage.removeItem("auth_notice");
+              // accountCleanup hook 监听后调用 /account/state 发现待清理账号。
+              window.dispatchEvent(new Event("account-cleanup-refresh"));
+              return;
+            }
+            // 普通会话失效（无 deleted）＋配对失效：只清本地凭据回登录入口，
+            // 不清助手会话/历史/队列/记忆/决策/画像、不取消 run、不转 held。
             if (res.data?.session_invalid || res.data?.pairing_broken) {
               localStorage.removeItem("auth_token");
               localStorage.removeItem("auth_username");
-              if (res.data.message) sessionStorage.setItem("auth_notice", res.data.message);
+              sessionStorage.setItem("auth_notice", "登录已过期，请重新登录。");
               // 回**登录页**而不是营销落地页：失效提示的消费方是 LoginPage
               // （读后即焚，落 / 的话提示永远没人展示）。同时广播一次：若
               // LoginPage 已被 401 拦截器先送到 /login，它挂载时提示还没写入，

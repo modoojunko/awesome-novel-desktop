@@ -17,6 +17,11 @@ import { useLegacyDb } from "@/hooks/useLegacyDb";
 import { useTier } from "@/hooks/useTier";
 import { api, errMessage, request, type ApiError } from "@/lib/api";
 import { getUsername, logout } from "@/lib/auth";
+import {
+  clearStableAccountExitCommandId,
+  requestAccountExit,
+  stableAccountExitCommandId,
+} from "@/lib/accountLifecycle";
 import { getLastProbe, openPackModal } from "@/lib/packProbe";
 import { supportUrl } from "@/lib/support";
 import { toast } from "@/lib/toast";
@@ -69,6 +74,7 @@ export default function AcctMenu({
 
   const [open, setOpen] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [support, setSupport] = useState("");
   const [restoreOpen, setRestoreOpen] = useState(false);
   // db-generation：找回旧书（条件菜单项——有未抑制候选才显示；单点渲染弹窗）
@@ -523,17 +529,48 @@ export default function AcctMenu({
               className="am-item danger"
               role="menuitem"
               data-od-id="acct-menu-logout"
+              disabled={loggingOut}
               onClick={() => {
                 // 轻确认：内联二步，Esc/外点复位
                 if (!confirmLogout) {
                   setConfirmLogout(true);
                   return;
                 }
-                logout();
+                if (loggingOut) return;
+                setLoggingOut(true);
+                void (async () => {
+                  try {
+                    // 先走受控本地后端入口（fence/取消 run/队列 held_after_logout/
+                    // 保留历史）；失败不提前清本地凭据。稳定 command id 供重试幂等。
+                    const commandId = stableAccountExitCommandId("logout");
+                    await requestAccountExit("logout", commandId);
+                    clearStableAccountExitCommandId();
+                    logout();
+                    // v2 订阅 runtime 的 store/游标按账号隔离：登出成功后才清，
+                    // 否则下次账号可能看到旧 store。动态加载，避免无 v2 的壳层
+                    // 路径在加载期实例化网络模块。
+                    try {
+                      const managerModule = await import(
+                        "@/lib/assistantSync/assistantSyncManager"
+                      );
+                      managerModule.resetAssistantSyncRuntimes();
+                    } catch {
+                      /* runtime 未加载则无残留 */
+                    }
+                    toast.success(
+                      "已退出账号；助手历史仍保留，待处理消息已暂挂。",
+                    );
+                  } catch (error) {
+                    setLoggingOut(false);
+                    toast.error(
+                      errMessage(error, "退出登录没有完成，请稍后重试。"),
+                    );
+                  }
+                })();
               }}
             >
               <Ico d={P.logout} sw={1.7} />
-              {confirmLogout ? "确认退出？" : "退出登录"}
+              {loggingOut ? "退出中…" : confirmLogout ? "确认退出？" : "退出登录"}
             </button>
             <span className="am-version" data-od-id="acct-menu-version">
               {formatVersion(version)}

@@ -81,6 +81,70 @@ import {
 } from "./protocol";
 import { conversationToMarkdown } from "@/lib/chatCopy";
 import { stripToolMarkup } from "@/lib/stripToolMarkup";
+import { useAssistantSyncRuntime } from "@/lib/assistantSync/useAssistantSyncRuntime";
+import {
+  useAssistantSyncSession,
+  useChatMessageBridge,
+} from "@/lib/assistantSync/useAssistantSync";
+import type {
+  AssistantLocalEcho,
+  ChatInteractionCardData,
+  ChatPlanCardData,
+  ChatTerminalNoticeData,
+} from "@/lib/assistantSync/chatAdapter";
+import {
+  APPROVAL_RESOLVED_ALREADY_COPY,
+  APPROVAL_SUPERSEDED_BODY,
+  APPROVAL_SUPERSEDED_CLICK_HINT,
+  APPROVAL_SUPERSEDED_LABEL,
+  APPROVAL_SUPERSEDES_BANNER,
+  APPROVAL_SUPERSEDES_OLD_LABEL,
+  buildApprovalCommand,
+  type ApprovalDecision,
+} from "@/lib/assistantSync/assistantSyncApproval";
+import { createSyncRequestId } from "@/lib/assistantSync/assistantSyncManager";
+import type { CommandReceipt, JsonObject, JsonValue } from "@/lib/assistantSync/protocol";
+import type { AssistantSyncCommandEnvelope } from "@/lib/assistantSync/assistantSyncTransport";
+import {
+  INTERACTION_EDIT_HINT,
+  INTERACTION_EVIDENCE_FOOTNOTE,
+  PROFILE_PROPOSAL_FOOTNOTE,
+  buildInteractionApproveCommand,
+  buildInteractionDenyCommand,
+  buildInteractionWithdrawCommand,
+  interactionCommandResult,
+  interactionConfirmLabel,
+  interactionConfirmReceipt,
+  interactionDenyLabel,
+  isAlreadyHandledOutcome,
+} from "@/lib/assistantSync/assistantSyncInteraction";
+import {
+  blockedSubmitFailure,
+  classifySubmitFailure,
+  isAcceptedSubmitReceipt,
+  submitNoticeFromReceipt,
+  submitReceiptView,
+  type SubmitFailureKind,
+  type SubmitFailureView,
+  type SubmitNoticeStatus,
+} from "@/lib/assistantSync/assistantSyncSubmit";
+import {
+  buildClearArchivedSessionCommand,
+  buildContinueSessionCommand,
+  classifyStructureCommandFailure,
+  clearArchivedSuccessNotice,
+  compactSuccessNotice,
+  continueSessionSuccessNotice,
+  newSessionSuccessNotice,
+  CLEAR_ARCHIVED_CANCEL_BUTTON,
+  CLEAR_ARCHIVED_CONFIRM_BODY,
+  CLEAR_ARCHIVED_CONFIRM_BUTTON,
+  CLEAR_ARCHIVED_CONFIRM_TITLE,
+  historySessionStatusLabel,
+  historySessionTimeLabel,
+  historySessionTitle,
+} from "@/lib/assistantSync/assistantSyncHistory";
+import { AssistantSyncQueue } from "./AssistantSyncQueue";
 // chat.css 的唯一入口曾随 ChatDock 退役被带走（dock 全程裸奔＝抽屉/芯片/卡面全无样式）
 import "./chat.css";
 
@@ -168,6 +232,14 @@ const DockCtx = createContext<{
     bookKey: string;
     ready: boolean;
   };
+  /** 3.11 计划卡“重新发起”：只预填可编辑说明并聚焦；调用方不得自动发送。 */
+  prefillPlanRestart?: (text: string) => void;
+  /** 3.5 记忆确认/画像提案命令：稳定 command id 卡面生成，结果由命令回执校准。 */
+  postCommand?: (
+    command: AssistantSyncCommandEnvelope,
+  ) => Promise<CommandReceipt | null>;
+  /** 3.5 命令结束（成功/409/失败）统一重取 snapshot，让状态/终稿以服务端为准。 */
+  refreshThread?: () => Promise<void>;
 } | null>(null);
 
 /** 产物卡（cardConfig 注册：code="artifact"）——复用既有 CardBody，视觉零变化；
@@ -333,10 +405,23 @@ function IntroCandidatesBody({
   );
 }
 
-function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
+type ArtifactCardViewData = ArtifactCardData & {
+  readOnly?: boolean;
+  artifactId?: string;
+  serverStatus?: string;
+  adopted?: boolean;
+  stale?: boolean;
+  targetKey?: string | null;
+  targetVersion?: number | string | null;
+  adoptedAt?: string | null;
+  origin?: string | null;
+};
+
+function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   const { data, id } = props;
   const ctx = useContext(DockCtx);
   const [busy, setBusy] = useState(false);
+  const readOnly = data.readOnly === true;
   const payload = (data.payload ?? {}) as Record<string, unknown>;
   const status = data.status ?? "draft";
   const isVolumeDraft =
@@ -378,7 +463,8 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   // 简介候选卡是多选一：已采纳后仍保留「换成这条」，否则回放旧会话时只剩
   // 候选与「点下面采纳」的提示、按钮却不见了（2026-12-02 真机实锤）。
   const canAdopt =
-    status === "draft" || status === "stale" || (status === "adopted" && isIntroDraft);
+    !readOnly &&
+    (status === "draft" || status === "stale" || (status === "adopted" && isIntroDraft));
   // 生成模型选择位（c-prose-plan-model-select）：默认本书模型；失效选择（配置被删
   // /模型不在清单）回退本书模型——请求也不得发旧按次对
   const [proseModelKey, setProseModelKey] = useState("");
@@ -401,7 +487,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   };
 
   const adopt = async () => {
-    if (!id || !data.projectId || !ctx) return;
+    if (readOnly || !id || !data.projectId || !ctx) return;
     setBusy(true);
     // 简介落进当前简介面板（流式填入＋保存）时，面板自己收口——不再走后台
     // 写回后的域刷新（否则结尾重挂输入框，刚看见的填写过程被闪一下）。
@@ -582,7 +668,7 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
    *  开流都在宿主）。**翻卡与回执只在 onStarted 回调里做**——宿主弹确认框被取消
    *  时生成没发生，卡面必须停在草稿态（review P1：曾同步翻「已开始」）。 */
   const startProse = () => {
-    if (!id || !ctx?.proseStart) return;
+    if (readOnly || !id || !ctx?.proseStart) return;
     setBusy(true);
     try {
       ctx.proseStart(payload, () => {
@@ -610,15 +696,26 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
   };
 
   return (
-    <div className="cd-card" data-testid={`chat-card-${data.kind}`}>
+    <div
+      className="cd-card"
+      data-testid={`chat-card-${data.kind}`}
+      data-artifact-id={data.artifactId ?? data.cardId}
+      data-status={data.serverStatus ?? status}
+      data-adopted={data.adopted === true ? "true" : undefined}
+      data-stale={data.stale === true ? "true" : undefined}
+    >
       <div className="cd-card-head">
         <b>{isProsePlan ? "正文方案" : "产物"}</b>
         {status === "adopted" && (
-          <span className="cd-badge ok">
+          <span className="cd-badge ok" data-testid="aui2-artifact-status" data-status="adopted">
             {isProsePlan ? "已开始生成 ✓" : isCharacterDraft ? "已建卡 ✓" : "已采纳 ✓"}
           </span>
         )}
-        {status === "stale" && <span className="cd-badge">旧版</span>}
+        {status === "stale" && (
+          <span className="cd-badge" data-testid="aui2-artifact-status" data-status="stale">
+            旧版
+          </span>
+        )}
       </div>
       {isProsePlan ? (
         <ProsePlanBody
@@ -691,6 +788,18 @@ function ArtifactCard(props: { data: ArtifactCardData; id?: string }) {
           )}
         </div>
       )}
+      {readOnly && typeof data.serverStatus === "string" && (
+        <div
+          data-testid="aui2-artifact-readonly-note"
+          style={{ fontSize: 12, color: "var(--muted)", padding: "0 10px 8px" }}
+        >
+          {status === "adopted"
+            ? "已采纳（服务端状态）。"
+            : status === "stale"
+              ? "旧版（服务端状态）。产物采纳命令暂未开放；不会写入作品。"
+              : "产物采纳命令暂未开放；不会写入作品。"}
+        </div>
+      )}
     </div>
   );
 }
@@ -744,14 +853,106 @@ function GatePreviewField({ change }: { change: GatePreviewChange }) {
   );
 }
 
+/** 3.1 chatAdapter 产出的 Gate 卡兼容字段（v2 带服务端 approval 状态）。 */
+type GateCardViewData = GateCardData & {
+  status?: string;
+  statusLabel?: string;
+  actionable?: boolean;
+  readOnly?: boolean;
+  approvalId?: string;
+  supersedesApprovalId?: string | null;
+  supersededByApprovalId?: string | null;
+  argsHash?: string | null;
+  previewHash?: string | null;
+  toolPolicyHash?: string | null;
+  targetVersions?: JsonValue;
+};
+
+/** 会话内按 approval id 定位新卡（含独立适配消息里的 v2 卡）。 */
+function focusApprovalCardById(approvalId: string): boolean {
+  for (const el of Array.from(
+    document.querySelectorAll<HTMLElement>("[data-approval-id]"),
+  )) {
+    if (el.getAttribute("data-approval-id") === approvalId) {
+      el.scrollIntoView?.({ block: "nearest" });
+      el.focus?.({ preventScroll: true });
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 授权卡（cardConfig 注册：code="gate"）——流内批复，批完原地翻卡面态 */
-function GateCard(props: { data: GateCardData; id?: string }) {
+function GateCard(props: { data: GateCardViewData; id?: string }) {
   const { data, id } = props;
   const ctx = useContext(DockCtx);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [staleClickHint, setStaleClickHint] = useState(false);
+  const isSyncCard = data.status !== undefined;
+  // v2 卡（带 status）：只有 pending 且 actionable 才渲染旧批复按钮；只读/终态
+  // 一律展示 statusLabel，绝不误打旧 /assistant/approve 端点。
+  const actionable = isSyncCard
+    ? data.status === "pending" && data.actionable !== false && data.readOnly !== true
+    : !data.expired && !data.resolved;
 
   const decide = async (decision: "approved" | "denied") => {
+    if (!actionable) return; // 只读/终态卡即使被程序化点击也不打任何 approve 端点
     setBusy(true);
+    setActionError(null);
+    setActionNotice(null);
+    if (isSyncCard) {
+      // 3.4：v2 只走 /commands 的 approve/deny；旧 approveGate 是 v1 路径。
+      try {
+        if (!ctx?.postCommand) {
+          throw new Error("命令入口尚未就绪，请稍后重试。");
+        }
+        const receipt = await ctx.postCommand(
+          buildApprovalCommand(
+            {
+              approvalId: data.approvalId ?? data.gateId,
+              argsHash: data.argsHash ?? null,
+              previewHash: data.previewHash ?? null,
+              targetVersions: data.targetVersions,
+              toolPolicyHash: data.toolPolicyHash ?? null,
+            },
+            decision as ApprovalDecision,
+          ),
+        );
+        if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
+        const result = ((receipt as unknown as { result?: Record<string, unknown> })
+          .result ?? {}) as Record<string, unknown>;
+        const outcome =
+          typeof result.outcome === "string"
+            ? result.outcome
+            : typeof receipt.outcome === "string"
+              ? receipt.outcome
+              : null;
+        // 不把“迟到/重复/旧卡”当批准成功；服务端权威状态随后由 reducer 回执补丁和
+        // refreshThread snapshot 刷新。reconfirm_required 的旧卡已经是 superseded。
+        if (outcome === "already_processed" || outcome === "already_invalidated") {
+          setActionNotice(APPROVAL_RESOLVED_ALREADY_COPY);
+        }
+      } catch (e) {
+        const status = (e as { status?: number })?.status;
+        if (status === 409) {
+          setActionError(APPROVAL_SUPERSEDED_CLICK_HINT);
+        } else {
+          setActionError(
+            (e as Error)?.message || "授权操作没有完成，请稍后重试。",
+          );
+        }
+      } finally {
+        try {
+          await ctx?.refreshThread?.();
+        } catch {
+          /* 刷新失败不覆盖已显示的真实状态；follow/重连继续收敛 */
+        }
+        setBusy(false);
+      }
+      return;
+    }
     try {
       await approveGate(data.projectId, data.gateId, decision);
       if (id && ctx) {
@@ -783,11 +984,77 @@ function GateCard(props: { data: GateCardData; id?: string }) {
     }
   };
 
+  let statusText: string | null = null;
+  if (isSyncCard) {
+    statusText = data.statusLabel ?? data.status ?? null;
+  } else if (data.expired) {
+    statusText = "这张授权单已过期——重新说一声要做的事，我再请你确认。";
+  } else if (data.resolved === "approved") {
+    statusText = data.humanOnly
+      ? "已确认。"
+      : "已授权，这一步写进书里了，想反悔随时撤销。";
+  } else if (data.resolved === "denied") {
+    statusText = "已拒绝，这一步没有执行。";
+  }
+
+  const superseded = isSyncCard && data.status === "superseded";
+
   return (
-    <div className="cd-card gate" data-testid="aui2-auth-card">
+    <div
+      className="cd-card gate"
+      data-testid="aui2-auth-card"
+      data-approval-id={data.approvalId ?? data.gateId}
+      data-status={data.status}
+      tabIndex={-1}
+      onClick={(event) => {
+        if (!superseded) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest("button, a, summary, details, input, textarea, select")) {
+          return;
+        }
+        // 旧卡只提示，不能批准/拒绝；新卡仍通过“查看新的授权卡”定位。
+        setStaleClickHint(true);
+      }}
+    >
       <div className="cd-card-head">
         <b>{data.humanOnly ? "需要你确认" : "授权写入"}</b>
       </div>
+      {data.supersedesApprovalId && (
+        <div
+          data-testid="aui2-gate-supersedes-banner"
+          style={{ fontSize: 12.5, color: "var(--warn)", marginBottom: 8 }}
+        >
+          <div>{APPROVAL_SUPERSEDES_BANNER}</div>
+          <div data-testid="aui2-gate-supersedes-old">
+            {APPROVAL_SUPERSEDES_OLD_LABEL}
+          </div>
+        </div>
+      )}
+      {superseded && (
+        <div
+          data-testid="aui2-gate-superseded-body"
+          style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 8 }}
+        >
+          <p style={{ margin: "0 0 4px" }}>{APPROVAL_SUPERSEDED_BODY}</p>
+          <div data-testid="aui2-gate-superseded-label">
+            {APPROVAL_SUPERSEDED_LABEL}
+          </div>
+          {data.supersededByApprovalId && (
+            <button
+              type="button"
+              className="cd-btn"
+              data-testid="aui2-gate-new-link"
+              onClick={() => {
+                if (!focusApprovalCardById(data.supersededByApprovalId!)) {
+                  setStaleClickHint(true);
+                }
+              }}
+            >
+              查看新的授权卡
+            </button>
+          )}
+        </div>
+      )}
       {/* 授权卡正文（c-agent-page-ops）：优先字段级前后对比（label＝中文名，
           默认缩减、长值可展开看全文），其次人话摘要（write_gate 兜底给所有写
           工具），都没有才把原始参数收进「看看这一步要改什么」折叠——作家面前
@@ -822,17 +1089,40 @@ function GateCard(props: { data: GateCardData; id?: string }) {
           </details>
         );
       })()}
-      {data.expired ? (
-        <div className="cd-dim" style={{ padding: "6px 10px" }}>
-          这张授权单已过期——重新说一声要做的事，我再请你确认。
+      {actionError && (
+        <div
+          role="alert"
+          data-testid="aui2-gate-error"
+          style={{ fontSize: 12, color: "var(--err)", padding: "4px 10px" }}
+        >
+          {actionError}
         </div>
-      ) : data.resolved ? (
-        <div className="cd-dim" style={{ padding: "6px 10px" }}>
-          {data.resolved === "approved"
-            ? data.humanOnly
-              ? "已确认。"
-              : "已授权，这一步写进书里了，想反悔随时撤销。"
-            : "已拒绝，这一步没有执行。"}
+      )}
+      {isSyncCard && actionNotice && (
+        <div
+          role="status"
+          data-testid="aui2-gate-notice"
+          style={{ fontSize: 12, color: "var(--muted)", padding: "4px 10px" }}
+        >
+          {actionNotice}
+        </div>
+      )}
+      {superseded && staleClickHint && (
+        <div
+          role="status"
+          data-testid="aui2-gate-stale-click-hint"
+          style={{ fontSize: 12, color: "var(--muted)", padding: "4px 10px" }}
+        >
+          {APPROVAL_SUPERSEDED_CLICK_HINT}
+        </div>
+      )}
+      {!actionable ? (
+        <div
+          className="cd-dim"
+          data-testid={isSyncCard ? "aui2-gate-status" : undefined}
+          style={{ padding: "6px 10px" }}
+        >
+          {statusText ?? ""}
           {data.failNote ? `（${data.failNote}）` : ""}
         </div>
       ) : (
@@ -844,7 +1134,7 @@ function GateCard(props: { data: GateCardData; id?: string }) {
             data-testid="aui2-gate-approve"
             onClick={() => void decide("approved")}
           >
-            {data.humanOnly ? "确认" : "允许"}
+            {isSyncCard ? "允许" : data.humanOnly ? "确认" : "允许"}
           </button>
           <button
             type="button"
@@ -1316,8 +1606,9 @@ function ErrorCard({ data }: { data: { message: string } }) {
 }
 
 /** 任务计划卡（cardConfig 注册：code="plan"）——多件交付物的逐项进度；
- *  四态映射 §5 状态语言：还没动/在做/做完了/没做成。数据形状见 protocol.ts。 */
-
+ *  四态映射 §5 状态语言：还没动/在做/做完了/没做成。数据形状见 protocol.ts。
+ *  3.11（v2）：终态只读快照 + 终态徽标/说明 + 唯一的“重新发起”手动入口；
+ *  旧 UI 的 Protocol PlanCardData 没有 terminalStatus 字段，展示完全不变。 */
 const PLAN_LABEL: Record<string, string> = {
   pending: "还没动",
   active: "在做",
@@ -1325,34 +1616,106 @@ const PLAN_LABEL: Record<string, string> = {
   failed: "没做成",
 };
 
-function PlanCard({ data }: { data: PlanCardData }) {
+type PlanCardViewData = PlanCardData & Partial<ChatPlanCardData>;
+
+const PLAN_TERMINAL_TONE: Record<string, string> = {
+  completed: "ok",
+  cancelled: "warn",
+  failed: "err",
+  interrupted: "warn",
+  budget_exhausted: "warn",
+};
+
+function PlanCard({ data }: { data: PlanCardViewData }) {
+  const ctx = useContext(DockCtx);
   const items = data.plan?.items ?? [];
   if (!items.length) return null;
   const done = items.filter((it) => it.status === "done").length;
   const undone = data.incomplete ?? items.length - done;
+  const syncPlan = "terminalStatus" in data;
+  const terminalStatus = data.terminalStatus ?? null;
+  const terminalBadge = data.terminalBadge ?? null;
+  // live 且属于当前 run：给出非终态的进行中读数；没有终态证据时不伪造徽标。
+  const liveBadge = syncPlan && !terminalStatus && data.live === true ? "进行中" : null;
+  const badge = terminalBadge ?? liveBadge;
+  const tone = terminalStatus
+    ? PLAN_TERMINAL_TONE[terminalStatus] ?? "warn"
+    : "warn";
+  const showRestart =
+    syncPlan && data.canRestart === true && Boolean(data.restartPrefill);
   return (
-    <div className="cd-card cd-plan" data-testid="chat-plan">
+    <div
+      className="cd-card cd-plan"
+      data-testid="chat-plan"
+      data-terminal={terminalStatus ?? undefined}
+      data-readonly={syncPlan ? String(data.readOnly === true) : undefined}
+    >
       <div className="cd-card-head">
         <b>这次要做的事</b>
-        <span className="cd-dim">
-          {undone > 0 ? `做完 ${done} 件 · 还有 ${undone} 件没做` : "都做完了"}
+        <span className="cd-plan-head-right">
+          {badge && (
+            <span
+              className={`cd-badge ${tone}`}
+              data-testid="chat-plan-badge"
+              data-status={terminalStatus ?? "running"}
+            >
+              {badge}
+            </span>
+          )}
+          <span className="cd-dim">
+            {undone > 0 ? `做完 ${done} 件 · 还有 ${undone} 件没做` : "都做完了"}
+          </span>
         </span>
       </div>
       <div className="cd-plan-list">
         {items.map((it, i) => {
-          const st = PLAN_LABEL[it.status] ? it.status : "pending";
+          const raw = PLAN_LABEL[it.status] ? it.status : "pending";
+          // 终态后“在做/生成中”一律结算为未完成（可执行状态不再展示）。
+          const st = syncPlan && terminalStatus && raw === "active" ? "pending" : raw;
+          const label =
+            syncPlan && terminalStatus && st === "pending" ? "未完成" : PLAN_LABEL[st];
           return (
             <div className="cd-plan-item" data-state={st} key={it.id ?? i}>
               <span className="cd-plan-dot">
                 {st === "done" ? "✓" : st === "failed" ? "!" : st === "active" ? "·" : ""}
               </span>
               <span className="cd-plan-name">{it.title}</span>
-              <span className="cd-plan-st">{PLAN_LABEL[st]}</span>
+              <span className="cd-plan-st">{label}</span>
             </div>
           );
         })}
       </div>
       {data.plan.note && <p className="cd-plan-note">{data.plan.note}</p>}
+      {syncPlan && data.terminalNote && (
+        <p className="cd-plan-note" data-testid="chat-plan-terminal-note">
+          {data.terminalNote}
+        </p>
+      )}
+      {syncPlan && data.approvalExpired && (
+        <p className="cd-plan-note" data-testid="chat-plan-approval-expired">
+          等待确认的授权已过期，这一步没有执行
+        </p>
+      )}
+      {showRestart && data.restartPrefill && (
+        <div className="cd-plan-restart" data-testid="chat-plan-restart">
+          <button
+            type="button"
+            className="cd-btn"
+            data-testid="chat-plan-restart-btn"
+            onClick={() => {
+              ctx?.prefillPlanRestart?.(data.restartPrefill!);
+            }}
+          >
+            重新发起
+          </button>
+          <span
+            className="cd-plan-restart-hint"
+            data-testid="chat-plan-restart-hint"
+          >
+            会新建一轮，不会从断点继续，也不会自动执行。发送前可以修改计划。
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -1376,9 +1739,344 @@ function SysActionCard({ data }: { data: { action?: string; label?: string } }) 
   );
 }
 
+/** 未完成正文的固定标记卡（3.10）：只在服务端终态落库后由 chatAdapter 产出。
+ *  断线/重连不产生此卡；completed 也不出卡（页面用 run.terminal 显示“已完成”）。 */
+function TerminalNoticeCard(props: { data: ChatTerminalNoticeData; id?: string }) {
+  const { data } = props;
+  return (
+    <div
+      className="cd-card chatdock-terminal-notice"
+      data-testid="chat-incomplete"
+      data-status={data.status ?? ""}
+    >
+      <div className="cd-card-head">
+        <b>{data.label}</b>
+      </div>
+      {data.approvalExpired && (
+        <div className="cd-dim" data-testid="chat-approval-expired-note">
+          等待确认的授权已过期，这一步没有执行
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 记忆确认/敏感画像提案卡：3.2 只读降级（完整六态按钮属 3.5，未接入）。 */
+type InteractionUiAction = "approve" | "deny" | "withdraw";
+
+/** 3.5 记忆确认 / 敏感画像提案卡：六态服务端投影 + 确认/拒绝/修改/撤下命令。
+ *  与授权卡区分：这是记忆确认卡，不授权工具、不等待本轮、不锁定输入；
+ *  command_id 由卡面按 interaction+revision+final_text 稳定派生。 */
+function InteractionCard(props: { data: ChatInteractionCardData; id?: string }) {
+  const { data } = props;
+  const ctx = useContext(DockCtx);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(data.finalText);
+  const [busy, setBusy] = useState<InteractionUiAction | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const lastActionRef = useRef<{
+    action: InteractionUiAction;
+    finalText?: string;
+  } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
+  useEffect(() => {
+    setEditing(false);
+    setDraft(data.finalText);
+    setBusy(null);
+    setError(null);
+    setNotice(null);
+    lastActionRef.current = null;
+  }, [data.interactionId]);
+  useEffect(() => {
+    if (data.status !== "pending" || !data.actionable) setEditing(false);
+  }, [data.status, data.actionable]);
+
+  const canAct =
+    data.status === "pending" &&
+    data.actionable === true &&
+    !data.readOnly &&
+    typeof ctx?.postCommand === "function";
+  const source = {
+    interactionId: data.interactionId,
+    revision: data.revision,
+  };
+
+  const run = async (action: InteractionUiAction, finalText?: string): Promise<void> => {
+    if (busy) return;
+    lastActionRef.current = { action, finalText };
+    setBusy(action);
+    setError(null);
+    setNotice(null);
+    let receipt: CommandReceipt | null = null;
+    try {
+      const command =
+        action === "approve"
+          ? buildInteractionApproveCommand(source, finalText)
+          : action === "deny"
+            ? buildInteractionDenyCommand(source)
+            : buildInteractionWithdrawCommand(source);
+      receipt = (await ctx?.postCommand?.(command)) ?? null;
+      if (!receipt) throw new Error("确认卡操作尚未就绪，请稍后重试。");
+      const result = interactionCommandResult(receipt);
+      const outcome = result?.outcome ?? receipt.outcome ?? null;
+      const applied = result ? result.applied : receipt.applied === true;
+      if (applied || outcome === "applied") {
+        setEditing(false);
+        const receiptText = interactionConfirmReceipt(data.kind, action);
+        if (receiptText) setNotice(receiptText);
+      } else if (isAlreadyHandledOutcome(outcome)) {
+        setEditing(false);
+        setNotice("这条确认卡已在别处处理或已失效，已按服务端最新状态刷新。");
+      } else {
+        setError("操作没有生效，请稍后重试。");
+      }
+    } catch (caught) {
+      setError((caught as Error)?.message || "确认卡操作没有成功，请重试。");
+    } finally {
+      try {
+        await ctx?.refreshThread?.();
+      } catch {
+        /* 刷新失败不覆盖命令回执；后续 follow/重连仍会收敛 */
+      }
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const retryLast = (): void => {
+    const last = lastActionRef.current;
+    if (!last || busy) return;
+    if (last.action === "approve") void run("approve", last.finalText);
+    else if (last.action === "deny") void run("deny");
+    else void run("withdraw");
+  };
+
+  const onConfirm = (): void => {
+    if (editing) {
+      if (!draft.trim()) {
+        setError("修改后的内容不能为空。");
+        return;
+      }
+      const changed = draft !== data.finalText;
+      void run("approve", changed ? draft : undefined);
+      return;
+    }
+    void run("approve");
+  };
+
+  const onBeginEdit = (): void => {
+    setDraft(data.finalText);
+    setEditing(true);
+    setError(null);
+    setNotice(null);
+    lastActionRef.current = null;
+  };
+
+  const onCancelEdit = (): void => {
+    // 取消编辑不发命令、不改服务端状态。
+    setEditing(false);
+    setDraft(data.finalText);
+    setError(null);
+    lastActionRef.current = null;
+  };
+
+  const focusNewCard = (): void => {
+    const targetId = data.supersededById;
+    if (!targetId || typeof document === "undefined") return;
+    const target = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-interaction-id]"),
+    ).find((el) => el.dataset.interactionId === targetId);
+    target?.scrollIntoView?.({ block: "center" });
+    target?.focus?.();
+  };
+
+  const hasText = data.finalText.length > 0 || data.originalText.length > 0;
+  const approvedEdited = data.status === "approved" && data.edited;
+  const disabled = busy !== null;
+  return (
+    <div
+      className="cd-card cd-interaction"
+      data-testid="chat-interaction"
+      data-interaction-id={data.interactionId}
+      data-status={data.status}
+      data-readonly={data.readOnly ? "true" : "false"}
+      tabIndex={-1}
+    >
+      <div className="cd-card-head">
+        <b>{data.kindLabel}</b>
+        <span className="cd-badge" data-testid="chat-interaction-status">
+          {data.statusLabel}
+        </span>
+      </div>
+      {approvedEdited ? (
+        <div className="cd-interaction-approved">
+          <p className="cd-interaction-final" data-testid="chat-interaction-final-text">
+            已按你的修改记住：{data.finalText}
+          </p>
+          <details className="cd-interaction-original" data-testid="chat-interaction-original">
+            <summary data-testid="chat-interaction-original-toggle">原提案</summary>
+            <p
+              className="cd-interaction-original-text"
+              data-testid="chat-interaction-original-text"
+            >
+              原提案：{data.originalText}
+            </p>
+          </details>
+        </div>
+      ) : editing && canAct ? (
+        <div className="cd-interaction-edit">
+          <textarea
+            className="cd-interaction-textarea"
+            data-testid="chat-interaction-edit-input"
+            aria-label="修改确认卡内容"
+            value={draft}
+            rows={3}
+            onChange={(event) => setDraft(event.target.value)}
+            disabled={disabled}
+          />
+          <p className="cd-interaction-hint" data-testid="chat-interaction-edit-hint">
+            {INTERACTION_EDIT_HINT}
+          </p>
+        </div>
+      ) : hasText ? (
+        <div className="cd-preview cd-interaction-proposal" data-testid="chat-interaction-proposal">
+          {data.finalText}
+        </div>
+      ) : (
+        <pre className="cd-preview">{JSON.stringify(data.payload ?? {}, null, 1)}</pre>
+      )}
+      {canAct && (
+        <div className="cd-interaction-actions">
+          {editing ? (
+            <>
+              <button
+                type="button"
+                className="cd-btn primary"
+                data-testid="chat-interaction-confirm"
+                disabled={disabled}
+                onClick={onConfirm}
+              >
+                {interactionConfirmLabel(data.kind, true)}
+              </button>
+              <button
+                type="button"
+                className="cd-btn"
+                data-testid="chat-interaction-cancel-edit"
+                disabled={disabled}
+                onClick={onCancelEdit}
+              >
+                取消编辑
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="cd-btn primary"
+                data-testid="chat-interaction-confirm"
+                disabled={disabled}
+                onClick={onConfirm}
+              >
+                {interactionConfirmLabel(data.kind, false)}
+              </button>
+              <button
+                type="button"
+                className="cd-btn"
+                data-testid="chat-interaction-deny"
+                disabled={disabled}
+                onClick={() => void run("deny")}
+              >
+                {interactionDenyLabel(data.kind)}
+              </button>
+              <button
+                type="button"
+                className="cd-btn"
+                data-testid="chat-interaction-edit"
+                disabled={disabled}
+                onClick={onBeginEdit}
+              >
+                修改
+              </button>
+              <button
+                type="button"
+                className="cd-btn"
+                data-testid="chat-interaction-withdraw"
+                disabled={disabled}
+                onClick={() => void run("withdraw")}
+              >
+                撤下
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {error && (
+        <div className="cd-interaction-error" role="alert" data-testid="chat-interaction-error">
+          <span>{error}</span>
+          {canAct && lastActionRef.current && (
+            <button
+              type="button"
+              className="cd-btn"
+              data-testid="chat-interaction-retry"
+              disabled={disabled}
+              onClick={retryLast}
+            >
+              重试
+            </button>
+          )}
+        </div>
+      )}
+      {notice && (
+        <div className="cd-interaction-notice" role="status" data-testid="chat-interaction-notice">
+          {notice}
+        </div>
+      )}
+      {data.status === "superseded" && data.supersededById && (
+        <div className="cd-interaction-superseded">
+          <button
+            type="button"
+            className="cd-btn"
+            data-testid="chat-interaction-new-card"
+            onClick={focusNewCard}
+          >
+            查看新的确认卡
+          </button>
+        </div>
+      )}
+      <div className="cd-card-foot cd-interaction-foot">
+        {data.readOnly && (
+          <span className="cd-dim" data-testid="chat-interaction-readonly">
+            只读 · 这张卡不可操作。
+          </span>
+        )}
+        <p className="cd-interaction-footnote" data-testid="chat-interaction-footnote">
+          {INTERACTION_EVIDENCE_FOOTNOTE}
+        </p>
+        {data.kind === "profile_proposal" && (
+          <p
+            className="cd-interaction-footnote"
+            data-testid="chat-interaction-profile-hint"
+          >
+            {PROFILE_PROPOSAL_FOOTNOTE}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const CARD_REGISTRY = {
   artifact: ArtifactCard,
   gate: GateCard,
+  interaction: InteractionCard,
+  terminal_notice: TerminalNoticeCard,
   trace: TraceCard,
   trace_status: TraceStatusCard,
   trace_thinking: TraceThinkingCard,
@@ -1398,6 +2096,20 @@ const PAGE_LABELS: Record<string, string> = {
   premise: "设定 · 主线",
   preview: "预览",
 };
+
+/** 3.2 后台 run 摘要里的状态文案（只读展示；终态由服务端事件决定）。 */
+function syncRunStatusLabel(status: string): string {
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "waiting_approval":
+      return "等待授权";
+    case "cancelling":
+      return "正在停止";
+    default:
+      return status;
+  }
+}
 
 function pageLabel(page: string): string {
   if (!page) return "新页面";
@@ -1423,6 +2135,8 @@ export function Aui2Dock({
   streamChapterFields,
   streamStyleFields,
   streamVolumeFields,
+  assistantSyncV2,
+  assistantSyncSessionId,
 }: {
   projectId: string;
   page: string;
@@ -1483,11 +2197,81 @@ export function Aui2Dock({
     onStarted?: () => void,
     modelSelection?: ModelSelection,
   ) => void;
+  /**
+   * c-agent-client-sync 3.2 灰度开关（默认 false，旧 ChatAnywhere 路径完全不变）。
+   * 开启后：书级 overview/scope + 线程 follow 订阅、后台 run 摘要、按 runId 的
+   * 独立停止、submit_input 发送（run 中入队不打断）、store/adapter 消息渲染
+   * （snapshot / transient / durable settlement）。卡片在 v2 下只读降级（3.4/3.5
+   * 的按钮命令改造另做）。也可用 VITE_ASSISTANT_SYNC_V2=1 打开。
+   */
+  assistantSyncV2?: boolean;
+  /**
+   * v2 灰度路径显式查看某个会话（例如历史只读会话）；省略=跟随线程 current。
+   * 历史 UI / 继续此对话仍在 3.7，这里只提供渲染与发送守卫的接点。
+   */
+  assistantSyncSessionId?: string | null;
 }) {
   const threadKey = threadKeyOf(scope);
+  const syncV2Enabled =
+    assistantSyncV2 ?? import.meta.env.VITE_ASSISTANT_SYNC_V2 === "1";
+  // undefined = 沿用外部 assistantSyncSessionId；null = 显式回线程 current。
+  const [syncHistoryViewSessionId, setSyncHistoryViewSessionId] = useState<
+    string | null | undefined
+  >(undefined);
+  const syncPinnedSessionId =
+    syncHistoryViewSessionId !== undefined
+      ? syncHistoryViewSessionId
+      : assistantSyncSessionId ?? null;
+  const syncRuntime = useAssistantSyncRuntime({
+    novelId: projectId,
+    threadKey,
+    sessionId: syncPinnedSessionId,
+    enabled: syncV2Enabled && Boolean(projectId),
+  });
   const apiRef = useRef<ChatAnywhereRef | null>(null);
   const threadKeyRef = useRef(threadKey);
   threadKeyRef.current = threadKey;
+  // c-agent-client-sync 3.2 v2 渲染桥：仅灰度开关打开时用 3.1 store/adapter 的
+  // view 写 ChatAnywhere（enabled=false 时不触碰旧 mirror/旧 SSE 装载的画面）。
+  const syncSessionId =
+    syncPinnedSessionId ?? syncRuntime.thread?.currentSessionId ?? null;
+  const [syncEchoes, setSyncEchoes] = useState<AssistantLocalEcho[]>([]);
+  const [syncSubmitError, setSyncSubmitError] = useState<string | null>(null);
+  const [syncSubmitErrorCode, setSyncSubmitErrorCode] = useState<string | null>(null);
+  const [syncSubmitErrorKind, setSyncSubmitErrorKind] = useState<SubmitFailureKind | null>(null);
+  const [syncSubmitErrorRetryable, setSyncSubmitErrorRetryable] = useState(false);
+  const [syncSubmitNotice, setSyncSubmitNotice] = useState<string | null>(null);
+  const [syncSubmitNoticeStatus, setSyncSubmitNoticeStatus] = useState<string | null>(null);
+  /** 失败后同一个 text 的重试复用同一 requestId → 同一 command id（服务端幂等）。 */
+  const syncPendingSubmitRef = useRef<{ requestId: string; text: string; scopeKey: string } | null>(null);
+  /** 同一文本在途重复点击只发一次（ChatAnywhere 在 onSubmit 后会清输入）。 */
+  const syncInFlightSubmitRef = useRef<{ requestId: string; text: string; scopeKey: string } | null>(null);
+  // 3.7 历史会话面板
+  const [syncHistoryOpen, setSyncHistoryOpen] = useState(false);
+  const [syncHistoryLoading, setSyncHistoryLoading] = useState(false);
+  const [syncHistoryError, setSyncHistoryError] = useState<string | null>(null);
+  const [syncHistoryLoadingMore, setSyncHistoryLoadingMore] = useState(false);
+  const [syncHistoryClearedIds, setSyncHistoryClearedIds] = useState<string[]>([]);
+  const [syncHistoryBusySessionId, setSyncHistoryBusySessionId] = useState<string | null>(null);
+  const [syncHistoryClearTarget, setSyncHistoryClearTarget] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const syncSessionView = useAssistantSyncSession(
+    syncRuntime.store,
+    syncV2Enabled ? syncSessionId : null,
+    {
+      projectId,
+      localEchoes: syncEchoes,
+      cardsReadOnly: true,
+      allowPlanRestart: true,
+      allowInteractionActions: true,
+      allowApprovalActions: true,
+    },
+  );
+  const syncView = syncSessionView.view;
+  useChatMessageBridge(apiRef, syncView, syncV2Enabled && syncRuntime.enabled);
+  const syncQueueRef = useRef<HTMLDivElement | null>(null);
   /** scope 镜像（开场白取 greeting 用；scope 是内联对象——进 deps 会循环重装载） */
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
@@ -1587,9 +2371,15 @@ export function Aui2Dock({
   const pendingVisibleWritesRef = useRef<Promise<string | null>[]>([]);
   /** 停止当前 run（服务端协同取消优先；端点失败回落本地断流） */
   const stopRun = useCallback(() => {
+    if (syncV2Enabled) {
+      // v2：停止绑定当前会话/线程的 runId（不用旧按 thread 的 /assistant/stop）。
+      const runId = syncView.run?.id ?? syncRuntime.thread?.activeRun?.id ?? null;
+      if (runId) void syncRuntime.cancelRun(runId).catch(() => {});
+      return;
+    }
     const localAbort = abortRef.current;
     stopAssistantRun(projectId, threadKeyRef.current).catch(() => localAbort?.());
-  }, [projectId]);
+  }, [projectId, syncV2Enabled, syncRuntime, syncView.run?.id]);
   /** 流式中（与 onStreamingChange 同源；驱动输入框发送键→方框停止键，见下） */
   const [streaming, setStreaming] = useState(false);
   // 停止钮进输入框（12-12 真机反馈：顶栏「停止」够不着、反手型惯例——发送键
@@ -1599,7 +2389,9 @@ export function Aui2Dock({
   useEffect(() => {
     let raf = 0;
     let tries = 120;
-    const apply = (api: ChatAnywhereRef) => api.setLoading(streaming);
+    // v2：发送键始终可用（run 中仍可入队）；停止是下方独立控件，不再由
+    // Sender loading 把发送键翻成停止键（发送/停止分离）。
+    const apply = (api: ChatAnywhereRef) => api.setLoading(syncV2Enabled ? false : streaming);
     const kick = () => {
       const api = apiRef.current;
       if (api) apply(api);
@@ -1610,7 +2402,66 @@ export function Aui2Dock({
     };
     kick();
     return () => cancelAnimationFrame(raf);
-  }, [streaming]);
+  }, [streaming, syncV2Enabled]);
+
+  // v2：服务端 durable/queue 已接受这条 requestId 后清掉本地 echo（3.6 之前只做
+  // 最小回显；身份仍以服务端 messageId/queue id 为准，ChatAnywhere 里同 id 替换）。
+  useEffect(() => {
+    if (!syncV2Enabled || syncEchoes.length === 0) return;
+    const settled = new Set<string>();
+    for (const message of syncView.messages) {
+      // local echo 自身的 meta.requestId 也是该 id，不能用它判「已 durable」。
+      if (message.meta.source === "durable" && message.meta.requestId) {
+        settled.add(message.meta.requestId);
+      }
+    }
+    for (const item of syncRuntime.thread?.queue.items ?? []) {
+      if (item.request_id) settled.add(item.request_id);
+    }
+    if (settled.size === 0) return;
+    setSyncEchoes((prev) => {
+      const next = prev.filter((echo) => !settled.has(echo.requestId));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [
+    syncV2Enabled,
+    syncEchoes,
+    syncView.messages,
+    syncRuntime.thread?.queue.items,
+  ]);
+
+  // 换页签/线程时历史面板与只读会话选择必须复位（不把旧线程历史带过去）。
+  useEffect(() => {
+    setSyncHistoryOpen(false);
+    setSyncHistoryViewSessionId(undefined);
+    setSyncHistoryError(null);
+    setSyncHistoryClearedIds([]);
+    setSyncHistoryBusySessionId(null);
+    setSyncHistoryClearTarget(null);
+  }, [projectId, threadKey]);
+
+  // v2：run 状态上抛宿主（旧路径的 onStreamingChange 只在旧服务事件里调）。
+  useEffect(() => {
+    if (!syncV2Enabled) return;
+    onStreamingChange?.(syncView.streaming);
+  }, [syncV2Enabled, syncView.streaming, onStreamingChange]);
+
+  // v2：授权档位只读展示来自新 store（切换命令属后续；UI 在 v2 下禁用旧端点）。
+  useEffect(() => {
+    if (!syncV2Enabled) return;
+    const raw = syncRuntime.state.books[projectId]?.grants.tier;
+    const next: Tier | null =
+      raw === "allow_book"
+        ? "allow_book"
+        : raw === "confirm_each"
+          ? "confirm_each"
+          : null;
+    if (next && tierRef.current !== next) {
+      tierRef.current = next;
+      setTierState(next);
+    }
+  }, [syncV2Enabled, syncRuntime.state.books, projectId]);
+
   /** 复制对话反馈（c-chat-copy）：「已复制 ✓」驻留 1.6s 后还原；写不进剪贴板
    *  静默还原（AiCardModal 提示词复制同款口径）。倒计时挂 handler 内——卸载后
    *  setState 为 React 18 安全 no-op，无需 effect 清理。 */
@@ -1740,6 +2591,38 @@ export function Aui2Dock({
     () => modelStatus.modelOptions,
     [modelStatus.configs],
   );
+  /** 3.11 计划卡“重新发起”：只写输入框并聚焦，绝不提交（发送仍是普通 submit 链）。 */
+  const prefillPlanRestart = useCallback(
+    (text: string) => {
+      if (!syncV2Enabled) return;
+      if (!syncView.hasSession || syncView.readOnly) return;
+      if (!text.trim()) return;
+      try {
+        apiRef.current?.setInputContent(text);
+      } catch {
+        /* ref 未就绪：仍尝试聚焦 */
+      }
+      const focusInput = () => {
+        if (typeof document === "undefined") return;
+        const root = document.querySelector('[data-testid="aui2-dock"]');
+        const input = root?.querySelector<HTMLTextAreaElement>(
+          '[data-sender-input="true"]',
+        );
+        if (!input) return;
+        input.focus();
+        try {
+          const end = input.value.length;
+          input.setSelectionRange(end, end);
+        } catch {
+          /* 某些 jsdom/输入实现不支持 selection：focus 已达成 */
+        }
+      };
+      focusInput();
+      // ChatAnywhere 的 setInputContent 是 React 状态更新；等一次渲染再聚焦/收尾光标。
+      window.setTimeout(focusInput, 0);
+    },
+    [syncV2Enabled, syncView.hasSession, syncView.readOnly],
+  );
   const dockCtx = useMemo(
     () => ({
       apiRef,
@@ -1757,6 +2640,9 @@ export function Aui2Dock({
         bookKey: bookModelKey,
         ready: modelStatus.aiState === "ready",
       },
+      prefillPlanRestart,
+      postCommand: syncRuntime.postCommand,
+      refreshThread: syncRuntime.refreshThread,
     }),
     [
       threadUp,
@@ -1770,6 +2656,9 @@ export function Aui2Dock({
       proseModelOptions,
       modelStatus.aiState,
       bookModelKey,
+      prefillPlanRestart,
+      syncRuntime.postCommand,
+      syncRuntime.refreshThread,
     ],
   );
 
@@ -1824,6 +2713,7 @@ export function Aui2Dock({
   // 历史接续：切线程时——已装载线程重放本地镜像（live 内容不丢）；首见线程服务端
   // 装载灌镜像（工具/事件行折叠 trace 卡；页面变化插切换标记；授权卡过期回显）
   useEffect(() => {
+    if (syncV2Enabled) return; // v2：历史由 store snapshot 渲染，旧镜像/旧装载不跑
     if (!projectId) return; // 无书态（书架/过渡帧）：不发 session 请求（404 噪音）
     estCharsRef.current = 0;
     setCtx(null);
@@ -2032,7 +2922,7 @@ export function Aui2Dock({
     return () => {
       cancelled = true;
     };
-  }, [projectId, threadKey, threadUp]);
+  }, [projectId, threadKey, threadUp, syncV2Enabled]);
 
   // 选项行外点/Esc 收起（ChatDock 同款守卫；authbar 容器内点击不收）
   useEffect(() => {
@@ -2059,6 +2949,8 @@ export function Aui2Dock({
 
   const switchTier = useCallback(
     (next: Tier) => {
+      // v2：档位切换仍属旧 /assistant/permission-tier 端点，灰度路径禁用（3.4/3.8 接）。
+      if (syncV2Enabled) return;
       const prev = tierRef.current;
       setAuthOpen(false);
       setTierState(next);
@@ -2069,13 +2961,456 @@ export function Aui2Dock({
         tierRef.current = prev;
       });
     },
-    [projectId],
+    [projectId, syncV2Enabled],
   );
+
+  const showSyncSubmitFailure = useCallback((failure: SubmitFailureView) => {
+    setSyncSubmitError(failure.message);
+    setSyncSubmitErrorCode(failure.code);
+    setSyncSubmitErrorKind(failure.kind);
+    setSyncSubmitErrorRetryable(failure.retryable);
+    setSyncSubmitNotice(null);
+    setSyncSubmitNoticeStatus(null);
+  }, []);
+
+  const restoreSyncInput = useCallback((text: string) => {
+    const restore = () => {
+      try {
+        apiRef.current?.setInputContent(text);
+      } catch {
+        /* ref 未就绪不阻塞错误提示 */
+      }
+    };
+    restore();
+    // ChatAnywhere 在 onSubmit 返回后会同步清空输入；只读/未就绪等同步拒绝
+    // 分支必须等这一拍之后再把原文放回，才不会被随后 setContent('') 抹掉。
+    window.setTimeout(restore, 0);
+  }, []);
+
+  const clearSyncCommandNotice = useCallback(() => {
+    setSyncSubmitError(null);
+    setSyncSubmitErrorCode(null);
+    setSyncSubmitErrorKind(null);
+    setSyncSubmitErrorRetryable(false);
+    setSyncSubmitNotice(null);
+    setSyncSubmitNoticeStatus(null);
+  }, []);
+
+  /** 3.7：历史会话第一页/下一页。失败保留已有列表并给出错误+重试，不伪装空历史。 */
+  const loadSyncHistoryPage = useCallback(
+    async (offset = 0, append = false) => {
+      if (!syncRuntime.enabled) return;
+      if (append) setSyncHistoryLoadingMore(true);
+      else setSyncHistoryLoading(true);
+      setSyncHistoryError(null);
+      try {
+        await syncRuntime.loadThreadHistory(20, offset);
+      } catch (error) {
+        const detail = (error as Error)?.message;
+        setSyncHistoryError(
+          detail ? `历史会话加载失败：${detail}` : "历史会话加载失败，请重试。",
+        );
+      } finally {
+        if (append) setSyncHistoryLoadingMore(false);
+        else setSyncHistoryLoading(false);
+      }
+    },
+    [syncRuntime],
+  );
+
+  const toggleSyncHistory = useCallback(() => {
+    if (syncHistoryOpen) {
+      setSyncHistoryOpen(false);
+      setSyncHistoryClearTarget(null);
+      return;
+    }
+    setSyncHistoryOpen(true);
+    void loadSyncHistoryPage(0, false);
+  }, [syncHistoryOpen, loadSyncHistoryPage]);
+
+  // 多窗口 /new、continue 成功后 current 指针变化：若历史面板正开着，按服务端
+  // 状态重拉历史页，让新 current 标记/新会话及时出现（不本地拼会话）。
+  const syncHistoryLastCurrentRef = useRef<string | null>(null);
+  const syncHistoryCurrentSessionId =
+    syncRuntime.thread?.currentSessionId ?? null;
+  useEffect(() => {
+    const previous = syncHistoryLastCurrentRef.current;
+    syncHistoryLastCurrentRef.current = syncHistoryCurrentSessionId;
+    if (previous !== null && previous !== syncHistoryCurrentSessionId && syncHistoryOpen) {
+      void loadSyncHistoryPage(0, false);
+    }
+  }, [syncHistoryCurrentSessionId, syncHistoryOpen, loadSyncHistoryPage]);
+
+  const refreshSyncHistoryState = useCallback(() => {
+    clearSyncCommandNotice();
+    void loadSyncHistoryPage(0, false);
+    // 当前指针以服务端为准，不用本地 selected/旧 current 推断。
+    void syncRuntime.refreshThread(null).catch(() => {
+      /* 保留可见错误；重连/后续 scope 会再对齐 */
+    });
+  }, [clearSyncCommandNotice, loadSyncHistoryPage, syncRuntime]);
+
+  const returnToCurrentSyncSession = useCallback(() => {
+    setSyncHistoryViewSessionId(null);
+    void syncRuntime.refreshThread(null).catch(() => {});
+  }, [syncRuntime]);
+
+  const viewSyncHistorySession = useCallback(
+    (sessionId: string) => {
+      const currentId = syncRuntime.thread?.currentSessionId ?? null;
+      if (sessionId === currentId) {
+        returnToCurrentSyncSession();
+        return;
+      }
+      setSyncHistoryViewSessionId(sessionId);
+      void syncRuntime.refreshThread(sessionId).catch((error) => {
+        setSyncHistoryError(
+          (error as Error)?.message
+            ? `历史会话加载失败：${(error as Error).message}`
+            : "历史会话加载失败，请重试。",
+        );
+      });
+    },
+    [returnToCurrentSyncSession, syncRuntime],
+  );
+
+  /** /new、/compact：显式结构命令，不进 submit_input、不回执落消息历史。 */
+  const runStructureSlashCommand = useCallback(
+    async (query: "/new" | "/compact", requestId: string, scopeKey: string) => {
+      const commandType = query === "/new" ? "new" : "compact";
+      syncPendingSubmitRef.current = { requestId, text: query, scopeKey };
+      syncInFlightSubmitRef.current = { requestId, text: query, scopeKey };
+      clearSyncCommandNotice();
+      try {
+        const receipt = await syncRuntime.postCommand({
+          command_id: requestId.replace(/^req_/, "cmd_"),
+          command_type: commandType,
+          payload: { novel_id: projectId, thread_key: threadKeyRef.current },
+        });
+        if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
+        if ((receipt as { ok?: boolean }).ok === false) throw receipt;
+        const notice =
+          commandType === "new"
+            ? newSessionSuccessNotice(receipt)
+            : compactSuccessNotice(receipt);
+        if (notice) {
+          setSyncSubmitNotice(notice.text);
+          setSyncSubmitNoticeStatus(notice.status);
+        }
+        if (syncPendingSubmitRef.current?.requestId === requestId) {
+          syncPendingSubmitRef.current = null;
+        }
+        if (commandType === "new") setSyncHistoryViewSessionId(null);
+        try {
+          await syncRuntime.refreshThread(commandType === "new" ? null : undefined);
+        } catch {
+          /* 回执已成功；snapshot 失败由 follow/重连补齐 */
+        }
+        void loadSyncHistoryPage(0, false);
+      } catch (error) {
+        const failure = classifyStructureCommandFailure(commandType, error);
+        showSyncSubmitFailure(failure);
+        void loadSyncHistoryPage(0, false);
+      } finally {
+        if (syncInFlightSubmitRef.current?.requestId === requestId) {
+          syncInFlightSubmitRef.current = null;
+        }
+      }
+    },
+    [
+      clearSyncCommandNotice,
+      loadSyncHistoryPage,
+      projectId,
+      showSyncSubmitFailure,
+      syncRuntime,
+    ],
+  );
+
+  const continueSyncHistorySession = useCallback(
+    async (sessionId: string) => {
+      if (syncHistoryBusySessionId) return;
+      setSyncHistoryBusySessionId(sessionId);
+      syncPendingSubmitRef.current = null;
+      clearSyncCommandNotice();
+      try {
+        const receipt = await syncRuntime.postCommand(
+          buildContinueSessionCommand(
+            projectId,
+            threadKeyRef.current,
+            sessionId,
+            syncRuntime.thread?.currentSessionId ?? null,
+          ),
+        );
+        if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
+        if ((receipt as { ok?: boolean }).ok === false) throw receipt;
+        const notice = continueSessionSuccessNotice(receipt);
+        if (notice) {
+          setSyncSubmitNotice(notice.text);
+          setSyncSubmitNoticeStatus(notice.status);
+        }
+        setSyncHistoryViewSessionId(null);
+        try {
+          await syncRuntime.refreshThread(null);
+        } catch {
+          /* 回执已成功；snapshot 失败由 follow/重连补齐 */
+        }
+        void loadSyncHistoryPage(0, false);
+      } catch (error) {
+        const failure = classifyStructureCommandFailure("continue_session", error);
+        showSyncSubmitFailure(failure);
+        void loadSyncHistoryPage(0, false);
+        if (failure.code === "current_session_changed") {
+          void syncRuntime.refreshThread(null).catch(() => {});
+        } else if (failure.code !== "session_unavailable") {
+          void syncRuntime.refreshThread().catch(() => {});
+        }
+      } finally {
+        setSyncHistoryBusySessionId(null);
+      }
+    },
+    [
+      clearSyncCommandNotice,
+      loadSyncHistoryPage,
+      projectId,
+      showSyncSubmitFailure,
+      syncHistoryBusySessionId,
+      syncRuntime,
+    ],
+  );
+
+  const requestClearSyncHistorySession = useCallback(
+    (session: { id: string; title: string }) => {
+      const currentId = syncRuntime.thread?.currentSessionId ?? null;
+      if (session.id === currentId) return;
+      setSyncHistoryClearTarget(session);
+    },
+    [syncRuntime.thread?.currentSessionId],
+  );
+
+  const cancelClearSyncHistorySession = useCallback(() => {
+    setSyncHistoryClearTarget(null);
+  }, []);
+
+  const confirmClearSyncHistorySession = useCallback(async () => {
+    const target = syncHistoryClearTarget;
+    if (!target || syncHistoryBusySessionId) return;
+    setSyncHistoryBusySessionId(target.id);
+    syncPendingSubmitRef.current = null;
+    clearSyncCommandNotice();
+    try {
+      const receipt = await syncRuntime.postCommand(
+        buildClearArchivedSessionCommand(target.id),
+      );
+      if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
+      if ((receipt as { ok?: boolean }).ok === false) throw receipt;
+      const notice = clearArchivedSuccessNotice(receipt);
+      if (notice) {
+        setSyncSubmitNotice(notice.text);
+        setSyncSubmitNoticeStatus(notice.status);
+      }
+      setSyncHistoryClearedIds((prev) =>
+        prev.includes(target.id) ? prev : [...prev, target.id],
+      );
+      setSyncHistoryClearTarget(null);
+      if (syncHistoryViewSessionId === target.id) {
+        setSyncHistoryViewSessionId(null);
+        try {
+          await syncRuntime.refreshThread(null);
+        } catch {
+          /* 已清空的只读会话不再作为当前视图；follow 会继续校准 */
+        }
+      }
+      void loadSyncHistoryPage(0, false);
+    } catch (error) {
+      const failure = classifyStructureCommandFailure("clear_archived_session", error);
+      showSyncSubmitFailure(failure);
+      setSyncHistoryClearTarget(null);
+      // 迟到清空/会话已清空：刷新列表与线程，不复活墓碑。
+      void loadSyncHistoryPage(0, false);
+      if (failure.code === "session_clear_not_allowed") {
+        void syncRuntime.refreshThread(null).catch(() => {});
+      }
+    } finally {
+      setSyncHistoryBusySessionId(null);
+    }
+  }, [
+    clearSyncCommandNotice,
+    loadSyncHistoryPage,
+    projectId,
+    showSyncSubmitFailure,
+    syncHistoryBusySessionId,
+    syncHistoryClearTarget,
+    syncHistoryViewSessionId,
+    syncRuntime,
+  ]);
+
+  /** c-agent-client-sync 3.2：v2 输入的提交分支（默认关；旧 onSubmit 原样保留）。 */
+  const onSubmitSyncV2 = useCallback(
+    async (query: string) => {
+      // 同一文本在途重复点击：只发一次（先在途锁内直接返回，不重复本地 echo/命令）。
+      const submitScopeKey = `${projectId}:${threadKeyRef.current}:${syncView.sessionId ?? ""}`;
+      const inFlight = syncInFlightSubmitRef.current;
+      if (inFlight && inFlight.text === query && inFlight.scopeKey === submitScopeKey) return;
+      const previousAttempt = syncPendingSubmitRef.current;
+      const requestId =
+        previousAttempt &&
+        previousAttempt.text === query &&
+        previousAttempt.scopeKey === submitScopeKey
+          ? previousAttempt.requestId
+          : createSyncRequestId();
+      if (syncView.hasSession && syncView.readOnly) {
+        showSyncSubmitFailure(
+          blockedSubmitFailure("read_only_session", "当前会话为只读历史，不能发送消息。"),
+        );
+        restoreSyncInput(query);
+        return;
+      }
+      if (!syncRuntime.enabled) {
+        syncPendingSubmitRef.current = { requestId, text: query, scopeKey: submitScopeKey };
+        showSyncSubmitFailure(
+          blockedSubmitFailure(
+            "runtime_unavailable",
+            "助手同步运行时尚未就绪，请稍后重试。",
+            true,
+          ),
+        );
+        restoreSyncInput(query);
+        return;
+      }
+      // 斜杠命令不进 submit_input：/new、/compact 走 /commands；回执只进 notice，
+      // 不进消息历史。失败保留同一个 requestId→command id 供"重试"。
+      if (query === "/new" || query === "/compact") {
+        await runStructureSlashCommand(query, requestId, submitScopeKey);
+        return;
+      }
+      // hint 一次性（同旧口径）；模型按会话覆盖、页面未保存/屏上正文随行。
+      const pendingHint = pendingHintRef.current;
+      pendingHintRef.current = null;
+      const picked = modelKeyRef.current;
+      let modelSel: { api_config_id: string; model: string } | undefined;
+      if (picked && picked !== bookModelKeyRef.current) {
+        const cut = picked.indexOf("::");
+        if (cut > 0) {
+          modelSel = { api_config_id: picked.slice(0, cut), model: picked.slice(cut + 2) };
+        }
+      }
+      const pageProseText = getPageProse?.() ?? "";
+      const snapshot: JsonObject = {
+        page,
+        // queue 项跨会话也要能显示正文；编辑时只在 snapshot 里替换 text（后端按此
+        // 同步 durable user message 内容）。
+        text: query,
+        thinking: thinkingOnRef.current,
+        ...(scope.chapterRef ? { focus: { ref: scope.chapterRef } } : {}),
+        ...(pageUnsaved?.length ? { unsaved: pageUnsaved } : {}),
+        ...(pageProseText ? { prose_text: pageProseText } : {}),
+        ...(pendingHint ? { tool_hint: pendingHint as unknown as JsonObject } : {}),
+        ...(modelSel
+          ? { api_config_id: modelSel.api_config_id, model: modelSel.model }
+          : {}),
+      };
+      syncPendingSubmitRef.current = { requestId, text: query, scopeKey: submitScopeKey };
+      syncInFlightSubmitRef.current = { requestId, text: query, scopeKey: submitScopeKey };
+      setSyncEchoes((prev) => [
+        ...prev,
+        {
+          requestId,
+          content: query,
+          sessionId: syncView.sessionId ?? null,
+          role: "user",
+        },
+      ]);
+      setSyncSubmitError(null);
+      setSyncSubmitErrorCode(null);
+      setSyncSubmitErrorKind(null);
+      setSyncSubmitErrorRetryable(false);
+      setSyncSubmitNotice(null);
+      setSyncSubmitNoticeStatus(null);
+      try {
+        const receipt = await syncRuntime.submitInput({ text: query, snapshot, requestId });
+        if ((receipt as { ok?: boolean })?.ok === false) {
+          const receiptRecord = receipt as unknown as {
+            message?: unknown;
+            code?: unknown;
+            details?: unknown;
+          };
+          throw Object.assign(
+            new Error(
+              typeof receiptRecord.message === "string" && receiptRecord.message
+                ? receiptRecord.message
+                : "发送没有完成，请重试。",
+            ),
+            { code: receiptRecord.code, details: receiptRecord.details },
+          );
+        }
+        const view = submitReceiptView(receipt);
+        if (isAcceptedSubmitReceipt(view, requestId)) {
+          // 接受收据：本地 echo 退场，持久队列项/durable 消息用随后 snapshot 按
+          // requestId + 服务端 inboxId/messageId 重建。绝不把 local: 当成持久 id。
+          const notice = submitNoticeFromReceipt(view);
+          setSyncSubmitNotice(notice?.text ?? null);
+          setSyncSubmitNoticeStatus(notice?.status ?? null);
+          setSyncEchoes((prev) => prev.filter((echo) => echo.requestId !== requestId));
+          if (syncPendingSubmitRef.current?.requestId === requestId) {
+            syncPendingSubmitRef.current = null;
+          }
+          try {
+            await syncRuntime.refreshThread();
+          } catch {
+            /* 收据已接受；snapshot 失败由 follow/重连继续补齐 */
+          }
+        } else if ((receipt as { ok?: boolean })?.ok === true) {
+          // 兼容仅返回 {ok:true} 的旧 mock / 无映射收据：保留本地 echo，
+          // 等真实 durable message/queue item 到达后再按 requestId 替换。
+          if (syncPendingSubmitRef.current?.requestId === requestId) {
+            syncPendingSubmitRef.current = null;
+          }
+        } else {
+          throw new Error("发送没有完成，请重试。");
+        }
+      } catch (error) {
+        setSyncEchoes((prev) => prev.filter((echo) => echo.requestId !== requestId));
+        // 队列满/拒绝/失败/禁止状态：保留输入原文与同一 requestId，供显式重试。
+        // 注意：不创建本地 echo/消息，避免“幽灵消息”。
+        const failure = classifySubmitFailure(error);
+        showSyncSubmitFailure(failure);
+        restoreSyncInput(query);
+      }
+      if (syncInFlightSubmitRef.current?.requestId === requestId) {
+        syncInFlightSubmitRef.current = null;
+      }
+    },
+    [
+      syncView.hasSession,
+      syncView.readOnly,
+      syncView.sessionId,
+      syncRuntime,
+      runStructureSlashCommand,
+      showSyncSubmitFailure,
+      restoreSyncInput,
+      projectId,
+      page,
+      scope.chapterRef,
+      pageUnsaved,
+      getPageProse,
+    ],
+  );
+
+  /** 失败后显式重试：复用 syncPendingSubmitRef 的同 requestId（同 command id）。 */
+  const retryLastFailedSubmit = useCallback(() => {
+    const pending = syncPendingSubmitRef.current;
+    if (!pending) return;
+    void onSubmitSyncV2(pending.text);
+  }, [onSubmitSyncV2]);
 
   const onSubmit = useCallback(
     async (data: { query: string }) => {
       const query = (data?.query ?? "").trim();
       if (!query) return;
+      if (syncV2Enabled) {
+        await onSubmitSyncV2(query);
+        return;
+      }
       const isCommand = query.startsWith("/");
       // 斜杠命令不进对话历史（spec：命令本身 SHALL NOT 进入对话历史）
       if (!isCommand) {
@@ -2556,7 +3891,7 @@ export function Aui2Dock({
         },
       );
     },
-    [projectId, page, scope.chapterRef, pageUnsaved, getPageProse, upsertProc, onStreamingChange, onEffects, onEffect, streamSettingsField, streamChapterFields, streamVolumeFields, reconcileFromServer],
+    [projectId, page, scope.chapterRef, pageUnsaved, getPageProse, upsertProc, onStreamingChange, onEffects, onEffect, streamSettingsField, streamChapterFields, streamVolumeFields, reconcileFromServer, syncV2Enabled, onSubmitSyncV2],
   );
 
   // 面板「让助手办」自动提交（c-agent-panel-consolidate）：seq 消费一次即记账
@@ -2574,6 +3909,7 @@ export function Aui2Dock({
   // 重跑重落）；错误卡复用 agent SSE 同款（⚠ 气泡，进当前线程镜像）
   const hostNoticeSeqRef = useRef(0);
   useEffect(() => {
+    if (syncV2Enabled) return; // v2：不落旧 mirror（宿主通知后续走新 store）
     const seq = hostNotice?.seq ?? 0;
     const message = (hostNotice?.message ?? "").trim();
     if (!seq || seq === hostNoticeSeqRef.current || !message) return;
@@ -2585,10 +3921,41 @@ export function Aui2Dock({
       msgStatus: "finished",
       cards: [errorCard(message)],
     });
-  }, [hostNotice, threadUp]);
+  }, [hostNotice, threadUp, syncV2Enabled]);
 
-  const ctxPct = ctx ? Math.min(100, ctx.pct) : 0;
+  // v2：容量读数来自 store 的 context_capacity（旧路径仍用本地 ctx state）。
+  const capacity = syncView.contextCapacity;
+  const shownCtx = syncV2Enabled
+    ? capacity && capacity.window > 0
+      ? {
+          estTokens: capacity.estimated_tokens,
+          window: capacity.window,
+          pct: capacity.pct,
+        }
+      : null
+    : ctx;
+  const ctxPct = shownCtx ? Math.min(100, shownCtx.pct) : 0;
   const ctxHot = ctxPct >= 80;
+  // 3.2 后台 run 摘要：来自新 sync store（overview/snapshot 恢复），与旧镜像无关。
+  const syncRows = syncV2Enabled
+    ? syncRuntime.backgroundThreads.filter(
+        (row) => row.activeRun !== null || row.pendingCount > 0,
+      )
+    : [];
+  const syncActiveRunId = syncV2Enabled
+    ? syncView.run?.id ??
+      syncRuntime.thread?.activeRun?.id ??
+      syncRuntime.thread?.queue.activeRunId ??
+      null
+    : null;
+  const syncHistory = syncRuntime.thread?.history;
+  const syncHistorySessions = (syncHistory?.sessions ?? []).filter(
+    (session) => !syncHistoryClearedIds.includes(session.id),
+  );
+  const syncViewingHistory =
+    syncV2Enabled &&
+    syncPinnedSessionId !== null &&
+    syncPinnedSessionId !== (syncRuntime.thread?.currentSessionId ?? null);
 
   return (
     <div className="chatdock aui2" data-testid="aui2-dock" data-dialog-prose={dialogProseOn ? "on" : "off"}>
@@ -2654,21 +4021,408 @@ export function Aui2Dock({
             ))}
             <span className="chatdock-tierhint">发散类需 MAX · 起草类需 PRO</span>
           </div>
-          {ctx && ctx.estTokens > 0 && (
+          {syncV2Enabled && syncRows.length > 0 && (
+            <div
+              className="chatdock-sync"
+              data-testid="aui2-sync-bg"
+              aria-live="polite"
+            >
+              {syncRows.map((row) => {
+                const run = row.activeRun;
+                return (
+                  <div
+                    key={row.scopeId}
+                    className="chatdock-sync-row"
+                    data-testid={`aui2-sync-thread-${row.threadKey}`}
+                  >
+                    <span className="chatdock-sync-label">
+                      {row.isCurrent ? "当前页签" : "后台线程"} · {row.threadKey}
+                      {run ? ` · ${syncRunStatusLabel(run.status)}` : ""}
+                      {row.pendingCount > 0 ? ` · 队列 ${row.pendingCount} 条` : ""}
+                    </span>
+                    {run && (
+                      <button
+                        type="button"
+                        className="cd-btn"
+                        data-testid={`aui2-sync-stop-${row.threadKey}`}
+                        aria-label={`停止线程 ${row.threadKey} 的这一轮回复`}
+                        title={`停止本轮（runId: ${run.id}）`}
+                        onClick={() => {
+                          // 按 runId 提交 cancel_run；失败不改旧 streaming 状态（等 scope
+                          // 事件/overview 刷新真实状态），避免未处理 rejection 冒泡。
+                          void syncRuntime.cancelRun(run.id).catch(() => {});
+                        }}
+                      >
+                        停止
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {syncV2Enabled && syncRuntime.enabled && (
+            <div className="chatdock-sync chatdock-history" data-testid="aui2-history">
+              <div className="chatdock-history-head">
+                <button
+                  type="button"
+                  className="cd-btn"
+                  data-testid="aui2-history-open"
+                  aria-expanded={syncHistoryOpen}
+                  onClick={toggleSyncHistory}
+                >
+                  历史会话
+                </button>
+                {syncViewingHistory && (
+                  <button
+                    type="button"
+                    className="cd-btn"
+                    data-testid="aui2-history-current"
+                    onClick={returnToCurrentSyncSession}
+                  >
+                    查看当前对话
+                  </button>
+                )}
+              </div>
+              {syncHistoryOpen && (
+                <div
+                  className="chatdock-history-panel"
+                  data-testid="aui2-history-panel"
+                  role="region"
+                  aria-label="历史会话"
+                >
+                  {syncHistoryLoading && (
+                    <div className="chatdock-history-loading" data-testid="aui2-history-loading">
+                      正在加载历史会话…
+                    </div>
+                  )}
+                  {syncHistoryError && (
+                    <div className="chatdock-history-error" data-testid="aui2-history-error">
+                      {syncHistoryError}
+                      <button
+                        type="button"
+                        className="cd-btn"
+                        data-testid="aui2-history-retry"
+                        onClick={() => void loadSyncHistoryPage(0, false)}
+                      >
+                        重试
+                      </button>
+                    </div>
+                  )}
+                  {!syncHistoryLoading &&
+                    !syncHistoryError &&
+                    syncHistorySessions.length === 0 && (
+                      <div className="chatdock-history-empty" data-testid="aui2-history-empty">
+                        还没有历史会话。
+                      </div>
+                    )}
+                  {syncHistorySessions.length > 0 && (
+                    <ul className="chatdock-history-list" data-testid="aui2-history-list">
+                      {syncHistorySessions.map((session) => {
+                        const id = session.id;
+                        const current =
+                          id === (syncRuntime.thread?.currentSessionId ?? null);
+                        const viewing = syncPinnedSessionId === id;
+                        return (
+                          <li
+                            key={id}
+                            className="chatdock-history-item"
+                            data-testid={`aui2-history-item-${id}`}
+                            data-session-id={id}
+                            data-current={current ? "true" : "false"}
+                          >
+                            <div className="chatdock-history-itemHead">
+                              <span
+                                className="chatdock-history-name"
+                                data-testid={`aui2-history-title-${id}`}
+                              >
+                                {historySessionTitle(session)}
+                              </span>
+                              <span
+                                className="chatdock-history-state"
+                                data-testid={`aui2-history-state-${id}`}
+                              >
+                                {historySessionStatusLabel({
+                                  ...session,
+                                  is_current: current,
+                                })}
+                              </span>
+                              {viewing && (
+                                <span
+                                  className="chatdock-history-viewing"
+                                  data-testid={`aui2-history-viewing-${id}`}
+                                >
+                                  {" "}· 查看中
+                                </span>
+                              )}
+                            </div>
+                            <div
+                              className="chatdock-history-time"
+                              data-testid={`aui2-history-time-${id}`}
+                            >
+                              {historySessionTimeLabel(session)}
+                            </div>
+                            <div className="chatdock-history-actions">
+                              {!current && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="cd-btn"
+                                    data-testid={`aui2-history-view-${id}`}
+                                    onClick={() => viewSyncHistorySession(id)}
+                                  >
+                                    查看
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="cd-btn"
+                                    data-testid={`aui2-history-continue-${id}`}
+                                    disabled={syncHistoryBusySessionId === id}
+                                    onClick={() => void continueSyncHistorySession(id)}
+                                  >
+                                    继续此对话
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="cd-btn"
+                                    data-testid={`aui2-history-clear-${id}`}
+                                    onClick={() =>
+                                      requestClearSyncHistorySession({
+                                        id,
+                                        title: historySessionTitle(session),
+                                      })
+                                    }
+                                  >
+                                    清空这段对话
+                                  </button>
+                                </>
+                              )}
+                              {current && (
+                                <span
+                                  className="chatdock-history-current-mark"
+                                  data-testid={`aui2-history-current-mark-${id}`}
+                                >
+                                  当前会话
+                                </span>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {syncHistory?.page?.has_more && !syncHistoryError && (
+                    <button
+                      type="button"
+                      className="cd-btn"
+                      data-testid="aui2-history-load-more"
+                      disabled={syncHistoryLoadingMore}
+                      onClick={() => {
+                        const next =
+                          syncHistory.page.next_offset ??
+                          (syncHistory.page.offset ?? 0) +
+                            syncHistory.sessions.length;
+                        void loadSyncHistoryPage(next, true);
+                      }}
+                    >
+                      {syncHistoryLoadingMore ? "正在加载…" : "加载更多"}
+                    </button>
+                  )}
+                </div>
+              )}
+              {syncHistoryClearTarget && (
+                <div
+                  className="chatdock-history-confirm"
+                  data-testid="aui2-history-clear-dialog"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={CLEAR_ARCHIVED_CONFIRM_TITLE}
+                >
+                  <h4>{CLEAR_ARCHIVED_CONFIRM_TITLE}</h4>
+                  <p>{CLEAR_ARCHIVED_CONFIRM_BODY}</p>
+                  <div>
+                    <button
+                      type="button"
+                      className="cd-btn"
+                      data-testid="aui2-history-clear-confirm"
+                      disabled={syncHistoryBusySessionId === syncHistoryClearTarget.id}
+                      onClick={() => void confirmClearSyncHistorySession()}
+                    >
+                      {CLEAR_ARCHIVED_CONFIRM_BUTTON}
+                    </button>
+                    <button
+                      type="button"
+                      className="cd-btn"
+                      data-testid="aui2-history-clear-cancel"
+                      onClick={cancelClearSyncHistorySession}
+                    >
+                      {CLEAR_ARCHIVED_CANCEL_BUTTON}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {syncV2Enabled && syncView.terminal && (
+            <div
+              className="chatdock-sync chatdock-sync-notice"
+              data-testid="aui2-terminal"
+              data-status={syncView.terminal.status}
+              role="status"
+            >
+              {syncView.terminal.label}
+              {syncView.terminal.status !== "completed" &&
+                syncView.terminal.runId &&
+                syncView.approvals.some(
+                  (approval) =>
+                    approval.status === "expired" &&
+                    approval.run_id === syncView.terminal?.runId,
+                ) && (
+                  <span data-testid="aui2-approval-expired-note">
+                    {" "}
+                    等待确认的授权已过期，这一步没有执行
+                  </span>
+                )}
+            </div>
+          )}
+          {syncV2Enabled &&
+            syncRuntime.enabled &&
+            syncRuntime.connection === "reconnecting" && (
+              <div
+                className="chatdock-sync chatdock-sync-notice"
+                data-testid="aui2-sync-reconnecting"
+                role="status"
+              >
+                连接断开，正在重新连接…
+              </div>
+            )}
+          {syncV2Enabled && syncSubmitError && (
+            <div
+              className="chatdock-sync chatdock-sync-notice"
+              data-testid="aui2-sync-notice"
+              data-status={syncSubmitErrorKind ?? "failed"}
+              data-code={syncSubmitErrorCode ?? ""}
+              role="status"
+            >
+              {syncSubmitError}
+              {(syncSubmitErrorCode === "queue_full" ||
+                syncSubmitErrorCode === "thread_not_idle" ||
+                syncSubmitErrorCode === "queue_not_empty") && (
+                <button
+                  type="button"
+                  className="cd-btn"
+                  data-testid="aui2-queue-view"
+                  onClick={() => {
+                    const el = syncQueueRef.current;
+                    el?.scrollIntoView?.({ block: "nearest" });
+                    el?.focus?.({ preventScroll: true });
+                  }}
+                >
+                  查看队列
+                </button>
+              )}
+              {(syncSubmitErrorCode === "thread_not_idle" ||
+                syncSubmitErrorCode === "active_run" ||
+                syncSubmitErrorCode === "queue_not_empty" ||
+                syncSubmitErrorCode === "current_session_changed" ||
+                syncSubmitErrorCode === "session_unavailable") && (
+                <button
+                  type="button"
+                  className="cd-btn"
+                  data-testid="aui2-current-view"
+                  onClick={returnToCurrentSyncSession}
+                >
+                  查看当前对话
+                </button>
+              )}
+              {(syncSubmitErrorCode === "current_session_changed" ||
+                syncSubmitErrorCode === "session_unavailable") && (
+                <button
+                  type="button"
+                  className="cd-btn"
+                  data-testid="aui2-history-refresh"
+                  onClick={refreshSyncHistoryState}
+                >
+                  刷新
+                </button>
+              )}
+              {syncSubmitErrorRetryable && syncPendingSubmitRef.current && (
+                <button
+                  type="button"
+                  className="cd-btn"
+                  data-testid="aui2-submit-retry"
+                  onClick={retryLastFailedSubmit}
+                >
+                  重试
+                </button>
+              )}
+            </div>
+          )}
+          {syncV2Enabled && syncSubmitNotice && (
+            <div
+              className="chatdock-sync chatdock-sync-notice"
+              data-testid="aui2-sync-submit-notice"
+              data-status={syncSubmitNoticeStatus ?? "accepted"}
+              role="status"
+            >
+              {syncSubmitNotice}
+              {syncSubmitNoticeStatus === "new_session" && (
+                <button
+                  type="button"
+                  className="cd-btn"
+                  data-testid="aui2-new-history-link"
+                  onClick={() => {
+                    setSyncHistoryOpen(true);
+                    void loadSyncHistoryPage(0, false);
+                  }}
+                >
+                  查看历史会话
+                </button>
+              )}
+            </div>
+          )}
+          {syncV2Enabled && syncView.hasSession && syncView.readOnly && (
+            <div
+              className="chatdock-sync chatdock-sync-notice"
+              data-testid="aui2-sync-readonly"
+              role="status"
+            >
+              当前会话是只读历史，不能发送消息。
+            </div>
+          )}
+          {syncV2Enabled && syncRuntime.enabled && syncRuntime.thread && (
+            <AssistantSyncQueue
+              state={syncRuntime.state}
+              queue={syncRuntime.thread.queue}
+              activeRunId={syncActiveRunId}
+              novelId={projectId}
+              threadKey={threadKey}
+              postCommand={syncRuntime.postCommand}
+              refresh={syncRuntime.refreshThread}
+              containerRef={syncQueueRef}
+            />
+          )}
+          {shownCtx && shownCtx.estTokens > 0 && (
             <div className={`cd-ctx${ctxHot ? " hot" : ""}`} data-testid="aui2-ctx-meter">
               <div className="cd-ctx-bar">
                 <div className="cd-ctx-fill" style={{ width: `${ctxPct}%` }} />
               </div>
               <span className="cd-ctx-label">
-                上下文 {ctx.estTokens}/{ctx.window}（{ctxPct}%）
+                上下文 {shownCtx.estTokens}/{shownCtx.window}（{ctxPct}%）
                 {ctxHot ? " · 建议输入 /compact 压缩" : ""}
               </span>
             </div>
           )}
           <ChatAnywhere
+            key={syncV2Enabled ? syncView.remountKey : undefined}
             ref={apiRef}
             onInput={{
               onSubmit,
+              // 3.7：历史只读会话的输入区不可用（服务端 read_only 或本窗口已选非
+              // 当前历史会话的即时态都禁用，不等 snapshot 到达才生效）。
+              disabled:
+                syncV2Enabled &&
+                (syncView.readOnly || syncViewingHistory),
               // 授权模式选择器进输入框底栏左端（c-agent-page-ops review 整改：ZCode
               // 位置——pill 与发送按钮同一行；footer 插槽会渲染在 actions 行之下另起
               // 一行（实测 pill y=907 vs 发送 y=875），morePrefixActions 才是底栏左端）
@@ -2727,6 +4481,12 @@ export function Aui2Dock({
                     aria-haspopup="menu"
                     aria-expanded={authOpen}
                     aria-label="授权模式"
+                    disabled={syncV2Enabled}
+                    title={
+                      syncV2Enabled
+                        ? "新同步路径下授权档位切换暂未接入（只读展示）"
+                        : undefined
+                    }
                     onClick={() => {
                       if (authOpen) {
                         setAuthOpen(false);
