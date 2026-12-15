@@ -603,3 +603,233 @@ def test_书级导入复制持久来源快照与版本(env):
     bsnap = json.loads(by_key[baseline][2])
     assert bsnap["layer"] == "baseline" and bsnap["version"] == 3
     assert bsnap["content"]["instruction"] == "导入官方内容"
+
+
+def test_并发_apply同一新增_只生效一次且幂等(env):
+    """1.3 并发 apply：BEGIN IMMEDIATE 串行；同一决策只落一份，后到幂等 skipped。"""
+    uid, novel, factory = env["uid"], env["novel"], env["factory"]
+
+    async def scenario():
+        aid = await _add_account(factory, uid, title="并发新增", instruction="并发新增内容")
+        preview = await _preview(factory, env)
+        assert _item_for(preview, source_key=aid)["group"] == "added"
+        decisions = [{"source_key": aid}]
+        r1, r2 = await asyncio.gather(
+            _apply(factory, env, decisions), _apply(factory, env, decisions)
+        )
+        return aid, r1, r2
+
+    aid, r1, r2 = _run(scenario())
+    assert sorted([r1["synced"], r2["synced"]]) == [0, 1]
+    assert sorted([r1["skipped"], r2["skipped"]]) == [0, 1]
+    assert r1["novel_id"] == novel and r2["novel_id"] == novel
+
+    async def count_copies():
+        async with factory() as db:
+            return (await db.execute(
+                select(func.count()).select_from(KbBookEntry).where(
+                    KbBookEntry.novel_id == novel, KbBookEntry.src_key == aid)
+            )).scalar()
+
+    assert _run(count_copies()) == 1
+    # 已应用后的再次显式 apply 也幂等（skipped）
+    again = _run(_apply(factory, env, [{"source_key": aid}]))
+    assert again["synced"] == 0 and again["skipped"] == 1
+    assert _run(count_copies()) == 1
+    assert _run(_preview(factory, env))["pending_count"] == 0
+
+
+def test_apply混合决策遇错整段回滚_不留半份(env):
+    """1.3 失败保留旧副本可重试：先有合法新增、后有缺 action 的冲突 → 全回滚。"""
+    uid, novel, factory = env["uid"], env["novel"], env["factory"]
+
+    async def setup():
+        a = await _add_account(factory, uid, title="回滚新增", instruction="回滚新增内容")
+        c = await _add_account(factory, uid, title="回滚冲突", instruction="冲突旧源")
+        crow = await _get_account(factory, c)
+        ccopy = await _add_copy(factory, uid=uid, novel_id=novel, source_key=c,
+                                layer="account", content=content_of(crow), version=1)
+        async with factory() as db:
+            cp = await db.get(KbBookEntry, ccopy)
+            cp.instruction = "回滚本地版本"
+            cp.payload_json = _payload("回滚本地版本")
+            await db.commit()
+        await _update_account(factory, c, instruction="冲突新源", rev=2)
+        return a, ccopy
+
+    a, ccopy = _run(setup())
+    with pytest.raises(BookSyncError):
+        _run(_apply(factory, env, [{"source_key": a}, {"copy_id": ccopy}]))
+
+    async def state():
+        async with factory() as db:
+            return (
+                await db.get(KbBookEntry, ccopy),
+                (await db.execute(select(KbBookEntry).where(
+                    KbBookEntry.novel_id == novel, KbBookEntry.src_key == a))).scalars().all(),
+            )
+
+    crow, added = _run(state())
+    assert added == []  # 合法前半段也回滚
+    assert crow.instruction == "回滚本地版本"
+    assert crow.source_version == 1 and crow.resolved_source_version is None
+    # 保留旧副本后可重试成功：逐个显式应用
+    r = _run(_apply(factory, env, [
+        {"source_key": a}, {"copy_id": ccopy, "action": "keep_local"}
+    ]))
+    assert r["synced"] == 1 and r["kept_local"] == 1
+    assert _run(_copy_id_for(factory, novel, a)) is not None
+    assert _run(_copy_row(factory, ccopy)).instruction == "回滚本地版本"
+
+
+def test_同步数据边界_不碰其它书与别的账号(env):
+    """1.3 数据边界：preview/apply 只限当前 user+novel，别的书副本与账号库不动。"""
+    uid, novel, factory = env["uid"], env["novel"], env["factory"]
+
+    async def scenario():
+        # 同账号同源条目，两本书各有副本：只允许更新当前书副本
+        aid = await _add_account(factory, uid, title="边界条目", instruction="边界旧")
+        arow = await _get_account(factory, aid)
+        cur_copy = await _add_copy(factory, uid=uid, novel_id=novel, source_key=aid,
+                                   layer="account", content=content_of(arow), version=1)
+        other_book = env["novel"] + "-other"
+        other_copy = await _add_copy(factory, uid=uid, novel_id=other_book, source_key=aid,
+                                     layer="account", content=content_of(arow), version=1)
+        await _update_account(factory, aid, instruction="边界新", rev=2)
+        # 另一个账号有同名独立源条目：不得成为当前书新增
+        other_uid = "oth" + uuid.uuid4().hex[:8]
+        other_aid = await _add_account(factory, other_uid, title="别的账号条目",
+                                       instruction="不该泄露")
+        return aid, cur_copy, other_copy, other_aid
+
+    aid, cur_copy, other_copy, other_aid = _run(scenario())
+    p = _run(_preview(factory, env))
+    ids = {i["id"] for g in p["groups"] for i in g["items"]}
+    source_keys = {i.get("source_key") for g in p["groups"] for i in g["items"]}
+    assert cur_copy in ids and aid in source_keys
+    assert other_aid not in ids and other_aid not in source_keys
+    assert other_copy not in ids
+    # 只应用当前书更新；另一书的同源副本不动（不同 novel_id 范围）
+    r = _run(_apply(factory, env, [{"copy_id": cur_copy}, {"copy_id": other_copy}]))
+    assert r["synced"] == 1 and r["skipped"] == 1
+    assert _run(_copy_row(factory, cur_copy)).instruction == "边界新"
+    assert _run(_copy_row(factory, other_copy)).instruction == "边界旧"
+    # 跨账号 source_key 在 apply 也不得新增
+    r2 = _run(_apply(factory, env, [{"source_key": other_aid}]))
+    assert r2["synced"] == 0 and r2["skipped"] == 1
+    p_all = _run(_preview(factory, env))
+    assert all(i.get("source_key") != other_aid for g in p_all["groups"] for i in g["items"])
+
+
+def test_编辑书级副本_持久local_modified_且不回写账号库(env):
+    """1.3 编辑路径：本地改后 local_modified=true；源更新才列冲突；账号库不变。"""
+    uid, novel, factory = env["uid"], env["novel"], env["factory"]
+
+    async def setup():
+        aid = await _add_account(factory, uid, title="本地编辑", instruction="基线内容")
+        row = await _get_account(factory, aid)
+        cid = await _add_copy(factory, uid=uid, novel_id=novel, source_key=aid,
+                              layer="account", content=content_of(row), version=1)
+        return aid, cid
+
+    aid, cid = _run(setup())
+    # 直接走服务层更新 path
+    async def edit():
+        from kb.book_sync import update_book_copy_local
+
+        async with factory() as db:
+            entry, _gate, err = await update_book_copy_local(
+                db, user_id=uid, entry_id=cid, rev=1,
+                instruction="本地修改后的内容",
+            )
+            return entry, err, await db.get(KbBookEntry, cid)
+
+    entry, err, copy = _run(edit())
+    assert err is None and entry is not None
+    assert copy.instruction == "本地修改后的内容" and copy.local_modified is True
+    assert copy.rev == 2 and copy.source_version == 1
+    # 账号库原条目的 instruction 不变
+    assert _run(_get_account(factory, aid)).instruction == "基线内容"
+    # 仅本地改、源未变：不弹冲突
+    assert _run(_preview(factory, env))["pending_count"] == 0
+    # 源也更新 → 冲突，不是自动覆盖；采用新源后 local_modified false
+    _run(_update_account(factory, aid, instruction="源端更新内容", rev=2))
+    c = _item_for(_run(_preview(factory, env)), copy_id=cid)
+    assert c["group"] == "conflict" and c["local_modified"] is True
+    r = _run(_apply(factory, env, [{"copy_id": cid, "action": "adopt_source"}]))
+    assert r["synced"] == 1
+    row = _run(_copy_row(factory, cid))
+    assert row.instruction == "源端更新内容" and row.local_modified is False
+    # 账号库仍是源端更新后的内容（没被本地编辑污染）
+    assert _run(_get_account(factory, aid)).instruction == "源端更新内容"
+
+
+def test_编辑书级副本_旧库未知基线编辑后保守冲突(env):
+    uid, novel, factory = env["uid"], env["novel"], env["factory"]
+
+    async def setup():
+        aid = await _add_account(factory, uid, title="旧库编辑", instruction="当前来源")
+        row = await _get_account(factory, aid)
+        cid = await _add_copy(factory, uid=uid, novel_id=novel, source_key=aid,
+                              layer="account", content=content_of(row), version=0,
+                              snapshot_content=None)
+        async with factory() as db:
+            cp = await db.get(KbBookEntry, cid)
+            cp.source_baseline_json = ""
+            cp.local_modified = False
+            await db.commit()
+        return aid, cid
+
+    _aid, cid = _run(setup())
+
+    async def edit():
+        from kb.book_sync import update_book_copy_local
+
+        async with factory() as db:
+            return (await update_book_copy_local(
+                db, user_id=uid, entry_id=cid, instruction="旧库本地编辑",
+            ))[0]
+
+    _run(edit())
+    cp = _run(_copy_row(factory, cid))
+    assert cp.local_modified is True
+    conflict = _item_for(_run(_preview(factory, env)), copy_id=cid)
+    assert conflict["group"] == "conflict"
+
+
+def test_既有PATCH_DELETE条目入口_可编辑删除书级副本且不走账号库(env):
+    """1.3 编辑/删除路径接线：PATCH /api/kb/entries/{id} 对书副本 fallback。"""
+    uid, novel, factory = env["uid"], env["novel"], env["factory"]
+
+    async def setup():
+        aid = await _add_account(factory, uid, title="路由编辑", instruction="路由基线")
+        row = await _get_account(factory, aid)
+        cid = await _add_copy(factory, uid=uid, novel_id=novel, source_key=aid,
+                              layer="account", content=content_of(row), version=1)
+        return aid, cid
+
+    aid, cid = _run(setup())
+
+    async def use_route():
+        from kb.router import UpdateEntryRequest, delete_entry_api, update_entry_api
+
+        async with factory() as db:
+            res = await update_entry_api(
+                entry_id=cid, body=UpdateEntryRequest(rev=1, instruction="API本地改"),
+                user={"id": uid}, db=db,
+            )
+            assert res["ok"] is True
+            assert res["data"]["instruction"] == "API本地改"
+            assert res["data"]["local_modified"] is True
+            assert res["data"]["source_version"] == 1
+        async with factory() as db:
+            res2 = await delete_entry_api(
+                entry_id=cid, user={"id": uid}, db=db,
+            )
+            assert res2["ok"] is True and res2["data"]["deleted"] == cid
+        return await _copy_row(factory, cid), await _get_account(factory, aid)
+
+    copy, account = _run(use_route())
+    assert copy.instruction == "API本地改" and copy.local_modified is True
+    assert copy.status == "archived"
+    assert account.instruction == "路由基线"  # 账号库没有被编辑/删除

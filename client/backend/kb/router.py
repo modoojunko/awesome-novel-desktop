@@ -568,6 +568,17 @@ async def update_entry_api(
         payload=body.payload, example=body.example,
         negative_example=body.negative_example, when_json=body.when_json,
     )
+    if error and error.get("code") == "not_found":
+        # 书级副本编辑路径（c-agent-kb-memory 1.3）：独立存储不回写账号库；
+        # 写完立即按 source_baseline_json 重算并持久 local_modified。
+        from kb.book_sync import update_book_copy_local
+
+        entry, gate, error = await update_book_copy_local(
+            db, user_id=uid, entry_id=entry_id,
+            rev=body.rev, title=body.title, instruction=body.instruction,
+            payload=body.payload, example=body.example,
+            negative_example=body.negative_example, when_json=body.when_json,
+        )
     if error:
         if error["code"] == "not_found":
             raise HTTPException(404, "Entry not found")
@@ -576,7 +587,16 @@ async def update_entry_api(
         if error["code"] == "payload":
             raise HTTPException(422, detail={"message": error.get("message") or "内容校验未通过"})
         raise HTTPException(422, detail={"message": "入库校验未通过", "errors": gate.errors, "warnings": gate.warnings})
-    return {"ok": True, "data": _entry_dict(entry)}
+    data = _entry_dict(entry)
+    if hasattr(entry, "local_modified"):
+        data.update({
+            "local_modified": bool(entry.local_modified),
+            "source_version": int(entry.source_version or 0),
+            "source_state": entry.source_state,
+            "resolved_source_version": entry.resolved_source_version,
+            "novel_id": entry.novel_id,
+        })
+    return {"ok": True, "data": data}
 
 
 @router.delete("/entries/{entry_id}")
@@ -585,7 +605,12 @@ async def delete_entry_api(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    removed = await delete_entry(db, user_id=_user(user), entry_id=entry_id)
+    uid = _user(user)
+    removed = await delete_entry(db, user_id=uid, entry_id=entry_id)
+    if not removed:
+        from kb.book_sync import archive_book_copy_local
+
+        removed = await archive_book_copy_local(db, user_id=uid, entry_id=entry_id)
     if not removed:
         raise HTTPException(404, "Entry not found")
     return {"ok": True, "data": {"deleted": entry_id}}

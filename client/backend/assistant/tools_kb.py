@@ -626,12 +626,12 @@ async def _kb_search_craft(
         ).scalars().first()
         book_scope = None
         genre = ""
-        if copy_exists is None:
-            from filesystem.paths import KEY_TO_PATH
-            from filesystem.storage import get_storage
+        # 题材名始终从本书 story 取（书域也要）：书级文风/文笔的题材贴合度与
+        # 全书级草稿过滤都需要真实 genre，不能因副本存在就置空导致题材条目被排除。
+        from kb.book_scope import novel_genre
 
-            story = await get_storage().read_yaml(ctx.root_path, KEY_TO_PATH["story"]) or {}
-            genre = str(story.get("genre") or "").strip()
+        genre = await novel_genre(ctx.root_path)
+        if copy_exists is None:
             if not genre:
                 return ToolResult(
                     ok=True,

@@ -672,3 +672,69 @@ def test_书副本全书级条目计入草稿来源():
                     await db.commit()
 
         _run(_clean())
+
+
+def test_书级文风过滤_用本书题材且排除跨题材副本():
+    """c-agent-kb-memory 1.3：书副本存在时也要取本书 genre；跨题材副本不进
+    文风检索/全书级草稿，避免空 genre 让同题材条目失配。"""
+    from kb.service import _tags_for
+    from models.kb import KbBookEntry, KbBookEntryTag
+
+    uid, nid, ctx, _ids = _run(_seed(genre="都市异能"))
+
+    async def _add_copies():
+        added_ids = []
+        specs = [
+            ("SAME SCENE STYLE", "都市异能", {"scene": "日常"}),
+            ("CROSS SCENE STYLE", "玄幻", {"scene": "日常"}),
+            ("BASE SAME STYLE", "都市异能", {}),
+            ("BASE CROSS STYLE", "玄幻", {}),
+        ]
+        async with async_session() as db:
+            for title, genre, when in specs:
+                payload = {"instruction": f"{title} 要写得克制", "slot": "craft"}
+                row = KbBookEntry(
+                    novel_id=nid, user_id=uid, genre=genre, concept="文笔",
+                    concept_id=f"{genre}:文笔", title=title,
+                    instruction=f"{title} 要写得克制",
+                    payload_json=json.dumps(payload, ensure_ascii=False),
+                    when_json=json.dumps(when, ensure_ascii=False), status="active",
+                    src_kind="book_copy", src_ref=nid,
+                    src_key=f"stylefilter:{uuid.uuid4().hex}",
+                )
+                db.add(row)
+                await db.flush()
+                added_ids.append(row.id)
+                for dim, value in _tags_for(row, payload, when):
+                    db.add(KbBookEntryTag(
+                        entry_id=row.id, novel_id=nid, user_id=uid,
+                        dim=dim, value=value,
+                    ))
+            await db.commit()
+        return added_ids
+
+    added_ids = _run(_add_copies())
+    try:
+        async def _go():
+            return await _kb_search_craft(ctx, query="体温计 日常")
+
+        res = _run(_go())
+        assert res.ok
+        assert "SAME SCENE STYLE" in res.summary
+        assert "CROSS SCENE STYLE" not in res.summary
+        assert "BASE SAME STYLE" in res.summary
+        assert "BASE CROSS STYLE" not in res.summary
+    finally:
+        async def _clean():
+            from sqlalchemy import delete as sa_delete
+
+            async with async_session() as db:
+                await db.execute(sa_delete(KbBookEntryTag).where(
+                    KbBookEntryTag.entry_id.in_(added_ids)
+                ))
+                await db.execute(sa_delete(KbBookEntry).where(
+                    KbBookEntry.id.in_(added_ids)
+                ))
+                await db.commit()
+
+        _run(_clean())

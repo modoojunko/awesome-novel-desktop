@@ -568,13 +568,17 @@ def project_canonical_context(
 
     outbound: list[dict[str, Any]] = []
     if active is not None:
-        state = compact_mod.CompactionState(
-            boundary_index=0,
-            summary_text=active.summary,
-            working_state=active.working_state,
-            model_used=active.model,
+        # 新上下文只用 covered_through_seq 定位；渲染摘要块不构造旧 CompactionState，
+        # 避免把旧轮内下标偷渡进新投影。
+        outbound.append(
+            {
+                "role": "user",
+                "content": compact_mod.compacted_block_from_parts(
+                    summary_text=active.summary,
+                    working_state=active.working_state,
+                ),
+            }
         )
-        outbound.append({"role": "user", "content": compact_mod.compacted_block(state)})
 
     remaining = [row for _, row, seq in normalized if seq > covered_through]
     seq_by_message_id = {

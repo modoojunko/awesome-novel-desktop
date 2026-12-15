@@ -18,11 +18,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.kb import (
@@ -446,6 +448,143 @@ async def _new_copy_from_content(
     return row
 
 
+async def update_book_copy_local(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    entry_id: str,
+    rev: int | None = None,
+    title: str | None = None,
+    instruction: str | None = None,
+    payload: dict | None = None,
+    example: str | None = None,
+    negative_example: str | None = None,
+    when_json: dict | None = None,
+    commit: bool = True,
+):
+    """编辑书级副本本地内容（不回写账号库；立即重算并持久 local_modified）。
+
+    与账号 kb.update_entry 共用同一 payload/闸门校验；editing 后基线未变的行
+    local_modified 由本地内容 vs source_baseline_json 判定；旧库基线未知的编辑
+    直接置 True（下次同步保守列冲突）。返回 (copy, gate, error) 与 update_entry 同形。
+    """
+    from kb.gates import GateResult, check_gates
+    from kb.payloads import validate_payload
+
+    copy = (
+        await db.execute(
+            select(KbBookEntry).where(
+                KbBookEntry.id == entry_id,
+                KbBookEntry.user_id == user_id,
+                KbBookEntry.status == "active",
+            )
+        )
+    ).scalar_one_or_none()
+    if copy is None:
+        return None, GateResult(ok=False), {"code": "not_found"}
+    if rev is not None and int(rev) != int(copy.rev or 0):
+        return None, GateResult(ok=False), {
+            "code": "rev_conflict", "current_rev": int(copy.rev or 0)
+        }
+    clean_payload = None
+    if payload is not None:
+        try:
+            clean_payload = validate_payload(copy.concept, payload)
+        except ValueError as exc:
+            return None, GateResult(ok=False), {"code": "payload", "message": str(exc)}
+    gate = check_gates(
+        concept=copy.concept,
+        instruction=instruction if instruction is not None else copy.instruction,
+        payload=(
+            clean_payload if clean_payload is not None
+            else _json_dict(copy.payload_json)
+        ),
+        example=example if example is not None else copy.example,
+        negative_example=(
+            negative_example if negative_example is not None
+            else copy.negative_example
+        ),
+        when_json=(
+            when_json if when_json is not None else _json_dict(copy.when_json)
+        ),
+    )
+    if not gate.ok:
+        return None, gate, {"code": "gates"}
+    if title is not None:
+        copy.title = str(title)[:40]
+    if instruction is not None:
+        copy.instruction = instruction
+    if clean_payload is not None:
+        copy.payload_json = json.dumps(clean_payload, ensure_ascii=False)
+    if example is not None:
+        copy.example = example
+    if negative_example is not None:
+        copy.negative_example = negative_example
+    if when_json is not None:
+        copy.when_json = json.dumps(when_json, ensure_ascii=False)
+    copy.rev = int(copy.rev or 0) + 1
+    content = content_of(copy)
+    stored = _parse_snapshot(copy.source_baseline_json)
+    if stored is not None and isinstance(stored.get("content"), dict):
+        copy.local_modified = (
+            content_key(content) != content_key(stored.get("content"))
+        )
+    else:
+        # 旧库基线未知：本地编辑后标记已修改，首次同步按保守冲突处理。
+        copy.local_modified = True
+    await _replace_copy_tags(db, copy, content)
+    if commit:
+        await db.commit()
+        await db.refresh(copy)
+    else:
+        await db.flush()
+    return copy, gate, None
+
+
+async def archive_book_copy_local(
+    db: AsyncSession, *, user_id: str, entry_id: str
+) -> bool:
+    """作者主动删除书级副本＝本地软归档（不回写账号库/不再参与正文选材）。"""
+    copy = (
+        await db.execute(
+            select(KbBookEntry).where(
+                KbBookEntry.id == entry_id,
+                KbBookEntry.user_id == user_id,
+                KbBookEntry.status == "active",
+            )
+        )
+    ).scalar_one_or_none()
+    if copy is None:
+        return False
+    copy.status = "archived"
+    copy.archived_at = datetime.now(UTC).replace(tzinfo=None)
+    copy.rev = int(copy.rev or 0) + 1
+    await db.commit()
+    return True
+
+
+async def _begin_apply_transaction(db: AsyncSession) -> None:
+    """以 BEGIN IMMEDIATE 开串行写事务：并发 apply 逐个按最新预览执行。
+
+    调用方（HTTP route）在进入本函数前可能已有只读事务（get_novel 等），
+    先 rollback 读事务再拿写锁；并发第二个请求会在锁释放后用新快照重新 preview，
+    已应用的项按 skipped 幂等返回，不产生重复副本/半份写入。
+    """
+    if db.in_transaction():
+        await db.rollback()
+    for attempt in range(4):
+        try:
+            await db.execute(text("BEGIN IMMEDIATE"))
+            return
+        except OperationalError as exc:
+            await db.rollback()
+            if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                raise
+            if attempt == 3:
+                raise
+            await asyncio.sleep(0.05 * (attempt + 1))
+
+
 async def apply_book_knowledge_sync(
     db: AsyncSession, *, novel_id: str, user_id: str, decisions: list[dict] | None,
     genre: str = "", include_baseline: bool = False,
@@ -458,6 +597,7 @@ async def apply_book_knowledge_sync(
     异常回滚（旧副本/索引保持原样），可重试；重复提交已无差异的项按 skip 处理。
     """
     decisions = list(decisions or [])
+    await _begin_apply_transaction(db)
     preview = await preview_book_knowledge_sync(
         db, novel_id=novel_id, user_id=user_id, genre=genre,
         include_baseline=include_baseline,

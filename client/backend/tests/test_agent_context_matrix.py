@@ -248,3 +248,36 @@ def test_matrix_context_source_schema_defaults_are_declared():
     assert cols["rendered_text_bytes"].server_default.arg == "0"
     # Python default aligns with the server default (ORM insert without the column).
     assert cols["rendered_text_bytes"].default.arg == 0
+
+
+def test_matrix_new_context_uses_covered_seq_not_legacy_boundary_index():
+    from assistant import compact as legacy_compact
+
+    # The new projector/composer renders summaries from plain text parts (no legacy
+    # boundary), byte-identical to the legacy block format.
+    state = legacy_compact.CompactionState(
+        boundary_index=99,
+        summary_text="摘要",
+        working_state="状态",
+        user_messages=["用户问题"],
+        user_messages_dropped=2,
+    )
+    assert legacy_compact.compacted_block_from_parts(
+        summary_text="摘要",
+        working_state="状态",
+        user_messages=["用户问题"],
+        user_messages_dropped=2,
+    ) == legacy_compact.compacted_block(state)
+
+    # 3.1 production modules for the new runtime must not mention/use boundary_index.
+    from pathlib import Path
+
+    for name in (
+        "agent_context_service.py",
+        "agent_compaction_service.py",
+        "agent_loop_executor.py",
+    ):
+        source = (Path(__file__).parents[1] / "assistant" / name).read_text(
+            encoding="utf-8"
+        )
+        assert "boundary_index" not in source, name

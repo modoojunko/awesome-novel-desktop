@@ -135,11 +135,21 @@ async def digest_candidates(
     """
     tag_model = KbBookEntryTag if book_scope else KbEntryTag
     if book_scope:
-        # 书域：副本已按题材筛过，只按 novel_id 收窄（genre 二次过滤会误杀通用条目）
-        stmt = select(tag_model.entry_id, tag_model.dim, tag_model.value).where(
-            tag_model.dim.in_(("concept", "scope", "slot")),
-            tag_model.novel_id == book_scope,
+        # 书域：按 novel_id 收窄；调用方给了 genre 时仍只允许同题材/通用副本
+        # （空 genre 不接受跨题材副本——副本历史可能残留换题材前条目）。
+        stmt = (
+            select(tag_model.entry_id, tag_model.dim, tag_model.value)
+            .select_from(tag_model)
+            .join(KbBookEntry, KbBookEntry.id == tag_model.entry_id)
+            .where(
+                tag_model.dim.in_(("concept", "scope", "slot")),
+                tag_model.novel_id == book_scope,
+                KbBookEntry.novel_id == book_scope,
+                KbBookEntry.status == "active",
+            )
         )
+        if genre:
+            stmt = stmt.where(KbBookEntry.genre.in_((genre, "")))
     else:
         # 账号级存量路径：题材/状态必须在标签查询就收窄——select_block 只补 status，
         # genre 无第二道闸；漏掉会把其他题材条目选进本书（跨题材污染）

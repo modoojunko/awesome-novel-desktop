@@ -526,8 +526,19 @@ def trim_state(
     )
 
 
-def compacted_block(state: CompactionState) -> str:
-    """The single outbound message standing in for everything before the boundary."""
+def compacted_block_from_parts(
+    *,
+    summary_text: str,
+    working_state: str = "",
+    user_messages: list[str] | None = None,
+    user_messages_dropped: int = 0,
+) -> str:
+    """Render the compacted-history block without requiring a legacy boundary.
+
+    New runtime projections carry ``covered_through_seq`` / summary text, not the
+    legacy ``boundary_index``; they use this entry point.
+    """
+    users = list(user_messages or [])
     parts = [
         "<compacted-history>",
         (
@@ -535,22 +546,33 @@ def compacted_block(state: CompactionState) -> str:
             "memory of them."
         ),
         "",
-        state.summary_text,
+        summary_text,
     ]
-    if state.working_state:
-        parts += ["", state.working_state]
-    if state.user_messages:
+    if working_state:
+        parts += ["", working_state]
+    if users:
         parts += ["", "## User messages in the compacted span (verbatim, chronological)"]
-        if state.user_messages_dropped:
+        if user_messages_dropped:
             parts += [
                 (
-                    f"({state.user_messages_dropped} earlier user messages omitted — "
+                    f"({user_messages_dropped} earlier user messages omitted — "
                     "their intent is covered by the summary above)"
                 )
             ]
-        parts += [f"- {u}" for u in state.user_messages]
+        parts += [f"- {u}" for u in users]
     parts += ["", _continuation_contract(), "</compacted-history>"]
     return "\n".join(parts)
+
+
+def compacted_block(state: CompactionState) -> str:
+    """Legacy file-session compaction block (the new runtime calls
+    ``compacted_block_from_parts`` directly; it has no boundary_index)."""
+    return compacted_block_from_parts(
+        summary_text=state.summary_text,
+        working_state=state.working_state,
+        user_messages=state.user_messages,
+        user_messages_dropped=state.user_messages_dropped,
+    )
 
 
 def apply_to_outbound(
