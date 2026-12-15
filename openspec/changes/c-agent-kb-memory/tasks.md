@@ -26,7 +26,7 @@
 
 - [ ] 4.1 原型：知识库书级同步入口/差异与本地冲突预览/官方不可见提示、书级记忆管理、记忆确认/敏感提案、画像状态；登记 ADJUSTMENTS（验证：设计评审 + design:lint/截图）
 - [x] 4.2 更新助手记忆/画像 UI 与服务端状态投影；不新增视觉词汇（验证：组件单测 + e2e）
-- [ ] 4.3 更新/退役 `assistant-memory` 旧 requirement、`writing-assistant` 旧画像 requirement、`assistant-decision-archive` 旧分层注入；新增 `knowledge-retrieval`、`knowledge-base` 同步、`knowledge-baseline` 版本保护（验证：`openspec validate` + 规格对拍）
+- [x] 4.3 更新/退役 `assistant-memory` 旧 requirement、`writing-assistant` 旧画像 requirement、`assistant-decision-archive` 旧分层注入；新增 `knowledge-retrieval`、`knowledge-base` 同步、`knowledge-baseline` 版本保护（验证：`openspec validate` + 规格对拍）
 
 ## 5. 测试与回归
 

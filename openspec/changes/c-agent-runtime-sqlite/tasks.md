@@ -41,7 +41,7 @@
 - [ ] 4.1 移除旧 session-files/decisions 文件读写与自动迁移代码；保留只读迁移测试夹具（验证：旧测试按新契约改写后全绿）
 - [ ] 4.2 更新 `assistant-session-files`、`assistant-decision-archive`、`db-generation`、`backup-restore`、`novel-delete`、`frontend-auth-heal`、`assistant-runtime`、`assistant-storage` 规格与实现（验证：`openspec validate` + 相关测试）
 - [ ] 4.3 迁移/删除/备份 UI/文案：对话记录计数、失败出口、无旧版回滚声明、删书助手数据清单、备份是否含助手记录、旧备份缺段两种文案、头像/记忆/账号清理状态；前端同步 scope 事件字段与队列状态名（验证：design:lint + 截图对照 + 契约测试）
-- [ ] 4.4 `writing-assistant` 旧“每页签独立对话/同会话并发拒绝/线程并行”条款按线程模型与并发上限修订：替换「跨线程并行互不阻塞」中“立即开始执行”，明确同书跨页签按书级上限排队、仅跨书且用户并发名额允许才并行，并保留原 scenario 名称（若由 policy change 处理则在此记录交叉引用）（验证：validate + 对拍）
+- [x] 4.4 `writing-assistant` 旧“每页签独立对话/同会话并发拒绝/线程并行”条款按线程模型与并发上限修订：替换「跨线程并行互不阻塞」中“立即开始执行”，明确同书跨页签按书级上限排队、仅跨书且用户并发名额允许才并行，并保留原 scenario 名称（若由 policy change 处理则在此记录交叉引用）（验证：validate + 对拍）
 - [ ] 4.5 后端工具契约/代码中旧 `write_log` 撤销数据源引用改到 `agent_write_effects`（before/after/version）与版本保护撤销，并 grep 旧保存路径补回归（验证：grep 无旧引用 + 写 effect/撤销测试）
 
 ## 5. 测试与验收

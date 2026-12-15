@@ -17,7 +17,7 @@
 
 - [ ] 3.1 移除 `boundary_index` 作为跨轮压缩输入/remap 的实现与测试依赖，保留旧数据读取只用于迁移（验证：grep 无生产路径；测试全绿）
 - [ ] 3.2 将 AgentLoop/router 切到新 ContextAssembler/TokenMeter；保留工具 harness 行为（验证：现有 loop/native/text 测试 + 新增上下文测试）
-- [ ] 3.3 更新 `writing-assistant` 规格与相关测试，移除「会话存储与 compact」旧 requirement 及其场景；容量条接入新数据（验证：`openspec validate` + 前端/后端容量测试）
+- [x] 3.3 更新 `writing-assistant` 规格与相关测试，移除「会话存储与 compact」旧 requirement 及其场景；容量条接入新数据（验证：`openspec validate` + 前端/后端容量测试）
 
 ## 4. 测试与回归
 
