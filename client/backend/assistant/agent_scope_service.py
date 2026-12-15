@@ -20,7 +20,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_repository as repo
@@ -208,6 +208,37 @@ def _sections_has_content(sections_json: str | None) -> bool:
     return bool(parsed)
 
 
+async def _cancel_profile_summary_jobs(
+    db: AsyncSession, *, user_id: str, now: datetime
+) -> None:
+    """画像清空时撤销该 user 的 pending/running 总结 job（旧任务不复活）。"""
+    from assistant.profile import (
+        SUMMARY_JOB_STATUS_CANCELLED,
+        SUMMARY_JOB_STATUS_PENDING,
+        SUMMARY_JOB_STATUS_RUNNING,
+    )
+    from models.assistant import WriterProfileSummaryJob
+
+    await db.execute(
+        update(WriterProfileSummaryJob)
+        .where(
+            WriterProfileSummaryJob.user_id == user_id,
+            WriterProfileSummaryJob.status.in_(
+                (SUMMARY_JOB_STATUS_PENDING, SUMMARY_JOB_STATUS_RUNNING)
+            ),
+        )
+        .values(
+            status=SUMMARY_JOB_STATUS_CANCELLED,
+            lease_owner=None,
+            lease_until=None,
+            next_attempt_at=None,
+            completed_at=now,
+            updated_at=now,
+            result_json=json.dumps({"reason": "profile_cleared"}),
+        )
+    )
+
+
 async def clear_profile_state(
     db: AsyncSession, *, user_id: str, now: datetime | None = None
 ) -> bool:
@@ -234,6 +265,7 @@ async def clear_profile_state(
         )
         db.add(row)
         await db.flush()
+        await _cancel_profile_summary_jobs(db, user_id=user_id, now=ts)
         await interactions.withdraw_pending_for_memory_clear(
             db, user_id=user_id,
             memory_group=interactions.MEMORY_GROUP_CLEAR_PROFILE, now=ts,
@@ -247,6 +279,7 @@ async def clear_profile_state(
         if row.cleared_at is None:
             row.cleared_at = ts
         await db.flush()
+        await _cancel_profile_summary_jobs(db, user_id=user_id, now=ts)
         await interactions.withdraw_pending_for_memory_clear(
             db, user_id=user_id,
             memory_group=interactions.MEMORY_GROUP_CLEAR_PROFILE, now=ts,
@@ -264,6 +297,7 @@ async def clear_profile_state(
         event_type=EVENT_USER_PROFILE_CLEARED,
         payload_json={"action": "cleared", "cleared_at": ts.isoformat()},
     )
+    await _cancel_profile_summary_jobs(db, user_id=user_id, now=ts)
     await interactions.withdraw_pending_for_memory_clear(
         db, user_id=user_id,
         memory_group=interactions.MEMORY_GROUP_CLEAR_PROFILE, now=ts,

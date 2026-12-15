@@ -661,3 +661,28 @@ def test_build_context_writing_rules_only_confirmed_and_effective():
         assert WRITING_RULES_HEADER not in ctx2.to_user_material()
 
     _run_async(_run())
+
+
+def test_profile_is_not_injected_into_body_prompt():
+    """3.5 负向：作家画像只用于助手起草/发散，正文 prompt 永不自动注入。"""
+
+    async def _run():
+        from assistant import profile
+
+        project = await _new_project("cwc_no_profile_in_body")
+        ref = await _make_chapter(project, 1, {"title": "画像负向章"})
+        async with async_session() as session:
+            await profile.update_sections(
+                session, user_id=USER_ID, novel_id=project.id,
+                updates={"style": ["PROFILE_SECRET_BODY_MARKER"]}, kind="manual",
+            )
+        ctx = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        # build_system_prompt 需提示词包源（无源环境 skip）；正文 user/material
+        # 两路单独断言 + 其它 context 字段均无画像。
+        assert "PROFILE_SECRET_BODY_MARKER" not in ctx.to_user_material()
+        assert "PROFILE_SECRET_BODY_MARKER" not in ctx.material_markdown()
+        assert "PROFILE_SECRET_BODY_MARKER" not in ctx.writing_rules_section
+
+    _run_async(_run())

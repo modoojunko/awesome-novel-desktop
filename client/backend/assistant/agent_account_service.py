@@ -73,6 +73,7 @@ from models.assistant import (
     BookDecision,
     WriterProfile,
     WriterProfileEvent,
+    WriterProfileSummaryJob,
 )
 from models.project import Novel
 
@@ -373,6 +374,7 @@ ACCOUNT_CLEANUP_TABLES = (
     "book_decisions",
     "writer_profiles",
     "writer_profile_events",
+    "writer_profile_summary_jobs",
     "assistant_personas",
 )
 
@@ -1154,6 +1156,11 @@ def _build_cleanup_conditions(
             "writer_profile_events",
             WriterProfileEvent,
             (legacy_event_cond,),
+        ),
+        (
+            "writer_profile_summary_jobs",
+            WriterProfileSummaryJob,
+            (WriterProfileSummaryJob.user_id == uid,),
         ),
         ("writer_profiles", WriterProfile, (WriterProfile.user_id == uid,)),
         (

@@ -31,6 +31,7 @@ from models.assistant import (
     AssistantSession,
     WriterProfile,
     WriterProfileEvent,
+    WriterProfileSummaryJob,
 )
 
 # 注意：AssistantSession / AssistantMessage 属退役旧语义表，已隔离在
@@ -203,5 +204,6 @@ __all__ = [
     "Volume",
     "WriterProfile",
     "WriterProfileEvent",
+    "WriterProfileSummaryJob",
     "ZhuqueResultArchive",
 ]

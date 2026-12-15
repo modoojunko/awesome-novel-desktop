@@ -1017,6 +1017,13 @@ async def approve_interaction(
         await memory_consent_service.apply_approved_writing_rule(
             db, interaction, now=ts
         )
+    elif interaction.kind == KIND_PROFILE_PROPOSAL:
+        # 3.5 后端：敏感画像提案经确认/改后确认才写入画像（不注入正文）。
+        from assistant import profile as profile_service
+
+        await profile_service.apply_approved_profile_proposal(
+            db, interaction, now=ts
+        )
     return InteractionResult(
         interaction=interaction,
         applied=True,

@@ -20,7 +20,17 @@ c-agent-runtime-sqlite 3.3 起：退役旧助手语义表 ``assistant_sessions``
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from db import Base
@@ -101,6 +111,61 @@ class WriterProfileEvent(Base):
     kind: Mapped[str] = mapped_column(String(24), nullable=False)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+
+class WriterProfileSummaryJob(Base):
+    """画像后台总结的持久 job（c-agent-kb-memory 3.3）。
+
+    一条 job 对应一批未总结的 WriterProfileEvent id 快照；status 六态简化：
+    pending / running / done / failed(可重试限制后) / cancelled(清空作废)。
+    lease_owner + lease_until 用于过期的 running 重启重领；attempts 与
+    next_attempt_at 支持失败退避重试；清空水位/暂停在 claim/完成前复核，旧结果
+    不复活。事件本身仍是审计事实，summary 成功后只打标不删除。
+    """
+
+    __tablename__ = "writer_profile_summary_jobs"
+    __table_args__ = (
+        Index("ix_writer_profile_summary_jobs_user_status", "user_id", "status"),
+        Index(
+            "ix_writer_profile_summary_jobs_status_next",
+            "status", "next_attempt_at",
+        ),
+        # 同一 user 同时只允许一条 active job（pending/running）——并发 enqueue
+        # 的数据库级去重闸；done/failed/cancelled 终态可再建下一批。
+        Index(
+            "uq_writer_profile_summary_jobs_active_user", "user_id",
+            unique=True,
+            sqlite_where=text("status IN ('pending', 'running')"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    novel_id: Mapped[str] = mapped_column(String(36), nullable=False, default="")
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    event_ids_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]", server_default="[]"
+    )
+    event_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
 
 class AssistantPersona(Base):
     """助手人格的用户覆盖（c-writing-agent：顶栏控制中心可查看/编辑/恢复默认）。
