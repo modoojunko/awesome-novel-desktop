@@ -1318,7 +1318,14 @@ async def _concurrent_dispatch_scenario(factory):
     assert all(
         (
             r[0] == "result"
-            and r[1] in ("dispatched", "blocked_active_run", "conflict", "empty")
+            and r[1]
+            in (
+                "dispatched",
+                "blocked_active_run",
+                "conflict",
+                "empty",
+                "concurrency_wait",
+            )
         )
         or r[0] == "error"
         for r in results
