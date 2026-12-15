@@ -69,6 +69,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
@@ -174,9 +175,7 @@ EVENT_PROJECTION_POLICY: dict[str, ProjectionPolicy] = {
         ACTION_DROP, "压缩摘要事件只做审计/UI，摘要正文以 agent_compactions 为准"
     ),
     "compaction.end": ProjectionPolicy(ACTION_DROP, "压缩生命周期事件，不进 prompt"),
-    "compaction.failed": ProjectionPolicy(
-        ACTION_DROP, "压缩失败事件，不进 prompt"
-    ),
+    "compaction.failed": ProjectionPolicy(ACTION_DROP, "压缩失败事件，不进 prompt"),
 }
 
 #: 未知事件默认丢弃（未知来源不能静默进入模型上下文）。
@@ -1172,6 +1171,44 @@ def context_capacity(
     }
 
 
+# ── 工具清单（实际下发给模型的 manifest；请求头 hash 与预算同源） ──────
+
+
+def tool_manifest_for_thread(thread: str = "") -> list[dict[str, Any]]:
+    """返回 loop-native 实际会下发的工具 schema（按页签域过滤，与 loop 同源）。
+
+    ``thread`` 为空＝全量（旧调用/测试/兜底路径）；非空时取 ``tools_for_thread``。
+    输出为稳定的 ``Tool.openai_spec()`` 列表，供 tool_manifest_hash 与容量估算共享。
+    """
+    from assistant.scopes import tools_for_thread
+    from assistant.tools import TOOL_REGISTRY
+
+    allowed = tools_for_thread(thread) if thread else None
+    return [
+        t.openai_spec() for t in TOOL_REGISTRY if allowed is None or t.name in allowed
+    ]
+
+
+def hash_tool_manifest(tools: Sequence[Any]) -> str:
+    """工具 manifest 的稳定 sha256（canonical JSON；键排序、紧凑分隔）。"""
+    raw = json.dumps(
+        list(tools),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def tool_manifest_hash(thread: str = "") -> str | None:
+    """当前页签工具清单的稳定 hash；构建失败返回 None（不伪造 hash）。"""
+    try:
+        return hash_tool_manifest(tool_manifest_for_thread(thread))
+    except Exception:  # noqa: BLE001 - 工具注册表异常不使请求头伪造
+        return None
+
+
 # ── snapshot 注入：从 durable 会话计算真实容量 ────────────────────────
 
 
@@ -1275,9 +1312,7 @@ async def _resolve_session_window_and_prompt(
         )
     tools: list[dict[str, Any]] = []
     if native:
-        from assistant.tools import TOOL_REGISTRY
-
-        tools = [t.openai_spec() for t in TOOL_REGISTRY]
+        tools = tool_manifest_for_thread(thread_key)
 
     resolution = resolve_context_window(
         provider=api_format,
@@ -1396,7 +1431,10 @@ __all__ = [
     "context_capacity",
     "context_capacity_provider",
     "estimate_context_tokens",
+    "hash_tool_manifest",
     "project_canonical_context",
     "project_messages",
     "resolve_context_window",
+    "tool_manifest_for_thread",
+    "tool_manifest_hash",
 ]

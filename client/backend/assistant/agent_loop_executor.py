@@ -14,6 +14,12 @@
   回调 executor；``pre_model`` 创建 attempt 之前、``pre_tool`` 写工具意图/执行之前
   做 ``RunContext.check_commit`` 与 attempt 写入，任一失败都 fail-closed（模型/工具
   不执行）。未启用 hooks 时 loop 旧行为不变（router 路径零改动）。
+- 1.2 请求头：每次主模型请求（pre_model hook，含 text 重试/回退）写一条
+  ``agent_requests``（provider/model/context_window/max_output/thinking_json/
+  tool_manifest_hash/system_prompt_hash/prompt_pack_version/persona_hash）；用量在
+  attempt settle 时写 ``usage_json``，与 attempt/run.usage 同源不重复计。
+  ``system_prompt_hash`` 只哈希稳定 system 前缀（动态 brief/page/画像在 user 尾）；
+  自动压缩摘要请求仍待 2.2 统一计量接入。
 - 2.2a attempt：模型文本/thinking/工具步按事件落库；文本前缀按字符/时间有界
   flush 到当前 attempt，工具步前、下一步前、正常结束以及取消/上游失败/异常
   （try/finally）都先 flush 并对 attempt 做 settlement。attempt status 取值：
@@ -54,6 +60,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 from collections.abc import Mapping, Sequence
@@ -74,6 +81,10 @@ from assistant.agent_budget_service import (
     load_persisted_usage,
     reset_run_usage_sink,
 )
+from assistant.agent_context_service import (
+    resolve_context_window,
+    tool_manifest_hash,
+)
 from assistant.agent_fence_service import WorkerCommitRejectedError
 from assistant.agent_plan_snapshot import finalize_plan_for_terminal
 from assistant.agent_worker import (
@@ -92,6 +103,7 @@ from assistant.prompts import build_system_prompt
 from assistant.scopes import discipline_of_thread, domain_of_thread
 from assistant.tools import ToolContext, get_tool
 from models.agent_runtime import AgentInbox, AgentSession
+from models.api_config import ApiConfig
 from models.project import Novel
 
 # ── event types（新 runtime 的 assistant 域事件）────────────────────────
@@ -124,7 +136,9 @@ class _CheckpointFailed(Exception):
     """executor.checkpoint 抛出的非 lease/fence 错误 → fail-closed。"""
 
     def __init__(self, phase: str, cause: BaseException) -> None:
-        super().__init__(f"checkpoint failed at {phase}: {type(cause).__name__}: {cause}")
+        super().__init__(
+            f"checkpoint failed at {phase}: {type(cause).__name__}: {cause}"
+        )
         self.phase = phase
         self.cause = cause
 
@@ -140,6 +154,15 @@ class _Prepared:
     client: Any
     harness: str
     prime: dict[str, Any] | None
+    # 1.2 请求头（每个模型请求写一条 agent_requests，仅身份/hash，不落 system 明文）
+    request_provider: str = ""
+    request_model: str = ""
+    request_context_window: int | None = None
+    tool_manifest_hash: str | None = None
+    system_prompt_hash: str = ""
+    fallback_system_prompt_hash: str = ""
+    prompt_pack_version: str | None = None
+    persona_hash: str | None = None
 
 
 def _parse_payload(raw: Any) -> dict[str, Any]:
@@ -180,9 +203,11 @@ def _select_current_user_message(
     for index, row in enumerate(rows):
         if getattr(row, "role", "") != "user":
             continue
-        if request_id and _parse_payload(getattr(row, "payload_json", "")).get(
-            "request_id"
-        ) == request_id:
+        if (
+            request_id
+            and _parse_payload(getattr(row, "payload_json", "")).get("request_id")
+            == request_id
+        ):
             return index, row
         if run_id and getattr(row, "run_id", None) == run_id:
             return index, row
@@ -297,9 +322,7 @@ def build_transcript_from_messages(
                                 payload["reasoning_content"]
                             )
                         out.append(entry)
-                        emitted_call_ids.update(
-                            str(c.get("id") or "") for c in valid
-                        )
+                        emitted_call_ids.update(str(c.get("id") or "") for c in valid)
                     elif content:
                         out.append({"role": "assistant", "content": content})
                 else:
@@ -313,11 +336,7 @@ def build_transcript_from_messages(
             if not content:
                 continue
             entry = {"role": "assistant", "content": content}
-            if (
-                native
-                and echo_reasoning
-                and payload.get("reasoning_content")
-            ):
+            if native and echo_reasoning and payload.get("reasoning_content"):
                 entry["reasoning_content"] = str(payload["reasoning_content"])
             out.append(entry)
             continue
@@ -383,6 +402,58 @@ def _thinking_from_snapshot(
     return None
 
 
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _canonical_json_hash(value: Any) -> str:
+    raw = json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return _sha256_text(raw)
+
+
+def _request_thinking_header(client: Any, thinking: Any) -> dict[str, Any]:
+    """请求头里的 thinking：显式覆盖优先；否则取 client 的生效默认（有则记）。
+
+    显式 ``thinking`` 就是传给模型的参数；未显式传时 AIClient 会按 ApiConfig 的
+    thinking 配置派生（``_thinking_params``）——真实可得就记录，假客户端/缺方法
+    时诚实返回 ``{}``（不猜）。
+    """
+    if isinstance(thinking, Mapping) and thinking:
+        return dict(thinking)
+    fn = getattr(client, "_thinking_params", None)
+    if callable(fn):
+        try:
+            params = fn()
+        except Exception:  # noqa: BLE001 - 取默认思考参数失败不阻断请求
+            params = None
+        if isinstance(params, Mapping) and params:
+            return dict(params)
+    return {}
+
+
+def _current_prompt_pack_version() -> str | None:
+    """已装提示词包的版本号；未安装（走内置/开发模板兜底）时诚实返回 None。"""
+    try:
+        from prompt_pack import read_receipt
+
+        receipt = read_receipt()
+        if isinstance(receipt, Mapping):
+            version = receipt.get("version")
+            if version is not None:
+                text = str(version).strip()
+                if text:
+                    return text
+    except Exception:  # noqa: BLE001 - 缺包不致命，版本留空
+        return None
+    return None
+
+
 class AgentLoopExecutor:
     """用既有 AgentLoop 执行一个 run 的 ``RunExecutor`` 实现。
 
@@ -430,6 +501,10 @@ class _RunLoopExecution:
         self._attempt_last_flush = 0.0
         self._attempt_tokens_in = 0
         self._attempt_tokens_out = 0
+        # 1.2 当前 attempt 对应的 agent_requests 行与请求级用量（按 attempt settle 落库）
+        self._attempt_request_id: str | None = None
+        self._attempt_request_tokens_in = 0
+        self._attempt_request_tokens_out = 0
         # c-agent-client-sync 2.3：本次 run 的稳定 requestId（用于 assistant.message
         # 事件回显，客户端据 requestId 替换本地 echo）。
         self._request_id = ""
@@ -466,7 +541,7 @@ class _RunLoopExecution:
         factory = ctx.worker.session_factory
         async with factory() as db:
             # 2.7：同一 run 的已用预算从持久 run.usage 事件 + attempts 对账恢复
-            #（等待审批恢复/重启后不归零、不重复计数）。新 run 查不到记录 = 0。
+            # （等待审批恢复/重启后不归零、不重复计数）。新 run 查不到记录 = 0。
             self._budget.seed(await load_persisted_usage(db, ctx.run_id))
             session = await db.get(AgentSession, ctx.session_id)
             if (
@@ -491,11 +566,7 @@ class _RunLoopExecution:
             thread = await repo.get_thread(
                 db, ctx.user_id, ctx.novel_id, ctx.thread_key
             )
-            inbox = (
-                await db.get(AgentInbox, ctx.inbox_id)
-                if ctx.inbox_id
-                else None
-            )
+            inbox = await db.get(AgentInbox, ctx.inbox_id) if ctx.inbox_id else None
             request_id = (
                 str(inbox.request_id)
                 if inbox is not None and inbox.session_id == ctx.session_id
@@ -577,8 +648,9 @@ class _RunLoopExecution:
                 memory_section = await load_book_memory_section(db, str(novel.id))
             except Exception:  # noqa: BLE001 - 记忆缺席不致命
                 memory_section = ""
+            identity_section = identity_mod.identity_system_section(identity)
             system_text = build_system_prompt(
-                identity_mod.identity_system_section(identity),
+                identity_section,
                 stable_brief,
                 thread=ctx.thread_key,
                 domain_discipline=discipline_of_thread(ctx.thread_key),
@@ -587,7 +659,7 @@ class _RunLoopExecution:
             )
             if harness == "native":
                 system = build_system_prompt(
-                    identity_mod.identity_system_section(identity),
+                    identity_section,
                     stable_brief,
                     thread=ctx.thread_key,
                     domain_discipline=discipline_of_thread(ctx.thread_key),
@@ -599,9 +671,7 @@ class _RunLoopExecution:
                 system = system_text
                 fallback_system = ""
 
-            supports_reminder = getattr(
-                client, "supports_latest_reminder", None
-            )
+            supports_reminder = getattr(client, "supports_latest_reminder", None)
             latest_reminder = (
                 latest_reminder_text()
                 if callable(supports_reminder) and supports_reminder()
@@ -656,15 +726,11 @@ class _RunLoopExecution:
                 note = (note + " " if note else "") + gap_note
             tab_label = domain_of_thread(ctx.thread_key)
             if tab_label:
-                note = (
-                    (note + " " if note else "") + f"［当前页签：{tab_label}］"
-                )
+                note = (note + " " if note else "") + f"［当前页签：{tab_label}］"
             for part in (dynamic_brief, memory_section):
                 if part:
                     note = (note + "\n\n" if note else "") + part
-            message_for_model = (
-                f"{user_input}\n{note}" if note else user_input
-            )
+            message_for_model = f"{user_input}\n{note}" if note else user_input
 
             # 提交快照：prose_text 只进 ToolContext.page_prose，绝不进 prompt/DB。
             prose_raw = snapshot.get("prose_text")
@@ -672,8 +738,7 @@ class _RunLoopExecution:
             tool_hint_raw = snapshot.get("tool_hint", snapshot.get("toolHint"))
             prime = (
                 dict(tool_hint_raw)
-                if isinstance(tool_hint_raw, Mapping)
-                and tool_hint_raw.get("tool")
+                if isinstance(tool_hint_raw, Mapping) and tool_hint_raw.get("tool")
                 else None
             )
             tool_ctx = ToolContext(
@@ -688,6 +753,29 @@ class _RunLoopExecution:
             )
             thinking = _thinking_from_snapshot(snapshot, thread)
             config = LoopConfig(thinking=thinking, latest_reminder=latest_reminder)
+
+            # 1.2 请求头元数据：真实有就填（provider/model/窗口/hash），缺则留空。
+            # system_prompt_hash 只哈希稳定 system 前缀；动态 brief/page/画像拼在
+            # user 消息尾，不进 system（也不参与此 hash）。
+            cfg_row = None
+            cfg_id = api_config_id or str(getattr(novel, "ai_config_id", "") or "")
+            if cfg_id:
+                cfg_row = await db.get(ApiConfig, cfg_id)
+            request_provider = str(getattr(cfg_row, "api_format", "") or "")
+            request_vendor = str(getattr(cfg_row, "vendor", "") or "")
+            request_provider = str(getattr(client, "_provider", "") or request_provider)
+            request_vendor = str(getattr(client, "_vendor", "") or request_vendor)
+            client_model = getattr(client, "model", None)
+            request_model = (
+                client_model
+                if isinstance(client_model, str) and client_model
+                else str(model or getattr(novel, "ai_model", "") or "")
+            )
+            window_resolution = resolve_context_window(
+                provider=request_provider,
+                vendor=request_vendor,
+                model=request_model,
+            )
             prepared = _Prepared(
                 user_input=message_for_model,
                 transcript=transcript,
@@ -698,6 +786,16 @@ class _RunLoopExecution:
                 client=client,
                 harness=harness,
                 prime=prime,
+                request_provider=request_provider,
+                request_model=request_model,
+                request_context_window=window_resolution.window,
+                tool_manifest_hash=tool_manifest_hash(ctx.thread_key),
+                system_prompt_hash=_sha256_text(system),
+                fallback_system_prompt_hash=(
+                    _sha256_text(fallback_system) if fallback_system else ""
+                ),
+                prompt_pack_version=_current_prompt_pack_version(),
+                persona_hash=_sha256_text(identity_section),
             )
             return prepared
 
@@ -852,6 +950,35 @@ class _RunLoopExecution:
         self._attempt_last_flush = time.monotonic()
         self._attempt_tokens_in = 0
         self._attempt_tokens_out = 0
+        self._attempt_request_id = None
+        self._attempt_request_tokens_in = 0
+        self._attempt_request_tokens_out = 0
+        prepared = self._prepared
+        # 1.2：每个主模型请求（不含 2.2 待接线的自动压缩摘要请求）写一条请求头。
+        # 自动压缩目前走旧 loop 内部 chat，其摘要请求由 2.2 统一计量接入，这里
+        # 不为它造一条错误归属/错误 system hash 的 AgentRequest。
+        if not info.get("compact") and prepared is not None:
+            harness = str(info.get("harness") or prepared.harness)
+            system_hash = prepared.system_prompt_hash
+            if harness != prepared.harness and prepared.fallback_system_prompt_hash:
+                system_hash = prepared.fallback_system_prompt_hash
+            max_output = (
+                int(getattr(prepared.config, "step_max_tokens", 0) or 0) or None
+            )
+            self._attempt_request_id = await self.ctx.create_request(
+                attempt_id=attempt_id,
+                provider=prepared.request_provider,
+                model=prepared.request_model,
+                context_window=prepared.request_context_window,
+                max_output=max_output,
+                thinking_json=_request_thinking_header(
+                    prepared.client, prepared.config.thinking
+                ),
+                tool_manifest_hash=prepared.tool_manifest_hash,
+                system_prompt_hash=system_hash,
+                prompt_pack_version=prepared.prompt_pack_version,
+                persona_hash=prepared.persona_hash,
+            )
         await self._emit(
             EVENT_ASSISTANT_ATTEMPT_STARTED,
             {
@@ -886,9 +1013,7 @@ class _RunLoopExecution:
             return
         if self._attempt_text == self._attempt_flushed_text:
             return
-        await self.ctx.update_attempt(
-            self._attempt_id, content=self._attempt_text
-        )
+        await self.ctx.update_attempt(self._attempt_id, content=self._attempt_text)
         self._attempt_flushed_text = self._attempt_text
         self._attempt_last_flush = time.monotonic()
 
@@ -918,6 +1043,9 @@ class _RunLoopExecution:
         reasoning = self._attempt_reasoning
         tokens_in = self._attempt_tokens_in
         tokens_out = self._attempt_tokens_out
+        request_id = self._attempt_request_id
+        request_tokens_in = self._attempt_request_tokens_in
+        request_tokens_out = self._attempt_request_tokens_out
         await self.ctx.update_attempt(
             attempt_id,
             status=status,
@@ -926,6 +1054,18 @@ class _RunLoopExecution:
             tokens_out=tokens_out,
             message_id=message_id,
         )
+        if request_id is not None:
+            # 请求级用量与 attempt/run.usage 同源；只写 agent_requests.usage_json，
+            # 不再追加 run.usage/预算记录（避免重复计数）。
+            await self.ctx.update_request_usage(
+                request_id,
+                usage_json={
+                    "tokens_in": request_tokens_in,
+                    "tokens_out": request_tokens_out,
+                    "operation": "assistant_step",
+                    "usage_reported": bool(request_tokens_in or request_tokens_out),
+                },
+            )
         self._last_attempt_text = content
         self._last_attempt_reasoning = reasoning
         await self._emit(
@@ -945,6 +1085,9 @@ class _RunLoopExecution:
         self._attempt_flushed_text = ""
         self._attempt_tokens_in = 0
         self._attempt_tokens_out = 0
+        self._attempt_request_id = None
+        self._attempt_request_tokens_in = 0
+        self._attempt_request_tokens_out = 0
 
     async def _ensure_tool_intent(
         self, *, tool: str, args: dict[str, Any], call_id: str
@@ -1280,6 +1423,9 @@ class _RunLoopExecution:
         if self._attempt_id is not None:
             self._attempt_tokens_in += ti
             self._attempt_tokens_out += to
+        if self._attempt_request_id is not None:
+            self._attempt_request_tokens_in += ti
+            self._attempt_request_tokens_out += to
 
     async def _gate_fn(self, tool_name: str, args: dict[str, Any]):
         """只读放行；写/产卡工具一律拒绝（审批恢复下一段接入，不绕过 write_gate）。"""
@@ -1291,9 +1437,7 @@ class _RunLoopExecution:
             "approved": False,
             "tool": tool_name,
             "reason": "approval_resume_unavailable",
-            "refusal": (
-                "这一步需要授权；审批恢复还没有接入运行时，这一步没有执行。"
-            ),
+            "refusal": ("这一步需要授权；审批恢复还没有接入运行时，这一步没有执行。"),
         }
 
     # ── 收口 ────────────────────────────────────────────────────────
@@ -1441,9 +1585,7 @@ class _RunLoopExecution:
             if plan is not None:
                 await self.ctx.record_plan_snapshot(
                     plan,
-                    message_id=(
-                        message_ref.id if message_ref is not None else None
-                    ),
+                    message_id=(message_ref.id if message_ref is not None else None),
                 )
         except (LeaseLostError, WorkerCommitRejectedError):
             raise

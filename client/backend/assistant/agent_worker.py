@@ -67,7 +67,7 @@ from assistant.agent_repository import (
 from assistant.agent_runtime_limits import RuntimeLimits
 from assistant.agent_sync_contract import transient_frame
 from assistant.agent_transient_bus import get_transient_bus
-from models.agent_runtime import AgentAttempt, AgentInbox, AgentRun
+from models.agent_runtime import AgentAttempt, AgentInbox, AgentRequest, AgentRun
 
 # ── 常量 / 异常 ─────────────────────────────────────────────────────
 
@@ -624,6 +624,74 @@ class RunContext:
                 kwargs["message_id"] = message_id
             if kwargs:
                 await repo.update_attempt(db, attempt_id, **kwargs)
+
+        await self._write(_writer)
+
+    async def create_request(
+        self,
+        *,
+        attempt_id: str | None = None,
+        provider: str = "",
+        model: str = "",
+        context_window: int | None = None,
+        max_output: int | None = None,
+        thinking_json: Any = "{}",
+        tool_manifest_hash: str | None = None,
+        system_prompt_hash: str | None = None,
+        prompt_pack_version: str | None = None,
+        persona_hash: str | None = None,
+        usage_json: Any = "{}",
+    ) -> str:
+        """写一条模型请求头（归属当前 run/session/attempt；短事务 + fence 校验）。
+
+        对应 ``agent_requests``：只保存请求身份/版本哈希与用量，不保存 system
+        prompt 明文。attempt_id 必须属于本 run（与 update_attempt 同一归属校验）。
+        """
+
+        async def _writer(db: AsyncSession, now: datetime) -> str:
+            if attempt_id is not None:
+                attempt = await db.get(AgentAttempt, attempt_id)
+                if attempt is None or attempt.run_id != self.run_id:
+                    raise WorkerStateError(
+                        f"attempt 不存在或不属于该 run: {attempt_id}"
+                    )
+            row = await repo.create_request(
+                db,
+                session_id=self.session_id,
+                run_id=self.run_id,
+                attempt_id=attempt_id,
+                provider=provider,
+                model=model,
+                context_window=context_window,
+                max_output=max_output,
+                thinking_json=thinking_json,
+                tool_manifest_hash=tool_manifest_hash,
+                system_prompt_hash=system_prompt_hash,
+                prompt_pack_version=prompt_pack_version,
+                persona_hash=persona_hash,
+                usage_json=usage_json,
+                user_id=self.user_id,
+            )
+            return row.id
+
+        return await self._write(_writer)
+
+    async def update_request_usage(
+        self, request_id: str, *, usage_json: Any
+    ) -> None:
+        """更新本 run 某条请求的用量（短事务 + fence 校验；不重复记 run.usage）。"""
+
+        async def _writer(db: AsyncSession, now: datetime) -> None:
+            row = await db.get(AgentRequest, request_id)
+            if (
+                row is None
+                or row.run_id != self.run_id
+                or row.session_id != self.session_id
+            ):
+                raise WorkerStateError(
+                    f"request 不存在或不属于该 run: {request_id}"
+                )
+            await repo.update_request_usage(db, request_id, usage_json)
 
         await self._write(_writer)
 
