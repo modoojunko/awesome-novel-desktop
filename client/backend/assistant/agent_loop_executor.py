@@ -584,11 +584,12 @@ async def _target_versions_for_approval(
     args: Mapping[str, Any],
     user_id: str = "",
 ) -> dict[str, Any]:
-    """最小目标实体版本集合（供 approval 绑定/执行前复核）。
+    """写工具目标实体/下一步目标版本集合（供 approval 绑定/执行前复核）。
 
-    2.3 的完整写链版本解析仍由后续切片补齐；这里覆盖当前已接入的章/卷/KB
-    实体，查不到实体时返回 ``{}``（fail-closed 由参数/写链校验前置处理）。
-    章没有独立 version 列，用 ``updated_at`` + 状态作为版本指纹。
+    覆盖章/卷/设定/KB 的真实实体版本；新增卷/章按当前 MAX+1 记一个
+    ``exists=False`` 的下一步目标（别处先建卷/章会令它变化 → 旧卡 superseded）。
+    查不到实体时该项缺省（fail-closed 由参数/写链校验前置处理）。章用
+    ``version`` + ``updated_at`` + 状态作为版本指纹。
     """
     out: dict[str, Any] = {}
     plain_ref = str(args.get("ref") or "").strip()
@@ -598,6 +599,8 @@ async def _target_versions_for_approval(
         chapter_ref = plain_ref
     if tool_name == "write_volume_fields":
         volume_ref = volume_ref or plain_ref
+    if tool_name == "add_chapter":
+        volume_ref = volume_ref or "vol-1"
 
     if chapter_ref:
         from models.chapter import Chapter
@@ -641,6 +644,27 @@ async def _target_versions_for_approval(
                     "id": volume.id,
                     "version": int(volume.version or 0),
                 }
+                if tool_name == "add_chapter":
+                    from repositories import chapter_repo
+
+                    chapter_no = (
+                        await chapter_repo.max_chapter_no(
+                            db, novel_id, volume.id
+                        )
+                        + 1
+                    )
+                    out[
+                        f"chapter:vol-{volume.volume_no}-ch-{chapter_no}"
+                    ] = {"exists": False}
+    if tool_name == "add_volume":
+        from repositories import volume_repo
+
+        next_volume_no = (
+            await volume_repo.max_volume_no(db, novel_id) + 1
+        )
+        out[f"volume:vol-{next_volume_no}"] = {"exists": False}
+    if tool_name == "kb_create_entry":
+        out["kb_entry:new"] = {"exists": False}
     if tool_name in ("kb_update_entry", "kb_forget_entry"):
         entry_id = str(args.get("entry_id") or args.get("id") or "").strip()
         if entry_id:
@@ -2108,7 +2132,8 @@ class _RunLoopExecution:
         AgentLoop 的契约校验同源；schema 不过／preview_builder 的写链校验抛
         ``PreviewRejected`` 时统一上抛，由 gate 回喂人话且不创建 pending
         approval。字段级写的 preview_builder 再按真实写链构造字段前后对比；
-        没有 preview_builder 的写工具继续用 write_gate._preview 的人话摘要。
+        全部注册写工具都有 preview_builder；builder 缺失/读现值失败时仍由
+        write_gate._preview 人话摘要兜底。
         """
         tool = get_tool(tool_name)
         if tool is None:

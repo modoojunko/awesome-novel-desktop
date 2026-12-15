@@ -1,7 +1,7 @@
 # assistant-effects Specification
 
 ## Purpose
-TBD - created by archiving change c-agent-effects. Update Purpose after archive.
+助手写操作的效果声明与呈现：写 effect 元数据、按域刷新，以及可见页面上的写入回执与撤销衔接。
 
 ## Requirements
 

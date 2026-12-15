@@ -6,18 +6,6 @@
 
 ## Requirements
 
-### Requirement: 决策档案文件契约
-
-本书项目决策 SHALL 以 JSONL append-only 持久化于 `DATA_ROOT/decisions/<novel_id>.jsonl`，每行一条（id/decision/reason/created_at），全量留档永不截断。追加 SHALL 为单行 append；删除（删书级联）SHALL 移除整个档案文件。决策写入与读取 SHALL 走文件，DB book_decisions 表 SHALL 停止读写（存量迁移后归档）。
-
-#### Scenario: 决定落盘可直读
-- **WHEN** 作家拍板「主角不能飞」，agent 调 remember_decision 留痕
-- **THEN** `decisions/<novel_id>.jsonl` 追加一行含 decision/reason/日期，文本编辑器可直接读
-
-#### Scenario: 删书级联
-- **WHEN** 作家删除一本书
-- **THEN** 该书决策档案文件一并移除（零孤儿）
-
 ### Requirement: 按需召回工具
 
 agent SHALL 提供 recall_decisions 工具（read 类免授权）：按关键词子串过滤（decision/reason 不区分大小写）与条数上限返回档案中的历史决策（含日期与理由）。工具 SHALL 在所有页签域可见（共享读集合）。输出 SHALL 对单条超长决策裁剪。
@@ -29,14 +17,6 @@ agent SHALL 提供 recall_decisions 工具（read 类免授权）：按关键词
 #### Scenario: 空档案
 - **WHEN** 本书还没有任何决策时调用
 - **THEN** 返回如实的空提示（不编造）
-
-### Requirement: 存量迁移
-
-启动迁移 SHALL 把 DB book_decisions 表存量按同契约追加写入决策档案（幂等：同 id 已在档即跳过）；DB 行 SHALL 保留归档（代码不再读写）；迁移失败 SHALL NOT 阻塞启动。
-
-#### Scenario: 老决定进档案
-- **WHEN** 带存量决策的旧库启动新版
-- **THEN** 决策档案包含全部存量决策，注入与召回可见；重复启动不重复写入
 
 ### Requirement: 决策上下文源注入
 
@@ -51,3 +31,26 @@ agent SHALL 提供 recall_decisions 工具（read 类免授权）：按关键词
 
 - **WHEN** 书里有一条项目决策但未被提升为写作规矩
 - **THEN** 助手对话可见，章节正文生成不自动携带；作者显式提升并确认后才生效
+
+### Requirement: 决策档案 SQLite 契约
+
+本书项目决策 SHALL 以 SQLite 表持久化（`book_decisions`），每行至少含 id、novel_id、decision、reason、created_at；追加语义、不静默截断，删除书籍时级联清理。读取/注入/召回 SHALL 只读写数据库，SHALL NOT 读写 `DATA_ROOT/decisions` 文件。决策写入 SHALL 经服务层与幂等/归属校验。
+
+#### Scenario: 决策入库可召回
+
+- **WHEN** 作家拍板「主角不能飞」，助手调用决策写入
+- **THEN** 决策在 SQLite 中追加一条；后续对话注入与 recall 工具按同一数据源读取，不依赖文件
+
+#### Scenario: 删书级联
+
+- **WHEN** 作家删除一本书
+- **THEN** 该书全部决策行随助手数据清理，零孤儿
+
+### Requirement: 决策档案存量导入
+
+旧 `decisions/*.jsonl` 与 DB 存量决策 SHALL 在迁移时合并导入 SQLite，按 id 幂等去重；旧 files 校验通过后下线。迁移失败 SHALL NOT 阻塞应用主流程，但源数据 SHALL 保留重试。
+
+#### Scenario: 旧决策迁入
+
+- **WHEN** 旧目录存在多本书的决策 JSONL
+- **THEN** 迁移后 SQLite 中存在对应决策行，id/时间/理由不丢；旧文件可按迁移结果清理

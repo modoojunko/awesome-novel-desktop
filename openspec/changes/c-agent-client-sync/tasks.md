@@ -2,7 +2,7 @@
 
 - [x] 1.1 定义并静态类型化事件 envelope（session id、session_seq、global id、run/type/payload），快照（历史分页/current_session、活跃 run/attempt 前缀、线程队列四态与 `queue_state`/`queue_reason`、审批含 `superseded`/新卡关联、产物、计划、上下文容量、书级授权、六态 `agent_interactions`、账号状态、session/scope 游标与 user/book/thread scope 版本）、requestId/接受收据、队列项、授权/交互/产物/历史状态；生成跨端 fixture（验证：前后端解析同一 fixture 的契约测试）
 - [ ] 1.2 更新助手对话原型：队列编辑/移除、`queued/paused/held_after_restart/held_after_logout` 四态与暂停/逐条继续/全部继续、审批 `superseded` 旧卡只读+新卡追加、记忆确认/敏感画像提案六态（含修改后确认）、计划卡终态与“重新发起”只预填、历史会话分页/当前标记/只读、非阻塞覆盖提示的两个动作分离（“载入我的未保存草稿”/“撤销助手这次更新”）、账号已删除清理页与普通登录过期提示；登记覆盖规则 ADJUSTMENTS（验证：design:lint + 截图对照）
-- [ ] 1.3 列出旧前端契约退役/改写项（mirror refs、stop/thread 语义、可见重放、reconcile 卡补、旧 replay 映射、旧自动保存/字段级保存/串行、二次采纳重试、旧 `/new` 清线程文案、旧 prose_text SHALL NOT 落库、旧计划断点续跑、旧 `write_log` 撤销源、“撤销当前授权”残留）并建立迁移测试清单（验证：清单与代码 grep/测试覆盖一致）
+- [x] 1.3 列出旧前端契约退役/改写项（mirror refs、stop/thread 语义、可见重放、reconcile 卡补、旧 replay 映射、旧自动保存/字段级保存/串行、二次采纳重试、旧 `/new` 清线程文案、旧 prose_text SHALL NOT 落库、旧计划断点续跑、旧 `write_log` 撤销源、“撤销当前授权”残留）并建立迁移测试清单（验证：清单与代码 grep/测试覆盖一致）
 - [x] 1.4 定义 scope 事件 fixture：`grants.changed`、`thread.current_session_changed`、`thread.queue_state_changed`/`thread.queue_changed`、`user.profile_paused_changed`/`user.profile_cleared`、`book.memory_changed`、`interaction.changed`、`fence.changed`、`account.state_changed`；含 seq 稠密、重复事件幂等与 `snapshot_required`（验证：reducer 夹具测试）
 - [x] 1.5 迁移卡前端交叉任务（依赖 `c-agent-runtime-sqlite` 3.2b）：在既有“账户 › 本机旧版本数据”三块迁移卡旁实现独立“助手数据迁移”告知/结果/永久迁移记录区，按 runtime 的固定文案与真实计数渲染，重试仍在同一结果块内；不新增第四块/助手复选框/第二迁移入口，不受“本版不再提醒”与完成已阅抑制（验证：组件/契约测试、刷新/重启/重新登录重读、文案与抑制状态快照）
 

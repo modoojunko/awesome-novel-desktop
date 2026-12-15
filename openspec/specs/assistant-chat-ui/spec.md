@@ -1,7 +1,7 @@
 # assistant-chat-ui Specification
 
 ## Purpose
-TBD - created by archiving change c-agent-chat-memory. Update Purpose after archive.
+右栏写作助手对话的界面契约：对话流与思考/过程呈现、能力盘与输入区控制（模型、思考、书级授权档位）、页面上下文、授权/产物/计划/记忆确认卡，以及线程队列、历史会话与同步状态的可视化。
 
 ## Requirements
 

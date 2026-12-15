@@ -2442,3 +2442,12 @@ boss 口径：「文案太 AI 了，要用大白话」。清一遍 #949/#955/#95
 - **文案**：「收束」维持唯一系统词；空态指引改指本页签维护区（不再「到设定·伏笔里登记」）；右栏 ra-foot 顺带清「最近 5 次可切回」存量过期口径（「最近 5 次」历史切换已在 foreshadow-settings spec 退役）。
 - **AI 四行宿主（设计裁决 2026-12-08，按线上实际收敛）**：写作台右栏已是助手 dock（旧式 rail 收编完毕）——AI 入口落 **dock chips（写作页 AI 表面的现役形态）**，维护区面板保持「编辑区零 AI 按钮」现行纪律不动。四行拆两路：h1 起草/h3 埋坑体检＝对话命令（settings_hooks_draft/check 现役 agent 工具）；h2 拟收束/h4 查一致性＝chip `open` 直开维护区 AiCardModal（onOpenAction→railData.onHooksAi→handle.runAi——SettingsView 右栏经 handle 派发的既有架构移植，该两能力无 agent 工具故不走对话）。免费态＝chips 可见，点击后端 403 → MemberBlockPrompt（N7 允许路径）；no_key/缺模型由面板 runAi 预检（useModelStatus 自持）走 /config 跳转与指路 toast——SettingsView.handleAiBlocked 同口径。徽标三态落页签 seg-title 行（badge 现役词汇）；面板脚保留保存态一行（panel-foot 词汇，无确认按钮）。
 - **共享段**：零改动（业务层 L3：hooks-pane/hk-*/tree-* 家族随组件落 book.css/组件样式；base.css 令牌与 pill/notice/sk/panel/f-err 未动，免 design-cross）。
+
+## 2026-12-16 · 写作助手 Harness v2（c-agent-runtime-sqlite / c-agent-client-sync / c-agent-context-compaction / c-agent-policy-approval / c-agent-kb-memory）
+
+- **受影响屏/弹层**：右栏助手 dock（线程队列四态与继续、后台 run 与按 run 停止、历史会话只读/继续/清空、审批 `superseded` 与六态记忆确认卡、计划终态与「重新发起」）；正文/设定/卷纲等页被服务端写入覆盖时的非阻塞提示（两个动作）；账户 › 本机旧版本数据的独立「助手数据迁移」告知区；删书确认/备份恢复/登录失效文案。
+- **既有设计语言口径的显式特例（覆盖已存在内容）**：`docs/ux/design-language.html:341` 的通用规则是「AI 结果将覆盖用户已有内容时，必须 confirm 一次」。本批按用户已确认的产品口径（`docs/arc/06-agent-harness-v2-review.md` §本次评审口径）登记特例：服务端结果应用到页面前，把将被替换的本地 dirty 字段快照到**仅内存、仅页面挂载期**的撤销栈（不写服务端/队列/备份/localStorage），给**非阻塞**提示，不等待确认也不暂停 run；提示的两个动作严格分离——「载入我的未保存草稿」只把本地快照放回表单、不保存、不撤销服务端内容；「撤销助手这次更新」走服务端 `undo_effect` 的版本保护（当前值仍等于该 effect 的 after 才恢复，否则冲突提示），可从服务端回执访问、不依赖页面挂载。显式批准/硬地板确认仍走既有授权卡，不在此特例内。见 `c-agent-client-sync` design §8、`assistant-visible-write`「服务端唯一写入与可见呈现」「覆盖提示与本地未保存草稿」「服务端写效果撤销与版本冲突」。
+- **新状态复用**：队列四态/继续按钮、历史会话只读/当前标记、审批 `superseded` 追加新卡、记忆确认六态与敏感画像提案、账号清理 `pending/failed/done`、计划终态「重新发起」（只预填，不发送）——沿用既有 notice / pill / err 的词表与语气，不新增语气词、胶囊形态或字号档；不新增视觉体系。
+- **与原型关系**：本批没有可复刻的新助手对话框 HTML 原型（`docs/design-c/drafts/ai-novel-c端-写作助手对话框-原型.html` 不在仓；drafts 只留 `ai-novel-c端-写作助手对话框-真机走查清单.md`）；助手对话框不在 `design:check` 的 parity 像素矩阵（只跑 list.html / preview.html）。因此本批以组件/契约单测 + 既有走查清单验收，不声称有新增截图对照；原型侧的完整更新仍属残余。
+- **共享段**：零改动（不新增 token、不改 `base.css` 基础类；新组件样式留在助手业务层）。`design:cross` 不因本批改变。
+- **验收**：`client/frontend/src/lib/assistantSync` 15 files / 183 tests、`Aui2DockSyncV2.test.tsx` 77 tests、后端 `test_agent_policy_cross_change_contract.py` 等 97 tests（2026-12-16 本轮实际运行）；默认开关关闭的旧路径回退用例通过。视觉/真机走查未在本轮执行。

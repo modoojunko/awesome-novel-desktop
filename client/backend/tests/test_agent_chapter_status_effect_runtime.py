@@ -257,6 +257,15 @@ async def _run_approved(
             assert await _count(
                 db, AgentEvent, AgentEvent.type == effects.EVENT_WRITE_EFFECT
             ) == 0
+            row = await approval_service.get_approval(
+                db, approval_id, user_id="u1"
+            )
+            assert row is not None
+            preview = json.loads(row.preview_json or "{}")
+            assert preview["entity"] == f"chapter:{chapter_ref}"
+            assert preview["changes"]
+            targets = json.loads(row.target_versions_json or "{}")
+            assert f"chapter:{chapter_ref}" in targets
         async with factory() as db:
             receipt = await cmd.dispatch_command(
                 db,

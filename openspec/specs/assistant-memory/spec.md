@@ -1,7 +1,7 @@
 # assistant-memory Specification
 
 ## Purpose
-TBD - created by archiving change c-agent-chat-memory. Update Purpose after archive.
+写作助手记忆的分层与治理：四层 scope、书级记忆分类与作用域、记忆写入授权与确认交互、软清除水位与分组清空、作家画像与定期总结、书级记忆管理入口与记忆工具组。
 
 ## Requirements
 

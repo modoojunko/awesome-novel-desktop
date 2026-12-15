@@ -1815,6 +1815,323 @@ def _as_check_items(items):
 
 # ── fn 绑定（延迟到模块底——工具函数已全量定义）────────────────────────
 
+def _preview_chapter_ref(args: dict) -> str:
+    ref = str(args.get("chapter_ref") or "").strip()
+    if not ref:
+        raise PreviewRejected(
+            "没说要处理哪一章，这一步先不写（章 ref 如 vol-1-ch-3）。"
+        )
+    if ".." in ref or "/" in ref:
+        raise PreviewRejected(f"章 ref 认不出来：{ref}（如 vol-1-ch-3）。")
+    return ref
+
+
+def _preview_dt(value):
+    return value.isoformat() if value is not None else None
+
+
+async def _preview_confirm_chapter(args: dict, project):
+    """确认章纲授权卡：读真实章和确认门，展示状态前后对比。"""
+    from chapters.store import assemble_chapter
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo
+    from workflow.gates import gate_chapter_ready
+    from workflow.tier import tier_or_gate
+
+    ref = _preview_chapter_ref(args)
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        row = await chapter_repo.get_by_ref(db, project_row.id, ref)
+        if row is None:
+            raise PreviewRejected(f"没找到 {ref} 这一章——先确认章 ref 再来。")
+        if row.status == "archived":
+            raise PreviewRejected("本章已归档，恢复编辑后再确认章纲。")
+        gate = await tier_or_gate(
+            db, project_row, gate_chapter_ready, assemble_chapter(row)
+        )
+        if not getattr(gate, "valid", False):
+            missing = "、".join(str(w) for w in (gate.warnings or []))
+            if missing:
+                raise PreviewRejected(f"章纲确认失败，请先填写：{missing}")
+            raise PreviewRejected("章纲确认失败：章纲还没填好。")
+        before = (row.status, row.outline_status)
+    status, outline_status = before
+    return {
+        "tool": "confirm_chapter",
+        "entity": f"chapter:{ref}",
+        "changes": [
+            {
+                "field": "status",
+                "label": "章状态",
+                "before": status,
+                "after": "confirmed",
+            },
+            {
+                "field": "outline_status",
+                "label": "章纲状态",
+                "before": outline_status,
+                "after": "confirmed",
+            },
+        ],
+    }
+
+
+async def _preview_unconfirm_chapter(args: dict, project):
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo
+
+    ref = _preview_chapter_ref(args)
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        row = await chapter_repo.get_by_ref(db, project_row.id, ref)
+        if row is None:
+            raise PreviewRejected(f"没找到 {ref} 这一章——先确认章 ref 再来。")
+        if row.status == "archived":
+            raise PreviewRejected("本章已归档，请先恢复编辑。")
+        before_status = row.status
+        before_outline = row.outline_status
+        before_confirmed = _preview_dt(row.confirmed_at)
+        if row.status == "confirmed":
+            after_status = "draft"
+            prose = row.content.prose if row.content is not None else ""
+            after_outline = "in_progress" if prose.strip() else "unfilled"
+            after_confirmed = None
+        else:
+            after_status = row.status
+            after_outline = row.outline_status
+            after_confirmed = before_confirmed
+    return {
+        "tool": "unconfirm_chapter",
+        "entity": f"chapter:{ref}",
+        "changes": [
+            {
+                "field": "status",
+                "label": "章状态",
+                "before": before_status,
+                "after": after_status,
+            },
+            {
+                "field": "outline_status",
+                "label": "章纲状态",
+                "before": before_outline,
+                "after": after_outline,
+            },
+            {
+                "field": "confirmed_at",
+                "label": "确认时间",
+                "before": before_confirmed,
+                "after": after_confirmed,
+            },
+        ],
+    }
+
+
+async def _preview_archive_chapter(args: dict, project):
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo
+
+    ref = _preview_chapter_ref(args)
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        row = await chapter_repo.get_by_ref(db, project_row.id, ref)
+        if row is None:
+            raise PreviewRejected(f"没找到 {ref} 这一章——先确认章 ref 再来。")
+        if row.ghost_of:
+            raise PreviewRejected("旧稿支线章只读，不能归档。")
+        prose = row.content.prose if row.content is not None else ""
+        if len(prose) < 100:
+            raise PreviewRejected(
+                "这一章正文不足 100 字，还不能归档——先把正文写够再来。"
+            )
+        before_status = row.status
+    return {
+        "tool": "archive_chapter",
+        "entity": f"chapter:{ref}",
+        "changes": [
+            {
+                "field": "status",
+                "label": "章状态",
+                "before": before_status,
+                "after": "archived",
+            }
+        ],
+    }
+
+
+async def _preview_unarchive_chapter(args: dict, project):
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo
+
+    ref = _preview_chapter_ref(args)
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        row = await chapter_repo.get_by_ref(db, project_row.id, ref)
+        if row is None:
+            raise PreviewRejected(f"没找到 {ref} 这一章——先确认章 ref 再来。")
+        before_status = row.status
+        before_archived = _preview_dt(row.archived_at)
+    return {
+        "tool": "unarchive_chapter",
+        "entity": f"chapter:{ref}",
+        "changes": [
+            {
+                "field": "status",
+                "label": "章状态",
+                "before": before_status,
+                "after": "draft",
+            },
+            {
+                "field": "archived_at",
+                "label": "归档时间",
+                "before": before_archived,
+                "after": None,
+            },
+        ],
+    }
+
+
+async def _preview_add_volume(args: dict, project):
+    from db import async_session
+    from models.project import Novel
+    from repositories import volume_repo
+
+    title = str(args.get("title") or "").strip()
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        volume_no = await volume_repo.max_volume_no(db, project_row.id) + 1
+    after_title = title or f"第{volume_no}卷"
+    return {
+        "tool": "add_volume",
+        "entity": f"volume:vol-{volume_no}",
+        "changes": [
+            {
+                "field": "volume_no",
+                "label": "卷号",
+                "before": None,
+                "after": volume_no,
+            },
+            {
+                "field": "title",
+                "label": "卷名",
+                "before": "",
+                "after": after_title,
+            },
+        ],
+    }
+
+
+async def _preview_add_chapter(args: dict, project):
+    from assistant.caps.chapter import (
+        CHAPTER_FIELD_WRITE_KEYS,
+        CapabilityError,
+        _chapter_after_value,
+        _chapter_prev_value,
+        build_chapter_patch,
+    )
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo, volume_repo
+    from workflow.engine import strip_suffix
+
+    raw_fields = args.get("fields")
+    if raw_fields is not None and not isinstance(raw_fields, dict):
+        raise PreviewRejected("fields 必须是章纲字段对象，这一步先不写。")
+    fields = raw_fields or {}
+    try:
+        data = build_chapter_patch(fields, {})
+    except CapabilityError as e:
+        raise PreviewRejected(e.message) from e
+    volume_ref = str(args.get("volume_ref") or "vol-1").strip()
+    clean_ref = str(strip_suffix(volume_ref))
+    if ".." in clean_ref or "/" in clean_ref:
+        raise PreviewRejected(f"卷 ref 认不出来：{volume_ref}（如 vol-1）。")
+    try:
+        vol_no = int(clean_ref.replace("vol-", "", 1))
+    except ValueError:
+        raise PreviewRejected(
+            f"卷 ref 认不出来：{volume_ref}（如 vol-1）。"
+        ) from None
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        volume = await volume_repo.get_by_volume_no(
+            db, project_row.id, vol_no
+        )
+        if volume is None:
+            raise PreviewRejected(
+                f"没找到 {volume_ref} 这一卷——先确认卷 ref 再来。"
+            )
+        chapter_no = await chapter_repo.max_chapter_no(
+            db, project_row.id, volume.id
+        ) + 1
+        volume_no = int(volume.volume_no)
+        volume_title = str(volume.title or f"第{volume_no}卷")
+        volume_ref_out = f"vol-{volume_no}"
+        chapter_ref_out = f"vol-{volume_no}-ch-{chapter_no}"
+    title = str(args.get("title") or "").strip()
+    changes = [
+        {
+            "field": "title",
+            "label": "章名",
+            "before": "",
+            "after": title,
+        },
+        {
+            "field": "volume_ref",
+            "label": "所属卷",
+            "before": "",
+            "after": f"{volume_ref_out}《{volume_title}》",
+        },
+        {
+            "field": "chapter_ref",
+            "label": "新章号",
+            "before": "",
+            "after": chapter_ref_out,
+        },
+    ]
+    for key in fields:
+        changes.append(
+            {
+                "field": key,
+                "label": CHAPTER_FIELD_WRITE_KEYS[key],
+                "before": _chapter_prev_value({}, key),
+                "after": _chapter_after_value(data, key),
+            }
+        )
+    return {
+        "tool": "add_chapter",
+        "entity": f"chapter:{chapter_ref_out}",
+        "changes": changes,
+    }
+
+
 _confirm_chapter_fn = _confirm_chapter
 _unconfirm_chapter_fn = _unconfirm_chapter
 _archive_chapter_fn = _archive_chapter
@@ -1831,32 +2148,37 @@ STRUCTURE_TOOLS: tuple = (
         name="confirm_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref（例：vol-1-ch-7）"}}, "required": ["chapter_ref"]},
         description="确认一章的章纲（作家说「确认章纲」类要求时代办）。授权卡批复后执行。",
-        fn=_confirm_chapter_fn,
+        fn=_confirm_chapter_fn, preview_builder=_preview_confirm_chapter,
     ),
     Tool(
         name="unconfirm_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref"}}, "required": ["chapter_ref"]},
         description="撤回一章的章纲确认（回到草稿态，改完可再确认）。", fn=_unconfirm_chapter_fn,
+        preview_builder=_preview_unconfirm_chapter,
     ),
     Tool(
         name="archive_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref"}}, "required": ["chapter_ref"]},
         description="归档一章（有正文的章才能归档；归档后进已归档列表）。", fn=_archive_chapter_fn,
+        preview_builder=_preview_archive_chapter,
     ),
     Tool(
         name="unarchive_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref"}}, "required": ["chapter_ref"]},
         description="取消一章的归档（恢复为可编辑态）。", fn=_unarchive_chapter_fn,
+        preview_builder=_preview_unarchive_chapter,
     ),
     Tool(
         name="add_volume", kind="write", risk_level="high", effect_domain="volumes", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"title": {"type": "string", "description": "卷名（可空，服务端兜底「第N卷」）"}}, "required": []},
         description="新建一卷（作家说「开新卷/新增一卷」类要求时代办）。", fn=_add_volume_fn,
+        preview_builder=_preview_add_volume,
     ),
     Tool(
         name="add_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"volume_ref": {"type": "string", "description": "卷 ref（例：vol-1；缺省 vol-1）"}, "title": {"type": "string", "description": "章名（可空）"}, "fields": {"type": "object", "description": "章纲字段（可选，一次落库）：summary 概要／plot_items 剧情（字符串数组，一条一段场景描述）／required_changes 必须完成的变化（字符串数组）／prohibitions 禁止事项（字符串数组）／primary_mood 主情绪／characters 出场角色（角色名数组）。作家已确认的剧情就填这里——建壳＋写纲一次完成"}}, "required": []},
         description="新增一章（排到指定卷的下一章）。作家已确认剧情时把章纲字段一并带上（fields），只有确认标题时也可只建壳。", fn=_add_chapter_fn,
+        preview_builder=_preview_add_chapter,
     ),
 )
 

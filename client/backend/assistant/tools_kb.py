@@ -12,7 +12,14 @@ from typing import Any
 
 from sqlalchemy import select
 
-from assistant.tools import Tool, ToolContext, ToolResult, _clip, _jsonable
+from assistant.tools import (
+    PreviewRejected,
+    Tool,
+    ToolContext,
+    ToolResult,
+    _clip,
+    _jsonable,
+)
 
 _KB_ITEM_BUDGET = 500
 
@@ -391,6 +398,206 @@ async def _kb_update_entry(
             "rev": int(entry2.rev or 0),
         },
     )
+
+
+_KB_PREVIEW_LABELS = {
+    "title": "标题",
+    "instruction": "补充说明",
+    "payload": "条目内容",
+    "example": "例句",
+    "negative_example": "反例",
+    "genre": "题材",
+}
+
+
+def _kb_preview_value(entry, field: str):
+    if field == "payload":
+        try:
+            value = json.loads(entry.payload_json or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+    return getattr(entry, field, "")
+
+
+async def _preview_kb_create_entry(args: dict, project):
+    """KB 新建授权卡：用真实 create_entry 校验链空跑后回滚，不落库。"""
+    from db import async_session
+    from kb.service import create_entry
+    from models.project import Novel
+
+    genre = str(args.get("genre") or "").strip()
+    concept = str(args.get("concept") or "").strip()
+    payload = args.get("payload")
+    if not genre or not concept:
+        raise PreviewRejected(
+            "genre 与 concept 必填（先 read_settings/kb_search 确认题材与概念归属）。"
+        )
+    if not isinstance(payload, dict) or not payload:
+        raise PreviewRejected("payload 必须是非空对象（条目内容）。")
+    title = str(args.get("title") or "").strip()
+    instruction = str(args.get("instruction") or "")
+    example = str(args.get("example") or "")
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        # 只验证、不提交：create_entry(commit=False) 在本次 session 内 flush，
+        # 随后统一 rollback——授权卡不产生任何业务写/默认库/标签副作用。
+        entry, gate, detail = await create_entry(
+            db,
+            user_id=project_row.user_id,
+            genre=genre,
+            concept=concept,
+            title=title,
+            payload=payload,
+            instruction=instruction,
+            example=example,
+            src_kind="assistant",
+            src_ref="c-writing-agent",
+            commit=False,
+        )
+        if entry is None or detail is not None or not getattr(gate, "ok", False):
+            await db.rollback()
+            raise PreviewRejected(_kb_validation_summary(gate, detail))
+        changes = [
+            {
+                "field": "genre",
+                "label": _KB_PREVIEW_LABELS["genre"],
+                "before": "",
+                "after": entry.genre or "",
+            },
+            {
+                "field": "concept",
+                "label": "概念",
+                "before": "",
+                "after": entry.concept,
+            },
+            {
+                "field": "title",
+                "label": _KB_PREVIEW_LABELS["title"],
+                "before": "",
+                "after": entry.title,
+            },
+            {
+                "field": "payload",
+                "label": _KB_PREVIEW_LABELS["payload"],
+                "before": {},
+                "after": _kb_preview_value(entry, "payload"),
+            },
+        ]
+        if instruction:
+            changes.append(
+                {
+                    "field": "instruction",
+                    "label": _KB_PREVIEW_LABELS["instruction"],
+                    "before": "",
+                    "after": instruction,
+                }
+            )
+        if example:
+            changes.append(
+                {
+                    "field": "example",
+                    "label": _KB_PREVIEW_LABELS["example"],
+                    "before": "",
+                    "after": example,
+                }
+            )
+        await db.rollback()
+    return {
+        "tool": "kb_create_entry",
+        "entity": "kb_entry:new",
+        "changes": changes,
+    }
+
+
+async def _preview_kb_update_entry(args: dict, project):
+    """KB 更新授权卡：同 update_entry 校验链空跑，展示字段前后与 rev CAS。"""
+    from db import async_session
+    from kb.service import get_entry, update_entry
+    from models.project import Novel
+
+    entry_id = str(args.get("entry_id") or "").strip()
+    raw_fields = args.get("fields")
+    if not isinstance(raw_fields, dict) or not raw_fields:
+        raise PreviewRejected("没有要改的字段。")
+    allowed = (
+        "title",
+        "instruction",
+        "payload",
+        "example",
+        "negative_example",
+        "genre",
+    )
+    bad = [key for key in raw_fields if key not in allowed]
+    if bad:
+        raise PreviewRejected(
+            f"字段不在白名单：{bad}（可改：{list(allowed)}）"
+        )
+    if "payload" in raw_fields and not isinstance(
+        raw_fields["payload"], dict
+    ):
+        raise PreviewRejected("payload 必须是对象。")
+    raw_rev = args.get("rev")
+    try:
+        rev_value = None if raw_rev is None else int(raw_rev)
+    except (TypeError, ValueError):
+        raise PreviewRejected("rev 必须是整数。") from None
+    if not entry_id:
+        raise PreviewRejected("没说要改哪一条知识库条目。")
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        entry = await get_entry(
+            db, user_id=project_row.user_id, entry_id=entry_id
+        )
+        if entry is None:
+            raise PreviewRejected("条目不存在或不属于当前账号。")
+        before = {
+            key: _kb_preview_value(entry, key) for key in raw_fields
+        }
+        expected_rev = (
+            rev_value if rev_value is not None else int(entry.rev or 0)
+        )
+        entry2, gate, detail = await update_entry(
+            db,
+            user_id=project_row.user_id,
+            entry_id=entry_id,
+            rev=expected_rev,
+            commit=False,
+            **{key: raw_fields[key] for key in raw_fields},
+        )
+        if (
+            entry2 is None
+            or detail is not None
+            or not getattr(gate, "ok", False)
+        ):
+            await db.rollback()
+            raise PreviewRejected(_kb_validation_summary(gate, detail))
+        after = {
+            key: _kb_preview_value(entry2, key) for key in raw_fields
+        }
+        await db.rollback()
+    changes = [
+        {
+            "field": key,
+            "label": _KB_PREVIEW_LABELS.get(key, key),
+            "before": before[key],
+            "after": after[key],
+        }
+        for key in raw_fields
+    ]
+    return {
+        "tool": "kb_update_entry",
+        "entity": f"kb_entry:{entry_id}",
+        "changes": changes,
+    }
 
 
 # ── 写法候选检索（c-agent-dialog-prose）：按本章剧情确定性检索题材写法条目 ─────
@@ -906,6 +1113,7 @@ KB_TOOLS: tuple[Tool, ...] = (
         },
         description="新建知识库条目（受作家授权梯度管控；写入后有回执可撤销）。",
         fn=_kb_create_entry,
+        preview_builder=_preview_kb_create_entry,
     ),
     Tool(
         name="kb_update_entry",
@@ -934,6 +1142,7 @@ KB_TOOLS: tuple[Tool, ...] = (
         },
         description="改知识库条目（受作家授权梯度管控；既有闸门校验原样生效；写入后有回执可撤销）。",
         fn=_kb_update_entry,
+        preview_builder=_preview_kb_update_entry,
     ),
 Tool(
         name="kb_search_craft",
