@@ -253,7 +253,27 @@ export function AssistantSyncQueue({
                       aria-label="编辑待处理消息"
                       value={editText}
                       rows={2}
+                      autoFocus
                       onChange={(event) => setEditText(event.target.value)}
+                      onKeyDown={(event) => {
+                        // 6.4：IME 组合期间不把 Enter 当保存（输入法候选确认键）。
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          setEditingId(null);
+                          setEditText("");
+                          setError(null);
+                          return;
+                        }
+                        if (
+                          event.key === "Enter" &&
+                          (event.metaKey || event.ctrlKey) &&
+                          editText.trim()
+                        ) {
+                          event.preventDefault();
+                          saveEdit(item);
+                        }
+                      }}
                     />
                     <div className="chatdock-queue-itemActions">
                       <button

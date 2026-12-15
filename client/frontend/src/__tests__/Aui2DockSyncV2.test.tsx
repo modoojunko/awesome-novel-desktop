@@ -3310,3 +3310,111 @@ describe("Aui2Dock v2 写 effect 回执与撤销", () => {
     expect(screen.queryByTestId("write-effect-undo-eff-2")).toBeNull();
   });
 });
+
+describe("5.2 parity：上下文容量条走 store context_capacity", () => {
+  it("syncV2 下显示服务端 estimated_tokens/window/pct 的容量条（不再读旧 ctx 镜像）", async () => {
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() => expect(screen.getByTestId("aui2-ctx-meter")).toBeTruthy());
+    const meter = screen.getByTestId("aui2-ctx-meter");
+    expect(meter.textContent).toContain("上下文 1200/128000（0.9%）");
+    expect(meter.className).not.toContain("hot");
+  });
+});
+
+describe("6.4 IME 与键盘可访问性", () => {
+  it("队列操作是原生按钮；编辑框自动聚焦，IME 组合期间不保存，组合后 Ctrl+Enter 才保存", async () => {
+    seedStore(makePausedQueue);
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() => expect(screen.getByTestId("aui2-queue")).toBeTruthy());
+
+    const continueOne = screen.getByTestId("aui2-queue-continue-one");
+    expect(continueOne.tagName).toBe("BUTTON");
+    expect(continueOne.hasAttribute("disabled")).toBe(false);
+    continueOne.focus();
+    expect(document.activeElement).toBe(continueOne);
+    expect(screen.getByTestId("aui2-queue-continue-all").tagName).toBe("BUTTON");
+
+    fireEvent.click(screen.getByTestId("aui2-queue-edit-inbox-1"));
+    const textarea = (await screen.findByTestId(
+      "aui2-queue-edit-input-inbox-1",
+    )) as HTMLTextAreaElement;
+    expect(textarea.tagName).toBe("TEXTAREA");
+    expect(textarea.getAttribute("aria-label")).toBe("编辑待处理消息");
+    // 从“编辑”按钮进入编辑态后焦点落到输入框，不丢给 body。
+    await waitFor(() => expect(document.activeElement).toBe(textarea));
+    fireEvent.change(textarea, { target: { value: "改过的待处理消息" } });
+
+    // IME 组合中的 Enter（候选确认）不应触发保存。
+    fireEvent.keyDown(textarea, {
+      key: "Enter",
+      ctrlKey: true,
+      isComposing: true,
+    });
+    expect(syncRuntimeMock.postCommand).not.toHaveBeenCalled();
+
+    // 组合结束后 Ctrl+Enter 保存，仍然走 queue_edit 命令。
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(syncRuntimeMock.postCommand).toHaveBeenCalledTimes(1));
+    const command = syncRuntimeMock.postCommand.mock.calls[0]![0] as {
+      command_type: string;
+      payload: Record<string, unknown>;
+    };
+    expect(command.command_type).toBe("queue_edit");
+    expect((command.payload.snapshot as { text?: string }).text).toBe(
+      "改过的待处理消息",
+    );
+  });
+
+  it("编辑框 Escape 取消且不发命令、不改服务端队列", async () => {
+    seedStore(makePausedQueue);
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() => expect(screen.getByTestId("aui2-queue")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("aui2-queue-edit-inbox-1"));
+    const textarea = await screen.findByTestId("aui2-queue-edit-input-inbox-1");
+    fireEvent.change(textarea, { target: { value: "不要保存" } });
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByTestId("aui2-queue-edit-input-inbox-1")).toBeNull(),
+    );
+    expect(syncRuntimeMock.postCommand).not.toHaveBeenCalled();
+  });
+
+  it("终态横幅与队列回执使用 role=status（aria-live 区域）播报", async () => {
+    const store = syncRuntimeMock.store!;
+    const first = render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/先把这一章的设定核对一下/).length).toBeGreaterThan(0),
+    );
+    act(() => {
+      for (const event of clone(fixture.session_events)) {
+        store.dispatch({ type: "session_event", event });
+      }
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-terminal").getAttribute("role")).toBe("status"),
+    );
+    expect(screen.getByTestId("aui2-terminal").textContent).toBe("已完成");
+    first.unmount();
+
+    // 队列回执/错误同样是 live region：成功 notice=status，失败 error=alert。
+    seedStore(makePausedQueue);
+    syncRuntimeMock.postCommand.mockResolvedValueOnce({ ok: true });
+    const view = render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+    );
+    await waitFor(() => expect(screen.getByTestId("aui2-queue")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("aui2-queue-remove-inbox-1"));
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-queue-notice").getAttribute("role")).toBe("status"),
+    );
+    view.unmount();
+  });
+});

@@ -1371,3 +1371,17 @@ aside.col-ai.as-off {
   color: var(--muted);
   line-height: 1.5;
 }
+
+/* 6.4：尊重 prefers-reduced-motion——助手抽屉/队列的滑动、过渡、闪烁动画
+   一律退化为立即终值；不隐藏任何内容。 */
+@media (prefers-reduced-motion: reduce) {
+  .chatdock,
+  .chatdock *,
+  .chatdock *::before,
+  .chatdock *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

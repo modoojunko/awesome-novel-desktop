@@ -1512,8 +1512,15 @@ function applySessionEventPayload(
         attempt: null,
         lastTerminal,
         plan: finalizePlanForTerminal(session.plan, runKey),
+        artifacts: settlePlanArtifactsForRun(session.artifacts, runKey),
       };
       let state = withSession(prev, next);
+      // 5.1 等价：线程级 activeRun 也必须随本 run 的终态清掉；否则 live 还
+      // 挂着旧的 activeRun，而重取 snapshot 后是 null，两边 store 不一致。
+      const thread = state.threads[session.threadScopeId];
+      if (thread?.activeRun && runKey && thread.activeRun.id === runKey) {
+        state = withThread(state, { ...thread, activeRun: null });
+      }
       state = clearTransientForRun(state, session.id, runKey);
       return state;
     }
@@ -1826,6 +1833,47 @@ function finalizePlanForTerminal(
       )
     : plan.plan.items;
   return { ...plan, plan: { ...plan.plan, items } };
+}
+
+/**
+ * 5.1 等价：后端 run 终态收口时会把本 run 的 plan_snapshot artifact 里
+ * 仍为 active 的项降为 pending（见 agent_plan_snapshot.settle_plan_snapshots），
+ * 但不会再发一条 artifact 事件。live 若只在 session.plan 上收口而不更新
+ * artifacts，重取 snapshot 后 store 就会和 live 不一致。这里按同一规则
+ * 同步 artifacts 内的 plan payload（只动本 run 的快照，其它 run 保留）。
+ */
+function settlePlanArtifactsForRun(
+  artifacts: AgentArtifact[],
+  runId: string | null,
+): AgentArtifact[] {
+  let changed = false;
+  const next = artifacts.map((artifact) => {
+    if (artifact.kind !== PLAN_SNAPSHOT_ARTIFACT_KIND) return artifact;
+    if (runId && artifact.run_id && artifact.run_id !== runId) return artifact;
+    const payload = asRecord(artifact.payload);
+    const plan = payload.plan;
+    if (!isRecord(plan) || !Array.isArray(plan.items)) return artifact;
+    const hasActive = plan.items.some(
+      (item) => isRecord(item) && item.status === "active",
+    );
+    if (!hasActive) return artifact;
+    changed = true;
+    return {
+      ...artifact,
+      payload: {
+        ...payload,
+        plan: {
+          ...plan,
+          items: plan.items.map((item) =>
+            isRecord(item) && item.status === "active"
+              ? { ...item, status: "pending" }
+              : item,
+          ),
+        },
+      } as JsonValue,
+    };
+  });
+  return changed ? next : artifacts;
 }
 
 function artifactFromToolEvent(

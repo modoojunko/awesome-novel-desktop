@@ -1981,6 +1981,7 @@ function TerminalNoticeCard(props: { data: ChatTerminalNoticeData; id?: string }
       className="cd-card chatdock-terminal-notice"
       data-testid="chat-incomplete"
       data-status={data.status ?? ""}
+      role="status"
     >
       <div className="cd-card-head">
         <b>{data.label}</b>
@@ -2171,6 +2172,7 @@ function InteractionCard(props: { data: ChatInteractionCardData; id?: string }) 
             aria-label="修改确认卡内容"
             value={draft}
             rows={3}
+            autoFocus
             onChange={(event) => setDraft(event.target.value)}
             disabled={disabled}
           />
