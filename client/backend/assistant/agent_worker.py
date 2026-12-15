@@ -18,8 +18,10 @@
   ``queue.apply_run_outcome``（run 终态事件 + 队列迁移唯一入口）。worker 用
   ``auto_dispatch=False`` 收口，再在同一事务里自行 ``dispatch_available`` 并
   领取下一条 run，从而把下一条的 dispatch snapshot 留在内存交给 executor。
-  waiting_approval 保留活跃非终态并清除 lease；之后由 ``resume_waiting`` 显式
-  恢复（审批命令/批准校验由下一段接入）。
+  waiting_approval 保留活跃非终态：流式 executor 的停车结果清 lease 后由
+  ``resume_waiting`` 显式恢复；内存 gate 停车用
+  ``mark_run_waiting_approval_keep_lease`` 保留 lease、heartbeat 续租，决定后
+  由 ``resume_waiting_run_in_place`` 原地回到 running（不做跨进程恢复）。
 - 客户端订阅/断线完全不在本模块内：没有连接生命周期回调，断线不会产生终态。
 - 启动清理（2.3）在 ``agent_startup_service``；本模块不自动启动任何任务。
   只暴露可调用 API；``run_forever`` 是 daemon 循环骨架，必须在显式调用时才跑。
@@ -67,7 +69,13 @@ from assistant.agent_repository import (
 from assistant.agent_runtime_limits import RuntimeLimits
 from assistant.agent_sync_contract import transient_frame
 from assistant.agent_transient_bus import get_transient_bus
-from models.agent_runtime import AgentAttempt, AgentInbox, AgentRequest, AgentRun
+from models.agent_runtime import (
+    AgentApproval,
+    AgentAttempt,
+    AgentInbox,
+    AgentRequest,
+    AgentRun,
+)
 
 # ── 常量 / 异常 ─────────────────────────────────────────────────────
 
@@ -214,8 +222,9 @@ class RunUsage:
 class ApprovalRequest:
     """executor 请求等待审批时的最小描述。
 
-    真正创建/绑定 pending approval、expires_at、superseded 等由审批服务/后续
-    切片负责；worker 只把 run 置为 waiting_approval 并保留这个描述用于事件。
+    内存 gate 停车由 executor 通过 approval_service 创建/绑定 pending approval；
+    本结构用于把 approval id/tool/message 归属带进 ``run.waiting_approval``
+    事件（流式 executor 的停车协议仍使用它作为描述）。
     """
 
     approval_id: str | None = None
@@ -467,13 +476,188 @@ class RunContext:
             await _begin_immediate(db)
             # 取消请求先把 run 置为 cancelling，仍允许 executor 在 lease/fence
             # 有效时 flush 已交付前缀并落终态前的部分消息（2.2a）；终态/失去
-            # lease/fence 失效仍拒绝。
+            # lease/fence 失效仍拒绝。内存审批等待（waiting_approval）期间
+            # 同一 executor 仍需落 gate 卡事件，故同样只按 lease+fence 把关。
             await self.worker._assert_lease_and_fence(
-                db, self.run_id, now=now, allow_cancelling=True
+                db,
+                self.run_id,
+                now=now,
+                allow_cancelling=True,
+                allow_waiting_approval=True,
             )
             value = await writer(db, now)
             await db.commit()
             return value
+
+    async def enter_approval_wait(
+        self,
+        *,
+        binding: approval_service.ApprovalBinding,
+        message_id: str,
+        tool_name: str,
+        tool_call_id: str | None,
+    ) -> AgentApproval:
+        """同事务创建 runtime pending approval 并把 run 置 waiting_approval。
+
+        保留本 worker 的 lease（heartbeat 继续续租）；返回的审批行由 gate 在
+        内存中等待决定，不释放 run、不产生 worker 终态。创建前再次复核
+        lease+fence（与所有 RunContext 写入口一致）。
+        """
+        now = self.worker._now()
+        async with self.worker.session_factory() as db:
+            await _begin_immediate(db)
+            await self.worker._assert_lease_and_fence(db, self.run_id, now=now)
+            approval = await approval_service.create_runtime_approval(
+                db,
+                run_id=self.run_id,
+                user_id=self.user_id,
+                message_id=message_id,
+                binding=binding,
+                now=now,
+            )
+            request = ApprovalRequest(
+                approval_id=approval.id,
+                tool_name=tool_name,
+                tool_call_id=tool_call_id,
+                payload={
+                    "args_hash": approval.args_hash,
+                    "preview_hash": approval.preview_hash,
+                    "tool_policy_hash": approval.tool_policy_hash,
+                    "binding_hash": approval.binding_hash,
+                    "tool_name": approval.tool_name,
+                },
+            )
+            run = await mark_run_waiting_approval_keep_lease(
+                db,
+                run_id=self.run_id,
+                worker_id=self.worker_id,
+                approval_request=request,
+                now=now,
+            )
+            if run is None:
+                await db.rollback()
+                raise LeaseLostError(
+                    f"run 无法进入 waiting_approval（lease 已失效）: {self.run_id}"
+                )
+            await db.commit()
+            return approval
+
+    async def read_approval_for_wait(
+        self, approval_id: str
+    ) -> AgentApproval | None:
+        """等待期间只读查看审批行（不写、不需要 lease）。"""
+        async with self.worker.session_factory() as db:
+            return await approval_service.get_approval(
+                db, approval_id, user_id=self.user_id
+            )
+
+    async def validate_waiting_approval(
+        self,
+        approval_id: str,
+        *,
+        binding: approval_service.ApprovalBinding,
+    ) -> approval_service.ExecutionCheck:
+        """批准后执行前复核（run 仍处于 waiting_approval，lease 仍属本 worker）。"""
+        now = self.worker._now()
+        async with self.worker.session_factory() as db:
+            await _begin_immediate(db)
+            await self.worker._assert_lease_and_fence(
+                db,
+                self.run_id,
+                now=now,
+                allow_waiting_approval=True,
+            )
+            check = await approval_service.validate_for_execution(
+                db,
+                approval_id,
+                args_hash=binding.args_hash,
+                target_versions=binding.target_versions_json,
+                tool_policy_hash=binding.tool_policy_hash,
+                now=now,
+                user_id=self.user_id,
+                replacement=binding,
+                preview_hash=binding.preview_hash,
+            )
+            await db.commit()
+            return check
+
+    async def expire_overdue_waiting_approvals(self) -> tuple[str, ...]:
+        """等待期间把本 run 已到期的 pending approval 置 expired（提交后唤醒）。"""
+        now = self.worker._now()
+        async with self.worker.session_factory() as db:
+            await _begin_immediate(db)
+            await self.worker._assert_lease_and_fence(
+                db,
+                self.run_id,
+                now=now,
+                allow_waiting_approval=True,
+            )
+            rows = await approval_service.expire_overdue_approvals(
+                db, now=now, run_id=self.run_id, statuses=("pending",)
+            )
+            await db.commit()
+            return tuple(row.id for row in rows)
+
+    async def create_replacement_approval(
+        self,
+        old_approval_id: str,
+        *,
+        binding: approval_service.ApprovalBinding,
+        message_id: str,
+        tool_name: str,
+        tool_call_id: str | None,
+    ) -> AgentApproval:
+        """等待中旧卡已 superseded 但未关联新卡时，补一张绑定新预览的 pending。
+
+        用于批准命令先按旧预览复核失败把旧卡置 superseded（尚无 replacement）
+        的路径：gate 在此按当前写链重新构造绑定并补卡，继续等作者确认。
+        """
+        now = self.worker._now()
+        async with self.worker.session_factory() as db:
+            await _begin_immediate(db)
+            await self.worker._assert_lease_and_fence(
+                db,
+                self.run_id,
+                now=now,
+                allow_waiting_approval=True,
+            )
+            row = await approval_service.create_runtime_approval(
+                db,
+                run_id=self.run_id,
+                user_id=self.user_id,
+                message_id=message_id,
+                binding=binding,
+                now=now,
+                supersedes_approval_id=old_approval_id,
+            )
+            await db.commit()
+            return row
+
+    async def resume_after_approval(self) -> AgentRun:
+        """原地把 waiting_approval → running（保持/续租本 worker lease）。"""
+        now = self.worker._now()
+        async with self.worker.session_factory() as db:
+            await _begin_immediate(db)
+            await self.worker._assert_lease_and_fence(
+                db,
+                self.run_id,
+                now=now,
+                allow_waiting_approval=True,
+            )
+            run = await resume_waiting_run_in_place(
+                db,
+                run_id=self.run_id,
+                worker_id=self.worker_id,
+                now=now,
+                lease_ttl=self.worker.lease_ttl,
+            )
+            if run is None:
+                await db.rollback()
+                raise LeaseLostError(
+                    f"run 无法从 waiting_approval 恢复（lease 已失效）: {self.run_id}"
+                )
+            await db.commit()
+            return run
 
     async def emit_event(
         self, event_type: str, payload: Mapping[str, Any] | None = None
@@ -1104,11 +1288,11 @@ async def mark_run_waiting_approval(
     approval_request: ApprovalRequest | None = None,
     now: datetime | None = None,
 ) -> AgentRun | None:
-    """CAS：本 worker 持有的 running run → waiting_approval，清除 lease。
+    """CAS：本 worker 持有的 running run → waiting_approval，清除 lease（旧停车协议）。
 
     返回更新后的 run；不满足（非 running/非本 worker/无 lease）返回 None。
-    只写状态与 ``run.waiting_approval`` 事件；审批创建/绑定由 executor 或下一
-    切片通过现有 approval service 完成（不在本切片实现 2.4）。
+    只写状态与 ``run.waiting_approval`` 事件；绑定与审批创建由调用方完成。
+    内存 gate 停车用 ``mark_run_waiting_approval_keep_lease``（保留 lease）。
     """
     ts = now or _utcnow()
     run = await repo.get_run(db, run_id)
@@ -1144,6 +1328,122 @@ async def mark_run_waiting_approval(
         db, run, EVENT_RUN_WAITING_APPROVAL, payload
     )
     return run
+
+
+async def mark_run_waiting_approval_keep_lease(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    worker_id: str,
+    approval_request: ApprovalRequest | None = None,
+    now: datetime | None = None,
+) -> AgentRun | None:
+    """CAS running → waiting_approval，**保留** 本 worker 的 lease/到期时间。
+
+    gate 在内存中等待审批时使用：heartbeat 继续为本 run 续租，之后同一
+    executor 任务在批准/拒绝后原地回到 running 并继续，不做跨进程 resume。
+    旧的 ``mark_run_waiting_approval``（清 lease、由 resume_waiting 重新领取）
+    保持原语义，供流式 executor 的显式停车协议使用。
+    """
+    ts = now or _utcnow()
+    run = await repo.get_run(db, run_id)
+    if run is None or run.status != "running" or run.lease_owner != worker_id:
+        return None
+    if run.lease_until is None or run.lease_until <= ts:
+        return None
+    validate_run_transition("running", "waiting_approval")
+    run = await repo.update_run_status(
+        db,
+        run_id,
+        status="waiting_approval",
+        expected_status="running",
+        status_reason=None,
+    )
+    payload: dict[str, Any] = {
+        "run_id": run.id,
+        "status": "waiting_approval",
+        "inbox_id": run.inbox_id,
+        "in_memory": True,
+        "lease_kept": True,
+        "worker_id": worker_id,
+    }
+    if approval_request is not None:
+        if approval_request.approval_id is not None:
+            payload["approval_id"] = approval_request.approval_id
+        if approval_request.tool_name is not None:
+            payload["tool_name"] = approval_request.tool_name
+        if approval_request.tool_call_id is not None:
+            payload["tool_call_id"] = approval_request.tool_call_id
+        if approval_request.payload is not None:
+            payload["request"] = dict(approval_request.payload)
+    await _append_run_event(db, run, EVENT_RUN_WAITING_APPROVAL, payload)
+    return run
+
+
+async def resume_waiting_run_in_place(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    worker_id: str,
+    now: datetime | None = None,
+    lease_ttl: float = DEFAULT_LEASE_TTL_SECONDS,
+) -> AgentRun | None:
+    """CAS：保留 lease 的 waiting_approval → running（原地 gate 继续）。
+
+    仅接受仍由同一 worker 持有且未过期 lease 的 waiting run；lease 被他人持有/
+    已过期时返回 None（调用方必须 fail-closed，不得执行工具）。续租到
+    ``now + lease_ttl`` 并写 ``run.resumed`` 事件。
+    """
+    if lease_ttl <= 0:
+        raise ValueError("lease_ttl 必须为正数")
+    ts = now or _utcnow()
+    run = await repo.get_run(db, run_id)
+    if run is None or run.status != "waiting_approval":
+        return None
+    if run.lease_owner != worker_id:
+        return None
+    if run.lease_until is None or run.lease_until <= ts:
+        return None
+    validate_run_transition("waiting_approval", "running")
+    lease_until = ts + timedelta(seconds=lease_ttl)
+    result = await db.execute(
+        update(AgentRun)
+        .where(
+            AgentRun.id == run_id,
+            AgentRun.status == "waiting_approval",
+            AgentRun.lease_owner == worker_id,
+        )
+        .values(
+            status="running",
+            status_reason=None,
+            lease_until=lease_until,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if (result.rowcount or 0) == 0:
+        return None
+    updated = (
+        await db.scalars(
+            select(AgentRun)
+            .where(AgentRun.id == run_id)
+            .execution_options(populate_existing=True)
+        )
+    ).first()
+    if updated is None:
+        return None
+    await _append_run_event(
+        db,
+        updated,
+        EVENT_RUN_RESUMED,
+        {
+            "run_id": updated.id,
+            "status": "running",
+            "previous_status": "waiting_approval",
+            "worker_id": worker_id,
+            "in_place": True,
+        },
+    )
+    return updated
 
 
 async def resume_waiting_run(
@@ -1489,14 +1789,19 @@ class AgentWorker:
         *,
         now: datetime,
         allow_cancelling: bool = False,
+        allow_waiting_approval: bool = False,
     ) -> AgentRun:
         run = await repo.get_run(db, run_id)
         if run is None:
             raise LeaseLostError(f"run 不存在: {run_id}")
         # 默认只有 running 可写；RunContext 的落库入口在取消收口时允许
         # cancelling（仅 lease+fence 仍有效时）写已交付前缀/部分消息。
-        if run.status != "running" and not (
-            allow_cancelling and run.status == "cancelling"
+        if (
+            run.status != "running"
+            and not (allow_cancelling and run.status == "cancelling")
+            and not (
+                allow_waiting_approval and run.status == "waiting_approval"
+            )
         ):
             raise LeaseLostError(f"run 已非 running: {run.status}")
         if run.lease_owner != self.worker_id:
@@ -1640,12 +1945,20 @@ class AgentWorker:
                 ctx.request_cancel("lease_lost")
                 return
             lease_until = now + timedelta(seconds=self.lease_ttl)
+            # 审批 gate 在内存中等待时 run 为 waiting_approval 且仍由本 worker
+            # 持有 lease；heartbeat 必须继续续租，不能按“非 running 即失租”
+            # 提前终止等待（旧等待协议会先释放 lease，再走 resume_waiting）。
+            renewable_statuses = ("running", "waiting_approval")
+            if run.status not in renewable_statuses:
+                await db.rollback()
+                ctx.request_cancel("lease_lost")
+                return
             result = await db.execute(
                 update(AgentRun)
                 .where(
                     AgentRun.id == run.id,
                     AgentRun.lease_owner == self.worker_id,
-                    AgentRun.status == "running",
+                    AgentRun.status == run.status,
                 )
                 .values(lease_until=lease_until)
                 .execution_options(synchronize_session=False)
@@ -2074,10 +2387,12 @@ __all__ = [
     "claim_next_run",
     "claim_run_lease",
     "mark_run_waiting_approval",
+    "mark_run_waiting_approval_keep_lease",
     "release_run_lease",
     "renew_run_lease",
     "request_run_cancel",
     "resume_waiting_run",
+    "resume_waiting_run_in_place",
     "sweep_expired_leases",
     "validate_run_transition",
 ]

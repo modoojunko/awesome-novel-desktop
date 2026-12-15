@@ -33,11 +33,14 @@
 - 统一策略 gate：``gate_fn`` 每个工具调用都走 ``evaluate_tool_policy``（读工具
   同样按 feature 判定；空 thread/未知工具/域外 fail-closed）；run 启动时的
   tier/features/书级 grants 只读 claim 的 ``policy_snapshot``。写工具在
-  confirm_each/非 MAX/human_only 时只 yield ``approval_required`` 的拒绝事件
-  （给模型非诊断性拒绝语），不执行 handler、不创建 pending approval，也不自动接
-  ``resume_waiting`` 的审批恢复（下一段接入）。``resume_waiting`` 若发现本 run
-  已有上次落库的步骤会被拒绝（``approval_resume_unsupported``），避免把整轮重放
-  成重复工具调用；尚无自有步骤的 waiting run 可按新 run 执行。
+  confirm_each/非 MAX/human_only 时创建 pending runtime approval（绑定 run/
+  message/tool/args/preview/target versions/tool policy/expires/human_only，
+  消息归属为 gate 时落的 assistant tool_call 行），把 run 置 waiting_approval
+  并**保留 lease**（heartbeat 继续续租），gate async-generator 在内存中等待
+  approve/deny/expire/cancel/supersede：批准后重新复核绑定并只执行这一步一次，
+  拒绝/过期/取消不执行并回喂非诊断性“这一步没有执行”。不接跨进程
+  ``resume_waiting``：该路径若发现本 run 已有上次落库的步骤会被拒绝
+  （``approval_resume_unsupported``），避免把整轮重放成重复工具调用。
 - 2.7 单 run 资源预算（``agent_budget_service``）：主循环/自动 compact 经
   ``on_usage``、工具内部等经 ``ai_client`` ContextVar sink 计入同一 tracker；
   用量以 ``run.usage`` 增量事件（按 run_id）持久化并可跨恢复累计。在
@@ -69,21 +72,25 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from assistant import agent_approval_hub as approval_hub
+from assistant import agent_approval_service as approval_service
 from assistant import agent_compaction_service as compaction_service
 from assistant import agent_context_source_service as context_source_service
 from assistant import agent_repository as repo
 from assistant import identity as identity_mod
+from assistant import write_gate
 from assistant.agent_budget_service import (
     BudgetExhaustedError,
     BudgetStatus,
@@ -101,7 +108,12 @@ from assistant.agent_context_service import (
 )
 from assistant.agent_fence_service import WorkerCommitRejectedError
 from assistant.agent_plan_snapshot import finalize_plan_for_terminal
-from assistant.agent_policy import PolicyDecision, PolicyOutcome, evaluate_tool_policy
+from assistant.agent_policy import (
+    DEFAULT_POLICY_ENGINE,
+    PolicyDecision,
+    PolicyOutcome,
+    evaluate_tool_policy,
+)
 from assistant.agent_policy_snapshot import policy_context_for_run
 from assistant.agent_worker import (
     EVENT_RUN_USAGE,
@@ -122,7 +134,11 @@ from assistant.scopes import (
     domain_of_thread,
     out_of_scope_guidance,
 )
-from assistant.tools import ToolContext, get_tool  # noqa: F401 - 兼容旧测试 monkeypatch
+from assistant.tools import (  # noqa: F401 - 兼容旧测试 monkeypatch
+    PreviewRejected,
+    ToolContext,
+    get_tool,
+)
 from models.agent_runtime import AgentInbox, AgentMessage, AgentSession
 from models.api_config import ApiConfig
 from models.project import Novel
@@ -512,7 +528,7 @@ def _policy_refusal(decision: PolicyDecision, tool_name: str, thread: str) -> st
             or "这个工具不在当前页签的能力范围内，这一步没有执行。"
         )
     if decision.outcome is PolicyOutcome.APPROVAL_REQUIRED:
-        return "这一步需要授权；审批恢复还没有接入运行时，这一步没有执行。"
+        return "这一步需要授权，批准后才会执行。"
     if decision.reason == "unknown_tool":
         return f"工具 {tool_name} 不在工具箱里，这一步没有执行。"
     if decision.reason == "invalid_thread":
@@ -520,6 +536,102 @@ def _policy_refusal(decision: PolicyDecision, tool_name: str, thread: str) -> st
     if decision.reason == "invalid_context":
         return "当前会话上下文无效，这一步没有执行。"
     return "这一步没有通过策略检查，没有执行。"
+
+
+_CHAPTER_TARGET_TOOLS = frozenset(
+    {
+        "confirm_chapter",
+        "unconfirm_chapter",
+        "archive_chapter",
+        "unarchive_chapter",
+        "write_chapter_fields",
+    }
+)
+
+
+async def _target_versions_for_approval(
+    db: AsyncSession,
+    *,
+    novel_id: str,
+    tool_name: str,
+    args: Mapping[str, Any],
+) -> dict[str, Any]:
+    """最小目标实体版本集合（供 approval 绑定/执行前复核）。
+
+    2.3 的完整写链版本解析仍由后续切片补齐；这里覆盖当前已接入的章/卷/KB
+    实体，查不到实体时返回 ``{}``（fail-closed 由参数/写链校验前置处理）。
+    章没有独立 version 列，用 ``updated_at`` + 状态作为版本指纹。
+    """
+    out: dict[str, Any] = {}
+    plain_ref = str(args.get("ref") or "").strip()
+    chapter_ref = str(args.get("chapter_ref") or "").strip()
+    volume_ref = str(args.get("volume_ref") or "").strip()
+    if tool_name in _CHAPTER_TARGET_TOOLS and not chapter_ref:
+        chapter_ref = plain_ref
+    if tool_name == "write_volume_fields":
+        volume_ref = volume_ref or plain_ref
+
+    if chapter_ref:
+        from models.chapter import Chapter
+
+        chapter = (
+            await db.scalars(
+                select(Chapter).where(
+                    Chapter.project_id == novel_id,
+                    Chapter.ref == chapter_ref,
+                )
+            )
+        ).first()
+        if chapter is not None:
+            out[f"chapter:{chapter_ref}"] = {
+                "id": chapter.id,
+                "updated_at": _iso_or_none(chapter.updated_at),
+                "status": chapter.status,
+            }
+    if volume_ref:
+        from models.volume import Volume
+
+        clean_ref = (
+            volume_ref if volume_ref.startswith("vol-") else f"vol-{volume_ref}"
+        )
+        try:
+            volume_no = int(clean_ref.replace("vol-", "", 1))
+        except ValueError:
+            volume_no = None
+        if volume_no is not None:
+            volume = (
+                await db.scalars(
+                    select(Volume).where(
+                        Volume.project_id == novel_id,
+                        Volume.volume_no == volume_no,
+                    )
+                )
+            ).first()
+            if volume is not None:
+                out[f"volume:{clean_ref}"] = {
+                    "id": volume.id,
+                    "version": int(volume.version or 0),
+                }
+    if tool_name in ("kb_update_entry", "kb_forget_entry"):
+        entry_id = str(args.get("entry_id") or args.get("id") or "").strip()
+        if entry_id:
+            from models.kb import KbBookEntry
+
+            entry = await db.get(KbBookEntry, entry_id)
+            if entry is not None and entry.novel_id == novel_id:
+                out[f"kb_entry:{entry_id}"] = {
+                    "id": entry.id,
+                    "version": int(entry.version or 0),
+                }
+    return out
+
+
+def _iso_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
 
 
 class AgentLoopExecutor:
@@ -534,13 +646,23 @@ class AgentLoopExecutor:
         *,
         attempt_flush_chars: int = 256,
         attempt_flush_interval: float = 0.5,
+        approval_ttl_seconds: float = 300.0,
+        approval_poll_interval_seconds: float = 0.5,
     ) -> None:
         if attempt_flush_chars <= 0:
             raise ValueError("attempt_flush_chars 必须为正整数")
         if attempt_flush_interval <= 0:
             raise ValueError("attempt_flush_interval 必须为正数")
+        if approval_ttl_seconds <= 0:
+            raise ValueError("approval_ttl_seconds 必须为正数")
+        if approval_poll_interval_seconds <= 0:
+            raise ValueError("approval_poll_interval_seconds 必须为正数")
         self.attempt_flush_chars = int(attempt_flush_chars)
         self.attempt_flush_interval = float(attempt_flush_interval)
+        self.approval_ttl_seconds = float(approval_ttl_seconds)
+        self.approval_poll_interval_seconds = float(
+            approval_poll_interval_seconds
+        )
 
     async def checkpoint(
         self, context: RunContext, phase: str, info: Mapping[str, Any]
@@ -580,6 +702,7 @@ class _RunLoopExecution:
         self._last_attempt_reasoning = ""
         # 消息 / 事件上下文
         self._tool_call_message_ids: dict[str, str] = {}
+        self._tool_call_event_ids: set[str] = set()
         self._tool_call_attempts: dict[str, str | None] = {}
         self._reply_parts: list[str] = []
         self._process_items: list[dict[str, Any]] = []
@@ -1481,9 +1604,19 @@ class _RunLoopExecution:
         self._attempt_request_tokens_out = 0
 
     async def _ensure_tool_intent(
-        self, *, tool: str, args: dict[str, Any], call_id: str
+        self,
+        *,
+        tool: str,
+        args: dict[str, Any],
+        call_id: str,
+        emit_event: bool = True,
     ) -> None:
-        """副作用前持久化工具调用意图（assistant tool_calls 行 + 已交付文本）。"""
+        """副作用前持久化工具调用意图（assistant tool_calls 行 + 已交付文本）。
+
+        ``emit_event=False`` 用于审批等待前先落 tool-call message（供审批卡
+        message_id 归属）；``tool.call`` 执行意图事件等到 gate 真正放行后的
+        step_start 再写，未批准的卡不会留下执行意图事件。
+        """
         if not call_id:
             return
         if call_id in self._tool_call_message_ids:
@@ -1521,29 +1654,33 @@ class _RunLoopExecution:
         self._tool_call_attempts[call_id] = attempt_id
         if attempt_id is not None:
             await self._settle_active_attempt("done", message_id=ref.id)
-        await self._emit(
-            EVENT_TOOL_CALL,
-            {
-                "tool": tool,
-                "args": args,
-                "tool_call_id": call_id,
-                "step": self._current_step,
-                "message_id": ref.id,
-            },
-        )
+        if emit_event:
+            await self._emit_tool_call_event(
+                tool=tool, args=args, call_id=call_id
+            )
+
+    async def _emit_tool_call_event(
+        self, *, tool: str, args: dict[str, Any], call_id: str
+    ) -> None:
+        if not call_id or call_id in self._tool_call_event_ids:
+            return
+        message_id = self._tool_call_message_ids.get(call_id)
+        payload = {
+            "tool": tool,
+            "args": args,
+            "tool_call_id": call_id,
+            "step": self._current_step,
+            "message_id": message_id,
+        }
+        await self._emit(EVENT_TOOL_CALL, payload)
+        self._tool_call_event_ids.add(call_id)
         # 工具过程暂态帧；durable 的 tool.call 边界事件仍照常落库。
         self.ctx.publish_transient(
             EVENT_TOOL_CALL,
             phase="tool",
-            payload={
-                "tool": tool,
-                "args": args,
-                "tool_call_id": call_id,
-                "step": self._current_step,
-                "message_id": ref.id,
-            },
-            attempt_id=attempt_id,
-            message_id=ref.id,
+            payload=payload,
+            attempt_id=self._tool_call_attempts.get(call_id),
+            message_id=message_id,
         )
 
     # ── 事件消费 ────────────────────────────────────────────────────
@@ -1667,11 +1804,17 @@ class _RunLoopExecution:
         tool = str(event.get("tool") or "")
         step_id = str(event.get("stepId") or "")
         call_id = str(event.get("tool_call_id") or step_id)
+        args = event.get("args") if isinstance(event.get("args"), dict) else {}
         if call_id and call_id not in self._tool_call_message_ids:
             await self._ensure_tool_intent(
                 tool=tool,
-                args=event.get("args") if isinstance(event.get("args"), dict) else {},
+                args=args,
                 call_id=call_id,
+            )
+        elif call_id:
+            # 审批等待前已落 tool-call message；门放行后才发执行意图事件。
+            await self._emit_tool_call_event(
+                tool=tool, args=args, call_id=call_id
             )
         item: dict[str, Any] = {
             "kind": "tool",
@@ -1848,25 +1991,432 @@ class _RunLoopExecution:
             ),
         }
         if decision.outcome is PolicyOutcome.APPROVAL_REQUIRED:
-            # 审批卡/run waiting/resume 尚未接入本 executor 切片：明确告诉消费者
-            # 是 approval_required 而拒绝执行（不伪造成功，也不退化成普通 read 放行）。
-            event["reason"] = "approval_resume_unavailable"
             event["policy_reason"] = decision.reason
             event["approval_required"] = True
         return event
 
-    async def _gate_fn(self, tool_name: str, args: dict[str, Any]):
+    async def _prepare_approval_inputs(
+        self, tool_name: str, args: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """构造人话 preview + 目标实体版本集合（2.3 的当前可用最小实现）。"""
+        async with self.ctx.worker.session_factory() as db:
+            project = await db.get(Novel, self.ctx.novel_id)
+            targets = await _target_versions_for_approval(
+                db,
+                novel_id=self.ctx.novel_id,
+                tool_name=tool_name,
+                args=args,
+            )
+        fallback = write_gate._preview(tool_name, args)
+        preview: dict[str, Any] = fallback
+        tool = get_tool(tool_name)
+        builder = getattr(tool, "preview_builder", None) if tool is not None else None
+        if builder is not None:
+            try:
+                built = builder(args, project)
+                if inspect.isawaitable(built):
+                    built = await built
+                if isinstance(built, dict) and built:
+                    preview = built
+            except PreviewRejected:
+                raise
+            except Exception:  # noqa: BLE001 - preview 增强失败回落基础预览
+                preview = fallback
+        return preview, targets
+
+    def _approval_gate_event(
+        self,
+        decision: PolicyDecision,
+        tool_name: str,
+        approval: Any,
+        *,
+        message_id: str,
+        tool_call_id: str,
+    ) -> dict[str, Any]:
+        event = self._policy_gate_event(decision, tool_name)
+        event.update(
+            {
+                "reason": "approval_pending",
+                "policy_reason": decision.reason,
+                "approval_required": True,
+                "approved": False,
+                "outcome": PolicyOutcome.APPROVAL_REQUIRED.value,
+                "approval_id": approval.id,
+                "approval_status": approval.status,
+                "status": approval.status,
+                "run_id": self.ctx.run_id,
+                "tool_call_id": tool_call_id,
+                "message_id": message_id,
+                "expires_at": _iso_or_none(approval.expires_at),
+                "args_hash": approval.args_hash,
+                "preview_hash": approval.preview_hash,
+                "binding_hash": approval.binding_hash,
+                "tool_policy_hash": approval.tool_policy_hash,
+                "human_only": bool(approval.human_only),
+                "refusal": "这一步需要授权，批准后才会执行。",
+            }
+        )
+        try:
+            if approval.preview_json:
+                event["preview"] = json.loads(approval.preview_json)
+        except (TypeError, ValueError):
+            pass
+        try:
+            if approval.target_versions_json:
+                event["target_versions"] = json.loads(
+                    approval.target_versions_json
+                )
+        except (TypeError, ValueError):
+            pass
+        return event
+
+    @staticmethod
+    def _approval_result_event(
+        *,
+        approved: bool,
+        approval_id: str,
+        status: str,
+        tool_name: str,
+        tool_call_id: str,
+        refusal: str | None = None,
+    ) -> dict[str, Any]:
+        event: dict[str, Any] = {
+            "type": "gate_result",
+            "approved": approved,
+            "approval_id": approval_id,
+            "approval_status": status,
+            "status": status,
+            "tool": tool_name,
+            "tool_call_id": tool_call_id,
+            "reason": "approval_approved" if approved else "approval_not_executed",
+        }
+        if refusal is not None:
+            event["refusal"] = refusal
+        return event
+
+    async def _wait_for_approval(self, approval_id: str) -> Any:
+        """在内存中等待审批终态：hub 唤醒 + 有界轮询兜底（不漏通知/进程内竞态）。"""
+        hub = approval_hub.get_approval_hub()
+        event = hub.register(approval_id)
+        try:
+            while True:
+                event.clear()
+                row = await self.ctx.read_approval_for_wait(approval_id)
+                if row is None or row.status != approval_service.STATUS_PENDING:
+                    return row
+                if self.ctx.cancel_event.is_set():
+                    return None
+                now = self.ctx.worker._now()
+                if row.expires_at is not None and now >= row.expires_at:
+                    await self.ctx.expire_overdue_waiting_approvals()
+                    continue
+                wait_for = float(
+                    self.executor.approval_poll_interval_seconds
+                )
+                if row.expires_at is not None:
+                    remaining = (row.expires_at - now).total_seconds()
+                    if remaining <= 0:
+                        continue
+                    wait_for = min(wait_for, remaining)
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=max(0.001, wait_for))
+                except TimeoutError:
+                    pass
+        finally:
+            hub.unregister(approval_id, event)
+
+    async def _persist_denied_tool_result(
+        self,
+        *,
+        tool_name: str,
+        args: dict[str, Any],
+        tool_call_id: str,
+        refusal: str,
+    ) -> None:
+        """未执行（拒绝/过期/取消/失效）也补配对 tool 结果消息，保持转写完整。"""
+        if not tool_call_id or tool_call_id not in self._tool_call_message_ids:
+            return
+        await self.ctx.append_message(
+            role="tool",
+            kind="tool_result",
+            content=refusal,
+            payload_json={
+                "tool": tool_name,
+                "args": args,
+                "ok": False,
+                "denied": True,
+                "run_id": self.ctx.run_id,
+            },
+            status="done",
+            attempt_id=self._tool_call_attempts.get(tool_call_id),
+            tool_call_id=tool_call_id,
+        )
+
+    async def _gate_fn(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        tool_call_id: str | None = None,
+    ):
         """新 runtime 的统一策略门（c-agent-policy-approval 1.2）。
 
         每个工具调用都经 PolicyEngine：未知工具/空 thread/域外/缺 feature 均
         fail-closed；读工具只要声明了 feature 也照样检查（不再按 kind 提前放行）。
-        放行时不 yield；拒绝/升级/待审批时 yield ``gate`` 事件，loop 依据
-        ``approved=False`` 不执行 handler 并把非诊断性 refusal 回喂模型。
+        放行时不 yield；拒绝/升级时 yield ``gate`` 事件。``approval_required``
+        时创建 pending runtime approval、把 run 置 waiting_approval（保留
+        lease，heartbeat 继续续租），在内存中等待作者决定，之后按
+        approved 复核并只执行这一步 / denied、expired、cancelled、superseded
+        不执行并回喂非诊断性“这一步没有执行”。
         """
         decision = evaluate_tool_policy(self._policy_context(), tool_name, args)
         if decision.allowed:
             return
-        yield self._policy_gate_event(decision, tool_name)
+        if decision.outcome is not PolicyOutcome.APPROVAL_REQUIRED:
+            yield self._policy_gate_event(decision, tool_name)
+            return
+        if not tool_call_id:
+            # 没有可用 tool-call 归属时不伪造消息/审批：fail-closed 拒绝。
+            event = self._policy_gate_event(decision, tool_name)
+            event["reason"] = "approval_unavailable"
+            event["refusal"] = "这一步没有执行。"
+            yield event
+            return
+
+        try:
+            preview, target_versions = await self._prepare_approval_inputs(
+                tool_name, args
+            )
+        except PreviewRejected as exc:
+            # 2.3：参数不合法/写链预览拒绝不弹卡，回喂可操作拒绝语。
+            yield {
+                "type": "gate_result",
+                "approved": False,
+                "outcome": PolicyOutcome.APPROVAL_REQUIRED.value,
+                "reason": "preview_rejected",
+                "tool": tool_name,
+                "tool_call_id": tool_call_id,
+                "refusal": str(exc),
+            }
+            return
+
+        await self._ensure_tool_intent(
+            tool=tool_name,
+            args=args,
+            call_id=tool_call_id,
+            emit_event=False,
+        )
+        message_id = self._tool_call_message_ids.get(tool_call_id)
+        if not message_id:
+            yield {
+                "type": "gate_result",
+                "approved": False,
+                "outcome": PolicyOutcome.APPROVAL_REQUIRED.value,
+                "reason": "approval_unavailable",
+                "tool": tool_name,
+                "tool_call_id": tool_call_id,
+                "refusal": "这一步没有执行。",
+            }
+            return
+
+        def _binding_for(expires_at: datetime) -> approval_service.ApprovalBinding:
+            spec = DEFAULT_POLICY_ENGINE.specs.get(tool_name)
+            policy_hash = spec.tool_policy_hash if spec is not None else ""
+            return approval_service.build_binding(
+                tool_name=tool_name,
+                tool_policy_hash=policy_hash,
+                expires_at=expires_at,
+                args=args,
+                preview=preview,
+                target_versions=target_versions,
+                tool_call_id=tool_call_id,
+                human_only=decision.human_only,
+            )
+
+        now = self.ctx.worker._now()
+        binding = _binding_for(
+            now + timedelta(seconds=self.executor.approval_ttl_seconds)
+        )
+        approval = await self.ctx.enter_approval_wait(
+            binding=binding,
+            message_id=message_id,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+        )
+        approval_id = approval.id
+        yield self._approval_gate_event(
+            decision,
+            tool_name,
+            approval,
+            message_id=message_id,
+            tool_call_id=tool_call_id,
+        )
+
+        while True:
+            row = await self._wait_for_approval(approval_id)
+            if row is None:
+                await self.ctx.resume_after_approval()
+                refusal = "这一步没有执行"
+                await self._persist_denied_tool_result(
+                    tool_name=tool_name,
+                    args=args,
+                    tool_call_id=tool_call_id,
+                    refusal=refusal,
+                )
+                yield self._approval_result_event(
+                    approved=False,
+                    approval_id=approval_id,
+                    status="cancelled",
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    refusal=refusal,
+                )
+                return
+
+            if row.status == approval_service.STATUS_APPROVED:
+                now = self.ctx.worker._now()
+                try:
+                    preview, target_versions = await self._prepare_approval_inputs(
+                        tool_name, args
+                    )
+                except PreviewRejected:
+                    await self.ctx.resume_after_approval()
+                    refusal = "这一步没有执行"
+                    await self._persist_denied_tool_result(
+                        tool_name=tool_name,
+                        args=args,
+                        tool_call_id=tool_call_id,
+                        refusal=refusal,
+                    )
+                    yield self._approval_result_event(
+                        approved=False,
+                        approval_id=approval_id,
+                        status="expired",
+                        tool_name=tool_name,
+                        tool_call_id=tool_call_id,
+                        refusal=refusal,
+                    )
+                    return
+                fresh_binding = _binding_for(
+                    now + timedelta(seconds=self.executor.approval_ttl_seconds)
+                )
+                check = await self.ctx.validate_waiting_approval(
+                    approval_id, binding=fresh_binding
+                )
+                if check.allowed:
+                    await self.ctx.resume_after_approval()
+                    yield self._approval_result_event(
+                        approved=True,
+                        approval_id=approval_id,
+                        status="approved",
+                        tool_name=tool_name,
+                        tool_call_id=tool_call_id,
+                    )
+                    return
+                replacement = check.replacement
+                if replacement is not None and replacement.status in (
+                    "pending",
+                    "approved",
+                ):
+                    approval_id = replacement.id
+                    if replacement.status == "pending":
+                        yield self._approval_gate_event(
+                            decision,
+                            tool_name,
+                            replacement,
+                            message_id=message_id,
+                            tool_call_id=tool_call_id,
+                        )
+                    continue
+                await self.ctx.resume_after_approval()
+                refusal = "这一步没有执行"
+                await self._persist_denied_tool_result(
+                    tool_name=tool_name,
+                    args=args,
+                    tool_call_id=tool_call_id,
+                    refusal=refusal,
+                )
+                yield self._approval_result_event(
+                    approved=False,
+                    approval_id=approval_id,
+                    status=check.outcome,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    refusal=refusal,
+                )
+                return
+
+            if row.status == approval_service.STATUS_SUPERSEDED:
+                replacement_id = row.superseded_by_approval_id
+                if replacement_id:
+                    replacement = await self.ctx.read_approval_for_wait(
+                        replacement_id
+                    )
+                    if replacement is not None and replacement.status in (
+                        "pending",
+                        "approved",
+                    ):
+                        approval_id = replacement.id
+                        if replacement.status == "pending":
+                            yield self._approval_gate_event(
+                                decision,
+                                tool_name,
+                                replacement,
+                                message_id=message_id,
+                                tool_call_id=tool_call_id,
+                            )
+                        continue
+                if not replacement_id:
+                    # 批准命令按新参数复核失败会把旧卡 superseded（命令没有
+                    # preview 数据，无法自行追加新卡）；gate 按当前写链重建绑定
+                    # 补一张 pending 并继续等作者确认。
+                    try:
+                        preview, target_versions = (
+                            await self._prepare_approval_inputs(tool_name, args)
+                        )
+                    except PreviewRejected:
+                        pass
+                    else:
+                        now = self.ctx.worker._now()
+                        replacement = await self.ctx.create_replacement_approval(
+                            approval_id,
+                            binding=_binding_for(
+                                now
+                                + timedelta(
+                                    seconds=self.executor.approval_ttl_seconds
+                                )
+                            ),
+                            message_id=message_id,
+                            tool_name=tool_name,
+                            tool_call_id=tool_call_id,
+                        )
+                        approval_id = replacement.id
+                        yield self._approval_gate_event(
+                            decision,
+                            tool_name,
+                            replacement,
+                            message_id=message_id,
+                            tool_call_id=tool_call_id,
+                        )
+                        continue
+
+            # denied / expired / cancelled / superseded（无可用新卡）：不执行。
+            await self.ctx.resume_after_approval()
+            refusal = "这一步没有执行"
+            await self._persist_denied_tool_result(
+                tool_name=tool_name,
+                args=args,
+                tool_call_id=tool_call_id,
+                refusal=refusal,
+            )
+            yield self._approval_result_event(
+                approved=False,
+                approval_id=approval_id,
+                status=row.status,
+                tool_name=tool_name,
+                tool_call_id=tool_call_id,
+                refusal=refusal,
+            )
+            return
 
     # ── 收口 ────────────────────────────────────────────────────────
 

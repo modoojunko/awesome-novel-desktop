@@ -650,7 +650,25 @@ class AgentLoop:
         # 下发（授权卡/升级卡），末项 gate_result.approved 决定是否执行。denied 时
         # 只给 agent 非诊断性拒绝语（完整理由仅在授权卡上给作家）。
         if self.gate_fn is not None:
-            gate = self.gate_fn(tool_name, args)
+            # 新 runtime gate 需要 tool_call_id 作为审批卡的消息归属；
+            # 旧 gate（router _gate_fn、测试 fake）只接收 (tool_name, args)，
+            # 经签名检查后保持原调用方式，不改变既有契约。
+            gate = None
+            try:
+                gate_params = inspect.signature(self.gate_fn).parameters.values()
+                accepts_call_id = any(
+                    param.name == "tool_call_id"
+                    or param.kind is inspect.Parameter.VAR_KEYWORD
+                    for param in gate_params
+                )
+            except (TypeError, ValueError):
+                accepts_call_id = False
+            if accepts_call_id:
+                gate = self.gate_fn(
+                    tool_name, args, tool_call_id=tool_call_id or None
+                )
+            else:
+                gate = self.gate_fn(tool_name, args)
             last: dict[str, Any] | None = None
             if inspect.isasyncgen(gate):
                 # 流式闸（授权卡先到再停车）：生成器 yield 的事件立即下发——

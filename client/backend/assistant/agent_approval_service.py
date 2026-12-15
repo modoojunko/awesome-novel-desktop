@@ -50,7 +50,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import event as sa_event
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from assistant import agent_repository as repo
 from assistant.agent_repository import (
@@ -65,6 +67,47 @@ from models.agent_runtime import (
     AgentRun,
     AgentSession,
 )
+
+# ── 提交后唤醒（进程内 gate 等待）─────────────────────────────────────
+
+_NOTIFY_IDS_KEY = "agent_approval_notify_ids"
+
+
+def queue_approval_notification(db: AsyncSession, approval_id: str) -> None:
+    """登记“本事务提交后唤醒该审批的 gate 等待者”（不提前通知）。
+
+    仅把 id 放进 Session.info；真正的 ``notify`` 由 after_commit 监听执行，
+    因此回滚/未提交的审批状态变化不会错误唤醒。调用方也可在事务外显式
+    通知等待者，但 gate 本人还会轮询读库，不依赖单一路径。
+    """
+    if not approval_id:
+        return
+    sync = getattr(db, "sync_session", None)
+    if sync is None:
+        return
+    ids = sync.info.setdefault(_NOTIFY_IDS_KEY, [])
+    if approval_id not in ids:
+        ids.append(approval_id)
+
+
+def _notify_after_commit(session: Session) -> None:
+    ids = session.info.pop(_NOTIFY_IDS_KEY, None)
+    if not ids:
+        return
+    try:
+        from assistant import agent_approval_hub as approval_hub
+
+        approval_hub.get_approval_hub().notify_many(ids)
+    except Exception:  # noqa: BLE001 - 唤醒失败由 gate 轮询兜底，不影响提交
+        pass
+
+
+def _clear_notifications_on_rollback(session: Session, *_args: Any) -> None:
+    session.info.pop(_NOTIFY_IDS_KEY, None)
+
+
+sa_event.listen(Session, "after_commit", _notify_after_commit)
+sa_event.listen(Session, "after_soft_rollback", _clear_notifications_on_rollback)
 
 # ── 常量 ────────────────────────────────────────────────────────────
 
@@ -613,6 +656,7 @@ async def _transition(
         reason=reason,
         extra=extra,
     )
+    queue_approval_notification(db, approval.id)
 
 
 def _stored_binding_problems(approval: AgentApproval) -> tuple[str, ...]:
@@ -660,11 +704,14 @@ def _compare_binding(
     args_hash: str,
     target_versions: Any,
     tool_policy_hash: str,
+    preview_hash: str | None = None,
 ) -> tuple[str, ...]:
     """返回绑定不一致原因列表（空 = 允许执行）。"""
     reasons = list(_stored_binding_problems(approval))
     if approval.args_hash != args_hash:
         reasons.append("args_hash_changed")
+    if preview_hash is not None and approval.preview_hash != preview_hash:
+        reasons.append("preview_hash_changed")
     try:
         current_targets = normalize_target_versions(target_versions)
     except ApprovalValidationError:
@@ -847,6 +894,7 @@ async def _apply_supersede(
         reason=reason,
         extra=extra,
     )
+    queue_approval_notification(db, approval.id)
 
 
 async def _supersede_runtime_approval(
@@ -1521,6 +1569,7 @@ async def validate_for_execution(
     now: datetime | None = None,
     user_id: str | None = None,
     replacement: ApprovalBinding | None = None,
+    preview_hash: str | None = None,
 ) -> ExecutionCheck:
     """执行前复核：只有 ``allowed=True`` 才允许执行这一步。
 
@@ -1568,6 +1617,7 @@ async def validate_for_execution(
             args_hash=args_hash,
             target_versions=target_versions,
             tool_policy_hash=tool_policy_hash,
+            preview_hash=preview_hash,
         )
         if reasons:
             new = await _supersede_runtime_approval(
@@ -1936,6 +1986,7 @@ __all__ = [
     "list_approvals_for_run",
     "list_approvals_for_session",
     "normalize_target_versions",
+    "queue_approval_notification",
     "read_approval_audit",
     "supersede_approval",
     "validate_for_execution",

@@ -53,6 +53,7 @@ from sqlalchemy import delete, func, insert, literal, null, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from assistant import agent_approval_service as approval_service
 from assistant import agent_plan_snapshot as plan_snapshot_service
 from assistant import agent_repository as repo
 from assistant.agent_policy_snapshot import capture_policy_snapshot
@@ -1835,6 +1836,9 @@ async def close_active_runs(
                         **payload_extra,
                     },
                 )
+                # 等待中的 gate 只会在提交后醒来；这里登记审批 id，由
+                # approval_service 的 after_commit 监听广播（不提前 notify）。
+                approval_service.queue_approval_notification(db, approval.id)
     if closed_run_ids:
         # 收口 run 的同时只把仍为 active 的计划项降级为未完成；快照本身保留，
         # 不创建/恢复任何 run。取消/重启/清理共用这一条终态收口路径。

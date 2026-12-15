@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import ai_client as ai_client_mod
 import models  # noqa: F401 —— 注册 Base.metadata 全部表
+from assistant import agent_approval_service as approval_service
 from assistant import agent_command_service as cmd
 from assistant import agent_fence_service as fence
 from assistant import agent_loop_executor as exec_mod
@@ -43,6 +44,7 @@ from models.agent_runtime import (
     AgentRun,
 )
 from models.project import Novel
+from models.volume import Volume
 
 # ── 测试基座 ─────────────────────────────────────────────────────────
 
@@ -308,6 +310,20 @@ async def _all_events(factory) -> list[AgentEvent]:
         return list(
             (await db.scalars(select(AgentEvent).order_by(AgentEvent.id))).all()
         )
+
+
+async def _wait_for_pending_approval(factory, run_id: str, *, timeout: float = 5.0) -> str:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        async with factory() as db:
+            rows = await approval_service.list_approvals_for_run(
+                db, run_id, status="pending"
+            )
+            if rows:
+                return rows[-1].id
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(f"run {run_id} 没有等到 pending approval")
+        await asyncio.sleep(0.01)
 
 
 async def _all_attempts(factory) -> list[AgentAttempt]:
@@ -884,7 +900,7 @@ def test_active_fence_rejects_commit_without_ghost_writes(tmp_path, monkeypatch)
     )
 
 
-# ── 8) 写工具不绕过 gate（本切片只用 gate 拒绝，不接审批恢复）──────────────
+# ── 8) 写工具进入真实审批停车，批准后只执行一次并继续 loop ──────────────────
 
 
 async def _write_tool_gate_scenario(factory, tmp_path, monkeypatch):
@@ -896,45 +912,678 @@ async def _write_tool_gate_scenario(factory, tmp_path, monkeypatch):
         monkeypatch, kind="write", called=called, name="confirm_chapter"
     )
     client = _TextClient(
-        [_tool_action("confirm_chapter", {"x": 1}), _final("那这一步先不写。")]
+        [_tool_action("confirm_chapter", {"x": 1}), _final("批准后已完成。")]
     )
     _patch_client(monkeypatch, client)
-    w = _worker(factory, AgentLoopExecutor())
-    records = await w.run_until_idle()
-    assert [r.status for r in records] == ["completed"]
-    assert called == []
+    w = _worker(factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02))
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        approval_id = await _wait_for_pending_approval(
+            factory, claimed[0].run_id
+        )
+        async with factory() as db:
+            row = await approval_service.get_approval(
+                db, approval_id, user_id="u1"
+            )
+            assert row is not None
+            assert row.status == "pending" and row.origin == "runtime"
+            assert row.run_id == claimed[0].run_id
+            assert (
+                row.user_id,
+                row.novel_id,
+                row.thread_key,
+                row.session_id,
+            ) == ("u1", "n1", "ch:prose", claimed[0].session_id)
+            message = await db.get(AgentMessage, row.message_id)
+            assert message is not None
+            assert message.session_id == row.session_id
+            assert message.role == "assistant" and message.kind == "tool_call"
+            run = await repo.get_run(db, claimed[0].run_id)
+            assert run is not None and run.status == "waiting_approval", (
+                run.status,
+                run.status_reason,
+                run.error,
+            )
+            assert run.lease_owner == "w1" and run.lease_until is not None
+            assert called == []
+            events = await _all_events(factory)
+            types = [e.type for e in events]
+            assert "approval.created" in types
+            assert "run.waiting_approval" in types
+            assert "assistant.gate" in types
+            assert "run.terminal" not in types
+            assert "tool.step_started" not in types
+            assert "tool.step_finished" not in types
+            created = next(
+                json.loads(e.payload_json)
+                for e in events
+                if e.type == "approval.created"
+            )
+            assert created["approval_id"] == approval_id
+            gate = next(
+                json.loads(e.payload_json)["gate_event"]
+                for e in events
+                if e.type == "assistant.gate"
+            )
+            assert gate["approval_id"] == approval_id
+            assert gate["approval_required"] is True
+            assert gate["outcome"] == "approval_required"
+        async with factory() as db:
+            receipt = await cmd.dispatch_command(
+                db,
+                command_id="gate-approve-1",
+                user_id="u1",
+                command_type="approve",
+                payload={"approval_id": approval_id},
+            )
+            await db.commit()
+            assert receipt.result["status"] == "approved"
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "completed"
+    assert len(called) == 1 and called[0]["name"] == "confirm_chapter"
     assert len(client.calls) == 2
+    async with factory() as db:
+        row = await approval_service.get_approval(db, approval_id)
+        assert row is not None and row.status == "approved"
+        run = await repo.get_run(db, claimed[0].run_id)
+        assert run is not None and run.status == "completed"
+        events = await _all_events(factory)
+        types = [e.type for e in events]
+        assert types.count("approval.created") == 1
+        assert types.count("approval.decided") == 1
+        assert types.count("run.waiting_approval") == 1
+        assert types.count("run.resumed") == 1
+        assert types.count("tool.call") == 1
+        assert types.count("tool.step_started") == 1
+        assert types.count("tool.step_finished") == 1
+        messages = await _all_messages(factory)
+        kinds = [(m.role, m.kind) for m in messages]
+        assert ("assistant", "tool_call") in kinds
+        assert ("tool", "tool_result") in kinds
+        assert row.message_id in {m.id for m in messages}
+        event_count = len(events)
+        replay = await cmd.dispatch_command(
+            db,
+            command_id="gate-approve-1",
+            user_id="u1",
+            command_type="approve",
+            payload={"approval_id": approval_id},
+        )
+        await db.commit()
+        assert replay.replayed is True
+        assert replay.result["status"] == "approved"
+        assert len(await _all_events(factory)) == event_count
+        assert len(called) == 1
 
-    messages = await _all_messages(factory)
-    assert [(m.role, m.kind) for m in messages] == [
-        ("user", "text"),
-        ("assistant", "text"),
-    ]
-    assert "这一步需要授权" in messages[1].content
-    assert "那这一步先不写。" in messages[1].content
-    events = await _all_events(factory)
-    types = [e.type for e in events]
-    assert "assistant.gate" in types
-    assert "tool.call" not in types
-    assert "tool.step_started" not in types
-    gate_event = next(e for e in events if e.type == "assistant.gate")
-    gate_payload = json.loads(gate_event.payload_json)
-    assert gate_payload["gate_event"]["approved"] is False
-    assert gate_payload["gate_event"]["reason"] == "approval_resume_unavailable"
-    assert gate_payload["gate_event"]["outcome"] == "approval_required"
-    assert gate_payload["gate_event"]["approval_required"] is True
-    assert gate_payload["gate_event"]["policy_reason"] == "confirmation_required"
-    # 第二次模型调用收到拒绝语（非诊断性拒绝，工具没执行）。
-    second_messages = json.dumps(
-        client.calls[1].get("messages"), ensure_ascii=False
-    )
-    assert "这一步需要授权" in second_messages
 
-
-def test_write_tool_requires_gate_and_is_not_executed(tmp_path, monkeypatch):
+def test_write_tool_gate_waits_for_approval_then_executes_once(
+    tmp_path, monkeypatch
+):
     _run(
         tmp_path,
         lambda factory: _write_tool_gate_scenario(factory, tmp_path, monkeypatch),
+    )
+
+
+async def _deny_approval_flow_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="pro", features={"assistant-execute"})
+    await _submit(factory, "帮我写一章", command_id="gate-deny-1")
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="confirm_chapter"
+    )
+    client = _TextClient(
+        [_tool_action("confirm_chapter", {"x": 1}), _final("那这一步就不写了。")]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02))
+    claimed = await w.claim_due()
+    assert len(claimed) == 1
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        approval_id = await _wait_for_pending_approval(
+            factory, claimed[0].run_id
+        )
+        async with factory() as db:
+            receipt = await cmd.dispatch_command(
+                db,
+                command_id="gate-deny-cmd-1",
+                user_id="u1",
+                command_type="deny",
+                payload={
+                    "approval_id": approval_id,
+                    "reason": "作者完整理由：不要改这一章",
+                },
+            )
+            await db.commit()
+            assert receipt.result["status"] == "denied"
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "completed"
+    assert called == []
+    assert len(client.calls) == 2
+    second_messages = json.dumps(client.calls[1].get("messages"), ensure_ascii=False)
+    assert "这一步没有执行" in second_messages
+    assert "作者完整理由" not in second_messages
+    async with factory() as db:
+        row = await approval_service.get_approval(db, approval_id)
+        assert row is not None and row.status == "denied"
+        run = await repo.get_run(db, claimed[0].run_id)
+        assert run is not None and run.status == "completed"
+        events = await _all_events(factory)
+        types = [e.type for e in events]
+        assert types.count("approval.decided") == 1
+        assert types.count("tool.call") == 0
+        assert types.count("tool.step_started") == 0
+        decided = next(
+            json.loads(e.payload_json)
+            for e in events
+            if e.type == "approval.decided"
+        )
+        assert decided["action"] == "denied"
+        assert decided["reason"] == "作者完整理由：不要改这一章"
+        messages = await _all_messages(factory)
+        assert any(
+            m.role == "tool"
+            and m.kind == "tool_result"
+            and "这一步没有执行" in m.content
+            for m in messages
+        )
+
+
+def test_deny_approval_does_not_execute_and_feeds_non_diagnostic_refusal(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _deny_approval_flow_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _expired_approval_flow_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="pro", features={"assistant-execute"})
+    await _submit(factory, "帮我写一章", command_id="gate-expire-1")
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="confirm_chapter"
+    )
+    client = _TextClient(
+        [_tool_action("confirm_chapter", {"x": 1}), _final("过期就不写了。")]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(
+        factory,
+        AgentLoopExecutor(
+            approval_ttl_seconds=0.3,
+            approval_poll_interval_seconds=0.02,
+        ),
+    )
+    claimed = await w.claim_due()
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        approval_id = await _wait_for_pending_approval(
+            factory, claimed[0].run_id
+        )
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "completed"
+    assert called == []
+    assert len(client.calls) == 2
+    async with factory() as db:
+        row = await approval_service.get_approval(db, approval_id)
+        assert row is not None and row.status == "expired"
+        events = await _all_events(factory)
+        types = [e.type for e in events]
+        assert types.count("approval.expired") == 1
+        assert types.count("approval.decided") == 0
+        assert types.count("tool.step_started") == 0
+        expired = next(
+            json.loads(e.payload_json)
+            for e in events
+            if e.type == "approval.expired"
+        )
+        assert expired["approval_id"] == approval_id
+        assert expired["reason"] == "expired_at"
+        assert "这一步没有执行" in json.dumps(
+            client.calls[1].get("messages"), ensure_ascii=False
+        )
+
+
+def test_expired_approval_does_not_execute(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _expired_approval_flow_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _cancelled_approval_flow_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="pro", features={"assistant-execute"})
+    await _submit(factory, "帮我写一章", command_id="gate-cancel-1")
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="confirm_chapter"
+    )
+    client = _TextClient(
+        [_tool_action("confirm_chapter", {"x": 1}), _final("已经取消了。")]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02))
+    claimed = await w.claim_due()
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        approval_id = await _wait_for_pending_approval(
+            factory, claimed[0].run_id
+        )
+        async with factory() as db:
+            receipt = await cmd.dispatch_command(
+                db,
+                command_id="gate-cancel-cmd-1",
+                user_id="u1",
+                command_type="cancel_run",
+                payload={"run_id": claimed[0].run_id},
+            )
+            await db.commit()
+            assert receipt.result["status"] == "cancelled"
+            assert approval_id in receipt.result["cancelled_approval_ids"]
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "cancelled"
+    assert called == []
+    async with factory() as db:
+        row = await approval_service.get_approval(db, approval_id)
+        assert row is not None and row.status == "cancelled"
+        run = await repo.get_run(db, claimed[0].run_id)
+        assert run is not None and run.status == "cancelled"
+        events = await _all_events(factory)
+        types = [e.type for e in events]
+        assert types.count("approval.cancelled") == 1
+        assert types.count("approval.decided") == 0
+        assert types.count("tool.step_started") == 0
+
+
+def test_cancelled_run_approval_does_not_execute(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _cancelled_approval_flow_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _waiting_heartbeat_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="pro", features={"assistant-execute"})
+    await _submit(factory, "帮我写一章", command_id="gate-lease-1")
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="confirm_chapter"
+    )
+    client = _TextClient(
+        [_tool_action("confirm_chapter", {"x": 1}), _final("批准后已完成。")]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(
+        factory,
+        AgentLoopExecutor(approval_poll_interval_seconds=0.02),
+        heartbeat_interval=0.05,
+        lease_ttl=1.0,
+    )
+    claimed = await w.claim_due()
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        approval_id = await _wait_for_pending_approval(
+            factory, claimed[0].run_id
+        )
+        async with factory() as db:
+            run = await repo.get_run(db, claimed[0].run_id)
+            assert run is not None and run.status == "waiting_approval"
+            assert run.lease_owner == "w1" and run.lease_until is not None
+            initial_lease = run.lease_until
+        await asyncio.sleep(0.2)
+        async with factory() as db:
+            run = await repo.get_run(db, claimed[0].run_id)
+            assert run is not None and run.status == "waiting_approval"
+            assert run.lease_owner == "w1" and run.lease_until is not None
+            assert run.lease_until > initial_lease
+            assert called == []
+        async with factory() as db:
+            receipt = await cmd.dispatch_command(
+                db,
+                command_id="gate-lease-approve-1",
+                user_id="u1",
+                command_type="approve",
+                payload={"approval_id": approval_id},
+            )
+            await db.commit()
+            assert receipt.result["status"] == "approved"
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "completed"
+    assert len(called) == 1
+
+
+def test_waiting_approval_keeps_lease_and_heartbeat(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _waiting_heartbeat_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _fence_cancels_waiting_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="pro", features={"assistant-execute"})
+    await _submit(factory, "帮我写一章", command_id="gate-fence-1")
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="confirm_chapter"
+    )
+    client = _TextClient(
+        [_tool_action("confirm_chapter", {"x": 1}), _final("不会写。")]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02))
+    claimed = await w.claim_due()
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        approval_id = await _wait_for_pending_approval(
+            factory, claimed[0].run_id
+        )
+        async with factory() as db:
+            acquisition = await fence.acquire_fence(
+                db,
+                scope_type="book",
+                scope_id="n1",
+                kind=fence.FENCE_KIND_BOOK_DELETE,
+                now=w._now(),
+            )
+            await db.commit()
+        assert claimed[0].run_id in acquisition.cancelled_run_ids
+        assert approval_id in acquisition.cancelled_approval_ids
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "cancelled"
+    assert called == []
+    async with factory() as db:
+        row = await approval_service.get_approval(db, approval_id)
+        assert row is not None and row.status == "cancelled"
+        run = await repo.get_run(db, claimed[0].run_id)
+        assert run is not None and run.status == "cancelled"
+        types = [e.type for e in await _all_events(factory)]
+        assert types.count("tool.step_started") == 0
+
+
+def test_maintenance_fence_cancels_waiting_approval_without_execution(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _fence_cancels_waiting_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _supersede_on_target_change_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    async with factory() as db:
+        db.add(
+            Volume(
+                id="v1",
+                project_id="n1",
+                volume_no=1,
+                title="原卷名",
+            )
+        )
+        await db.commit()
+    _set_permission(
+        monkeypatch,
+        tier="pro",
+        features={"assistant-execute", "ai-plan"},
+    )
+    await _submit(
+        factory,
+        "改一下卷名",
+        command_id="gate-supersede-1",
+        thread="vol",
+    )
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="write_volume_fields"
+    )
+    # executor 的 preview builder 查全局库；测试里同样用假工具避免跨 DB 读取。
+    monkeypatch.setattr(exec_mod, "get_tool", loop_mod.get_tool)
+    args = {"ref": "vol-1", "fields": {"title": "新卷名"}}
+    client = _TextClient(
+        [_tool_action("write_volume_fields", args), _final("改好了。")]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02))
+    claimed = await w.claim_due()
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        old_id = await _wait_for_pending_approval(factory, claimed[0].run_id)
+        async with factory() as db:
+            old = await approval_service.get_approval(db, old_id)
+            assert old is not None and old.status == "pending"
+            old_targets = json.loads(old.target_versions_json)
+            assert old_targets["volume:vol-1"]["version"] == 1
+            volume = await db.get(Volume, "v1")
+            assert volume is not None
+            volume.title = "别处先改了"
+            await db.commit()
+            assert volume.version == 2
+            receipt = await cmd.dispatch_command(
+                db,
+                command_id="gate-supersede-approve-old",
+                user_id="u1",
+                command_type="approve",
+                payload={"approval_id": old_id},
+            )
+            await db.commit()
+            assert receipt.result["status"] == "approved"
+
+        # gate 执行前复核发现目标版本变了：旧卡 superseded + 追加新 pending 卡，
+        # 在作者批准新卡之前不执行工具。
+        deadline = asyncio.get_running_loop().time() + 5
+        new_id = None
+        while new_id is None:
+            async with factory() as db:
+                rows = await approval_service.list_approvals_for_run(
+                    db, claimed[0].run_id, status="pending"
+                )
+                if rows:
+                    new_id = rows[-1].id
+                    break
+            if asyncio.get_running_loop().time() >= deadline:
+                raise AssertionError("旧卡复核失败后没有追加新 pending 卡")
+            await asyncio.sleep(0.01)
+        assert new_id != old_id
+        assert called == []
+        async with factory() as db:
+            old = await approval_service.get_approval(db, old_id)
+            new = await approval_service.get_approval(db, new_id)
+            assert old is not None and old.status == "superseded"
+            assert old.superseded_by_approval_id == new_id
+            assert new is not None and new.status == "pending"
+            assert new.supersedes_approval_id == old_id
+            assert json.loads(new.target_versions_json)["volume:vol-1"][
+                "version"
+            ] == 2
+            run = await repo.get_run(db, claimed[0].run_id)
+            assert run is not None and run.status == "waiting_approval"
+            old_check = await approval_service.validate_for_execution(
+                db,
+                old_id,
+                args_hash=new.args_hash,
+                target_versions=new.target_versions_json,
+                tool_policy_hash=new.tool_policy_hash,
+                user_id="u1",
+            )
+            assert old_check.allowed is False
+            assert old_check.outcome == approval_service.EXECUTION_SUPERSEDED
+            await db.commit()
+        async with factory() as db:
+            receipt = await cmd.dispatch_command(
+                db,
+                command_id="gate-supersede-approve-new",
+                user_id="u1",
+                command_type="approve",
+                payload={"approval_id": new_id},
+            )
+            await db.commit()
+            assert receipt.result["status"] == "approved"
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "completed"
+    assert len(called) == 1 and called[0]["name"] == "write_volume_fields"
+    async with factory() as db:
+        old = await approval_service.get_approval(db, old_id)
+        new = await approval_service.get_approval(db, new_id)
+        assert old is not None and old.status == "superseded"
+        assert new is not None and new.status == "approved"
+        events = await _all_events(factory)
+        types = [e.type for e in events]
+        assert types.count("approval.superseded") == 1
+        assert types.count("approval.created") == 2
+        assert types.count("approval.decided") == 2
+        assert types.count("tool.step_started") == 1
+        assert types.count("tool.step_finished") == 1
+
+
+def test_approved_but_target_changed_supersedes_and_appends_new_pending(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _supersede_on_target_change_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _approve_time_recheck_failure_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(monkeypatch, tier="pro", features={"assistant-execute"})
+    await _submit(factory, "帮我写一章", command_id="gate-recheck-1")
+    called: list[dict] = []
+    _install_fake_tool(
+        monkeypatch, kind="write", called=called, name="confirm_chapter"
+    )
+    client = _TextClient(
+        [_tool_action("confirm_chapter", {"x": 1}), _final("那就不写了。")]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02))
+    claimed = await w.claim_due()
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        old_id = await _wait_for_pending_approval(factory, claimed[0].run_id)
+        async with factory() as db:
+            receipt = await cmd.dispatch_command(
+                db,
+                command_id="gate-recheck-approve-old",
+                user_id="u1",
+                command_type="approve",
+                payload={
+                    "approval_id": old_id,
+                    "args_hash": "f" * 64,
+                    "target_versions": {"chapter:c1": 99},
+                    "tool_policy_hash": "changed-policy-hash",
+                },
+            )
+            await db.commit()
+            assert receipt.result["status"] == "superseded"
+            assert receipt.result["outcome"] == "reconfirm_required"
+            assert receipt.result["replacement_approval_id"] is None
+        assert called == []
+
+        deadline = asyncio.get_running_loop().time() + 5
+        new_id = None
+        while new_id is None:
+            async with factory() as db:
+                rows = await approval_service.list_approvals_for_run(
+                    db, claimed[0].run_id, status="pending"
+                )
+                if rows:
+                    new_id = rows[-1].id
+                    break
+            if asyncio.get_running_loop().time() >= deadline:
+                raise AssertionError("批准时复核失败后 gate 没有补新 pending 卡")
+            await asyncio.sleep(0.01)
+        async with factory() as db:
+            old = await approval_service.get_approval(db, old_id)
+            new = await approval_service.get_approval(db, new_id)
+            assert old is not None and old.status == "superseded"
+            assert old.superseded_by_approval_id == new_id
+            assert new is not None and new.status == "pending"
+            assert new.supersedes_approval_id == old_id
+            await db.commit()
+        async with factory() as db:
+            denied = await cmd.dispatch_command(
+                db,
+                command_id="gate-recheck-deny-new",
+                user_id="u1",
+                command_type="deny",
+                payload={"approval_id": new_id},
+            )
+            await db.commit()
+            assert denied.result["status"] == "denied"
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "completed"
+    assert called == []
+    async with factory() as db:
+        events = await _all_events(factory)
+        types = [e.type for e in events]
+        assert types.count("approval.superseded") == 1
+        assert types.count("approval.created") == 2
+        assert types.count("tool.step_started") == 0
+
+
+def test_approve_command_recheck_failure_creates_replacement_pending(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _approve_time_recheck_failure_scenario(
+            factory, tmp_path, monkeypatch
+        ),
     )
 
 
@@ -1224,7 +1873,34 @@ async def _snapshot_immutability_scenario(factory, tmp_path, monkeypatch):
         [_tool_action("confirm_chapter", {}), _final("这一步先不写。")]
     )
     _patch_client(monkeypatch, client)
-    record = await w.execute_claimed(claimed[0])
+    task = asyncio.create_task(w.execute_claimed(claimed[0]))
+    try:
+        approval_id = await _wait_for_pending_approval(
+            factory, claimed[0].run_id
+        )
+        async with factory() as db:
+            row = await approval_service.get_approval(db, approval_id)
+            run = await db.get(AgentRun, claimed[0].run_id)
+            assert row is not None and row.status == "pending"
+            assert run is not None and run.status == "waiting_approval"
+            snapshot = json.loads(run.policy_snapshot_json)
+            assert snapshot["features"] == ["assistant-execute"]
+            assert snapshot["grants"] == {"tier": "confirm_each"}
+        async with factory() as db:
+            denied = await cmd.dispatch_command(
+                db,
+                command_id="snap-deny-1",
+                user_id="u1",
+                command_type="deny",
+                payload={"approval_id": approval_id},
+            )
+            await db.commit()
+            assert denied.result["status"] == "denied"
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     assert record.status == "completed"
     assert called == [], "当前 run 不得被 live allow_book/MAX 追上放行"
     events = await _all_events(factory)
@@ -1235,6 +1911,7 @@ async def _snapshot_immutability_scenario(factory, tmp_path, monkeypatch):
     )
     assert gate["outcome"] == "approval_required"
     assert gate["policy_reason"] == "confirmation_required"
+    assert gate["approval_id"] == approval_id
     async with factory() as db:
         run = (await db.scalars(select(AgentRun))).one()
     snapshot = json.loads(run.policy_snapshot_json)
