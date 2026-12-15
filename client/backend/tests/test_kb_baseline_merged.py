@@ -57,9 +57,12 @@ async def _reset_baseline() -> None:
         await db.execute(delete(KbBaselineTag))
         await db.execute(delete(KbBaselineEntry))
         await db.execute(delete(KbBaselineOverlay))
-        meta = await db.get(AppMeta, VERSION_KEY)
-        if meta:
-            await db.delete(meta)
+        from kb.baseline import META_KEYS
+
+        for key in META_KEYS:
+            meta = await db.get(AppMeta, key)
+            if meta:
+                await db.delete(meta)
         await db.commit()
 
 

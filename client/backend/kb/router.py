@@ -102,7 +102,13 @@ async def baseline_status_api(
     """
     import json as _json
 
-    from kb.baseline import LAST_SYNC_KEY, VERSION_KEY
+    from kb.baseline import (
+        HIGHWATER_KEY,
+        INSTALL_KEY,
+        LAST_REJECT_KEY,
+        LAST_SYNC_KEY,
+        VERSION_KEY,
+    )
     from models.app_meta import AppMeta
     from models.kb import KbBaselineEntry
 
@@ -116,9 +122,25 @@ async def baseline_status_api(
         last_sync = _json.loads(last.value) if last and last.value else {}
     except ValueError:
         last_sync = {}
+    hw_meta = await db.get(AppMeta, HIGHWATER_KEY)
+    highwater = int(hw_meta.value) if hw_meta and str(hw_meta.value).isdigit() else version
+    inst = await db.get(AppMeta, INSTALL_KEY)
+    try:
+        install = _json.loads(inst.value) if inst and inst.value else {}
+    except ValueError:
+        install = {}
+    rej = await db.get(AppMeta, LAST_REJECT_KEY)
+    try:
+        last_reject = _json.loads(rej.value) if rej and rej.value else {}
+    except ValueError:
+        last_reject = {}
     return {
         "ok": True,
-        "data": {"version": version, "entries": int(n or 0), "last_sync": last_sync},
+        "data": {
+            "version": version, "entries": int(n or 0), "last_sync": last_sync,
+            "highwater": int(highwater), "install": install,
+            "last_reject": last_reject,
+        },
     }
 
 
@@ -141,6 +163,29 @@ async def baseline_sync_api(
     from kb.baseline import sync_baseline
 
     result = await sync_baseline(db)
+    return {"ok": True, "data": result}
+
+
+@router.post("/baseline/restore")
+async def baseline_restore_api(
+    body: dict = Body(...),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """显式恢复到指定旧版官方基线（独立于 /baseline/sync 的受控降级入口）。
+
+    body: {"version": N, "confirm": true}。未带 confirm 只返回风险/目标版本，
+    不落层；普通同步永远不会自动降级（downgrade_blocked）。
+    """
+    from kb.baseline import restore_baseline_version
+
+    try:
+        target = int(body.get("version") or 0)
+    except (TypeError, ValueError):
+        target = 0
+    result = await restore_baseline_version(
+        target, db=db, confirm=bool(body.get("confirm"))
+    )
     return {"ok": True, "data": result}
 
 
@@ -1120,6 +1165,60 @@ async def book_scope_diff_api(
         "ok": True,
         "data": {"new_count": int(new_count or 0), "declined": declined},
     }
+
+
+@router.get("/book-scope/sync-preview")
+async def book_scope_sync_preview_api(
+    novel_id: str = "",
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """书级知识同步预览（c-agent-kb-memory 1.3）：固定六组三方差异、只读。
+
+    唯一入口由「设定 › 书级知识」面板调用；include_baseline 按当前 kb-official
+    门禁传入（未授权时官方来源仅标可见性、不泄露内容也不进新增）。"""
+    from kb.book_scope import novel_genre
+    from kb.book_sync import preview_book_knowledge_sync
+    from models.project import Novel as _Novel
+
+    uid = _user(user)
+    novel = await db.get(_Novel, novel_id)
+    if novel is None or novel.user_id != uid or novel.status == "deleted":
+        raise HTTPException(404, "Book not found")
+    data = await preview_book_knowledge_sync(
+        db, novel_id=novel_id, user_id=uid,
+        genre=await novel_genre(novel.root_path),
+        include_baseline=ai_access_granted("kb-official"),
+    )
+    return {"ok": True, "data": data}
+
+
+@router.post("/book-scope/sync-apply")
+async def book_scope_sync_apply_api(
+    body: dict = Body(...),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """应用作者选中的书级知识同步项（未选中的不动；冲突须逐条显式动作）。"""
+    from kb.book_scope import novel_genre
+    from kb.book_sync import BookSyncError, apply_book_knowledge_sync
+    from models.project import Novel as _Novel
+
+    uid = _user(user)
+    novel_id = str(body.get("novel_id") or "")
+    novel = await db.get(_Novel, novel_id)
+    if novel is None or novel.user_id != uid or novel.status == "deleted":
+        raise HTTPException(404, "Book not found")
+    try:
+        data = await apply_book_knowledge_sync(
+            db, novel_id=novel_id, user_id=uid,
+            decisions=body.get("decisions") or [],
+            genre=await novel_genre(novel.root_path),
+            include_baseline=ai_access_granted("kb-official"),
+        )
+    except BookSyncError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "data": data}
 
 
 # ── 知识 v2：归档/恢复/实例（c-kb-knowledge-v2）─────────────────────────
