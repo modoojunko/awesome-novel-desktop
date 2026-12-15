@@ -46,6 +46,9 @@ from workflow.engine import strip_suffix
 
 ENTITY_TYPE_CHAPTER = "chapter"
 CHAPTER_EFFECT_FIELDS = frozenset(CHAPTER_FIELD_WRITE_KEYS)
+#: 状态动作（confirm/unconfirm/unarchive）共用的聚合快照字段；before/after 是
+#: chapter 状态 + total_archives + archives 行快照（撤销可完整恢复归档行）。
+CHAPTER_STATE_FIELD = "__state__"
 
 
 def _same_value(left: Any, right: Any) -> bool:
@@ -59,6 +62,60 @@ def _current_payoff(assembled: dict) -> dict:
     memo = assembled.get("memo") if isinstance(assembled.get("memo"), dict) else {}
     payoff = memo.get("payoff_plan") if isinstance(memo.get("payoff_plan"), dict) else {}
     return payoff
+
+
+def _iso_dt(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise effects.WriteEffectConflictError(
+            "状态快照里的时间值无法解析，不能自动撤销。",
+            details={"reason": "before_invalid"},
+        ) from exc
+
+
+async def _chapter_state_snapshot(
+    db: AsyncSession, row: Chapter, project: Novel
+) -> dict[str, Any]:
+    from models.archive import Archive
+
+    archives = (
+        await db.scalars(
+            select(Archive)
+            .where(Archive.chapter_id == row.id)
+            .order_by(Archive.id)
+        )
+    ).all()
+    return {
+        "status": row.status,
+        "outline_status": row.outline_status,
+        "confirmed_at": _iso_dt(row.confirmed_at),
+        "archived_at": _iso_dt(row.archived_at),
+        "stale": bool(row.stale),
+        "total_archives": int(project.total_archives or 0),
+        "archives": [
+            {
+                "id": a.id,
+                "title": a.title,
+                "summary": a.summary,
+                "content": a.content,
+                "archived_at": _iso_dt(a.archived_at),
+            }
+            for a in archives
+        ],
+    }
 
 
 async def _apply_chapter_patch(
@@ -279,13 +336,304 @@ async def write_chapter_fields_with_runtime_receipt(
     }
 
 
+_STATUS_TOOL_NAMES = {
+    "confirm": "confirm_chapter",
+    "unconfirm": "unconfirm_chapter",
+    "unarchive": "unarchive_chapter",
+}
+
+
+def _status_summary(action: str, ref: str, warnings: list[str] | None = None) -> str:
+    if action == "confirm":
+        extra = (
+            f"门槛提醒：{'、'.join(warnings)}"
+            if warnings
+            else "门槛已满足。"
+        )
+        return f"已确认《{ref}》的章纲。{extra}"
+    if action == "unconfirm":
+        return f"《{ref}》的章纲确认已撤回，回到草稿态，改完可以再确认。"
+    return f"《{ref}》已恢复为可编辑态。"
+
+
+async def write_chapter_status_with_effect(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    user_id: str,
+    action: str,
+    chapter_ref: str,
+    tool_call_id: str | None = None,
+    receipt_message_id: str | None = None,
+    emit_events: bool = True,
+) -> dict[str, Any]:
+    """同事务执行 confirm/unconfirm/unarchive 状态动作 + 状态聚合 effect。
+
+    状态聚合 effect 的 before/after 包含 status/outline_status/confirmed_at/
+    archived_at/stale/total_archives/archives 行快照；undo 能恢复整个状态变化。
+    无实际变化的 unconfirm 幂等返回（不写 effect）。
+    """
+    if action not in _STATUS_TOOL_NAMES:
+        raise effects.WriteEffectValidationError(
+            f"不支持的章节状态动作：{action}"
+        )
+    run = await repo.get_run(db, run_id, user_id=user_id)
+    if run is None:
+        raise effects.WriteEffectNotFoundError(
+            f"run 不存在或不属于该用户: {run_id}",
+            code="run_not_found",
+            details={"run_id": run_id},
+        )
+    project = await db.get(Novel, run.novel_id)
+    if project is None or project.user_id != user_id or project.status == "deleted":
+        raise effects.WriteEffectNotFoundError(
+            "书不存在或不属于当前作家。",
+            code="novel_not_found",
+            details={"novel_id": run.novel_id},
+        )
+    ref = strip_suffix(str(chapter_ref or "").strip())
+    if not ref:
+        raise effects.WriteEffectValidationError("没说要操作哪一章。")
+    row = await chapter_repo.get_by_ref(db, project.id, ref)
+    if row is None:
+        raise effects.WriteEffectNotFoundError(
+            f"章节 {ref} 不存在。",
+            code="chapter_not_found",
+            details={"chapter_ref": ref},
+        )
+    before = await _chapter_state_snapshot(db, row, project)
+    version_before = int(row.version or 0)
+    warnings: list[str] = []
+    summary = _status_summary(action, ref)
+
+    if action == "confirm":
+        if row.status == "archived":
+            raise effects.WriteEffectValidationError(
+                "本章已归档，恢复编辑后再确认章纲"
+            )
+        from workflow.gates import gate_chapter_ready
+        from workflow.tier import tier_or_gate
+
+        assembled = assemble_chapter(row)
+        gate = await tier_or_gate(db, project, gate_chapter_ready, assembled)
+        if not gate.valid:
+            missing = "、".join(str(w) for w in (gate.warnings or []))
+            raise effects.WriteEffectValidationError(
+                f"章纲确认失败，请先填写：{missing}"
+            )
+        warnings = [str(w) for w in (gate.warnings or [])]
+        row.status = "confirmed"
+        row.outline_status = "confirmed"
+        row.confirmed_at = datetime.now(UTC).replace(tzinfo=None)
+        if row.stale:
+            row.stale = False
+        summary = _status_summary(action, ref, warnings)
+    elif action == "unconfirm":
+        if row.status == "archived":
+            raise effects.WriteEffectValidationError(
+                "本章已归档，请先恢复编辑"
+            )
+        if row.status != "confirmed":
+            return {
+                "ok": True,
+                "changed": False,
+                "action": action,
+                "entity_type": ENTITY_TYPE_CHAPTER,
+                "entity_id": row.id,
+                "entity_ref": row.ref,
+                "field_path": CHAPTER_STATE_FIELD,
+                "version_before": version_before,
+                "version_after": version_before,
+                "before": before,
+                "after": before,
+                "fields": [],
+                "effects": [],
+                "summary": summary,
+                "receipt_message_id": receipt_message_id,
+            }
+        from chapters.store import _derive_outline_status
+
+        prose = str(assemble_chapter(row).get("prose") or "")
+        row.status = "draft"
+        row.confirmed_at = None
+        row.outline_status = _derive_outline_status("draft", prose)
+        if row.stale:
+            row.stale = False
+    else:  # unarchive
+        from chapters.store import _derive_outline_status
+        from models.archive import Archive
+
+        prose = str(assemble_chapter(row).get("prose") or "")
+        if row.status == "archived":
+            project.total_archives = max(
+                0, int(project.total_archives or 0) - 1
+            )
+        row.status = "draft"
+        row.archived_at = None
+        row.outline_status = _derive_outline_status("draft", prose)
+        if row.stale:
+            row.stale = False
+        archives = (
+            await db.scalars(
+                select(Archive).where(Archive.chapter_id == row.id)
+            )
+        ).all()
+        for arch in archives:
+            await db.delete(arch)
+
+    await db.flush()
+    after = await _chapter_state_snapshot(db, row, project)
+    version_after = int(row.version or 0)
+    if _same_value(before, after):
+        return {
+            "ok": True,
+            "changed": False,
+            "action": action,
+            "entity_type": ENTITY_TYPE_CHAPTER,
+            "entity_id": row.id,
+            "entity_ref": row.ref,
+            "field_path": CHAPTER_STATE_FIELD,
+            "version_before": version_before,
+            "version_after": version_after,
+            "before": before,
+            "after": after,
+            "fields": [],
+            "effects": [],
+            "summary": summary,
+            "receipt_message_id": receipt_message_id,
+        }
+    if version_after <= version_before:
+        raise effects.WriteEffectError(
+            "章状态变化没有推进实体版本，不能记录可撤销 effect。",
+            code="version_not_advanced",
+            details={
+                "version_before": version_before,
+                "version_after": version_after,
+            },
+        )
+    effect = await effects.record_effect(
+        db,
+        run_id=run_id,
+        entity_type=ENTITY_TYPE_CHAPTER,
+        entity_id=row.id,
+        field_path=CHAPTER_STATE_FIELD,
+        before=before,
+        after=after,
+        version_before=version_before,
+        version_after=version_after,
+        undoable=True,
+        tool_call_id=tool_call_id,
+        receipt_message_id=receipt_message_id,
+    )
+    if emit_events:
+        await effects.emit_effect_event(db, effect, run=run)
+    await db.flush()
+    return {
+        "ok": True,
+        "changed": True,
+        "action": action,
+        "entity_type": ENTITY_TYPE_CHAPTER,
+        "entity_id": row.id,
+        "entity_ref": row.ref,
+        "field_path": CHAPTER_STATE_FIELD,
+        "version_before": version_before,
+        "version_after": version_after,
+        "before": before,
+        "after": after,
+        "fields": [CHAPTER_STATE_FIELD],
+        "effects": [effects.effect_to_dict(effect)],
+        "summary": summary,
+        "receipt_message_id": receipt_message_id,
+    }
+
+
+async def write_chapter_status_with_runtime_receipt(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    user_id: str,
+    action: str,
+    chapter_ref: str,
+    tool_call_id: str,
+    receipt_message_id: str,
+    step_id: str = "",
+    attempt_id: str | None = None,
+) -> dict[str, Any]:
+    """新 runtime 状态动作：业务写 + effect + 预分配 tool_result 回执 + 事件。"""
+    if not str(receipt_message_id or "").strip():
+        raise effects.WriteEffectValidationError("runtime 回执 message id 不能为空")
+    run = await repo.get_run(db, run_id, user_id=user_id)
+    if run is None:
+        raise effects.WriteEffectNotFoundError(
+            f"run 不存在或不属于该用户: {run_id}",
+            code="run_not_found",
+            details={"run_id": run_id},
+        )
+    out = await write_chapter_status_with_effect(
+        db,
+        run_id=run_id,
+        user_id=user_id,
+        action=action,
+        chapter_ref=chapter_ref,
+        tool_call_id=tool_call_id,
+        receipt_message_id=None,
+        emit_events=False,
+    )
+    summary = str(out.get("summary") or _status_summary(action, chapter_ref))
+    from assistant.scopes import domain_of_thread
+
+    receipt = await repo.append_message(
+        db,
+        run.session_id,
+        role="tool",
+        kind="tool_result",
+        content=summary,
+        payload_json={
+            "tool": _STATUS_TOOL_NAMES[action],
+            "args": {"chapter_ref": chapter_ref},
+            "ok": True,
+            "stepId": step_id,
+            "domain": domain_of_thread(str(run.thread_key or "")),
+            "run_id": run_id,
+        },
+        run_id=run_id,
+        attempt_id=attempt_id,
+        tool_call_id=tool_call_id,
+        user_id=user_id,
+        message_id=receipt_message_id,
+    )
+    attached: list[Any] = []
+    if out["effects"]:
+        attached = await effects.attach_receipt(
+            db,
+            effect_ids=[str(e["id"]) for e in out["effects"]],
+            receipt_message_id=receipt.id,
+        )
+        for row in attached:
+            await effects.emit_effect_event(db, row, run=run)
+    await db.flush()
+    return {
+        **out,
+        "summary": summary,
+        "receipt_message_id": receipt.id,
+        "effects": (
+            [effects.effect_to_dict(row) for row in attached]
+            if attached
+            else out["effects"]
+        ),
+    }
+
+
 class ChapterEffectAdapter(effects.WriteEffectAdapter):
     """章纲字段的版本/值读取与版本保护恢复。"""
 
     entity_type = ENTITY_TYPE_CHAPTER
 
     def supports_field(self, field_path: str) -> bool:
-        return field_path in CHAPTER_EFFECT_FIELDS
+        return (
+            field_path in CHAPTER_EFFECT_FIELDS
+            or field_path == CHAPTER_STATE_FIELD
+        )
 
     async def _load(
         self, db: AsyncSession, *, novel_id: str, entity_id: str
@@ -322,6 +670,17 @@ class ChapterEffectAdapter(effects.WriteEffectAdapter):
                 },
             )
         assembled = assemble_chapter(row)
+        if field_path == CHAPTER_STATE_FIELD:
+            project = await db.get(Novel, row.project_id)
+            if project is None:
+                raise effects.WriteEffectConflictError(
+                    "目标章节所属的书已不存在，拒绝撤销。",
+                    details={"reason": "novel_missing"},
+                )
+            return effects.EntityFieldState(
+                value=await _chapter_state_snapshot(db, row, project),
+                version=int(row.version or 0),
+            )
         return effects.EntityFieldState(
             value=_chapter_prev_value(assembled, field_path),
             version=int(row.version or 0),
@@ -354,6 +713,74 @@ class ChapterEffectAdapter(effects.WriteEffectAdapter):
                     "current_version": current_version,
                 },
             )
+        if field_path == CHAPTER_STATE_FIELD:
+            from models.archive import Archive
+
+            project = await db.get(Novel, row.project_id)
+            if project is None:
+                raise effects.WriteEffectConflictError(
+                    "目标章节所属的书已不存在，拒绝撤销。",
+                    details={"reason": "novel_missing"},
+                )
+            current_state = await _chapter_state_snapshot(db, row, project)
+            if not _same_value(current_state, after):
+                raise effects.WriteEffectConflictError(
+                    "这个章节在你之后又被修改过，不能再撤销这次更新；当前内容没有被覆盖。",
+                    details={
+                        "reason": "value_mismatch",
+                        "expected_version": expected_version,
+                        "current_version": current_version,
+                    },
+                )
+            if not isinstance(before, dict):
+                raise effects.WriteEffectConflictError(
+                    "章节状态快照无效，不能自动撤销。",
+                    details={"reason": "before_invalid"},
+                )
+            # 先删现有 archive 行并 flush，避免同一 flush 内 delete/insert 撞
+            # archives.chapter_id 唯一约束。
+            old_archives = (
+                await db.scalars(
+                    select(Archive).where(Archive.chapter_id == row.id)
+                )
+            ).all()
+            for arch in old_archives:
+                await db.delete(arch)
+            await db.flush()
+            row.status = str(before.get("status") or row.status)
+            row.outline_status = str(
+                before.get("outline_status") or row.outline_status
+            )
+            row.confirmed_at = _parse_dt(before.get("confirmed_at"))
+            row.archived_at = _parse_dt(before.get("archived_at"))
+            row.stale = bool(before.get("stale"))
+            project.total_archives = int(before.get("total_archives") or 0)
+            for info in before.get("archives") or []:
+                if not isinstance(info, dict):
+                    continue
+                db.add(
+                    Archive(
+                        id=str(info.get("id") or ""),
+                        chapter_id=row.id,
+                        title=str(info.get("title") or ""),
+                        summary=str(info.get("summary") or ""),
+                        content=str(info.get("content") or ""),
+                        archived_at=_parse_dt(info.get("archived_at")),
+                    )
+                )
+            row.updated_at = datetime.now(UTC).replace(tzinfo=None)
+            await db.flush()
+            new_version = int(row.version or 0)
+            if new_version <= expected_version:
+                raise effects.WriteEffectConflictError(
+                    "撤销没有推进章实体版本，已中止；当前内容没有被覆盖。",
+                    details={
+                        "reason": "version_not_advanced",
+                        "expected_version": expected_version,
+                        "current_version": new_version,
+                    },
+                )
+            return new_version
         current_assembled = assemble_chapter(row)
         current_value = _chapter_prev_value(current_assembled, field_path)
         if not _same_value(current_value, after):
@@ -400,9 +827,12 @@ register_chapter_effect_adapter()
 
 __all__ = [
     "CHAPTER_EFFECT_FIELDS",
+    "CHAPTER_STATE_FIELD",
     "ENTITY_TYPE_CHAPTER",
     "ChapterEffectAdapter",
     "register_chapter_effect_adapter",
     "write_chapter_fields_with_effect",
     "write_chapter_fields_with_runtime_receipt",
+    "write_chapter_status_with_effect",
+    "write_chapter_status_with_runtime_receipt",
 ]

@@ -19,9 +19,9 @@ adapter 的实体类型不能记成 ``undoable=True``，撤销时也会明确拒
 覆盖。当前已接 adapter 的有 ``volume``（``assistant.agent_volume_effect_adapter``
 7 个卷字段）、``kb_entry``（``assistant.agent_kb_effect_adapter`` 字段恢复 +
 新建 ``__created__`` 软归档）、``chapter``（``assistant.agent_chapter_effect_adapter``
-12 个章纲字段）与 ``setting``（``assistant.agent_setting_effect_adapter``：
-story/world 的 project_settings KV + genre 题材关系表）。其余写工具
-（confirm_chapter/unconfirm_chapter/archive_chapter/unarchive_chapter/
+12 个章纲字段 + confirm/unconfirm/unarchive 的 ``__state__`` 状态快照）与
+``setting``（``assistant.agent_setting_effect_adapter``：story/world 的
+project_settings KV + genre 题材关系表）。其余写工具（archive_chapter/
 add_volume/add_chapter 等）尚未接 adapter，不得把它们的写入标成 undoable。
 文件型 staged apply 原语在 ``assistant.agent_staged_apply``，尚未接任何 caps
 adapter（当前设定/章纲数据已全量入库，不是 YAML 文件）。

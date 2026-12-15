@@ -1395,6 +1395,10 @@ async def _confirm_chapter(ctx, chapter_ref: str = ""):
     ref = str(chapter_ref or "").strip()
     if not ref:
         return _struct_fail("告诉我章号（例：vol-1-ch-7）。")
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_chapter_status_runtime(ctx, "confirm", ref)
     result = await confirm_chapter_cap(ctx.novel_id, ref, ctx.user_id)
     warnings = result.get("warnings") or []
     extra = f"门槛提醒：{'、'.join(warnings)}" if warnings else "门槛已满足。"
@@ -1407,6 +1411,10 @@ async def _unconfirm_chapter(ctx, chapter_ref: str = ""):
     ref = str(chapter_ref or "").strip()
     if not ref:
         return _struct_fail("告诉我章号。")
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_chapter_status_runtime(ctx, "unconfirm", ref)
     await unconfirm_chapter_cap(ctx.novel_id, ref, ctx.user_id)
     return _struct_ok(f"《{ref}》的章纲确认已撤回，回到草稿态，改完可以再确认。")
 
@@ -1428,6 +1436,10 @@ async def _unarchive_chapter(ctx, chapter_ref: str = ""):
     ref = str(chapter_ref or "").strip()
     if not ref:
         return _struct_fail("告诉我章号。")
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_chapter_status_runtime(ctx, "unarchive", ref)
     await unarchive_chapter_cap(ctx.novel_id, ref, ctx.user_id)
     return _struct_ok(f"《{ref}》已恢复为可编辑态。")
 
@@ -1473,6 +1485,50 @@ async def _add_chapter(
     # 只建壳：回执不说「可以直接去写正文」这种跳过章纲的话——章纲还空着，
     # 下一步补纲由模型按对话里的剧情决策（write_chapter_fields 或继续讨论）。
     return _struct_ok(f"已新增 {ref}《{title}》（章壳）。章纲还是空的——确认剧情后补进章纲，这章才算立起来。")
+
+
+async def _write_chapter_status_runtime(
+    ctx: ToolContext, action: str, chapter_ref: str
+) -> ToolResult:
+    """runtime confirm/unconfirm/unarchive：同事务状态写 + 聚合 effect + 回执。"""
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_chapter_effect_adapter import (
+        write_chapter_status_with_runtime_receipt,
+    )
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not run_id or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await write_chapter_status_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            action=action,
+            chapter_ref=chapter_ref,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            )
+        },
+    )
 
 
 # ── 世界观三件（读/产卡类，不写回）────────────────────────────────────

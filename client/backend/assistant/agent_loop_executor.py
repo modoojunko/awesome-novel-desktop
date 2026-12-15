@@ -42,7 +42,8 @@
   ``resume_waiting``：该路径若发现本 run 已有上次落库的步骤会被拒绝
   （``approval_resume_unsupported``），避免把整轮重放成重复工具调用。
 - 2.5 写 effect：``write_volume_fields``、``kb_create_entry``、``kb_update_entry``、
-  ``write_chapter_fields``、``write_settings_field``
+  ``write_chapter_fields``、``write_settings_field``、``confirm_chapter``、
+  ``unconfirm_chapter``、``unarchive_chapter``
   放行后经 ToolContext 注入的 ``RunContext.write_transaction`` 在同一个
   lease/fence 校验过的事务里写业务值 + ``agent_write_effects`` + preallocated-id
   的 ``tool_result`` 回执消息 + ``write.effect`` 事件；工具通过 step_end 回传
@@ -565,6 +566,9 @@ _RUNTIME_EFFECT_WRITE_TOOLS = frozenset(
         "kb_update_entry",
         "write_chapter_fields",
         "write_settings_field",
+        "confirm_chapter",
+        "unconfirm_chapter",
+        "unarchive_chapter",
     }
 )
 
