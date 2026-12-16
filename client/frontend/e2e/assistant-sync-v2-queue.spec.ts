@@ -303,4 +303,42 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
       expect(snap.snapshot.active_run).toBeNull();
     }
   });
+
+  test("暂停期间新提交继承 paused：UI 固定文案、不写已发送，队列项仍 paused/user_stop", async ({
+    page,
+  }) => {
+    const { bookId } = await makePausedQueue("inherit");
+    await openWorkbench(page, bookId);
+    await expect(page.getByTestId("aui2-queue")).toHaveAttribute(
+      "data-queue-state",
+      "paused",
+      { timeout: 20000 },
+    );
+
+    const box = page.getByTestId("aui2-dock").getByRole("textbox").first();
+    await expect(box).toBeVisible();
+    await box.fill("暂停期间新提交");
+    await box.press("Enter");
+
+    const notice = page.getByTestId("aui2-sync-submit-notice");
+    await expect(notice).toHaveText("已加入待处理队列（队列当前已暂停）。", {
+      timeout: 20000,
+    });
+    expect(await notice.getAttribute("data-status")).toBe("paused");
+    expect(await notice.innerText()).not.toContain("已发送");
+    expect(await notice.innerText()).not.toContain("已开始");
+
+    const after = await getSnapshot(bookId);
+    expect(after.snapshot.queue.pending_count).toBe(3);
+    const added = after.snapshot.queue.items.find(
+      (item) => item.id !== after.snapshot.queue.items[0]?.id,
+    );
+    // 全部队列项仍是 paused/user_stop（新提交继承暂停态，不会自动开始）。
+    expect(after.snapshot.queue.items.every((i) => i.status === "paused")).toBe(true);
+    expect(after.snapshot.queue.items.every((i) => i.status_reason === "user_stop")).toBe(
+      true,
+    );
+    expect(after.snapshot.active_run).toBeNull();
+    expect(added).toBeTruthy();
+  });
 });

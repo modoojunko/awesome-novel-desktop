@@ -437,4 +437,93 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
       })
       .toBe("approved");
   });
+
+  test("旧卡迟到点击 approve 收到 409：显示固定失效文案并触发 refreshThread snapshot 重取", async ({
+    page,
+  }) => {
+    const { bookId, sessionId } = await createBookWithSession("stale409");
+    const sfx = randomUUID().slice(0, 8);
+    const id = `ap-stale-${sfx}`;
+    seedRows({
+      approvals: [
+        {
+          id,
+          user_id: username,
+          novel_id: bookId,
+          thread_key: THREAD,
+          session_id: sessionId,
+          message_id: "m-a0",
+          run_id: "run-1",
+          tool_call_id: "call-1",
+          tool_name: "update_setting",
+          args_hash: "hash-stale",
+          args_json: JSON.stringify({ field: "x", value: "stale" }),
+          preview_json: JSON.stringify({ field: "x" }),
+          preview_hash: "ph-stale",
+          human_only: 0,
+          status: "pending",
+          expires_at: "2099-01-01 00:00:00",
+          created_at: "2026-12-16 00:00:01",
+          decided_at: null,
+          decided_by: null,
+          target_versions_json: JSON.stringify({ "chapter:1": 1 }),
+          tool_policy_hash: "tph-1",
+          binding_hash: "bind-stale",
+          supersedes_approval_id: null,
+          superseded_by_approval_id: null,
+          superseded_at: null,
+          origin: "runtime",
+          legacy_status: null,
+        },
+      ],
+    });
+    await openWorkbench(page, bookId);
+    const card = page.locator(`[data-approval-id="${id}"]`);
+    await expect(card).toBeVisible({ timeout: 20000 });
+    await expect(card.getByTestId("aui2-gate-approve")).toBeVisible();
+    await expect(card.getByTestId("aui2-gate-deny")).toBeVisible();
+
+    let snapCount = 0;
+    page.on("request", (req) => {
+      if (req.url().includes(`/threads/${THREAD}/snapshot`)) snapCount += 1;
+    });
+    const snapBefore = snapCount;
+    let approveAttempts = 0;
+    await page.route("**/api/assistant/v2/commands", async (route) => {
+      const req = route.request();
+      let type = "";
+      try {
+        type = (JSON.parse(req.postData() ?? "{}") as { command_type?: string })
+          .command_type ?? "";
+      } catch {
+        /* ignore */
+      }
+      if (type === "approve") {
+        approveAttempts += 1;
+        return route.fulfill({
+          status: 409,
+          contentType: "application/json",
+          body: JSON.stringify({
+            ok: false,
+            code: "approval_state_conflict",
+            message: "这张授权卡已经失效，请查看新的授权卡。",
+            details: {},
+            retryable: false,
+          }),
+        });
+      }
+      return route.continue();
+    });
+
+    await card.getByTestId("aui2-gate-approve").click();
+    await expect(card.getByTestId("aui2-gate-error")).toHaveText(
+      "这张授权卡已经失效，请查看新的授权卡。",
+      { timeout: 20000 },
+    );
+    expect(approveAttempts).toBe(1);
+    // 409 之后仍按服务端快照对齐（refreshThread）。
+    await expect.poll(() => snapCount, { timeout: 15000 }).toBeGreaterThan(snapBefore);
+    // 没有把失败误当批准成功：服务端仍是 pending，卡面仍可重新点击。
+    await expect(card.getByTestId("aui2-gate-approve")).toBeVisible();
+  });
 });

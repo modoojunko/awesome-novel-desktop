@@ -26,7 +26,7 @@
 ## 4. 测试与评审
 
 - [x] 4.1 全矩阵测试：每个工具 × 用户档位 × feature × 域 × 授权档位 × approval 结果（验证：自动化矩阵）
-- [ ] 4.2 并发/运行中变更：run 快照、档位切换、跨账号、跨书、会话继承（验证：pytest + e2e）
+- [x] 4.2 并发/运行中变更：run 快照、档位切换、跨账号、跨书、会话继承（验证：pytest + e2e）
 - [x] 4.3 与 runtime/client-sync 交叉：审批事件/过期/停止/取消一致；回归全部 gate 相关测试（验证：集成测试与评审记录）
 - [x] 4.4 `openspec validate` 与后端/前端门禁（验证：命令与输出）
 - [x] 4.5 交叉对拍 runtime 的 `continue_one/all`、`/new`、`/compact`、history continue 命令与审批状态事件；确认 client-sync 使用同一 approval superseded/档位字段（验证：跨 change 契约测试）
