@@ -146,6 +146,55 @@ describe("useAssistantFieldFill", () => {
   });
 });
 
+describe("useAssistantFieldFill · 服务端已写（省略 saveFields）只做可见呈现", () => {
+  it("呈现终值但不保存、不登记撤销；dirty 草稿仍先快照且可只回表单", async () => {
+    motion(true);
+    const form = { current: { synopsis: "服务端旧值" } as Record<string, unknown> };
+    const record = vi.fn();
+    const el = document.createElement("div");
+    Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
+    el.scrollIntoView = vi.fn();
+    const { result } = renderHook(() =>
+      useAssistantFieldFill({
+        specs: { synopsis: { kind: "text" } },
+        read: () => form.current,
+        write: (patch) => {
+          form.current = { ...form.current, ...patch };
+        },
+        record,
+        resolveElement: () => el,
+        isFieldDirty: () => form.current.synopsis === "作家草稿",
+      }),
+    );
+
+    let receipt = "";
+    await act(async () => {
+      receipt = await result.current.applyPatchVisible(
+        { synopsis: "服务端新值" },
+        { receipt: "已写进简介并保存。", label: "简介" },
+      );
+    });
+    expect(receipt).toBe("已写进简介并保存。");
+    expect(form.current.synopsis).toBe("服务端新值");
+    expect(record).not.toHaveBeenCalled();
+    expect(getLocalDraftSnapshotState().entries).toHaveLength(0);
+
+    form.current = { synopsis: "作家草稿" };
+    await act(async () => {
+      await result.current.applyPatchVisible(
+        { synopsis: "服务端再次覆盖" },
+        { receipt: "已写进简介并保存。", label: "简介" },
+      );
+    });
+    expect(form.current.synopsis).toBe("服务端再次覆盖");
+    const snapshot = getLocalDraftSnapshotState().entries[0]!;
+    expect(snapshot.fields).toEqual(["synopsis"]);
+    expect(record).not.toHaveBeenCalled();
+    expect(loadLocalDraftSnapshot(snapshot.id)).toBe(true);
+    expect(form.current.synopsis).toBe("作家草稿");
+  });
+});
+
 describe("useAssistantFieldFill · 切书/切章取消", () => {
   it("resetKey 变化：中止动画、Promise 落地、不再保存", async () => {
     motion(false);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { introAi, genreAi, aiBlockReason, detailMessage } from "@/lib/ai";
+import { introAi, adoptIntroSynopsis, genreAi, aiBlockReason, detailMessage } from "@/lib/ai";
 
 // 简介 AI 调用层（genre-signup-redesign tasks 3.5 / D7）
 describe("detailMessage 归一化", () => {
@@ -93,6 +93,49 @@ describe("introAi 请求形态", () => {
       musts: "保留钟楼",
     });
     expect(r.candidates?.[0]).toEqual({ label: "核1", synopsis: "草稿1" });
+  });
+});
+
+// 面板 AI 简介采纳：服务端唯一写入口（slice 1）
+describe("adoptIntroSynopsis 请求形态", () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it("POST 到 /settings/ai/intro/adopt，body 为 value（可带 request_id）", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          value: "服务端新简介",
+          before: "旧简介",
+          version: 2,
+          changed: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const r = await adoptIntroSynopsis("pid-1", "新简介", "req-1");
+    const [url, init] = spy.mock.calls[0];
+    expect(String(url)).toContain("/novels/pid-1/settings/ai/intro/adopt");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      value: "新简介",
+      request_id: "req-1",
+    });
+    expect(r.value).toBe("服务端新简介");
+    expect(r.changed).toBe(true);
+  });
+
+  it("未传 request_id 时 body 只有 value", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({ ok: true, value: "新简介", before: "旧", version: 2, changed: false }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    await adoptIntroSynopsis("pid-2", "新简介");
+    const [url, init] = spy.mock.calls[0];
+    expect(String(url)).toContain("/novels/pid-2/settings/ai/intro/adopt");
+    expect(JSON.parse(String(init?.body))).toEqual({ value: "新简介" });
   });
 });
 

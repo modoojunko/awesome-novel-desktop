@@ -224,6 +224,21 @@ async def _apply_setting_write(
     raise effects.WriteEffectValidationError(f"不支持的设定面板：{stype}")
 
 
+async def apply_setting_write(
+    db: AsyncSession,
+    project: Novel,
+    stype: str,
+    field: str,
+    value: Any,
+) -> dict[str, Any]:
+    """设定字段公开写核（只 flush 不 commit）：供面板 AI 采纳等非 run 路径复用。
+
+    与 ``write_settings_field_with_effect`` 共用同一写前读取、校验/合并与版本推进，
+    不另起一套写逻辑；回执/可撤销 effect 仍由 run 写链负责。
+    """
+    return await _apply_setting_write(db, project, stype, field, value)
+
+
 def _setting_summary(stype: str, field: str) -> str:
     panel = SETTINGS_PANEL_ZH.get(stype, stype)
     shown = SETTINGS_FIELD_WRITE.get(stype, {}).get(field, field)

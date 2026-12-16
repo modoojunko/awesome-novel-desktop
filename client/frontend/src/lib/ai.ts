@@ -354,6 +354,31 @@ export async function introAi(
   return doJsonPost(`${API_BASE}/novels/${projectId}/settings/ai/intro/${action}`, body);
 }
 
+/** 面板 AI 简介采纳回执（服务端唯一写入口；同值重放 changed=false 且不推进版本）。 */
+export interface IntroAdoptResult {
+  ok: boolean;
+  /** 服务端规范化后的权威值（去首尾空白）。 */
+  value: string;
+  before: string;
+  version: number;
+  changed: boolean;
+}
+
+/**
+ * 简介 AI 采纳：POST /novels/{id}/settings/ai/intro/adopt
+ * - 服务端写 story.synopsis 并推进字段版本；前端只用返回的 value 呈现，不再保存。
+ * - 失败（空值/超长/越权/网络）reject，调用方不得改动当前表单内容。
+ */
+export async function adoptIntroSynopsis(
+  projectId: string,
+  value: string,
+  requestId?: string,
+): Promise<IntroAdoptResult> {
+  const body: Record<string, unknown> = { value };
+  if (requestId) body.request_id = requestId;
+  return doJsonPost(`${API_BASE}/novels/${projectId}/settings/ai/intro/adopt`, body);
+}
+
 
 // ---------------------------------------------------------------------------
 // 世界设定 v2（world-setting-v2）

@@ -49,6 +49,8 @@ FIELD_GENERATABLE = {"genre"}  # style 字段级生成随蒸馏退役（c-style-
 GENRE_FIELDS = ("core_promise", "forbidden_list", "cost_ratio", "battlefield")
 
 INTRO_ACTIONS = ("introspect", "fill", "polish", "draft")
+# 简介落库/候选上限（与前端 lib/introTemplate.ts INTRO_MAX_LEN 同口径）
+INTRO_MAX_LEN = 500
 
 # prompt 名＝字面映射（键为已校验的枚举值）——避免把请求参数拼进文件路径
 _INTRO_PROMPTS = {
@@ -414,6 +416,48 @@ def _normalize_introspect(data) -> dict:
 # ── 简介 AI（必须注册在通用字段路由之前）────────────────────────────────
 
 
+@router.post("/ai/intro/adopt")
+@ai_feature("settings-ai-fields")
+async def adopt_intro_synopsis(
+    project_id: str,
+    body: dict,
+    user: dict = Depends(get_current_user),
+    _: bool = Depends(require_ai_access),
+    __: bool = Depends(require_novel_model),
+    db: AsyncSession = Depends(get_db),
+):
+    """面板 AI 简介候选采纳：服务端唯一写入口（不调模型、不建撤销 effect）。
+
+    门控与生成端点一致（会员/档位/写作模型已配），避免用采纳接口绕过生成门槛；
+    只写 ``story.synopsis``，前端不得再 PUT /story 或 /settings/story 二次落库。
+    同值重放由既有写核判定 ``changed=false``，不推进 ``ProjectSetting.version``。
+    """
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    raw = body.get("value")
+    if not isinstance(raw, str) or not raw.strip():
+        raise HTTPException(400, "简介为空，不能采纳")
+    value = raw.strip()
+    if len(value) > INTRO_MAX_LEN:
+        raise HTTPException(
+            400,
+            f"简介最多 {INTRO_MAX_LEN} 字，这次给了 {len(value)} 字，写不进去。",
+        )
+    # 延迟导入：沿用设定面板写核，避免与 assistant 模块形成启动期环。
+    from assistant.agent_setting_effect_adapter import apply_setting_write
+
+    out = await apply_setting_write(db, project, "story", "synopsis", value)
+    await db.commit()
+    return {
+        "ok": True,
+        "value": out["after"],
+        "before": out["before"],
+        "version": out["version_after"],
+        "changed": bool(out["changed"]),
+    }
+
+
 @router.post("/ai/intro/{action}")
 @ai_feature("settings-ai-fields")
 async def intro_ai(
@@ -591,7 +635,7 @@ async def intro_ai(
         for item in items:
             if not isinstance(item, dict):
                 continue
-            synopsis = _clamp_str(item.get("synopsis") or item.get("draft"), 500)
+            synopsis = _clamp_str(item.get("synopsis") or item.get("draft"), INTRO_MAX_LEN)
             if not synopsis:
                 continue
             label = _clamp_str(item.get("label"), 12) or f"候选 {len(candidates) + 1}"
@@ -604,11 +648,11 @@ async def intro_ai(
 
     if not isinstance(data, dict):
         raise HTTPException(502, "润色返回结构不对，可重试")
-    polished = _clamp_str(data.get("polished"), 500)
+    polished = _clamp_str(data.get("polished"), INTRO_MAX_LEN)
     if not polished:
         raise HTTPException(502, "润色没给出结果，可重试")
     return {
-        "original": _clamp_str(data.get("original"), 500) or content[:500],
+        "original": _clamp_str(data.get("original"), INTRO_MAX_LEN) or content[:INTRO_MAX_LEN],
         "polished": polished,
         "act": "replace",
     }

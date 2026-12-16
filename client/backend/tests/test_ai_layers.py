@@ -34,9 +34,11 @@ from ai_state import compute_ai_state, effective_model, parse_models  # noqa: E4
 from auth_local.deps import require_ai_access, require_novel_model  # noqa: E402
 from auth_local.middleware import get_current_user  # noqa: E402
 from db import Base, async_session, engine, get_db  # noqa: E402
+from filesystem.db_storage import write_yaml_in_session  # noqa: E402
 from main import app  # noqa: E402
 from models.api_config import ApiConfig  # noqa: E402
 from models.project import Novel  # noqa: E402
+from models.project_setting import ProjectSetting  # noqa: E402
 from models.token_log import TokenLog  # noqa: E402
 from models.user import User  # noqa: E402
 from settings import ai_router  # noqa: E402
@@ -603,6 +605,151 @@ class TestIntroAi:
         assert r.json() == {"original": "原文", "polished": "改后", "act": "replace"}
         # 长文生成类：temperature 0.7（与 JSON 判定类区分）
         assert fake.last_kwargs["temperature"] == 0.7
+
+
+class TestIntroSynopsisAdopt:
+    """面板 AI 简介采纳：服务端唯一写入口，不调模型；幂等/校验/越权。"""
+
+    def _novel(self) -> str:
+        cid = _run_async(_make_config(["gpt-4o"]))
+        return _run_async(_make_novel(cid, "gpt-4o"))
+
+    def _seed_story(self, nid: str, synopsis: str = "旧简介") -> None:
+        async def _write() -> None:
+            async with async_session() as session:
+                novel = await session.get(Novel, nid)
+                await write_yaml_in_session(
+                    session,
+                    novel.root_path,
+                    "story.yaml",
+                    {"synopsis": synopsis, "genre": "悬疑"},
+                )
+                await session.commit()
+
+        _run_async(_write())
+
+    def _story_state(self, nid: str) -> tuple[dict, int]:
+        async def _read() -> tuple[dict, int]:
+            async with async_session() as session:
+                novel = await session.get(Novel, nid)
+                row = await session.get(ProjectSetting, (novel.root_path, "story"))
+                return json.loads(row.content), int(row.version)
+
+        return _run_async(_read())
+
+    def _adopt(self, client, nid: str, value):
+        return client.post(
+            f"/api/novels/{nid}/settings/ai/intro/adopt",
+            json={"value": value},
+        )
+
+    def test_adopt_writes_once_bumps_version_and_never_calls_model(
+        self, client, monkeypatch
+    ):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+
+        async def _no_model(_novel_id):
+            raise AssertionError("adopt must not call the model")
+
+        monkeypatch.setattr(ai_router, "get_ai_client_for_novel", _no_model)
+        r = self._adopt(client, nid, "  新简介  ")
+        assert r.status_code == 200, r.text
+        assert r.json() == {
+            "ok": True,
+            "value": "新简介",
+            "before": "旧简介",
+            "version": 2,
+            "changed": True,
+        }
+        story, version = self._story_state(nid)
+        assert story["synopsis"] == "新简介"
+        assert story["genre"] == "悬疑"  # 只改 synopsis，不覆盖同文件其它键
+        assert version == 2
+        assert client.get(f"/api/novels/{nid}/story").json()["synopsis"] == "新简介"
+
+    def test_adopt_same_value_replay_is_idempotent(self, client):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+
+        first = self._adopt(client, nid, "新简介")
+        assert first.status_code == 200, first.text
+        assert first.json()["changed"] is True
+        assert first.json()["version"] == 2
+
+        replay = self._adopt(client, nid, "新简介")
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == {
+            "ok": True,
+            "value": "新简介",
+            "before": "新简介",
+            "version": 2,
+            "changed": False,
+        }
+        story, version = self._story_state(nid)
+        assert story["synopsis"] == "新简介"
+        assert version == 2
+
+        third = self._adopt(client, nid, "第三版")
+        assert third.status_code == 200, third.text
+        assert third.json()["changed"] is True
+        assert third.json()["version"] == 3
+        assert self._story_state(nid)[1] == 3
+
+    def test_adopt_rejects_empty_and_overlong_without_writing(self, client):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+        payloads = (
+            {"value": ""},
+            {"value": "   "},
+            {},
+            {"value": None},
+            {"value": 12},
+            {"value": "字" * 501},
+        )
+        for payload in payloads:
+            r = client.post(
+                f"/api/novels/{nid}/settings/ai/intro/adopt", json=payload
+            )
+            assert r.status_code == 400, (payload, r.text)
+        story, version = self._story_state(nid)
+        assert story["synopsis"] == "旧简介"
+        assert version == 1
+
+    def test_adopt_accepts_exact_max_length(self, client):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+        value = "字" * 500
+        r = self._adopt(client, nid, value)
+        assert r.status_code == 200, r.text
+        assert r.json()["value"] == value
+        assert r.json()["changed"] is True
+
+    def test_adopt_other_users_or_missing_novel_is_404(self, client):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+
+        async def _make_foreign() -> str:
+            async with async_session() as session:
+                novel = Novel(
+                    user_id="someone_else",
+                    name="别人的书",
+                    slug=f"foreign-{uuid.uuid4().hex[:8]}",
+                    root_path=f"{_tmp_data_root}/foreign-{uuid.uuid4().hex[:8]}",
+                )
+                session.add(novel)
+                await session.commit()
+                await session.refresh(novel)
+                return novel.id
+
+        foreign_id = _run_async(_make_foreign())
+        r = self._adopt(client, foreign_id, "别人的简介")
+        assert r.status_code == 404, r.text
+        r = self._adopt(client, "does-not-exist", "简介")
+        assert r.status_code == 404, r.text
+        story, version = self._story_state(nid)
+        assert story["synopsis"] == "旧简介"
+        assert version == 1
 
 
 class TestIntroDraft:

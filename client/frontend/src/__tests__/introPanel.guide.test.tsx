@@ -8,6 +8,7 @@ const apiState = vi.hoisted(() => ({ get: vi.fn(), fetchStory: vi.fn(), updateSt
 
 vi.mock("@/lib/api", () => ({ api: apiState, request: vi.fn() }));
 vi.mock("@/lib/ai", () => ({
+  adoptIntroSynopsis: vi.fn(),
   introAi: vi.fn(),
   genreAi: vi.fn(),
   aiBlockReason: () => null,
