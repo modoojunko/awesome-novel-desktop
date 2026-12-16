@@ -163,3 +163,10 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
 - 已勾：runtime **1.4**（runtime 现 40/40）、client-sync **2.3**、**4.3**（client-sync 34/37）。
 - 边界/残余风险：仅世界草案 text（非空结构化条目）可采纳，report/pick/畸形 draft 为 read_only；撤销不把 artifact 翻回 draft；snapshot 逐 artifact 读当前设定版本（有界 N+1，上限 100）；未新增 adopt 专属浏览器 e2e（后端 command/HTTP、executor、前端单测/组件测试覆盖，既有 46 e2e 全绿）。
 - 剩余 4 项：client-sync 1.2、4.1、5.3；kb-memory 4.1。共 132/136。
+
+### 12.1 最终验证（`c86a9c2e`）
+
+- CI：前端 `check` 通过（6m26s），后端 `test` 通过（13m48s）。
+- 期间修复 CI 稳定性两处：`907eab45`（`test_agent_loop_executor.py` 的写工具审批场景等 `assistant.gate` 事件落库后再断言——approval 行先于 gate 事件提交导致竞态）；`cb982829`（`NovelWorkspace.test.tsx` 默认落写作视图渲染测试在 coverage 下 5s 超时，放宽到 20s）。
+- `c86a9c2e`：`assistant-sync-v2-env.sh` `down()` 的 `${CONTAINER}`/`${DATA_ROOT}` 加花括号（macOS bash 3.2 全角标点紧邻变量名报 unbound）；`up` 仍为「首启后自动重启一次隔离容器」；验证后已 `down` 隔离栈（容器+vite 停止，数据目录保留，gitignored）。
+- 工作区干净；PR #1214 Draft、`mergeable=MERGEABLE`、`mergeStateStatus=CLEAN`。
