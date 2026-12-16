@@ -544,6 +544,44 @@ describe("线程订阅：snapshot → follow 游标", () => {
     subscription.stop();
   });
 
+  it("不每事件全量重拉：follow 连收 300 条 session_event 只保留初始 1 次 snapshot（不随之重拉）", async () => {
+    const transport = new FakeTransport();
+    const manager = newManager(transport);
+    const sub = manager.subscribeThread("n1", "tab");
+    await waitUntil(() => expect(transport.followCalls.length).toBe(1));
+    const snapshotBefore = transport.snapshotCalls.length;
+    const overviewBefore = transport.overviewCalls.length;
+    const datasetBefore = transport.datasetCalls.length;
+    const startSeq = snapshotBase().snapshot!.last_event_cursor!.session_seq;
+    const template = clone(fixture.session_events[0]!);
+    const many: SessionEventEnvelope[] = Array.from({ length: 300 }, (_, i) => ({
+      ...template,
+      session_seq: startSeq + 1 + i,
+      global_id: 50_000 + i,
+      type: "assistant.text",
+      payload: { text: "x", attempt_id: "att-1" },
+      cursor: { session_id: "s-current", session_seq: startSeq + 1 + i },
+    }));
+    const start = performance.now();
+    transport.followFor("tab").stream.push(...many);
+    await waitUntil(() =>
+      expect(manager.getState().sessions["s-current"]?.cursor.session_seq).toBe(
+        startSeq + many.length,
+      ),
+    );
+    const elapsedMs = performance.now() - start;
+
+    // 300 条 durable 事件不应逐条触发 snapshot/overview/scope dataset 重拉。
+    expect(transport.snapshotCalls.length).toBe(snapshotBefore);
+    expect(transport.overviewCalls.length).toBe(overviewBefore);
+    expect(transport.datasetCalls.length).toBe(datasetBefore);
+    console.log(
+      `PERF managerEventsWithoutRefetch events=${many.length} snapshotCalls=${transport.snapshotCalls.length - snapshotBefore} overviewCalls=${transport.overviewCalls.length - overviewBefore} elapsedMs=${elapsedMs.toFixed(2)}`,
+    );
+    expect(elapsedMs).toBeLessThan(2000);
+    sub.stop();
+  });
+
   it("乱序事件在缺口处缓冲，补齐后按序 drain 到 cursor", async () => {
     const transport = new FakeTransport();
     const manager = newManager(transport);
