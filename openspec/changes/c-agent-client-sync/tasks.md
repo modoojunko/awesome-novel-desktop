@@ -19,7 +19,7 @@
 - [x] 3.1 新增按会话归一化的 store + 单一 reducer，同时含 thread 队列/current、book grants、user 画像/账号状态与多 scope 游标；messages/run/queue/approval/artifact/plan/context/interactions 可由 snapshot 初始化；ChatAnywhere 作为消息渲染适配层（稳定 messageId、增量 diff、仅切会话重挂）（验证：reducer/snapshot==replay/长会话/重挂/线程级队列不复制测试）
 - [x] 3.2 重写 Aui2Dock 的订阅/提交/停止：事件按 sessionId/runId 归属，不再读当前 thread ref；发送与停止分离、run 中发送仍入队；后台 run 显示；切页签不串线程；停止传 runId（验证：切页签/多窗口/后台停止/发送入队 e2e）
 - [x] 3.3 实现线程队列 UI 与四态：列出、编辑、移除、`queued`（thread_busy/concurrency_wait）、`paused`（user_stop/run_failed/budget_exhausted）、`held_after_restart`、`held_after_logout` 的固定文案；“继续这一条”/“全部继续（{N} 条）”仅在无活跃 run 且存在暂停/held 项时可用；逐条只放队首不排空、批量自动排空；暂停/held 期间新提交继承；队列满保留输入不幽灵消息；重启/登出 held 刷新后仍在（验证：重连/重复提交/队列编辑/暂停继承/继续幂等/队列满/重启登出测试）
-- [ ] 3.4 授权卡、产物卡服务端驱动：按事件更新状态（含 `superseded`、旧卡只读、点旧卡 409 刷新、新卡“由上一张授权卡更新而来”、expired/cancelled 文案区分）；回放按服务端真实状态；不渲染“撤销当前授权”入口；产物 adopted/stale 服务端计算（验证：卡面/状态矩阵 + 旧卡迟到点击 + 新卡关联 + e2e）
+- [x] 3.4 授权卡、产物卡服务端驱动：按事件更新状态（含 `superseded`、旧卡只读、点旧卡 409 刷新、新卡“由上一张授权卡更新而来”、expired/cancelled 文案区分）；回放按服务端真实状态；不渲染“撤销当前授权”入口；产物 adopted/stale 服务端计算（验证：卡面/状态矩阵 + 旧卡迟到点击 + 新卡关联 + e2e）
 - [x] 3.5 记忆确认与敏感画像提案：统一 `agent_interactions` 六态投影、按钮命令、修改后确认、取消编辑、证据脚注/字号文案、失败重试、pending 刷新/重启保持、多窗口 `interaction.changed` 收敛、只读历史不可操作；与授权卡语义区分且不阻塞 run（验证：带 seeded 旧 pending 数据的六态矩阵/修改确认/refresh/多窗口/不阻塞 run e2e）
 - [x] 3.6 实现 requestId 提交回显与错误收口：只创建一次 durable user message/队列项；接受/排队/暂停继承/失败/队列满/禁止状态有可区分文案；消息身份按接受收据映射服务端 id；reload 从 durable 重建（验证：重复点击/断网/刷新/队列满测试）
 - [x] 3.7 历史会话与线程结构命令：按线程列出标题/时间/归档状态/当前标记并分页；默认只读，未决卡不可操作；`continue_session` 无活跃 run 且无任何待处理队列项守卫、陈旧指针提示刷新；`/new` 与 `/compact` 空闲守卫/固定拒绝与回执/回执不进历史；归档会话清空确认、范围、墓碑后迟到操作失效；`/new` 回执指向历史（验证：归档/继续/清空/分页/多窗口并发 `/new`/`/compact` e2e）

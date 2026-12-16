@@ -818,6 +818,50 @@ describe("命令：submit_input / cancel_run 幂等", () => {
     expect(transport.commandCalls[0]!.command_id).toBe("cancel_run-7");
     expect(transport.commandCalls[1]!.command_id).toBe("cancel_run-7");
   });
+
+  it("command_conflict 409（同 id 不同载荷被拒）：不写成功收据、不自动重试；requestId 映射可原样读回", async () => {
+    const transport = new FakeTransport();
+    const manager = newManager(transport);
+    transport.commandError = Object.assign(new Error("命令 id 已用于不同命令"), {
+      status: 409,
+      code: "command_conflict",
+      details: { command_id: "cmd_req-conflict" },
+    });
+    const beforeReceipts = Object.keys(manager.getState().receipts).length;
+    await expect(
+      manager.submitInput({
+        novelId: "n1",
+        threadKey: "tab",
+        sessionId: "s-current",
+        text: "同 id 换载荷",
+        requestId: "req-conflict",
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "command_conflict",
+      message: "命令 id 已用于不同命令",
+    });
+    expect(transport.commandCalls).toHaveLength(1); // 不为 409 自动换 id 重发
+    expect(transport.commandCalls[0]!.command_id).toBe("cmd_req-conflict");
+    expect(Object.keys(manager.getState().receipts)).toHaveLength(beforeReceipts);
+    expect(manager.getState().receipts["req-conflict"]).toBeUndefined();
+
+    const mapping = {
+      ok: true,
+      request_id: "req-conflict",
+      command_id: "cmd_req-conflict",
+      inbox_id: "inbox-1",
+      run_id: "run-1",
+      message_id: "msg-1",
+      assistant_message_id: "asst-1",
+      status: "running",
+    } as unknown as RequestMappingDocument;
+    const spy = vi
+      .spyOn(transport, "getRequestMapping")
+      .mockResolvedValue(mapping);
+    expect(await manager.getRequestMapping("req-conflict")).toBe(mapping);
+    expect(spy).toHaveBeenCalledWith("req-conflict", undefined);
+  });
 });
 
 describe("书级 overview / 后台 run 恢复", () => {

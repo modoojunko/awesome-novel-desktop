@@ -114,6 +114,62 @@ describe("4.3 冲突矩阵 · 审批 superseded 不按普通覆盖", () => {
     expect(after.writeEffects).toEqual({});
   });
 
+  it("六态授权卡状态矩阵：仅 pending 可操作，approved/denied/expired/cancelled/superseded 均只读且文案互不混淆", () => {
+    const base = baseState();
+    const pendingCard = gateCards(base).find((card) => card.approvalId === "ap-new")!;
+    expect(pendingCard).toMatchObject({
+      status: "pending",
+      statusLabel: "等待你确认",
+      actionable: true,
+      readOnly: false,
+    });
+
+    const cases = [
+      ["approved", "approval.decided", "已允许"],
+      ["denied", "approval.decided", "已拒绝 · 这一步没有执行"],
+      ["expired", "approval.expired", "已过期 · 这一步没有执行"],
+      ["cancelled", "approval.cancelled", "已取消 · 这一步没有执行"],
+      ["superseded", "approval.superseded", "已失效 · 需重新确认"],
+    ] as const;
+    for (const [status, type, label] of cases) {
+      const event: SessionEventEnvelope = {
+        kind: "session_event",
+        session_id: "s-current",
+        session_seq: 8,
+        scope_type: null,
+        scope_id: null,
+        scope_seq: null,
+        thread_key: null,
+        global_id: 9100,
+        run_id: "run-1",
+        type,
+        payload: {
+          approval_id: "ap-new",
+          status,
+          action: status,
+          origin: "runtime",
+          run_id: "run-1",
+          ...(status === "superseded"
+            ? { superseded_by_approval_id: "ap-newer", superseded_at: "2026-12-16T00:00:00" }
+            : {}),
+        },
+        created_at: "2026-12-16T00:00:00",
+        durable: true,
+        cursor: { session_id: "s-current", session_seq: 8 },
+      };
+      const after = syncReducer(base, { type: "session_event", event }).state;
+      expect(after.approvals["ap-new"]!.status).toBe(status);
+      expect(after.approvals["ap-new"]!.actionable).toBe(false);
+      const card = gateCards(after).find((item) => item.approvalId === "ap-new")!;
+      expect(card).toMatchObject({
+        status,
+        statusLabel: label,
+        actionable: false,
+        readOnly: true,
+      });
+    }
+  });
+
   it("硬地板（human_only）pending 授权仍保留人工允许/拒绝入口，不被 superseded 或自动执行折叠", () => {
     const base = baseState();
     const state: AssistantSyncState = {

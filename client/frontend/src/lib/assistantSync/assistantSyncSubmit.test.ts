@@ -132,6 +132,38 @@ describe("3.6 submit 收据接受/排队/暂停继承文案", () => {
     ).toBe(true);
     expect(submitNoticeFromReceipt(submitReceiptView({ ok: true }))).toBeNull();
   });
+
+  it("接受收据映射字段：result 优先于顶层，requestId/inboxId/runId/messageId 原样保留", () => {
+    const view = submitReceiptView({
+      ok: true,
+      request_id: "req-top",
+      inbox_id: "inbox-top",
+      run_id: "run-top",
+      message_id: "msg-top",
+      result: {
+        request_id: "req-1",
+        inbox_id: "inbox-1",
+        run_id: "run-1",
+        message_id: "msg-1",
+      },
+    });
+    expect(view).toMatchObject({
+      requestId: "req-1",
+      inboxId: "inbox-1",
+      runId: "run-1",
+      messageId: "msg-1",
+    });
+    // 尚未起 run / 尚无消息的早期接受收据：不把缺字段猜成别的 id。
+    const early = submitReceiptView({
+      ok: true,
+      request_id: "req-2",
+      inbox_id: "inbox-2",
+      result: { request_id: "req-2", inbox_id: "inbox-2" },
+    });
+    expect(early.runId).toBeNull();
+    expect(early.messageId).toBeNull();
+    expect(early.inboxId).toBe("inbox-2");
+  });
 });
 
 describe("3.6 submit 错误分类（保留可读 copy + 重试语义）", () => {

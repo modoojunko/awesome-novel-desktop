@@ -603,6 +603,43 @@ describe("Aui2Dock 3.2/3.4 v2 卡片服务端驱动（授权可操作，产物�
     expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
   });
 
+  it("只读历史里的 pending 审批卡：按服务端状态显示等待你确认，但不渲染允许/拒绝，也不打旧端点", async () => {
+    const store = createAssistantSyncStore(
+      createSyncStateFromThreadSnapshot(snapshotResponse()),
+    );
+    const archivedResponse = historyReadOnlySnapshot((response) => {
+      const snapshot = response.snapshot!;
+      snapshot.approval_history = snapshot.approval_history.map((item) => ({
+        ...item,
+        session_id: "s-archived",
+      }));
+      snapshot.pending_approvals = snapshot.pending_approvals.map((item) => ({
+        ...item,
+        session_id: "s-archived",
+      }));
+    });
+    store.dispatch({ type: "thread_snapshot", response: archivedResponse });
+    syncRuntimeMock.store = store;
+
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        assistantSyncV2
+        assistantSyncSessionId="s-archived"
+      />,
+    );
+    await waitFor(() => expect(gateCardById("ap-new")).toBeTruthy());
+    const card = gateCardById("ap-new")!;
+    expect(within(card).getByTestId("aui2-gate-status").textContent).toBe(
+      "等待你确认",
+    );
+    expect(within(card).queryByTestId("aui2-gate-approve")).toBeNull();
+    expect(within(card).queryByTestId("aui2-gate-deny")).toBeNull();
+    expect(chatApiState.approveGate).not.toHaveBeenCalled();
+  });
+
   it("v2 授权 pill 可打开，只能看到书级两层选项；不提供第三档 allow_all", async () => {
     render(
       <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
