@@ -320,7 +320,7 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
 
   test("记忆确认四动作 + 敏感画像提案：真实命令后卡片终态与服务端快照一致", async ({
     page,
-  }) => {
+  }, testInfo) => {
     const { bookId, sessionId } = await createBookWithSession("ix");
     const sfx = randomUUID().slice(0, 8);
     const mk = (key: string, kind: string, text: string, target: string) => ({
@@ -371,6 +371,33 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
     const card = (id: string) => page.locator(`[data-interaction-id="${id}"]`);
     for (const id of Object.values(ids)) {
       await expect(card(id)).toBeVisible({ timeout: 20000 });
+    }
+
+    // 评审取证（c-agent-kb-memory 4.1）：pending 记忆确认卡 + 敏感画像提案四动作
+    {
+      const dir = path.resolve(process.cwd(), "../../docs/arc/captures/agent-harness-v2");
+      fs.mkdirSync(dir, { recursive: true });
+      // 拉高视口让右栏对话区露出整张卡（默认 720 高时消息区太矮，卡被输入区截断）
+      await page.setViewportSize({ width: 1280, height: 1100 });
+      // 先滚到第一张「写作规矩确认」卡顶（四按钮 pending 卡完整入镜）
+      await card(ids.confirm).evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await page.waitForTimeout(300);
+      const shot = await page.screenshot({ fullPage: false });
+      fs.writeFileSync(path.join(dir, "4.1-memory-confirm-cards-pending.png"), shot);
+      await testInfo.attach("memory-confirm-cards-pending", {
+        body: shot,
+        contentType: "image/png",
+      });
+      // 再滚到敏感画像提案卡（确认并写入画像 / 不写入 / 修改 / 撤下）
+      await card(ids.profile).evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await page.waitForTimeout(300);
+      const shot2 = await page.screenshot({ fullPage: false });
+      fs.writeFileSync(path.join(dir, "4.1-memory-profile-proposal-card.png"), shot2);
+      await testInfo.attach("memory-profile-proposal-card", {
+        body: shot2,
+        contentType: "image/png",
+      });
+      await page.setViewportSize({ width: 1280, height: 720 });
     }
 
     // 1) 确认写作规矩

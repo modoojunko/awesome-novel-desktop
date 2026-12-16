@@ -806,3 +806,81 @@ def test_writing_rules_budget_keeps_order_and_reports_omitted():
             assert len(ref_obj["memory_ids"]) == ctx.writing_rules_included_count
 
     _run_async(_run())
+
+
+def test_build_context_writing_rules_isolated_per_book_and_account():
+    """c-agent-kb-memory 5.2：同账号另一本书、别的账号的书上的写作规矩都不串入本书正文。
+
+    这是生成提示词 fixture 层的边界（真实路由的 API 级版本见
+    tests/test_writing_rules_generation_e2e.py：真实 /write 调用的模型入参断言）。
+    """
+
+    async def _run():
+        from assistant import memory
+
+        project_a = await _new_project("cwc_rules_book_a")
+        project_b = await _new_project("cwc_rules_book_b")
+        # 别的账号的书（同库、不同 user_id）：验证 prompt 装配只按 novel_id 归属取料
+        foreign_root = os.path.join(_tmp_data_root, "cwc_rules_foreign_account")
+        os.makedirs(os.path.join(foreign_root, "volumes"), exist_ok=True)
+        os.makedirs(os.path.join(foreign_root, "chapters"), exist_ok=True)
+        async with async_session() as session:
+            foreign = Novel(
+                user_id="cwc_other_account_user",
+                name="cwc_rules_foreign_account",
+                slug="cwc_rules_foreign_account",
+                root_path=foreign_root,
+                source="manual",
+                current_phase="outline",
+            )
+            session.add(foreign)
+            await session.commit()
+            await session.refresh(foreign)
+        ref_a = await _make_chapter(project_a, 1, {"title": "A 章"})
+        ref_b = await _make_chapter(project_b, 1, {"title": "B 章"})
+        ref_foreign = await _make_chapter(foreign, 1, {"title": "外账号章"})
+
+        async with async_session() as session:
+            await memory.upsert_memory(
+                session, project_a.id, "RULE_ISOLATED_A_ONLY", kind="writing_rule"
+            )
+            await memory.upsert_memory(
+                session, project_b.id, "RULE_ISOLATED_B_ONLY", kind="writing_rule"
+            )
+            await memory.upsert_memory(
+                session,
+                foreign.id,
+                "RULE_ISOLATED_OTHER_ACCOUNT_ONLY",
+                kind="writing_rule",
+            )
+
+        ctx_a = await build_chapter_context(
+            project_a.root_path, ref_a, project_a.name, novel_id=project_a.id
+        )
+        prompt_a = ctx_a.to_user_material()
+        assert "RULE_ISOLATED_A_ONLY" in ctx_a.writing_rules_section
+        assert "RULE_ISOLATED_A_ONLY" in prompt_a
+        # 另一本书 + 别的账号的规矩都没进本书 prompt
+        assert "RULE_ISOLATED_B_ONLY" not in prompt_a
+        assert "RULE_ISOLATED_OTHER_ACCOUNT_ONLY" not in prompt_a
+        assert "RULE_ISOLATED_B_ONLY" not in ctx_a.writing_rules_section
+        assert "RULE_ISOLATED_OTHER_ACCOUNT_ONLY" not in ctx_a.writing_rules_section
+
+        ctx_b = await build_chapter_context(
+            project_b.root_path, ref_b, project_b.name, novel_id=project_b.id
+        )
+        prompt_b = ctx_b.to_user_material()
+        assert "RULE_ISOLATED_B_ONLY" in prompt_b
+        assert "RULE_ISOLATED_A_ONLY" not in prompt_b
+        assert "RULE_ISOLATED_OTHER_ACCOUNT_ONLY" not in prompt_b
+
+        # 外账号自己的 context（同库）只看自己的规矩：不串账号也不串书
+        ctx_foreign = await build_chapter_context(
+            foreign.root_path, ref_foreign, foreign.name, novel_id=foreign.id
+        )
+        prompt_foreign = ctx_foreign.to_user_material()
+        assert "RULE_ISOLATED_OTHER_ACCOUNT_ONLY" in prompt_foreign
+        assert "RULE_ISOLATED_A_ONLY" not in prompt_foreign
+        assert "RULE_ISOLATED_B_ONLY" not in prompt_foreign
+
+    _run_async(_run())
