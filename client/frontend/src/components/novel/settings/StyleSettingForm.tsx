@@ -45,10 +45,6 @@ interface Props {
 export interface StylePanelHandle extends SettingSaveHandle {
   /** dock open 芯片分发（c-style-dock-chips）：kb＝按题材填文风勾选卡 */
   runAi?: (key: string) => Promise<void>;
-  /** 助手产物卡批量写回（c-style-quant-retire-draft-style）：SettingsView style
-   *  聚合目标注册用。三区做「有值不覆盖」裁决（keep 组跳过），护栏组合并去重；
-   *  返回回执文案（与后台写回文案同款口径）。 */
-  applyAssistantFields?: (fields: Record<string, unknown>) => Promise<string>;
 }
 
 const CHECK_PATH = "M5 13l4 4L19 7";
@@ -400,49 +396,7 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
           toast.error((e as Error).message || "知识库没读出来，稍后再试");
         }
       },
-      applyAssistantFields: async (fields: Record<string, unknown>) => {
-        // 有值不覆盖裁决（spec style-draft）：三区带值的组跳过（卡侧 keep 已滤一道，
-        // 这里再按表单现值兜一道——面板未保存的半稿也算「已写」）；护栏组合并去重。
-        const patch: Record<string, unknown> = {};
-        const skipped: string[] = [];
-        const roleV = typeof fields.role === "string" ? fields.role.trim() : "";
-        if (roleV) {
-          if (role.trim()) skipped.push("叙事身份");
-          else patch.role = roleV;
-        }
-        const rulesV = Array.isArray(fields.rules) ? fields.rules.map(String).filter(Boolean) : [];
-        if (rulesV.length) {
-          if (rules.map((r) => r.trim()).filter(Boolean).length) skipped.push("硬约束");
-          else patch.rules = rulesV;
-        }
-        const craftV = Array.isArray(fields.craft) ? fields.craft.map(String).filter(Boolean) : [];
-        if (craftV.length) {
-          if (craft.map((c) => c.trim()).filter(Boolean).length) skipped.push("描写手法");
-          else patch.craft = craftV;
-        }
-        if (Array.isArray(fields.banned) && fields.banned.length) {
-          patch.banned = _dedupeText([...banned, ...(fields.banned as unknown[]).map(String)]).slice(0, 100);
-        }
-        if (Array.isArray(fields.tics) && fields.tics.length) {
-          patch.tics = _mergeTics(tics, fields.tics as StyleKbDraft["tic_patterns"]);
-        }
-        if (Array.isArray(fields.styleSamples) && fields.styleSamples.length) {
-          patch.styleSamples = _dedupeText([...styleSamples, ...(fields.styleSamples as unknown[]).map(String)]).slice(0, 6);
-        }
-        const total =
-          (patch.role ? 1 : 0) +
-          (Array.isArray(patch.rules) ? patch.rules.length : 0) +
-          (Array.isArray(patch.craft) ? patch.craft.length : 0) +
-          (Array.isArray(patch.banned) ? patch.banned.length : 0) +
-          (Array.isArray(patch.tics) ? patch.tics.length : 0) +
-          (Array.isArray(patch.styleSamples) ? patch.styleSamples.length : 0);
-        if (!total) {
-          return "三区都有值了——没有要补的；想换内容直接在文风页改。";
-        }
-        const suffix = skipped.length ? `；${skipped.join("、")}你已写，保留你的版本` : "";
-        await applyStylePatch(patch, `助手已写进文风 ${total} 条并保存${suffix}。`);
-        return `已写进文风 ${total} 条并保存${suffix}——可继续改。`;
-      },
+
     }),
   );
 

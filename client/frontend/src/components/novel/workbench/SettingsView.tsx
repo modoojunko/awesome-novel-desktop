@@ -262,45 +262,6 @@ export default function SettingsView({
   const genreRef = useRef<GenreHandle>(null);
   const introRef = useRef<IntroHandle>(null);
   const worldRef = useRef<WorldPanelHandle>(null);
-  // 可见写回注册（c-agent-visible-page-fill）：只在简介面板注册 story:synopsis；
-  // applier 再查 isReady（加载完成且无加载错误），未就绪返回 null 让 dock 回落后台写。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "intro") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "story", "synopsis"),
-      async (value, meta) => {
-        const h = introRef.current;
-        if (!h || !h.isReady()) return null;
-        return await h.streamSynopsis(String(value ?? ""), meta?.label, undefined, meta?.auto);
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 题材面板：七个字段分别注册；applier 内再查面板可达（不可见返回 null 回落后台写）。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "genre") return;
-    const fields = [
-      "theme",
-      "sub_genre",
-      "core_promise",
-      "promise_note",
-      "forbidden_list",
-      "cost_ratio",
-      "battlefield",
-    ];
-    const offs = fields.map((field) =>
-      visibleRegistry.register(
-        visibleTarget(projectId, "settings", "genre", field),
-        async (value, meta) => {
-          const h = genreRef.current;
-          if (!h) return null;
-          return await h.applyAssistantField(field, value, meta);
-        },
-      ),
-    );
-    return () => offs.forEach((off) => off());
-  }, [panel, projectId, visibleRegistry]);
-
   // 圈字段（c-agent-field-point）：作家问「哪个没填/在哪」时 agent 调
   // point_page_field，focus_field effect 按面板落到这里——滚动红框闪动。
   // 面板没开（未注册）不闪，agent 话术兜底位置。sub_genre 与大类共用级联
@@ -317,50 +278,6 @@ export default function SettingsView({
         return revealAndFlashField(el) ? "ok" : null;
       },
     );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 角色面板：草案卡（draft_character）注册 target，面板可见时建卡/选中/逐字人设。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "chars") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "chars", "draft"),
-      async (value, meta) => {
-        const h = formRef.current as unknown as {
-          applyCharacterDraft?: (
-            draft: Record<string, unknown>,
-            meta?: { label?: string; auto?: boolean },
-          ) => Promise<string | null>;
-        } | null;
-        if (!h?.applyCharacterDraft) return null;
-        return await h.applyCharacterDraft((value as Record<string, unknown>) ?? {}, meta);
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 世界面板：八个字段分别注册；条目合并/上限由面板 applier 负责。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "world") return;
-    const fields = [
-      "stage",
-      "power",
-      "cost",
-      "no_power",
-      "history",
-      "factions",
-      "constraints",
-      "extra",
-    ];
-    const offs = fields.map((field) =>
-      visibleRegistry.register(
-        visibleTarget(projectId, "settings", "world", field),
-        async (value, meta) => {
-          const h = worldRef.current;
-          if (!h) return null;
-          return await h.applyAssistantField(field, value, meta);
-        },
-      ),
-    );
-    return () => offs.forEach((off) => off());
   }, [panel, projectId, visibleRegistry]);
 
   // 圈字段：世界面板八格都有 data-ai-field，直接查询（与可见写回同解析）。
@@ -386,33 +303,6 @@ export default function SettingsView({
         if (!h || !h.isReady()) return null;
         const el = document.querySelector('[data-ai-field="synopsis"]');
         return revealAndFlashField(el) ? "ok" : null;
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 主线面板：arc 卡（起草/校准共用）注册 story:arc；applier 只应用卡里出现的字段。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "arc") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "story", "arc"),
-      async (value, meta) => {
-        const h = arcFormRef.current;
-        if (!h) return null;
-        return await h.applyAssistantField("arc", value, meta);
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-  // 文风可见写回注册（c-style-quant-retire-draft-style）：只在文风面板注册
-  // settings:style:fields 聚合目标（draft_style 卡采纳链）——applyAssistantFields
-  // 内做「有值不覆盖」裁决与护栏合并，面板不可见不注册（dock 回落后台写回）。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "style") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "style", "fields"),
-      async (value) => {
-        const h = styleFormRef.current;
-        if (!h?.applyAssistantFields) return null;
-        return await h.applyAssistantFields(value as Record<string, unknown>);
       },
     );
   }, [panel, projectId, visibleRegistry]);

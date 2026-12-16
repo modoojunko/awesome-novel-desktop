@@ -555,38 +555,3 @@ describe("抽卡携带表单字数（c-scene-density 联动）", () => {
 // 助手可见写回（c-agent-visible-page-fill）：默认查看态没有 wf-* 控件，
 // 写回必须先切编辑态并等一帧再解析，否则永远 FieldNotVisible。
 // ---------------------------------------------------------------------------
-describe("助手可见写回（章纲查看态）", () => {
-  it("查看态采纳：进编辑态、逐字落入并字段级保存", async () => {
-    vi.stubGlobal("matchMedia", (q: string) => ({
-      matches: q.includes("prefers-reduced-motion"),
-      media: q,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }));
-    try {
-      const registry = createVisibleFieldRegistry();
-      const { outline } = mount({ server: { ...FULL }, visibleRegistry: registry });
-      await waitFor(() => expect(screen.getByTestId("og-view")).toBeTruthy());
-      const target = visibleTarget("p1", "chapter", REF, "fields");
-      await waitFor(() => expect(registry.has(target)).toBe(true));
-
-      let receipt: string | null = null;
-      await act(async () => {
-        receipt = await registry.apply(target, { summary: "AI 新概要" }, {});
-      });
-      expect(receipt).not.toBeNull();
-
-      expect(outline.saveChapterPatch).toHaveBeenCalledWith(REF, {
-        outline: { summary: "AI 新概要" },
-      });
-      expect(screen.getByDisplayValue("AI 新概要")).toBeTruthy();
-      expect(screen.queryByTestId("og-view")).toBeNull();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-});

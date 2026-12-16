@@ -24,7 +24,7 @@ import {
   type ChangeReceiptState,
 } from "@/components/novel/settings/ChangeReceipt";
 import { useStoryArc, type ArcCtl, type ArcData } from "./useStoryArc";
-import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 
 export type { ArcData } from "./useStoryArc";
 
@@ -44,12 +44,6 @@ export interface ArcFormHandle extends SettingSaveHandle {
   onAskAssistant?: (message: string) => void;
   /** 是否有 AI 结果在展示（供右栏行描述态） */
   hasAiSink: () => boolean;
-  /** 助手可见写回（c-agent-visible-page-fill）：arc 卡对象；未就绪/不可见返回 null。 */
-  applyAssistantField: (
-    field: string,
-    value: unknown,
-    meta?: { label?: string; auto?: boolean },
-  ) => Promise<string | null>;
 }
 
 interface Props {
@@ -102,22 +96,7 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
     [c],
   );
 
-  const saveFlatFields = useCallback(
-    async (fields: Record<string, unknown>) => {
-      const next: Partial<ArcData> = {};
-      if ("fullstory" in fields) next.fullstory = String(fields.fullstory ?? "");
-      const ending: Partial<ArcData["ending"]> = {};
-      for (const key of ["scene", "hero", "tone"] as const) {
-        const flat = `ending.${key}`;
-        if (flat in fields) ending[key] = String(fields[flat] ?? "");
-      }
-      if (Object.keys(ending).length > 0) next.ending = ending as ArcData["ending"];
-      await c.saveFields(next);
-    },
-    [c],
-  );
-
-  const { applyPatchVisible } = useAssistantFieldFill({
+  useAssistantFieldFill({
     specs: {
       fullstory: { kind: "text" },
       "ending.scene": { kind: "text" },
@@ -131,47 +110,9 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
       "ending.tone": arcRef.current.ending.tone,
     }),
     write: writeFlatFields,
-    saveFields: saveFlatFields,
-    record: (text, revert) => recordChange(text, () => {}, revert),
     resetKey: projectId,
     isFieldDirty: (field) => c.isFieldDirty(field),
-    resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
-
-  const applyAssistantField = useCallback(
-    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
-      if (field !== "arc" || c.loading || c.loadError) return null;
-      const v = (value ?? {}) as Record<string, unknown>;
-      const endingRaw =
-        v.ending && typeof v.ending === "object"
-          ? (v.ending as Record<string, unknown>)
-          : v;
-      const flat: Record<string, unknown> = {};
-      if (typeof v.fullstory === "string") flat.fullstory = v.fullstory;
-      for (const key of ["scene", "hero", "tone"] as const) {
-        const text = String(endingRaw[key] ?? "").trim();
-        if (text) flat[`ending.${key}`] = text;
-      }
-      if (Object.keys(flat).length === 0) return null;
-      try {
-        return await applyPatchVisible(flat, {
-          label: meta?.label,
-          receipt: "已写进主线并保存。",
-          recordText: "已写进主线并保存。",
-          announce: "已写进主线。",
-          source: meta?.auto ? "auto" : "adopt",
-        });
-      } catch (e) {
-        if (e instanceof FieldNotVisibleError) return null;
-        if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-          return null;
-        }
-        throw e;
-      }
-    },
-    [applyPatchVisible, c.loading, c.loadError],
-  );
 
   useImperativeHandle(
     ref,
@@ -187,9 +128,8 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
       },
       runAi: (action) => runAi(action),
       hasAiSink: () => Object.keys(cards).length > 0,
-      applyAssistantField,
     }),
-    [c, cards, applyAssistantField],
+    [c, cards],
   );
 
   const patch = (p: Partial<ArcData>) => c.patch(p);

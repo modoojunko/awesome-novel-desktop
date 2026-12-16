@@ -13,7 +13,6 @@ import { beatOf } from "@/lib/volumePacing";
 import { volumePacingApi } from "@/lib/volumePacingApi";
 import {
   toVolumeFormData,
-  volumeFieldsToPayload,
   volumeFormToPayload,
   type VolumeFormData,
 } from "../volume/form";
@@ -21,7 +20,7 @@ import {
   PLOT_STAGES,
   type VolumeDetail,
 } from "../volume/types";
-import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 import { revealAndFlashField } from "@/lib/fieldFocus";
 import { ResplitConfirmModal } from "./modals";
@@ -341,37 +340,6 @@ export default function VolumeWorkspace({
     }
   };
 
-  /** 助手可见写回（c-agent-visible-page-fill）：只 PUT 本次字段，更新本地详情，
-   *  不关闭编辑器、不整卷重载。 */
-  const saveVolumePatch = useCallback(
-    async (fields: Record<string, unknown>) => {
-      const payload = volumeFieldsToPayload(fields);
-      if (Object.keys(payload).length === 0) throw new Error("没有可写入的卷字段");
-      await api.put(`/novels/${projectId}/volumes/${volumeRef}`, payload);
-      setDetail((prev) => (prev ? ({ ...prev, ...payload } as VolumeDetail) : prev));
-      setForm((prev) => {
-        if (!prev) return prev;
-        const next = { ...prev };
-        if ("title" in payload) next.title = String(payload.title ?? "");
-        if ("summary" in payload) next.summary = String(payload.summary ?? "");
-        if ("core_conflict" in payload) next.core_conflict = String(payload.core_conflict ?? "");
-        if ("ending" in payload) next.ending = String(payload.ending ?? "");
-        if ("antagonist_type" in payload) {
-          next.antagonist_type = String(payload.antagonist_type ?? "");
-        }
-        if ("antagonist_line" in payload) {
-          next.antagonist_line = String(payload.antagonist_line ?? "");
-        }
-        if ("chapter_target" in payload) {
-          next.chapter_target = payload.chapter_target == null ? "" : String(payload.chapter_target);
-        }
-        return next;
-      });
-      onVolumeMutated();
-    },
-    [projectId, volumeRef, onVolumeMutated],
-  );
-
   // ── 助手可见写回（c-agent-visible-page-fill）────────────────────────────
   const VOLUME_FIELD_IDS: Record<string, string> = {
     title: "vol-name",
@@ -412,13 +380,7 @@ export default function VolumeWorkspace({
     },
     [detail],
   );
-  const saveVolumeFields = useCallback(
-    async (patch: Record<string, unknown>) => {
-      await saveVolumePatch(patch);
-    },
-    [saveVolumePatch],
-  );
-  const { applyPatchVisible } = useAssistantFieldFill({
+  useAssistantFieldFill({
     specs: {
       title: { kind: "text" },
       summary: { kind: "text" },
@@ -430,9 +392,7 @@ export default function VolumeWorkspace({
     },
     read: readVolumeFlat,
     write: writeVolumeFlat,
-    saveFields: saveVolumeFields,
     resetKey: `${projectId}:${volumeRef}`,
-    resolveElement: (field) => document.getElementById(VOLUME_FIELD_IDS[field] ?? ""),
     isFieldDirty: (field) => {
       const base = detail ? toVolumeFormData(detail) : null;
       const cur = formLiveRef.current;
@@ -441,53 +401,6 @@ export default function VolumeWorkspace({
       return JSON.stringify(cur[key]) !== JSON.stringify(base[key]);
     },
   });
-  const applyAssistantVolumeFields = useCallback(
-    async (
-      fields: Record<string, unknown>,
-      meta?: { label?: string; auto?: boolean },
-    ): Promise<string | null> => {
-      if (!detail) return null;
-      const alias: Record<string, string> = { name: "title", conflict: "core_conflict" };
-      const flat: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(fields)) {
-        const key = alias[k] ?? k;
-        if (key in VOLUME_FIELD_IDS) flat[key] = v;
-      }
-      if (Object.keys(flat).length === 0) return null;
-      if (!formLiveRef.current) {
-        const initial = toVolumeFormData(detail);
-        formLiveRef.current = initial;
-        setForm(initial);
-        await new Promise((r) => window.setTimeout(r, 0));
-      }
-      try {
-        return await applyPatchVisible(flat, {
-          label: meta?.label,
-          receipt: "已写进卷纲并保存。",
-          recordText: "已写进卷纲并保存。",
-          announce: "已写进卷纲。",
-          source: meta?.auto ? "auto" : "adopt",
-        });
-      } catch (e) {
-        if (e instanceof FieldNotVisibleError) return null;
-        if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-          return null;
-        }
-        throw e;
-      }
-    },
-    [applyPatchVisible, detail],
-  );
-  useEffect(() => {
-    if (!visibleRegistry || !detail) return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "volume", volumeRef, "fields"),
-      async (value, meta) =>
-        await applyAssistantVolumeFields((value as Record<string, unknown>) ?? {}, meta),
-    );
-  }, [visibleRegistry, projectId, volumeRef, detail, applyAssistantVolumeFields]);
-
   // 圈字段（c-agent-field-point）：滚动到该格红框闪动；卷面板没开（未注册）不闪，
   // agent 话术兜底位置。
   useEffect(() => {

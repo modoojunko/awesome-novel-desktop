@@ -19,8 +19,7 @@ import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { Ico, P } from "@/components/icons";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
-import { useSerialSave } from "@/hooks/useSerialSave";
+import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { genreAi, aiBlockReason, type GenreAiField } from "@/lib/ai";
 import { settingsPanelCommand } from "@/lib/chatRegistry";
 import AiCardModal, { type AiCardState } from "./AiCardModal"; // 休眠：收编后仅「换一个」等旧路径残留，清理挂 c-agent-panel-consolidate 收尾
@@ -59,12 +58,6 @@ export type GenreHandle = SettingSaveHandle & {
   /** 运行某格 AI，结果进弹窗出卡（缓存重开免请求，D9）。
    *  opts.multi：02 专用「多给几个看点」（后端 multi_point=true，返回 1-3 条数组）。 */
   runAi: (field: GenreAiField, opts?: { multi?: boolean }) => Promise<void>;
-  /** 助手可见写回（c-agent-visible-page-fill）：只保存本次字段，未就绪/不可见返回 null。 */
-  applyAssistantField: (
-    field: string,
-    value: unknown,
-    meta?: { label?: string; auto?: boolean },
-  ) => Promise<string | null>;
 };
 
 export type { GenreAiField };
@@ -129,16 +122,6 @@ const EMPTY: GenrePayload = {
   forbidden_list: [],
   cost_ratio: null,
   battlefield: [],
-};
-
-const GENRE_FIELD_LABEL: Record<string, string> = {
-  theme: "题材",
-  sub_genre: "子类",
-  core_promise: "主要看什么",
-  promise_note: "主要看什么",
-  forbidden_list: "绝对禁止",
-  cost_ratio: "吃苦指数",
-  battlefield: "本小说斗什么",
 };
 
 /** 可见写回：把助手/工具给的字段值归一成面板的形状（core_promise 对象/数组拆成
@@ -442,30 +425,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
     setData((prev) => ({ ...prev, ...cast }));
   }, []);
 
-  /** 字段级保存：以服务端当前卡为基线合并本次字段，不带走其它未保存编辑；
-   *  快照只合并本次字段。串行队列防手动保存与自动保存互相覆盖。 */
-  const saveFieldPayload = useSerialSave(
-    useCallback(
-      async (fields: Record<string, unknown>) => {
-        const cur = (await api.get(
-          `/novels/${projectId}/settings/${settingKey}`,
-        )) as Record<string, unknown> | null;
-        await api.put(`/novels/${projectId}/settings/${settingKey}`, {
-          ...(cur ?? {}),
-          ...fields,
-        });
-        if ("promise_note" in fields) {
-          noteBaseRef.current = String(fields.promise_note ?? "");
-          setNoteHint(false);
-        }
-        const snap = getSnapshot() as GenrePayload | null;
-        snapshotLoaded({ ...(snap ?? EMPTY), ...fields });
-      },
-      [projectId, settingKey, getSnapshot, snapshotLoaded],
-    ),
-  );
-
-  const { applyPatchVisible } = useAssistantFieldFill({
+  useAssistantFieldFill({
     specs: {
       promise_note: { kind: "text", maxLen: GENRE_LIMITS.promiseNote },
       core_promise: { kind: "enum" },
@@ -477,8 +437,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
     },
     read: () => ({ ...dataRef.current }),
     write: writeFields,
-    saveFields: saveFieldPayload,
-    record: (text, revert) => recordChange(text, () => {}, revert),
     resetKey: projectId,
     isFieldDirty: (field) => {
       const snap = getSnapshot() as GenrePayload | null;
@@ -486,39 +444,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
       const key = field as keyof GenrePayload;
       return JSON.stringify(snap[key]) !== JSON.stringify(dataRef.current[key]);
     },
-    resolveElement: (field) => {
-      const key = field === "sub_genre" || field === "core_promise" ? "theme" : field;
-      if (field === "core_promise") {
-        return document.querySelector('[data-ai-field="promise_note"]');
-      }
-      return document.querySelector(`[data-ai-field="${key}"]`);
-    },
   });
-
-  const applyAssistantField = useCallback(
-    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
-      const next = normalizeGenreAssistantValue(field, value);
-      if (!next) return null;
-      const label = GENRE_FIELD_LABEL[field] ?? field;
-      try {
-        return await applyPatchVisible(next, {
-          label: meta?.label,
-          receipt: `已写进「${label}」并保存。`,
-          recordText: `已写进「${label}」并保存。`,
-          announce: `已写进${label}。`,
-          source: meta?.auto ? "auto" : "adopt",
-        });
-      } catch (e) {
-        if (e instanceof FieldNotVisibleError) return null;
-        if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-          return null;
-        }
-        throw e;
-      }
-    },
-    [applyPatchVisible],
-  );
 
   // ── 01 题材选择器（Cascader 式）：展开态 / 搜索词 / 正在浏览的大类 / 键盘游标 ──
   const [themeOpen, setThemeOpen] = useState(false);
@@ -1151,7 +1077,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
       save,
       runAi,
       markDirty,
-      applyAssistantField,
       clearAi: () => {
         setCards({});
         setVersions({});
@@ -1160,7 +1085,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
         setCardError("");
       },
     }),
-    [save, runAi, markDirty, applyAssistantField],
+    [save, runAi, markDirty],
   );
 
   // 全书默认节奏（c-volume-pacing）：题材选中后出现；套路六选一＋每段几章，存书级偏好

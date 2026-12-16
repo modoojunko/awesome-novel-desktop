@@ -30,8 +30,10 @@ export interface AssistantFieldFillOptions {
   read: () => Record<string, unknown>;
   /** 写单个/多个字段到表单 state + ref（同步）。 */
   write: (patch: Record<string, unknown>) => void;
-  /** 字段级保存：只合并传入字段，串行 latest-wins，失败必须 throw。 */
-  saveFields: (fields: Record<string, unknown>) => Promise<void>;
+  /** 字段级保存：只合并传入字段，串行 latest-wins，失败必须 throw。
+   *  仅供仍有内嵌用户触发的采纳路径的表单（Style KB / Chapter 补缺）使用；
+   *  只注册 4.2/4.4 草稿快照的表单可省略 saveFields。 */
+  saveFields?: (fields: Record<string, unknown>) => Promise<void>;
   /** 回执（撤销＝恢复 before 再 saveFields）。 */
   record?: (text: string, revert: () => void | Promise<void>) => void;
   /** 目标控件定位；默认 [data-ai-field="<field>"]。 */
@@ -301,13 +303,15 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
         }
         // 动画后写最终值（逐项/逐字最后一步可能不是精确终态）；只提交本次实际
         // 填入的字段——跳过的字段不能带进保存，否则会覆盖作家正在改的内容。
+        const saveFields = saveRef.current;
+        if (!saveFields) throw new Error("字段保存回调未提供");
         writeRef.current(effectivePatch);
-        await saveRef.current(effectivePatch);
+        await saveFields(effectivePatch);
         if (dirtyFields.length === 0) {
           const finalBefore = Object.fromEntries(fillFields.map((f) => [f, before[f]]));
           recordRef.current?.(recordText, async () => {
             writeRef.current(finalBefore);
-            await saveRef.current(finalBefore);
+            await saveFields(finalBefore);
           });
         }
         announce(meta.announce ?? recordText);
