@@ -2435,22 +2435,23 @@ export function Aui2Dock({
     modelSelection?: ModelSelection,
   ) => void;
   /**
-   * c-agent-client-sync 3.2 灰度开关（默认 false，旧 ChatAnywhere 路径完全不变）。
-   * 开启后：书级 overview/scope + 线程 follow 订阅、后台 run 摘要、按 runId 的
+   * c-agent-client-sync 3.2：v2 同步默认开启。只有显式传 `assistantSyncV2={false}`
+   * 或设 `VITE_ASSISTANT_SYNC_V2=0` 才回退旧 v1 ChatAnywhere 路径。
+   * v2 下：书级 overview/scope + 线程 follow 订阅、后台 run 摘要、按 runId 的
    * 独立停止、submit_input 发送（run 中入队不打断）、store/adapter 消息渲染
-   * （snapshot / transient / durable settlement）。卡片在 v2 下只读降级（3.4/3.5
-   * 的按钮命令改造另做）。也可用 VITE_ASSISTANT_SYNC_V2=1 打开。
+   * （snapshot / transient / durable settlement），审批/交互/effect 卡按服务端命令
+   * 操作；产物采纳仍是 deferred 只读（见 chatAdapter.test.ts）。
    */
   assistantSyncV2?: boolean;
   /**
-   * v2 灰度路径显式查看某个会话（例如历史只读会话）；省略=跟随线程 current。
+   * v2 默认路径显式查看某个会话（例如历史只读会话）；省略=跟随线程 current。
    * 历史 UI / 继续此对话仍在 3.7，这里只提供渲染与发送守卫的接点。
    */
   assistantSyncSessionId?: string | null;
 }) {
   const threadKey = threadKeyOf(scope);
   const syncV2Enabled =
-    assistantSyncV2 ?? import.meta.env.VITE_ASSISTANT_SYNC_V2 === "1";
+    assistantSyncV2 ?? import.meta.env.VITE_ASSISTANT_SYNC_V2 !== "0";
   // undefined = 沿用外部 assistantSyncSessionId；null = 显式回线程 current。
   const [syncHistoryViewSessionId, setSyncHistoryViewSessionId] = useState<
     string | null | undefined
@@ -2468,7 +2469,7 @@ export function Aui2Dock({
   const apiRef = useRef<ChatAnywhereRef | null>(null);
   const threadKeyRef = useRef(threadKey);
   threadKeyRef.current = threadKey;
-  // c-agent-client-sync 3.2 v2 渲染桥：仅灰度开关打开时用 3.1 store/adapter 的
+  // c-agent-client-sync 3.2 v2 渲染桥：v2 默认开启时用 3.1 store/adapter 的
   // view 写 ChatAnywhere（enabled=false 时不触碰旧 mirror/旧 SSE 装载的画面）。
   const syncSessionId =
     syncPinnedSessionId ?? syncRuntime.thread?.currentSessionId ?? null;
@@ -3651,7 +3652,7 @@ export function Aui2Dock({
     syncRuntime,
   ]);
 
-  /** c-agent-client-sync 3.2：v2 输入的提交分支（默认关；旧 onSubmit 原样保留）。 */
+  /** c-agent-client-sync 3.2：v2 输入的提交分支（默认开；仅显式回退时旧 onSubmit 生效）。 */
   const onSubmitSyncV2 = useCallback(
     async (query: string) => {
       // 同一文本在途重复点击：只发一次（先在途锁内直接返回，不重复本地 echo/命令）。
