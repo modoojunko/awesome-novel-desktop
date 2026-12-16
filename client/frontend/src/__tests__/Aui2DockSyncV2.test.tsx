@@ -3455,3 +3455,214 @@ describe("6.4 IME 与键盘可访问性", () => {
     view.unmount();
   });
 });
+
+describe("Aui2Dock v2 hostNotice / assistant.effect 宿主动作", () => {
+  function effectTransient(
+    seq: number,
+    payload: Record<string, string>,
+    extra: Partial<TransientFrame> = {},
+  ): TransientFrame {
+    return {
+      kind: "transient",
+      type: "assistant.effect",
+      phase: "tool",
+      session_id: "s-current",
+      run_id: "run-1",
+      attempt_id: "att-1",
+      message_id: null,
+      seq,
+      offset: seq,
+      payload,
+      durable: false,
+      cursor: null,
+      created_at: "2026-12-15T09:00:01",
+      user_id: "u1",
+      novel_id: "p1",
+      thread_key: "vol",
+      ...extra,
+    };
+  }
+
+  it("v2 hostNotice 显示本地可关闭 alert，不写 store 消息/队列", async () => {
+    const store = syncRuntimeMock.store!;
+    const beforeMessages = store.getState().sessions["s-current"]!.messages.length;
+    const beforeQueue = store.getState().threads["p1:vol"]!.queue.items.length;
+    const view = render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        assistantSyncV2
+        hostNotice={{ seq: 1, message: "正文生成失败：连接中断" }}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-host-notice").textContent).toContain(
+        "正文生成失败：连接中断",
+      ),
+    );
+    expect(screen.getByTestId("aui2-host-notice").getAttribute("role")).toBe("alert");
+    // 本地 notice，不污染服务端消息/队列，也不启动旧 SSE。
+    expect(store.getState().sessions["s-current"]!.messages).toHaveLength(beforeMessages);
+    expect(store.getState().threads["p1:vol"]!.queue.items).toHaveLength(beforeQueue);
+    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("aui2-host-notice-close"));
+    await waitFor(() => expect(screen.queryByTestId("aui2-host-notice")).toBeNull());
+    // seq 变化才消费下一条；同 seq 不重复冒出来。
+    view.rerender(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        assistantSyncV2
+        hostNotice={{ seq: 1, message: "正文生成失败：连接中断" }}
+      />,
+    );
+    expect(screen.queryByTestId("aui2-host-notice")).toBeNull();
+    view.rerender(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        assistantSyncV2
+        hostNotice={{ seq: 2, message: "第二次生成失败" }}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-host-notice-message").textContent).toBe(
+        "第二次生成失败",
+      ),
+    );
+    expect(store.getState().sessions["s-current"]!.messages).toHaveLength(beforeMessages);
+    view.unmount();
+  });
+
+  it("v2：新 assistant.effect 只调一次 onEffect（带 target/description），重复帧与旧帧不重放", async () => {
+    const store = syncRuntimeMock.store!;
+    const onEffect = vi.fn();
+    const view = render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 onEffect={onEffect} />,
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/先把这一章的设定核对一下/).length).toBeGreaterThan(0),
+    );
+    const frame = effectTransient(31, {
+      action: "focus_field",
+      domain: "ui",
+      target: "world.power",
+      description: "定位力量体系",
+    });
+    const beforeMessages = store.getState().sessions["s-current"]!.messages.length;
+    act(() => {
+      store.dispatch({ type: "transient", frame });
+    });
+    await waitFor(() => expect(onEffect).toHaveBeenCalledTimes(1));
+    expect(onEffect).toHaveBeenCalledWith({
+      action: "focus_field",
+      domain: "ui",
+      target: "world.power",
+      description: "定位力量体系",
+    });
+    // 同一帧 duplicate dispatch（reducer 去重）不再次触发 onEffect。
+    act(() => {
+      store.dispatch({ type: "transient", frame: clone(frame) });
+    });
+    await act(async () => {});
+    expect(onEffect).toHaveBeenCalledTimes(1);
+
+    const next = effectTransient(32, {
+      action: "navigate",
+      domain: "ui",
+      target: "workbench:vol-1-ch-2:prose",
+    });
+    act(() => {
+      store.dispatch({ type: "transient", frame: next });
+    });
+    await waitFor(() => expect(onEffect).toHaveBeenCalledTimes(2));
+    expect(onEffect).toHaveBeenLastCalledWith({
+      action: "navigate",
+      domain: "ui",
+      target: "workbench:vol-1-ch-2:prose",
+    });
+    // 瞬态 UI 信号不进 durable 消息。
+    expect(store.getState().sessions["s-current"]!.messages).toHaveLength(beforeMessages);
+
+    // 卸载重挂同一 store：已有 uiEffects 是旧帧，seed 后不重放（即使 onEffect 是新的）。
+    view.unmount();
+    const onEffectAgain = vi.fn();
+    const remount = render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        assistantSyncV2
+        onEffect={onEffectAgain}
+      />,
+    );
+    await waitFor(() => expect(remount.getByTestId("aui2-dock")).toBeTruthy());
+    await act(async () => {});
+    expect(onEffectAgain).not.toHaveBeenCalled();
+    remount.unmount();
+  });
+});
+
+describe("Aui2Dock v2 write.effect 刷新域 chapter/setting", () => {
+  it("chapter → onEffects chapters；setting → onEffects settings（NovelWorkspace 的 DataDomain 已含两域）", async () => {
+    const store = seedStore();
+    const onEffects = vi.fn();
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        assistantSyncV2
+        onEffects={onEffects}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/先把这一章的设定核对一下/).length).toBeGreaterThan(0),
+    );
+    act(() => {
+      store.dispatch({
+        type: "session_event",
+        event: policySessionEvent(store, "write.effect", {
+          effect_id: "eff-chapter",
+          entity_type: "chapter",
+          entity_id: "vol-1-ch-1",
+          field_path: "summary",
+          before: "旧章纲",
+          after: "新章纲",
+          version_before: 1,
+          version_after: 2,
+          undoable: true,
+        }),
+      });
+    });
+    await waitFor(() =>
+      expect(onEffects).toHaveBeenCalledWith([
+        { action: "refresh", domain: "chapters" },
+      ]),
+    );
+    act(() => {
+      store.dispatch({
+        type: "session_event",
+        event: policySessionEvent(store, "write.effect", {
+          effect_id: "eff-setting",
+          entity_type: "setting",
+          entity_id: "p1",
+          field_path: "story.synopsis",
+          before: "旧简介",
+          after: "新简介",
+          version_before: 1,
+          version_after: 2,
+          undoable: true,
+        }),
+      });
+    });
+    await waitFor(() =>
+      expect(onEffects).toHaveBeenCalledWith([
+        { action: "refresh", domain: "settings" },
+      ]),
+    );
+  });
+});

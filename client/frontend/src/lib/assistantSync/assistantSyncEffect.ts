@@ -8,7 +8,7 @@
 import type { AssistantSyncCommandEnvelope } from "./assistantSyncTransport";
 import type { JsonValue } from "./protocol";
 
-export type WriteEffectRefreshDomain = "volumes" | "kb";
+export type WriteEffectRefreshDomain = "volumes" | "kb" | "chapters" | "settings";
 
 export const UNDO_EFFECT_CONFLICT_MESSAGE =
   "这个字段在你之后又被修改过，不能再撤销这次更新；当前内容没有被覆盖。";
@@ -33,9 +33,11 @@ export interface WriteEffectViewLike {
   undoReceiptMessageId: string | null;
 }
 
-/** 实体类型 → 读模型刷新域。服务端 effect 目前真实接入 volume / kb_entry。 */
+/** 实体类型 → 读模型刷新域（覆盖 volume/chapter/setting/kb_entry 四个写 effect adapter）。 */
 export function writeEffectRefreshDomain(entityType: string): WriteEffectRefreshDomain | null {
   if (entityType === "volume") return "volumes";
+  if (entityType === "chapter") return "chapters";
+  if (entityType === "setting") return "settings";
   if (entityType === "kb_entry") return "kb";
   return null;
 }
@@ -51,6 +53,8 @@ export function writeEffectRefreshDomains(effects: Array<{ entityType: string }>
 
 export function writeEffectEntityLabel(entityType: string): string {
   if (entityType === "volume") return "卷纲";
+  if (entityType === "chapter") return "章纲";
+  if (entityType === "setting") return "设定";
   if (entityType === "kb_entry") return "知识条目";
   return entityType || "内容";
 }

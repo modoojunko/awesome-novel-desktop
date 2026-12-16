@@ -69,6 +69,10 @@
   ``tool.step_started`` / ``tool.step_finished`` 的**暂态实时帧**：进程内
   transient bus（``kind=transient``，带 run/attempt/seq/offset），不写
   ``agent_events``，不进 ``events(after)``/snapshot 历史。
+- 成功工具步若工具元数据带 ``effect_domain`` 且不在 runtime write-effect
+  集合，追加 ``assistant.effect`` 暂态帧（payload action/domain/target/
+  description；navigate/focus_field 即时 UI 动作与无 adapter 的 refresh 域反馈）。
+  runtime write-effect 工具不重复发（由 durable ``write.effect`` 负责）。
 - ``assistant.text`` / ``assistant.attempt_started`` /
   ``assistant.attempt_settled`` / ``tool.call``（执行意图） /
   ``tool.step_started`` / ``tool.step_finished``（工具步边界）的 durable 事件
@@ -171,6 +175,7 @@ EVENT_TOOL_CALL = "tool.call"
 EVENT_TOOL_STEP_STARTED = "tool.step_started"
 EVENT_TOOL_STEP_FINISHED = "tool.step_finished"
 EVENT_TOOL_ARTIFACT = "tool.artifact"
+EVENT_ASSISTANT_EFFECT = "assistant.effect"
 
 
 class _SetupError(Exception):
@@ -2070,7 +2075,59 @@ class _RunLoopExecution:
             attempt_id=self._tool_call_attempts.get(call_id),
             message_id=ref_id,
         )
+        self._publish_tool_effect(
+            tool=tool,
+            args=args,
+            note=note,
+            ok=bool(event.get("ok")),
+            call_id=call_id,
+            message_id=ref_id,
+        )
         self._clear_tool_runtime_context()
+
+    def _publish_tool_effect(
+        self,
+        *,
+        tool: str,
+        args: dict[str, Any],
+        note: str,
+        ok: bool,
+        call_id: str,
+        message_id: str | None,
+    ) -> None:
+        """成功工具步的 UI/数据域 effect → transient（不落库，不占 durable seq）。
+
+        旧 router ``_consume`` 在 step_end 里按 tool 元数据发 navigate/focus_field
+        即时 effect 与 refresh 批量 effect。新 runtime 没有 step_end 事件消费者
+        发这类 effect：这里统一发 transient ``assistant.effect``。已在 runtime
+        write-effect 写链里的工具由 durable ``write.effect`` 负责刷新，不重复发；
+        未接 write-effect adapter 的 effect 工具（如 hard-floor archive/add_*）仍
+        靠本瞬态帧给前端反馈。
+        """
+        if not ok or not tool or tool in _RUNTIME_EFFECT_WRITE_TOOLS:
+            return
+        tool_meta = get_tool(tool)
+        if tool_meta is None:
+            return
+        effect_domain = str(getattr(tool_meta, "effect_domain", "") or "")
+        if not effect_domain:
+            return
+        action = str(getattr(tool_meta, "effect_action", "") or "refresh")
+        effect: dict[str, Any] = {
+            "action": action,
+            "domain": effect_domain,
+            "description": str(note or "")[:120],
+        }
+        target_key = str(getattr(tool_meta, "effect_target_from", "") or "")
+        if target_key and isinstance(args, dict):
+            effect["target"] = str(args.get(target_key) or "")
+        self.ctx.publish_transient(
+            EVENT_ASSISTANT_EFFECT,
+            phase="tool",
+            payload=effect,
+            attempt_id=self._tool_call_attempts.get(call_id),
+            message_id=message_id,
+        )
 
     async def _on_usage(self, tokens_in: int, tokens_out: int) -> None:
         try:
@@ -2732,6 +2789,7 @@ class _RunLoopExecution:
 __all__ = [
     "EVENT_ASSISTANT_ATTEMPT_SETTLED",
     "EVENT_ASSISTANT_ATTEMPT_STARTED",
+    "EVENT_ASSISTANT_EFFECT",
     "EVENT_ASSISTANT_ERROR",
     "EVENT_ASSISTANT_GATE",
     "EVENT_ASSISTANT_MESSAGE",

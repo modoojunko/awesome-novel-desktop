@@ -2522,6 +2522,44 @@ export function Aui2Dock({
     }
   }, [syncV2Enabled, projectId, syncRuntime.store]);
 
+  // assistant.effect 瞬态 UI 信号：只触发本组件挂载后新到的条目（旧帧/重挂/重连
+  // 留下的条目只做 seed 标记，不重放）；同一条目按 session/run/attempt/seq 去重。
+  const uiEffectSeenRef = useRef<{ store: object; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!syncV2Enabled) return;
+    const store = syncRuntime.store;
+    if (!store) return;
+    const effects = syncRuntime.state.uiEffects ?? [];
+    const seen = uiEffectSeenRef.current;
+    if (!seen || seen.store !== store) {
+      // 首次挂载 / 换 store：已有条目视为旧帧，只标记不调用 onEffect。
+      uiEffectSeenRef.current = {
+        store,
+        ids: new Set(effects.map((effect) => effect.id)),
+      };
+      return;
+    }
+    const fresh = effects
+      .filter((effect) => !seen.ids.has(effect.id))
+      .sort((a, b) => a.seq - b.seq);
+    for (const effect of fresh) {
+      seen.ids.add(effect.id);
+      onEffect?.({
+        action: effect.action,
+        domain: effect.domain,
+        ...(effect.target !== null ? { target: effect.target } : {}),
+        ...(effect.description !== null
+          ? { description: effect.description }
+          : {}),
+      });
+    }
+  }, [
+    syncV2Enabled,
+    syncRuntime.store,
+    syncRuntime.state.uiEffects,
+    onEffect,
+  ]);
+
   // 4.5：write.effect 事件按域刷新读模型；同一 effect 的写入→撤销各只触发一次。
   const refreshedWriteEffectRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -4317,15 +4355,22 @@ export function Aui2Dock({
     void onSubmit({ query: message });
   }, [autoAsk, onSubmit]);
 
-  // 宿主回灌通知（c-dock-gen-error-feedback）：seq 消费一次即落卡（防 effect
-  // 重跑重落）；错误卡复用 agent SSE 同款（⚠ 气泡，进当前线程镜像）
+  // 宿主回灌通知（c-dock-gen-error-feedback）：seq 变更即消费一次。
+  // v1：沿用旧 mirror error 卡（不变）；v2：只显示本地 notice 条，不写消息/队列。
   const hostNoticeSeqRef = useRef(0);
+  const [syncHostNotice, setSyncHostNotice] = useState<{
+    seq: number;
+    message: string;
+  } | null>(null);
   useEffect(() => {
-    if (syncV2Enabled) return; // v2：不落旧 mirror（宿主通知后续走新 store）
     const seq = hostNotice?.seq ?? 0;
     const message = (hostNotice?.message ?? "").trim();
     if (!seq || seq === hostNoticeSeqRef.current || !message) return;
     hostNoticeSeqRef.current = seq;
+    if (syncV2Enabled) {
+      setSyncHostNotice({ seq, message });
+      return;
+    }
     threadUp({
       id: `hosterr-${seq}`,
       role: "assistant",
@@ -4673,6 +4718,26 @@ export function Aui2Dock({
                   </div>
                 </div>
               )}
+            </div>
+          )}
+          {syncV2Enabled && syncHostNotice && (
+            <div
+              className="chatdock-sync chatdock-sync-notice"
+              data-testid="aui2-host-notice"
+              role="alert"
+            >
+              <span data-testid="aui2-host-notice-message">
+                {syncHostNotice.message}
+              </span>
+              <button
+                type="button"
+                className="cd-btn"
+                data-testid="aui2-host-notice-close"
+                aria-label="关闭提示"
+                onClick={() => setSyncHostNotice(null)}
+              >
+                关闭
+              </button>
             </div>
           )}
           {syncV2Enabled && syncView.terminal && (

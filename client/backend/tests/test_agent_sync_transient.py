@@ -1221,3 +1221,225 @@ def test_terminal_paths_keep_durable_settlement_and_no_transient_rows(
         lambda factory: _restart_terminal_scenario(factory, tmp_path),
         name="transient_restart.db",
     )
+
+
+# ── 5) 2.5 parity：成功工具步的 UI / 数据域 assistant.effect transient ────
+
+
+async def _tool_effect_transient_scenario(factory, tmp_path, monkeypatch) -> None:
+    bus = reset_transient_bus()
+    await _seed_novel(factory, tmp_path)
+    receipt = await _submit(
+        factory,
+        "去设置页，把章纲概要指给我看，再切到正文",
+        command_id="effect-transient-1",
+        thread="ch:og",
+    )
+    sid = receipt["session_id"]
+    sub = bus.subscribe(session_id=sid, maxsize=4096)
+    client = _TextClient(
+        [
+            _tool_action("navigate", {"target": "settings"}),
+            _tool_action("point_page_field", {"field": "summary"}),
+            _tool_action("switch_tab", {"tab": "prose"}),
+            _final("看好了。"),
+        ]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor())
+    records = await w.run_until_idle()
+    assert [r.status for r in records] == ["completed"]
+
+    frames = sub.drain(None)
+    effects = [f for f in frames if f["type"] == "assistant.effect"]
+    assert [f["payload"]["action"] for f in effects] == [
+        "navigate",
+        "focus_field",
+        "navigate",
+    ]
+    assert [f["payload"]["domain"] for f in effects] == ["ui", "ui", "ui"]
+    assert [f["payload"]["target"] for f in effects] == [
+        "settings",
+        "summary",
+        "prose",
+    ]
+    for frame in effects:
+        assert frame["kind"] == "transient"
+        assert frame["phase"] == "tool"
+        assert frame["durable"] is False
+        assert frame["cursor"] is None
+        assert frame["session_id"] == sid
+        assert isinstance(frame["message_id"], str) and frame["message_id"]
+        assert set(frame["payload"]) == {
+            "action", "domain", "target", "description",
+        }
+        assert 0 < len(frame["payload"]["description"]) <= 120
+    # effect 紧跟对应 step_finished，description 取该步 resultNote[:120]。
+    for idx, frame in enumerate(frames):
+        if frame["type"] != "assistant.effect":
+            continue
+        assert idx > 0
+        prev = frames[idx - 1]
+        assert prev["type"] == "tool.step_finished"
+        assert prev["message_id"] == frame["message_id"]
+        assert frame["payload"]["description"] == (
+            str(prev["payload"].get("resultNote") or "")[:120]
+        )
+
+    events = await _all_events(factory)
+    assert all(e.type != "assistant.effect" for e in events)
+    assert [e.session_seq for e in events] == list(range(1, len(events) + 1))
+    assert "assistant.effect" not in {e.type for e in events}
+    bus.close_all()
+
+
+def test_tool_effect_transient_navigate_focus_and_refresh(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _tool_effect_transient_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+        name="transient_tool_effect.db",
+    )
+
+
+async def _tool_effect_failure_scenario(factory, tmp_path, monkeypatch) -> None:
+    bus = reset_transient_bus()
+    await _seed_novel(factory, tmp_path)
+    receipt = await _submit(
+        factory,
+        "看不清的目标",
+        command_id="effect-failure-1",
+        thread="ch:og",
+    )
+    sid = receipt["session_id"]
+    sub = bus.subscribe(session_id=sid, maxsize=4096)
+    client = _TextClient(
+        [
+            _tool_action("navigate", {"target": "no_such_view"}),
+            _tool_action("point_page_field", {"field": "no_such_field"}),
+            _final("没找到。"),
+        ]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor())
+    records = await w.run_until_idle()
+    assert [r.status for r in records] == ["completed"]
+    frames = sub.drain(None)
+    assert not any(f["type"] == "assistant.effect" for f in frames)
+    finished = [
+        f for f in frames if f["type"] == "tool.step_finished"
+    ]
+    assert len(finished) == 2
+    assert all(f["payload"]["ok"] is False for f in finished)
+    bus.close_all()
+
+
+def test_failed_tool_step_does_not_publish_effect_transient(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _tool_effect_failure_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+        name="transient_tool_effect_failure.db",
+    )
+
+
+def _set_book_grant_allow_permission(monkeypatch) -> None:
+    from auth_local import service as auth_service
+
+    def _perm() -> dict:
+        return {
+            "allowed": True,
+            "tier": "max",
+            "is_member": True,
+            "expired": False,
+            "entitlement": {
+                "features": ["assistant-execute", "ai-plan"],
+                "limits": {"max_projects": None},
+            },
+        }
+
+    monkeypatch.setattr(auth_service, "check_permission", _perm)
+
+
+async def _write_effect_tool_no_duplicate_scenario(
+    factory, tmp_path, monkeypatch
+) -> None:
+    bus = reset_transient_bus()
+    from assistant import agent_scope_service as scope_service
+
+    await _seed_novel(factory, tmp_path)
+    async with factory() as db:
+        await scope_service.set_book_grant(
+            db,
+            user_id="u1",
+            novel_id="n1",
+            tier="allow_book",
+            now=_t(0.5),
+        )
+        await db.commit()
+    _set_book_grant_allow_permission(monkeypatch)
+    receipt = await _submit(
+        factory,
+        "改一下卷名",
+        command_id="effect-write-tool-1",
+        thread="vol",
+    )
+    sid = receipt["session_id"]
+    sub = bus.subscribe(session_id=sid, maxsize=4096)
+    called: list[str] = []
+
+    async def fake_run_tool(ctx, name, args):
+        called.append(name)
+        return ToolResult(ok=True, summary="已写入 vol-1：卷名")
+
+    fake_tool = Tool(
+        name="write_volume_fields",
+        kind="write",
+        description="假写卷字段",
+        effect_domain="volumes",
+        fn=fake_run_tool,
+    )
+    monkeypatch.setattr(
+        loop_mod,
+        "get_tool",
+        lambda n: fake_tool if n == "write_volume_fields" else None,
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+    monkeypatch.setattr(
+        exec_mod,
+        "get_tool",
+        lambda n: fake_tool if n == "write_volume_fields" else None,
+    )
+    client = _TextClient(
+        [
+            _tool_action(
+                "write_volume_fields",
+                {"ref": "vol-1", "fields": {"title": "新卷名"}},
+            ),
+            _final("改好了。"),
+        ]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor())
+    records = await w.run_until_idle()
+    assert [r.status for r in records] == ["completed"]
+    assert called == ["write_volume_fields"]
+    frames = sub.drain(None)
+    # durable write.effect 负责刷新；该工具不得再发 transient assistant.effect。
+    assert not any(f["type"] == "assistant.effect" for f in frames)
+    assert any(f["type"] == "tool.step_finished" for f in frames)
+    bus.close_all()
+
+
+def test_write_effect_tool_does_not_publish_duplicate_effect_transient(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _write_effect_tool_no_duplicate_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+        name="transient_tool_effect_write_no_dupe.db",
+    )

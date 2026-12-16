@@ -6,7 +6,9 @@ import {
   undoEffectCommandId,
   UNDO_EFFECT_CONFLICT_MESSAGE,
   UNDO_EFFECT_SUCCESS_MESSAGE,
+  writeEffectEntityLabel,
   writeEffectRefreshDomain,
+  writeEffectRefreshDomains,
 } from "./assistantSyncEffect";
 
 describe("4.4 undo_effect effect helpers", () => {
@@ -21,10 +23,23 @@ describe("4.4 undo_effect effect helpers", () => {
     expect(buildUndoEffectCommand("eff-1", null).payload).toEqual({ effect_id: "eff-1" });
   });
 
-  it("卷纲/知识 effect 映射到读模型刷新域", () => {
+  it("卷纲/章纲/设定/知识 effect 映射到读模型刷新域与中文标签", () => {
     expect(writeEffectRefreshDomain("volume")).toBe("volumes");
+    expect(writeEffectRefreshDomain("chapter")).toBe("chapters");
+    expect(writeEffectRefreshDomain("setting")).toBe("settings");
     expect(writeEffectRefreshDomain("kb_entry")).toBe("kb");
     expect(writeEffectRefreshDomain("unknown")).toBeNull();
+    expect(writeEffectRefreshDomains([
+      { entityType: "chapter" },
+      { entityType: "setting" },
+      { entityType: "setting" },
+      { entityType: "unknown" },
+    ])).toEqual(["chapters", "settings"]);
+    expect(writeEffectEntityLabel("volume")).toBe("卷纲");
+    expect(writeEffectEntityLabel("chapter")).toBe("章纲");
+    expect(writeEffectEntityLabel("setting")).toBe("设定");
+    expect(writeEffectEntityLabel("kb_entry")).toBe("知识条目");
+    expect(writeEffectEntityLabel("unknown")).toBe("unknown");
     expect(UNDO_EFFECT_SUCCESS_MESSAGE).toContain("字段已恢复为更新前的值");
   });
 

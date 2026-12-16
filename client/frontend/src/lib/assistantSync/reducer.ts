@@ -314,6 +314,36 @@ export interface TransientAttemptOverlay {
 
 export type SessionTransientSlot = Record<string, TransientAttemptOverlay>;
 
+/** c-agent-client-sync：assistant.effect 瞬态 UI 效果的只放内存记录。 */
+export interface AssistantUiEffect {
+  /** session/run/attempt/seq/type 复合身份：重复 dispatch 不重复触发。 */
+  id: string;
+  sessionId: string;
+  runId: string;
+  attemptId: string | null;
+  seq: number;
+  action: string;
+  domain: string;
+  target: string | null;
+  description: string | null;
+  createdAt: string;
+}
+
+/** 只保留最近一段 effect UI 信号；更老的可丢（只用于即时宿主动作，不落库）。 */
+export const UI_EFFECT_HISTORY_LIMIT = 64;
+
+export function uiEffectEntryId(
+  frame: Pick<TransientFrame, "session_id" | "run_id" | "attempt_id" | "seq" | "type">,
+): string {
+  return [
+    frame.session_id,
+    frame.run_id,
+    frame.attempt_id ?? "",
+    String(frame.seq),
+    frame.type,
+  ].join("\u0000");
+}
+
 export type RequiredTarget = "snapshot" | "overview";
 
 export interface RequiredSyncAction {
@@ -341,6 +371,8 @@ export interface AssistantSyncState {
   required: RequiredSyncAction | null;
   /** 暂态单独槽位：key=session_id → `${runId}:${attemptId ?? ""}` → overlay。 */
   transient: Record<string, SessionTransientSlot>;
+  /** assistant.effect 的 UI 宿主动作（仅内存，按 seq 排序，有界）。 */
+  uiEffects: AssistantUiEffect[];
   /** request_id（缺省 command_id）→ 最近一次命令收据（3.6 完整语义后续做）。 */
   receipts: Record<string, CommandReceipt>;
   /** 4.4：effect_id → 服务端写 effect（before/after/version/undoable/receipt）。 */
@@ -493,6 +525,7 @@ export function createEmptySyncState(): AssistantSyncState {
     interactions: {},
     required: null,
     transient: {},
+    uiEffects: [],
     receipts: {},
     writeEffects: {},
   };
@@ -2226,6 +2259,12 @@ function applyTransientFrame(
 ): AssistantSyncState {
   if (prev.required) return prev;
   const payload = asRecord(frame.payload);
+  const uiEffectId =
+    frame.type === "assistant.effect" ? uiEffectEntryId(frame) : null;
+  // 同一个瞬态 effect 可能被乱序/重复 dispatch（例如重连）；重复帧是完全 no-op。
+  if (uiEffectId && (prev.uiEffects ?? []).some((item) => item.id === uiEffectId)) {
+    return prev;
+  }
   const slot = prev.transient[frame.session_id] ?? {};
   const key = transientOverlayKey(frame.run_id, frame.attempt_id);
   const existing = slot[key];
@@ -2267,7 +2306,37 @@ function applyTransientFrame(
     }
   }
   const nextSlot: SessionTransientSlot = { ...slot, [key]: next };
-  return { ...prev, transient: { ...prev.transient, [frame.session_id]: nextSlot } };
+  const nextState: AssistantSyncState = {
+    ...prev,
+    transient: { ...prev.transient, [frame.session_id]: nextSlot },
+  };
+  if (frame.type !== "assistant.effect" || !uiEffectId) return nextState;
+
+  const action = typeof payload.action === "string" ? payload.action : "";
+  if (!action) return nextState;
+  const entry: AssistantUiEffect = {
+    id: uiEffectId,
+    sessionId: frame.session_id,
+    runId: frame.run_id,
+    attemptId: frame.attempt_id,
+    seq: frame.seq,
+    action,
+    domain: typeof payload.domain === "string" ? payload.domain : "",
+    target: typeof payload.target === "string" ? payload.target : null,
+    description:
+      typeof payload.description === "string" ? payload.description : null,
+    createdAt: frame.created_at,
+  };
+  const nextEffects = [...(prev.uiEffects ?? []), entry].sort(
+    (a, b) =>
+      a.seq - b.seq ||
+      a.createdAt.localeCompare(b.createdAt) ||
+      a.id.localeCompare(b.id),
+  );
+  return {
+    ...nextState,
+    uiEffects: nextEffects.slice(-UI_EFFECT_HISTORY_LIMIT),
+  };
 }
 
 function clearTransientForAttempt(

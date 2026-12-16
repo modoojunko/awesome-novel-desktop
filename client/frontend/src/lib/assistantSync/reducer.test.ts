@@ -46,6 +46,7 @@ import {
   selectTransientText,
   selectTransientThinking,
   syncReducer,
+  UI_EFFECT_HISTORY_LIMIT,
   type AssistantSyncState,
 } from "./reducer";
 
@@ -1741,5 +1742,86 @@ describe("4.4/4.5 write.effect / write.effect.undone 与 undo_effect 回执", ()
     }).state;
     expect(noEffect.writeEffects).toEqual({});
     expect(syncReducer(base, { type: "session_event", event: sessionEvent(8, "write.effect", { entity_type: "volume" }) }).state.writeEffects).toEqual({});
+  });
+});
+
+describe("assistant.effect 瞬态 UI 效果（client-sync）", () => {
+  function assistantEffectFrame(
+    seq: number,
+    payload: JsonObject,
+    extra: Partial<TransientFrame> = {},
+  ): TransientFrame {
+    return {
+      ...transientFrame("assistant.effect", seq, seq, ""),
+      phase: "tool",
+      payload,
+      ...extra,
+    };
+  }
+
+  it("记录 action/domain/target/description，按 seq 排序，不碰 durable 消息/游标", () => {
+    const before = freshSnapshotState();
+    const cursor = before.sessions["s-current"]!.cursor.session_seq;
+    const messages = before.sessions["s-current"]!.messages.length;
+    const f20 = assistantEffectFrame(20, {
+      action: "navigate",
+      domain: "ui",
+      target: "workbench:vol-1-ch-2:prose",
+      description: "去正文",
+    });
+    const once = syncReducer(before, { type: "transient", frame: f20 });
+    expect(once.state.uiEffects).toHaveLength(1);
+    expect(once.state.uiEffects[0]).toMatchObject({
+      seq: 20,
+      action: "navigate",
+      domain: "ui",
+      target: "workbench:vol-1-ch-2:prose",
+      description: "去正文",
+      sessionId: "s-current",
+      runId: "run-1",
+      attemptId: "att-1",
+    });
+    expect(once.state.sessions["s-current"]!.cursor.session_seq).toBe(cursor);
+    expect(once.state.sessions["s-current"]!.messages).toHaveLength(messages);
+
+    const f10 = assistantEffectFrame(10, {
+      action: "focus_field",
+      domain: "ui",
+      target: "world.power",
+    });
+    const sorted = syncReducer(once.state, { type: "transient", frame: f10 }).state;
+    expect(sorted.uiEffects.map((item) => item.seq)).toEqual([10, 20]);
+
+    // 同帧重复 dispatch 完全 no-op（同 reference、无重复效果）。
+    const duplicate = syncReducer(sorted, { type: "transient", frame: clone(f20) });
+    expect(duplicate.changed).toBe(false);
+    expect(duplicate.state).toBe(sorted);
+    expect(duplicate.state.uiEffects).toHaveLength(2);
+
+    // 非 ui 的 domain 也保留（host 自行忽略），但不会伪装成 durable message。
+    const refresh = assistantEffectFrame(21, {
+      action: "refresh",
+      domain: "chapters",
+    });
+    const next = syncReducer(sorted, { type: "transient", frame: refresh }).state;
+    expect(next.uiEffects.at(-1)).toMatchObject({
+      action: "refresh",
+      domain: "chapters",
+      target: null,
+      description: null,
+    });
+  });
+
+  it("只保留最近 cap 条 uiEffects（旧信号有界丢弃）", () => {
+    let state = freshSnapshotState();
+    for (let seq = 1; seq <= UI_EFFECT_HISTORY_LIMIT + 5; seq += 1) {
+      state = syncReducer(state, {
+        type: "transient",
+        frame: assistantEffectFrame(seq, { action: "refresh", domain: "ui" }),
+      }).state;
+    }
+    expect(state.uiEffects).toHaveLength(UI_EFFECT_HISTORY_LIMIT);
+    expect(state.uiEffects[0]!.seq).toBe(6);
+    expect(state.uiEffects.at(-1)!.seq).toBe(UI_EFFECT_HISTORY_LIMIT + 5);
   });
 });
