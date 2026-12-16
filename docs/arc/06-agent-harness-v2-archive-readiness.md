@@ -119,3 +119,9 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
 4. `adopt_artifact` 仍 deferred（产物卡在 v2 只读）。
 
 另：本轮删除了 `chatApi.ts` 中 3 个已无调用方的 legacy helper（`resetAssistantSession`、`loadWriterProfile`、`formatWan`）及对应旧单测。
+
+### 9.1 后续：parity 1–3 已补并重新默认开启
+
+- `14c7ac37`：`writeEffectRefreshDomain`/标签补 `chapter→chapters`、`setting→settings`；v2 `hostNotice` 本地 `role="alert"` 通知（`aui2-host-notice`，可关闭、不写 store/队列）；新 runtime 成功工具步在 `_on_step_end` 发 `assistant.effect` 瞬态帧（仅非 runtime write-effect 工具；`payload={action,domain,target?,description}`，不落库、不占 durable seq）；v2 reducer 新增 `uiEffects`（按 seq 排序、cap 64、重复帧 no-op），Aui2Dock 首次挂载只 seed 不重放、之后每个新帧调一次 `onEffect`。
+- `6d27bf33`：重新应用默认开启 v2（`assistantSyncV2 ?? env !== "0"`），旧 v1 行为测试显式 stub env=0；不设 env 全量 vitest `2692 passed / 1 skipped`，`tsc` 通过，隔离 e2e 46 passed。
+- 仍未补：`adopt_artifact` still deferred（v2 产物卡只读）。因此默认开启是在「产物采纳只读」前提下进行；若产品要求 v2 默认可采纳产物，需先实现该命令。
