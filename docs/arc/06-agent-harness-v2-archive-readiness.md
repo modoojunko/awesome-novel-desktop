@@ -108,3 +108,14 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
 新增 `docs/design-c/drafts/ai-novel-c端-写作助手对话-状态原型.md`，把 1.2 要覆盖的状态/文案收成状态目录：队列四态与继续（固定文案、逐条/批量、暂停继承、队列满）、审批 `superseded` 旧卡只读与新卡追加、记忆确认/敏感画像提案六态（含修改后确认）、计划卡终态与「重新发起」、历史会话只读/继续/清空、非阻塞覆盖提示两个动作、账号清理页 vs 普通登录过期。ADJUSTMENTS 的「与原型关系」已指向该文档。
 
 **它只是文档，不是可交互 HTML 原型**：仓内没有助手对话框 HTML 原型，也未补截图/真机走查。`c-agent-client-sync` 1.2 仍需 lead 决定是否接受「状态文档」作为本轮证明；按任务字面（更新原型 + 截图对照）**1.2 仍不应勾**。
+
+## 9. v2 默认开启尝试与撤回（parity 缺口记录）
+
+曾把 `Aui2Dock` 的 v2 同步默认从 off 切为 on（`f6e08752`，前后端 CI 双绿、全量 vitest 2690 passed、隔离 e2e 46 passed），随后按共享卡面/宿主回调审计发现 v2 对旧路径的缺口，已 `git revert f6e08752`（`dd52d53a`）恢复 opt-in（`assistantSyncV2` prop / `VITE_ASSISTANT_SYNC_V2=1`）。切默认前需先补：
+
+1. `writeEffectRefreshDomain`（`client/frontend/src/lib/assistantSync/assistantSyncEffect.ts`）只映射 `volume` / `kb_entry`；`chapter` / `setting` 的写 effect 已产出但不触发 `onEffects` 按域刷新。
+2. 新 runtime 的 `AgentLoopExecutor` 未发出 `navigate` / `point_page_field` 的 `effect` 事件（仅旧 router 的 `_consume` 产出，v2 前端也未消费），v2 下这两个工具导航/聚焦静默失效。
+3. `hostNotice`（正文生成失败回灌 dock 错误卡）在 v2 分支 `if (syncV2Enabled) return`，v2 无对等呈现。
+4. `adopt_artifact` 仍 deferred（产物卡在 v2 只读）。
+
+另：本轮删除了 `chatApi.ts` 中 3 个已无调用方的 legacy helper（`resetAssistantSession`、`loadWriterProfile`、`formatWan`）及对应旧单测。
