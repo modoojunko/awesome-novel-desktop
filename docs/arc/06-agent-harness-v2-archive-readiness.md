@@ -140,3 +140,15 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
 - 决策档案已切 SQLite：`book_decisions` 唯一运行时存储（含 `disabled_at`）；旧 `decisions/*.jsonl` 仅由启动迁移读取并幂等导入，成功后改名为 `.jsonl.migrated`；`main.py` 的 `migrate_book_decisions()` 调用现走新迁移（`assistant/decision_migration.py`）。因此 runtime 1.2/4.1 中「decisions JSONL 运行时读写」部分已完成；剩余的旧 `assistant_sessions/assistant_messages`/`session_store` JSONL 仍在旧 router 回退路径中。
 - v2 同步默认开启（`assistantSyncV2 ?? env !== "0"`，`6d27bf33`）；v2 parity 缺口 1–3 已补（`14c7ac37`）；`adopt_artifact` 仍 deferred（runtime 1.4 / client-sync 2.3/4.3 的唯一阻塞）。
 - 最新 CI（`6d27bf33`）：前端 `check` pass（5m55s），后端 `test` pass（16m7s）；`git status` 干净。
+
+## 11. 旧 v1 运行时整体退役后状态（最终快照）
+
+- 后端退役 `1c21bb06`：`assistant/router.py` 2019→433 行；删除旧 v1 对话端点（`/chat`、`/stop`、`/session`、`/session/reset`、`/approve`、`/permission-tier`、`/undo`、`/messages/{card_id}/adopt`）、`session_store.py`、旧 `write_log` 撤销源、旧 `write_gate`、旧 `compact`/`boundary_index`/`AgentLoop.auto_compact`；保留 `/capabilities`、persona/profile/memory/writing-context/diagnostics 与只读迁移读取。相关旧测试文件删除/改写。本地全量后端 `pytest tests/ -q --timeout=30 -m 'not perf'`：**4289 passed / 322 skipped / 2 deselected**；ruff 通过。
+- 前端退役 `e347ee7f` + `adb7e048`：删除 `Aui2Dock` 旧 SSE/mirror/stop/approveGate/旧协议翻译/旧产物采纳回调/旧 `chatApi` 函数/旧 flag（`assistantSyncV2`、`VITE_ASSISTANT_SYNC_V2`）与旧测试；清理 7 个表单的旧 fields-target 可见写回注册与 dead handle。**v2 是唯一且默认路径**。前端全量 vitest：`2578 passed / 1 skipped`（217 files）；`tsc --noEmit`、`design:lint` 通过；隔离 e2e（重建最新后端镜像 + env 脚本自动重启后）`46 passed`。
+- 已生效默认：`Aui2Dock` 只走 v2（无回退开关）。重启后旧数据只读迁移（`agent_importer`、`migrate_book_decisions`）保留。
+- 任务快照：runtime `39/40`（剩 1.4 `adopt_artifact`）；client-sync `32/37`（剩 1.2、2.3、4.1、4.3、5.3）；context `16/16`；policy `21/21`；kb-memory `21/22`（剩 4.1）。
+- 剩余具体项：
+  1. `adopt_artifact` 仍 deferred：new runtime 只持久化 plan_snapshot（read_only）与导入历史 artifact；`tool.artifact`（text/report/pick）不落 `agent_artifacts`，v2 产物卡只读。阻塞 runtime 1.4、client-sync 2.3/4.3。
+  2. 前端 `useAssistantFieldFill.applyPatchVisible→runApply→saveFields` 仍被三个面板动作使用（文风 KB 采纳、章纲「补缺失」、简介 AI 卡采纳）→ client-sync 4.1/5.3 不整项勾。
+  3. client-sync 1.2、kb-memory 4.1 的可交互 HTML 原型未做（仅有状态文档与设计评审/截图）。
+- CI（`adb7e048`）：前端 `check` 通过（4m30s），后端 `test` 见 `gh pr checks 1214`（pending→pass 以 CI 为准）。

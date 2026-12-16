@@ -2,7 +2,8 @@
 
 > 日期：2026-12-16（工作树 `c-agent-harness-v2`）。
 > 范围：`client/frontend/src` 的助手对话前端契约，及其在 `assistant-chat-ui` / `assistant-visible-write` / `assistant-effects` / `writing-assistant` 主规格中的对应条款；后端与规格只在判断契约归属时引用。
-> 结论先行：新同步契约（store + reducer + session/scope 游标 + 服务端命令）已在 `assistantSyncV2` 开关后落地；开关**默认关闭**（`Aui2Dock.tsx` 的 `assistantSyncV2 ?? import.meta.env.VITE_ASSISTANT_SYNC_V2 === "1"`，见 `Aui2Dock.tsx:2452-2453`），旧路径仍作为回退保留。因此下面多数条目是「**v2 已改写、旧路径仍留**」，不能写成已删除；删旧路径属于 4.1 / 5.3，尚未完成。`3.4` 的产物 `adopt_artifact` 仍未接入（`chatAdapter.test.ts:1353` 明示 artifacts 在 3.4 下冻结）。
+> 结论先行（2026-12-16 晚更新）：**旧 v1 对话运行时已整体删除**——后端 `1c21bb06` 删除旧 `/chat`、`/stop`、`/session`、`/approve`、`/permission-tier`、`/undo`、`/messages/{id}/adopt`、`session_store` JSONL、旧 `write_gate`/旧 compact，前端 `e347ee7f` 删除 `Aui2Dock` 旧 SSE/mirror/旧协议/旧 chatApi/旧 flag（v2 现为**唯一且默认**路径），`adb7e048` 清理旧 fields-target 可见写回注册。以下「清单」是退役前快照，其「旧路径保留」描述已过期，保留作历史对照。
+> **剩余**：`adopt_artifact` 仍 deferred（`3.4`/`2.3`/`4.3` 的产物采纳行）；`useAssistantFieldFill` 的 `applyPatchVisible→saveFields` 仍被三个面板 AI 动作使用（文风 KB 采纳、章纲补缺失、简介 AI 卡采纳）→ 4.1/5.3 不整项勾；1.2 原型见 design-c 状态文档（非可交互 HTML）。
 
 ## 状态记号
 
