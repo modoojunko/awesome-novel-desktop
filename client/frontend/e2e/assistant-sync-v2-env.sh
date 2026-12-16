@@ -65,6 +65,11 @@ up() {
     "$IMAGE" >/dev/null
   wait_for 30 "client-backend /docs" curl -s -m 2 -o /dev/null "http://127.0.0.1:$BACKEND_PORT/docs"
   wait_for 30 "client-backend config.json" test -f "$CLIENT_DATA_DIR/config.json"
+  # 首次启动后重启一次：Docker Desktop 卷上 fresh boot 的首轮偶发 disk I/O error /
+  # malformed（多次实测首跑 e2e 12 failed，restart 后 46 passed），启动迁移已完成后再跑
+  # 可避免测试把坏库写进后续用例。只重启隔离容器，不动共享栈。
+  docker restart "$CONTAINER" >/dev/null 2>&1 || true
+  wait_for 30 "client-backend /docs (after restart)" curl -s -m 2 -o /dev/null "http://127.0.0.1:$BACKEND_PORT/docs"
   echo "隔离 client-backend: 127.0.0.1:$BACKEND_PORT (数据: $CLIENT_DATA_DIR)"
 
   if curl -s -m 2 -o /dev/null "http://127.0.0.1:$VITE_PORT/"; then
