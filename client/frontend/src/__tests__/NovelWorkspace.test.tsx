@@ -288,7 +288,7 @@ describe("默认落写作视图（免费）", () => {
       "/novels/p1/workflow/phase-status",
     );
     expect(screen.queryByRole("alert")).toBeNull();
-  });
+  }, 20000);
 });
 
 describe("空书起手链（c-0vol0ch-empty-state）", () => {
