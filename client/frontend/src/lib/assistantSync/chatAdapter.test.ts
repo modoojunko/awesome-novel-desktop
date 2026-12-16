@@ -1390,6 +1390,53 @@ describe("3.4 授权卡服务端驱动选项", () => {
   });
 });
 
+
+  it("allowArtifactActions 只放行服务端 adoptable 产物卡；默认仍冻结其它卡片动作", () => {
+    const state = snapshotState();
+    const artifacts = state.sessions["s-current"]!.artifacts.map((artifact) =>
+      artifact.id === "art-draft"
+        ? { ...artifact, status: "draft", stale: true, adoptable: true }
+        : artifact,
+    );
+    const mutated: AssistantSyncState = {
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "s-current": { ...state.sessions["s-current"]!, artifacts },
+      },
+    };
+    const locked = buildChatSessionView(mutated, "s-current", {
+      projectId: "p1",
+      cardsReadOnly: true,
+    });
+    const lockedArtifact = findByCardCode(locked, "artifact")[0]!.card.data as {
+      readOnly: boolean;
+      adoptable: boolean;
+      stale: boolean;
+    };
+    expect(lockedArtifact.readOnly).toBe(true);
+    expect(lockedArtifact.adoptable).toBe(true);
+    expect(lockedArtifact.stale).toBe(true);
+
+    const open = buildChatSessionView(mutated, "s-current", {
+      projectId: "p1",
+      cardsReadOnly: true,
+      allowArtifactActions: true,
+    });
+    const openArtifact = findByCardCode(open, "artifact")[0]!.card.data as {
+      readOnly: boolean;
+      adoptable: boolean;
+      stale: boolean;
+    };
+    expect(openArtifact.readOnly).toBe(false);
+    expect(openArtifact.adoptable).toBe(true);
+    expect(openArtifact.stale).toBe(true);
+    // 其它卡片动作开关没有被连带放开（gate 仍只读）。
+    for (const gate of findByCardCode(open, "gate")) {
+      expect((gate.card.data as { readOnly?: boolean }).readOnly).toBe(true);
+    }
+  });
+
 describe("4.4 写 effect 回执卡（receipt_message_id 绑定 + undoable 门）", () => {
   function withWriteReceipt(): AssistantSyncState {
     const response = clone(fixture.thread_snapshot);

@@ -81,6 +81,17 @@ import {
   type UndoEffectFailure,
 } from "@/lib/assistantSync/assistantSyncEffect";
 import {
+  ARTIFACT_ADOPT_ALREADY_COPY,
+  ARTIFACT_ADOPT_CONFLICT_COPY,
+  ARTIFACT_ADOPT_NOT_ADOPTABLE_COPY,
+  ARTIFACT_ADOPT_NOT_FOUND_COPY,
+  ARTIFACT_ADOPT_VERSION_HINT,
+  artifactAdoptNotice,
+  artifactAdoptResult,
+  buildAdoptArtifactCommand,
+  classifyArtifactAdoptFailure,
+} from "@/lib/assistantSync/assistantSyncArtifact";
+import {
   loadPersistedWriteEffects,
   savePersistedWriteEffects,
 } from "@/lib/assistantSync/assistantSyncEffectStorage";
@@ -344,13 +355,22 @@ type ArtifactCardViewData = ArtifactCardData & {
   targetVersion?: number | string | null;
   adoptedAt?: string | null;
   origin?: string | null;
+  adoptable?: boolean;
 };
 
 function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   const { data } = props;
+  const ctx = useContext(DockCtx);
+  const [adoptBusy, setAdoptBusy] = useState(false);
+  const [adoptNotice, setAdoptNotice] = useState<string | null>(null);
+  const [adoptError, setAdoptError] = useState<string | null>(null);
   const readOnly = data.readOnly === true;
   const payload = (data.payload ?? {}) as Record<string, unknown>;
   const status = data.status ?? "draft";
+  // 只认服务端计算的 adoptable（draft + 可写世界草案形状）且当前会话可操作；
+  // 本地不根据 payload/版本推算能否采纳或已采纳。
+  const canAdopt =
+    !readOnly && data.adoptable === true && status === "draft";
   const isCharacterDraft = payload.character_draft != null;
   const introCandidates = Array.isArray(payload.candidates)
     ? (payload.candidates as IntroCandidate[]).filter((c) => c && typeof c === "object")
@@ -362,6 +382,53 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
     introCandidates.length > 0;
   const [introPick, setIntroPick] = useState(0);
   const isProsePlan = data.kind === "prose_plan";
+  const adopt = async () => {
+    if (!canAdopt || adoptBusy) return;
+    setAdoptBusy(true);
+    setAdoptError(null);
+    setAdoptNotice(null);
+    try {
+      if (!ctx?.postCommand) {
+        throw new Error("命令入口尚未就绪，请稍后重试。");
+      }
+      const artifactId = data.artifactId ?? data.cardId;
+      if (!artifactId) {
+        throw new Error("这张产物缺少卡片编号，无法采纳。");
+      }
+      const receipt = await ctx.postCommand(
+        buildAdoptArtifactCommand({
+          artifactId,
+          targetVersion: data.targetVersion,
+        }),
+      );
+      if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
+      // 不在本地翻 adopted/写业务：按服务端回执提示，最终状态由 refreshThread
+      // snapshot 与 write.effect / tool.artifact 事件共同收敛。
+      setAdoptNotice(artifactAdoptNotice(artifactAdoptResult(receipt)));
+    } catch (e) {
+      const failure = classifyArtifactAdoptFailure(e);
+      if (failure === "already_adopted") {
+        setAdoptNotice(ARTIFACT_ADOPT_ALREADY_COPY);
+      } else if (failure === "not_adoptable") {
+        setAdoptNotice(ARTIFACT_ADOPT_NOT_ADOPTABLE_COPY);
+      } else if (failure === "not_found") {
+        setAdoptNotice(ARTIFACT_ADOPT_NOT_FOUND_COPY);
+      } else if (failure === "conflict") {
+        setAdoptError(ARTIFACT_ADOPT_CONFLICT_COPY);
+      } else {
+        setAdoptError(
+          (e as Error)?.message || "采纳没有完成，请稍后重试。",
+        );
+      }
+    } finally {
+      try {
+        await ctx?.refreshThread?.();
+      } catch {
+        /* 刷新失败不覆盖已显示的服务端结果；follow/重连继续收敛 */
+      }
+      setAdoptBusy(false);
+    }
+  };
   return (
     <div
       className="cd-card"
@@ -370,6 +437,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
       data-status={data.serverStatus ?? status}
       data-adopted={data.adopted === true ? "true" : undefined}
       data-stale={data.stale === true ? "true" : undefined}
+      data-adoptable={data.adoptable === true ? "true" : undefined}
     >
       <div className="cd-card-head">
         <b>{isProsePlan ? "正文方案" : "产物"}</b>
@@ -381,6 +449,11 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
         {status === "stale" && (
           <span className="cd-badge" data-testid="aui2-artifact-status" data-status="stale">
             旧版
+          </span>
+        )}
+        {status === "draft" && data.stale === true && (
+          <span className="cd-badge" data-testid="aui2-artifact-status" data-status="stale">
+            旧版 · 目标已更新
           </span>
         )}
       </div>
@@ -396,6 +469,44 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
       ) : (
         <CardBody kind={data.kind} payload={payload} />
       )}
+      {data.stale === true && (
+        <div
+          data-testid="aui2-artifact-version-hint"
+          style={{ fontSize: 12, color: "var(--muted)", padding: "0 10px 6px" }}
+        >
+          {canAdopt ? ARTIFACT_ADOPT_VERSION_HINT : "旧版（服务端状态）。这张产物只作历史参考。"}
+        </div>
+      )}
+      {canAdopt && (
+        <div style={{ padding: "0 10px 8px" }}>
+          <button
+            type="button"
+            className="cd-expand-btn"
+            data-testid="chat-adopt"
+            disabled={adoptBusy}
+            onClick={() => void adopt()}
+          >
+            {adoptBusy ? "采纳中…" : "采纳 · 写入"}
+          </button>
+        </div>
+      )}
+      {adoptNotice && (
+        <div
+          data-testid="aui2-artifact-notice"
+          style={{ fontSize: 12, color: "var(--muted)", padding: "0 10px 8px" }}
+        >
+          {adoptNotice}
+        </div>
+      )}
+      {adoptError && (
+        <div
+          role="alert"
+          data-testid="aui2-artifact-error"
+          style={{ fontSize: 12, color: "var(--danger, #c0392b)", padding: "0 10px 8px" }}
+        >
+          {adoptError}
+        </div>
+      )}
       {readOnly && typeof data.serverStatus === "string" && (
         <div
           data-testid="aui2-artifact-readonly-note"
@@ -404,8 +515,8 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
           {status === "adopted"
             ? "已采纳（服务端状态）。"
             : status === "stale"
-              ? "旧版（服务端状态）。产物采纳命令暂未开放；不会写入作品。"
-              : "产物采纳命令暂未开放；不会写入作品。"}
+              ? "旧版（服务端状态）。这张产物只作历史参考，不会写入作品。"
+              : "这张产物只作回看参考，不会写入作品。"}
         </div>
       )}
     </div>
@@ -1800,6 +1911,7 @@ export function Aui2Dock({
       allowInteractionActions: true,
       allowApprovalActions: true,
       allowEffectActions: true,
+      allowArtifactActions: true,
     },
   );
   const syncView = syncSessionView.view;

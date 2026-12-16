@@ -22,9 +22,9 @@
     ``replayed=true``，不重复副作用；不同用户/类型/载荷 → 409
     ``command_conflict``。已占位未完成/写锁竞争 → 409
     ``command_in_progress``（``retryable=true``，用同一 id 重试）。
-  - 未实现能力（``adopt_artifact``）→ 409 ``deferred``，不写
-    任何业务行/命令占位，绝不伪造成功。``/compact`` 已接真实压缩：空闲线程
-    执行并落 durable compaction/用量，命令与回执不进消息历史。
+  - ``adopt_artifact`` 已接真实 artifact/write-effect 服务：同命令写世界设定 +
+    effect + adopted 状态 + 事件；失败/不存在的产物不伪造成功。``/compact`` 已接
+    真实压缩：空闲线程执行并落 durable compaction/用量，命令与回执不进消息历史。
 - ``GET /api/assistant/v2/commands/{command_id}``
   读取本人已落库的原接受收据（不是重新执行）；进行中占位 → 409
   ``command_in_progress``；不存在/非本人 → 404。

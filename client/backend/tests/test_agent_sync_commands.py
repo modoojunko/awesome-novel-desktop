@@ -26,6 +26,7 @@ import main as main_module
 import models  # noqa: F401 — 注册 Base.metadata 全部表
 from assistant import agent_account_service as account_service
 from assistant import agent_approval_service as approval
+from assistant import agent_artifact_service as artifact_service
 from assistant import agent_interaction_service as interaction
 from assistant import agent_queue_service as queue
 from assistant import agent_repository as repo
@@ -44,6 +45,7 @@ from models.agent_runtime import (
     AgentRun,
 )
 from models.project import Novel
+from models.project_setting import ProjectSetting
 from models.volume import Volume
 
 SYNC_PREFIX = "/api/assistant/v2"
@@ -892,7 +894,7 @@ def test_command_http_validation_error_mapping_auth_and_cross_user(env):
     assert main_module.assistant_sync_router.prefix == SYNC_PREFIX
 
 
-def test_deferred_commands_http_reject_without_side_effects(env):
+def test_missing_adopt_artifact_http_404_without_side_effects(env):
     _run(_seed_novel(env.factory))
     before_counts = {}
 
@@ -914,15 +916,12 @@ def test_deferred_commands_http_reject_without_side_effects(env):
             "command_type": "adopt_artifact",
             "payload": {"artifact_id": "artifact-1"},
         },
-        expected=409,
+        expected=404,
     ).json()
     assert adopt["ok"] is False
-    assert adopt["code"] == "deferred"
+    assert adopt["code"] == "artifact_not_found"
     assert adopt["retryable"] is False
-    assert adopt["details"]["deferred"] is True
-    assert adopt["details"]["command_type"] == "adopt_artifact"
-    assert adopt["details"]["reason"] == "artifact_adoption_service_not_implemented"
-    assert adopt["details"]["dependencies"]
+    assert "deferred" not in adopt["details"]
 
     compact = _post(
         env,
@@ -955,7 +954,8 @@ def test_deferred_commands_http_reject_without_side_effects(env):
     assert replay["replayed"] is True
     assert replay["result"] == compact["result"]
     assert _run(_snapshot_counts()) == after_compact_counts
-    # adopt_artifact 仍是 deferred，失败不落命令占位，同一 command id 可重试。
+    # 不存在的 artifact 在命令占位前就 404，失败不落命令占位，同一 command id
+    # 可在目标存在后重试（artifact 采纳成功用例见 test_agent_adopt_artifact.py）。
     retry = _post(
         env,
         {
@@ -964,10 +964,142 @@ def test_deferred_commands_http_reject_without_side_effects(env):
             "command_type": "adopt_artifact",
             "payload": {"artifact_id": "artifact-1"},
         },
+        expected=404,
+    ).json()
+    assert retry["code"] == "artifact_not_found"
+    assert _run(_snapshot_counts()) == after_compact_counts
+
+
+def test_adopt_artifact_http_writes_effect_adopts_and_is_idempotent(env):
+    _run(_seed_novel(env.factory))
+
+    async def _seed() -> str:
+        async with env.factory() as db:
+            db.add(
+                ProjectSetting(
+                    root_path="/tmp/book-n1-u1",
+                    key="world",
+                    content=json.dumps(
+                        {
+                            "no_power": False,
+                            "stage": "旧舞台",
+                            "power": "",
+                            "cost": "",
+                            "history": [],
+                            "factions": [],
+                            "constraints": [],
+                            "extra": [],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    version=1,
+                )
+            )
+            session = await repo.create_session(
+                db,
+                user_id="u1",
+                novel_id="n1",
+                thread_key="tab",
+                make_current=True,
+                now=_t(0),
+            )
+            run = await repo.create_run(
+                db,
+                user_id="u1",
+                novel_id="n1",
+                thread_key="tab",
+                session_id=session.id,
+                now=_t(0),
+            )
+            artifact = await artifact_service.upsert_tool_artifact(
+                db,
+                session_id=session.id,
+                novel_id="n1",
+                run_id=run.id,
+                card_id="step-1",
+                kind="text",
+                payload={
+                    "topic": "世界舞台",
+                    "draft": "新舞台内容",
+                    "origin": "divergent",
+                    "value": None,
+                    "shape": "text",
+                },
+                now=_t(1),
+            )
+            await db.commit()
+            return artifact.id
+
+    artifact_id = _run(_seed())
+    body = {
+        "command_id": "cmd-adopt-http-1",
+        "request_id": "req-adopt-http-1",
+        "command_type": "adopt_artifact",
+        "payload": {
+            "artifact_id": artifact_id,
+            "expected_target_version": "1",
+        },
+    }
+    accepted = _post(env, body).json()
+    assert accepted["ok"] is True
+    assert accepted["type"] == "adopt_artifact"
+    assert accepted["replayed"] is False
+    result = accepted["result"]
+    assert result["outcome"] == "adopted"
+    assert result["applied"] is True
+    assert result["artifact_id"] == artifact_id
+    assert result["artifact_status"] == "adopted"
+    assert result["version_changed"] is False
+    assert result["field_path"] == "world.stage"
+    assert result["version_before"] == 1 and result["version_after"] == 2
+    effect_id = result["effect_id"]
+    assert effect_id == result["effects"][0]["id"]
+    assert result["effects"][0]["undoable"] is True
+
+    # 同 command id 重放原结果；GET 回执也是同一结果，不重复写业务/effect。
+    replay = _post(env, body).json()
+    assert replay["replayed"] is True
+    assert replay["result"] == result
+    fetched = _command_receipt(env, "cmd-adopt-http-1")
+    assert fetched["result"] == result
+
+    # 新 command id 再采纳同一张已 adopted 卡：409 + 可刷新 code，不写成功。
+    conflict = _post(
+        env,
+        {
+            "command_id": "cmd-adopt-http-2",
+            "command_type": "adopt_artifact",
+            "payload": {"artifact_id": artifact_id},
+        },
         expected=409,
     ).json()
-    assert retry["code"] == "deferred"
-    assert _run(_snapshot_counts()) == after_compact_counts
+    assert conflict["ok"] is False
+    assert conflict["code"] == "artifact_already_adopted"
+    assert conflict["details"]["artifact_id"] == artifact_id
+
+    # 写 effect 可从同一条命令链撤销（版本保护）。
+    undo = _post(
+        env,
+        {
+            "command_id": "cmd-undo-adopt-http",
+            "command_type": "undo_effect",
+            "payload": {"effect_id": effect_id, "expected_version": 2},
+        },
+    ).json()
+    assert undo["ok"] is True
+    assert undo["result"]["outcome"] == "undone"
+
+    async def _check() -> None:
+        async with env.factory() as db:
+            setting = await db.get(
+                ProjectSetting, ("/tmp/book-n1-u1", "world")
+            )
+            assert setting.version == 3
+            assert json.loads(setting.content)["stage"] == "旧舞台"
+            artifact = await db.get(AgentArtifact, artifact_id)
+            assert artifact.status == "adopted"
+
+    _run(_check())
 
 
 # ── 3. 队列编辑/移除/继续与 cancel_run ───────────────────────────────

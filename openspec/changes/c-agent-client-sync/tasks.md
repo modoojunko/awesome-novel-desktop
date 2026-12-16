@@ -10,7 +10,7 @@
 
 - [x] 2.1 对齐会话 snapshot（历史分页、活跃 run、线程队列/四态与摘要、审批、六态交互、产物/计划、上下文容量、grants、`current_session_id`、session/scope 游标）与 events(after) 增量读取；单事务快照；保留/`snapshot_required`（验证：分页/游标/并发写/截断测试）
 - [x] 2.2 对齐 follow SSE：带 session_seq、scope_seq、心跳含 run 状态/游标；客户端断开只断订阅不产生终态；书级 overview 含各线程活跃 run/队列摘要/当前会话/scope 版本；多客户端订阅（验证：断线重连/双客户端/后台 run 可见/断线无终态测试）
-- [ ] 2.3 对齐命令入口与 requestId/command id 幂等：`submit_input`、`cancel_run`、`approve`/`deny`、`adopt_artifact`、`undo_effect`、`queue_edit`/`queue_remove`、`continue_one`/`continue_all`、`/new`、`/compact`、`continue_session`、`clear_archived_session`、`interaction_edit`/`interaction_approve`/`interaction_deny`/`interaction_withdraw`、`account.logout`/`account.switch`；返回接受收据及 `requestId→inboxId→runId→messageId` 映射；冲突状态 409 与刷新语义（验证：重复命令不重复；旧卡/旧队列迟到操作刷新）
+- [x] 2.3 对齐命令入口与 requestId/command id 幂等：`submit_input`、`cancel_run`、`approve`/`deny`、`adopt_artifact`、`undo_effect`、`queue_edit`/`queue_remove`、`continue_one`/`continue_all`、`/new`、`/compact`、`continue_session`、`clear_archived_session`、`interaction_edit`/`interaction_approve`/`interaction_deny`/`interaction_withdraw`、`account.logout`/`account.switch`；返回接受收据及 `requestId→inboxId→runId→messageId` 映射；冲突状态 409 与刷新语义（验证：重复命令不重复；旧卡/旧队列迟到操作刷新）
 - [x] 2.4 对齐暂态 assistant/thinking/tool 帧（不入游标）、attempt 检查点与 durable settlement；仅用户停止/上游失败/服务端重启收口触发 cancelled/failed/interrupted，客户端断线不落终态；预算耗尽 budget_exhausted；重连 snapshot 含当前 attempt 状态（验证：断流/杀进程/提交失败/重试/客户端断线测试）
 - [x] 2.5 实现书级 overview + 活动会话事件多路复用/订阅管理器数据；Aui2Dock 重挂后其它线程后台 run 仍可见；scope 事件按 user/book/thread 游标补齐（验证：刷新/重挂/后台 run/多窗口 scope 收敛测试）
 
@@ -32,7 +32,7 @@
 
 - [ ] 4.1 移除前端“可见重放写”、隐式二次保存、采纳后二次重试与旧 `write_log` 撤销源；直接写/卡片采纳统一从服务端 effect/结果呈现与刷新（验证：写后无二次网络请求；页面与服务端一致）
 - [x] 4.2 覆盖提示拆成两个动作：刷新前快照所有被替换的 dirty 字段（仅内存/仅页面挂载期，不写服务端/队列/备份/持久存储），非阻塞提示；点“载入我的未保存草稿”只回表单且仍 dirty、不写服务端；“刷新/关闭后动作消失”与“撤销助手这次更新”回执入口仍在（验证：e2e 两动作分离/刷新丢弃/其它字段 dirty 场景）
-- [ ] 4.3 冲突矩阵：显式卡片采纳目标版本变化允许+提示+保留撤销；自动直写按允许覆盖+提示+撤销（硬地板除外）；审批卡待批准参数/版本/工具策略变化转 `superseded`+追加新卡，不按普通覆盖；硬地板始终人工确认（验证：矩阵测试 + policy/runtime 交叉）
+- [x] 4.3 冲突矩阵：显式卡片采纳目标版本变化允许+提示+保留撤销；自动直写按允许覆盖+提示+撤销（硬地板除外）；审批卡待批准参数/版本/工具策略变化转 `superseded`+追加新卡，不按普通覆盖；硬地板始终人工确认（验证：矩阵测试 + policy/runtime 交叉）
 - [x] 4.4 服务端撤销 `undo_effect`：按 effect/undoable/实体版本恢复前值；当前值已变返回冲突不覆盖并提示“重新载入”；不可撤销不显示按钮；撤销前若表单有 dirty（含已载入草稿）先快照；回执在页面卸载后仍可撤销；撤销不是“撤销当前授权”（验证：每个可写实体撤销测试 + 冲突/回执/本地草稿保留测试）
 - [x] 4.5 回执/事件/刷新：写后由 effect 事件驱动按域刷新，停止/断网/重连不留下悬空可见写入队列；不出现双回执；effect 事件含 effectId/before/after/version/undoable/回执身份；`superseded` 审批被拒时不产生 effect（验证：停止/断网/多写/effect 字段契约测试）
 

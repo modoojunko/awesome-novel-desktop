@@ -685,7 +685,7 @@ async def _no_plan_resume_commands_scenario(factory, tmp_path, monkeypatch):
         rejected += 1
     assert rejected == len(names)
 
-    # 唯一允许 artifact_id 的 adopt_artifact 也不能用旧 plan 快照（deferred，
+    # 唯一允许 artifact_id 的 adopt_artifact 也不能用旧 plan 快照（只读卡，
     # 不采纳、不写回执/业务行，更不创建 run）。
     with pytest.raises(repo.AgentRepositoryError):
         async with factory() as db:
@@ -697,7 +697,7 @@ async def _no_plan_resume_commands_scenario(factory, tmp_path, monkeypatch):
                 payload={"artifact_id": artifact_id},
                 now=_t(40),
             )
-    assert cmd.is_command_deferred("adopt_artifact") is True
+    assert cmd.is_command_deferred("adopt_artifact") is False
 
     # 全部被拒后状态零变化（无新 run/消息/命令/队列项/快照，旧快照未变）。
     assert await _count(factory, AgentRun) == runs_before

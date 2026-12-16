@@ -57,8 +57,9 @@ limits=None, receipt_request_id=None) -> CommandReceipt``
 - ``command_error_to_dict(exc)`` 把任意异常映射成可序列化、可展示的
   ``{"ok": False, "code", "message", ...}``；成功回执用
   ``CommandReceipt.to_dict()``。
-- 当前没有真实底层业务的能力登记为 **deferred**（``adopt_artifact``）：
-  payload 仍按规范校验；通过后抛 :class:`CommandDeferredError`（``code='deferred'``，
+- 内置命令均已接真实服务（``adopt_artifact`` 也已接 artifact/write-effect
+  服务）。仅保留 deferred 登记接口供后续 change 使用：deferred 命令 payload
+  仍按规范校验；通过后抛 :class:`CommandDeferredError`（``code='deferred'``，
   带 ``reason`` 与 ``dependencies``），**不写任何业务行**，占位也随回滚消失。
   未来实现者用 :func:`register_command_handler`（``replace=True``）替换；
   也可用 :func:`register_deferred_command` 为后续 change 声明新的 deferred
@@ -92,7 +93,7 @@ command_type                        payload                                     
 ``account.switch``                  ``reason="account_switch"`` (可省略)                         no
 ``account.cleanup``                 ``{}``                                                      no*
 ``account.cleanup_retry``           ``{}``                                                      no*
-``adopt_artifact``                  ``artifact_id, expected_target_version?``                   yes
+``adopt_artifact``                  ``artifact_id, expected_target_version?``                   no
 ``undo_effect``                     ``effect_id, expected_version?``                            no
 ``compact`` (别名 ``/compact``)     ``novel_id, thread_key``                                    no
 ==================================  ==========================================================  ====
@@ -140,12 +141,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_account_service as account_service
 from assistant import agent_approval_service as approval_service
+from assistant import agent_artifact_service as artifact_service
 from assistant import agent_book_cleanup_service as book_cleanup_service
 from assistant import agent_compaction_service as compaction_service
 from assistant import agent_interaction_service as interaction_service
 from assistant import agent_queue_service as queue_service
 from assistant import agent_repository as repo
 from assistant import agent_scope_service as scope_service
+from assistant import agent_setting_effect_adapter as setting_effect_adapter
 from assistant import agent_write_effect_service as effect_service
 from assistant.agent_policy_snapshot import is_max_member
 from assistant.agent_repository import (
@@ -157,7 +160,12 @@ from assistant.agent_repository import (
     CommandConflictError as RepositoryCommandConflictError,
 )
 from assistant.agent_runtime_limits import DEFAULT_RUNTIME_LIMITS, RuntimeLimits
-from models.agent_runtime import AgentCommand, AgentMessage, AgentSession
+from models.agent_runtime import (
+    AgentArtifact,
+    AgentCommand,
+    AgentMessage,
+    AgentSession,
+)
 from models.project import Novel
 
 # ── 命令类型常量 ────────────────────────────────────────────────────
@@ -269,6 +277,12 @@ class CommandConflictError(RepositoryCommandConflictError):
     """同 command id 不同用户/类型/载荷/作用域（不执行第二个请求）。"""
 
     code = "command_conflict"
+
+
+class ArtifactNotFoundError(AgentNotFoundError):
+    """产物卡不存在或不属于当前用户（404，不泄漏他人记录）。"""
+
+    code = "artifact_not_found"
 
 
 class CommandRejectedError(repo.AgentConflictError):
@@ -919,6 +933,29 @@ async def _resolve_undo_effect(
         raise CommandRejectedError(
             str(exc), code=exc.code, details=exc.details
         ) from exc
+
+
+async def _resolve_adopt_artifact(
+    db: AsyncSession, args: Mapping[str, Any], user_id: str
+) -> dict[str, Any]:
+    artifact = await db.get(AgentArtifact, args["artifact_id"])
+    if artifact is None:
+        raise ArtifactNotFoundError("产物卡不存在或不属于当前用户。")
+    session = await repo.get_session(db, artifact.session_id, user_id=user_id)
+    if session is None or session.cleared_at is not None:
+        raise ArtifactNotFoundError("产物卡不存在或不属于当前用户。")
+    project = await db.get(Novel, session.novel_id)
+    if (
+        project is None
+        or project.user_id != user_id
+        or project.status == "deleted"
+    ):
+        raise ArtifactNotFoundError("产物卡不存在或不属于当前用户。")
+    return {
+        "novel_id": session.novel_id,
+        "thread_key": session.thread_key,
+        "session_id": session.id,
+    }
 
 
 async def _resolve_empty_scope(
@@ -1661,19 +1698,188 @@ async def _handle_account_cleanup(ctx: CommandContext) -> dict[str, Any]:
     return document
 
 
-# ── handler：deferred 能力（不伪造领域副作用）────────────────────────
+# ── handler：产物采纳 / undo effect（不伪造领域副作用）──────────────
 
 
-async def _handle_adopt_artifact_deferred(ctx: CommandContext) -> dict[str, Any]:
-    raise CommandDeferredError(
-        command_type=COMMAND_ADOPT_ARTIFACT,
-        reason="artifact_adoption_service_not_implemented",
-        dependencies=(
-            "artifact/write-effect service",
-            "c-agent-client-sync adoption/root write path",
-        ),
-        command_id=ctx.command_id,
+async def _handle_adopt_artifact(ctx: CommandContext) -> dict[str, Any]:
+    """显式采纳一张可写世界草案：业务写 + effect + adopted + 事件同一事务。
+
+    - 只允许持久 ``status='draft'`` 且形状可写（world.*）的产物卡；已 adopted /
+      read_only / 形状不对 → 409 明确拒绝，不写业务值。
+    - 目标版本已变化不拒绝：按当前版本写入，收据带 ``version_changed`` 提示；写
+      effect 的 version_before/version_after 仍由 adapter 记录，撤销沿用版本保护。
+    - 同 command id 重放由外层 ``agent_commands`` 幂等返回首次结果；不同命令 id
+      再次采纳同一张已 adopted 卡 → 409 ``artifact_already_adopted``（刷新语义）。
+    """
+    artifact_id = ctx.args["artifact_id"]
+    artifact = await ctx.db.get(AgentArtifact, artifact_id)
+    if artifact is None:
+        raise ArtifactNotFoundError("产物卡不存在或不属于当前用户。")
+    session = await repo.get_session(
+        ctx.db, artifact.session_id, user_id=ctx.user_id
     )
+    if session is None or session.cleared_at is not None:
+        raise ArtifactNotFoundError("产物卡不存在或不属于当前用户。")
+    if session.novel_id != ctx.novel_id:
+        raise ArtifactNotFoundError("产物卡不存在或不属于当前用户。")
+    payload = artifact_service.decode_payload(artifact.payload_json)
+    if artifact.status == artifact_service.ARTIFACT_STATUS_ADOPTED:
+        raise CommandRejectedError(
+            "这张产物已经采纳过了，请刷新卡片查看最新状态。",
+            code="artifact_already_adopted",
+            details={
+                "artifact_id": artifact.id,
+                "status": artifact.status,
+                "adopted_at": _iso(artifact.adopted_at),
+            },
+        )
+    target = artifact_service.classify_world_draft(artifact.kind, payload)
+    if artifact.status != artifact_service.ARTIFACT_STATUS_DRAFT or target is None:
+        raise CommandRejectedError(
+            "这张产物不能采纳：只有可写入的世界观草案支持采纳。",
+            code="artifact_not_adoptable",
+            details={
+                "artifact_id": artifact.id,
+                "status": artifact.status,
+                "kind": artifact.kind,
+            },
+        )
+    current_version = await setting_effect_adapter.setting_target_version(
+        ctx.db, novel_id=ctx.novel_id, stype="world", field=target.field
+    )
+    if current_version is None:
+        raise CommandRejectedError(
+            "这张产物的目标设定当前不可写，不能采纳。",
+            code="artifact_not_adoptable",
+            details={"artifact_id": artifact.id, "target_key": artifact.target_key},
+        )
+    expected = ctx.args.get("expected_target_version")
+    version_changed = bool(
+        (
+            artifact.target_version is not None
+            and str(current_version) != str(artifact.target_version)
+        )
+        or (expected is not None and str(current_version) != str(expected))
+    )
+    if not artifact.run_id:
+        raise CommandRejectedError(
+            "这张产物所属的运行已不可用，无法写入并保留撤销。",
+            code="artifact_run_unavailable",
+            details={"artifact_id": artifact.id},
+        )
+    run = await repo.get_run(ctx.db, artifact.run_id, user_id=ctx.user_id)
+    if (
+        run is None
+        or run.session_id != session.id
+        or run.novel_id != ctx.novel_id
+    ):
+        raise CommandRejectedError(
+            "这张产物所属的运行已不可用，无法写入并保留撤销。",
+            code="artifact_run_unavailable",
+            details={"artifact_id": artifact.id},
+        )
+
+    await _raise_if_fence_blocked(
+        ctx.db, user_id=ctx.user_id, novel_id=ctx.novel_id
+    )
+    try:
+        write_result = await setting_effect_adapter.write_settings_field_with_effect(
+            ctx.db,
+            run_id=artifact.run_id,
+            user_id=ctx.user_id,
+            stype="world",
+            field=target.field,
+            value=target.value,
+            tool_call_id=f"adopt:{artifact.id}",
+            emit_events=True,
+        )
+    except effect_service.WriteEffectError as exc:
+        raise CommandRejectedError(
+            str(exc), code=exc.code, details=exc.details
+        ) from exc
+
+    adopted_at = ctx.now or _utcnow()
+    # 条件更新 + 同事务：两个不同 command id 并发时只允许一个把 draft → adopted；
+    # 后到的那个在写锁释放后看到 status 已变，回滚自己的全部写入。
+    from sqlalchemy import update as sa_update
+
+    claimed = await ctx.db.execute(
+        sa_update(AgentArtifact)
+        .where(
+            AgentArtifact.id == artifact.id,
+            AgentArtifact.status == artifact_service.ARTIFACT_STATUS_DRAFT,
+        )
+        .values(
+            status=artifact_service.ARTIFACT_STATUS_ADOPTED,
+            adopted_at=adopted_at,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        raise CommandRejectedError(
+            "这张产物已经被其它请求处理，请刷新卡片查看最新状态。",
+            code="artifact_already_adopted",
+            details={"artifact_id": artifact.id},
+        )
+    artifact.status = artifact_service.ARTIFACT_STATUS_ADOPTED
+    artifact.adopted_at = adopted_at
+    await ctx.db.flush()
+
+    # 同事务事件：所有窗口按服务端 adopted 状态更新卡面（write.effect 已由
+    # adapter 发出，用同一 run 的会话事件流）。
+    event_body = artifact_service.artifact_event_payload(
+        artifact, stale=False, adoptable=False
+    )
+    await repo.append_event(
+        ctx.db,
+        session.id,
+        event_type="tool.artifact",
+        payload_json=event_body,
+        run_id=artifact.run_id,
+        user_id=ctx.user_id,
+    )
+
+    effects = list(write_result.get("effects") or [])
+    effect_ids = [
+        str(effect.get("id"))
+        for effect in effects
+        if isinstance(effect, Mapping) and effect.get("id")
+    ]
+    message = (
+        "这张产物生成后目标内容已有更新，已按当前版本写入；可在写回执中撤销。"
+        if version_changed
+        else "已写入设定并保存。"
+    )
+    document = dict(write_result)
+    document.update(
+        {
+            "outcome": "adopted",
+            "applied": True,
+            "artifact_id": artifact.id,
+            "artifact_status": artifact_service.ARTIFACT_STATUS_ADOPTED,
+            "adopted_at": _iso(adopted_at),
+            "target_key": artifact.target_key,
+            "target_version": artifact.target_version,
+            "current_target_version": str(current_version),
+            "version_changed": version_changed,
+            "stale": version_changed,
+            "changed": bool(write_result.get("changed")),
+            "effect_id": effect_ids[0] if effect_ids else None,
+            "effect_ids": effect_ids,
+            "artifact": {
+                "id": artifact.id,
+                "kind": artifact.kind,
+                "status": artifact_service.ARTIFACT_STATUS_ADOPTED,
+                "adopted_at": _iso(adopted_at),
+                "target_key": artifact.target_key,
+                "target_version": artifact.target_version,
+            },
+            "message": message,
+        }
+    )
+    if expected is not None:
+        document["expected_target_version"] = expected
+    return document
 
 
 async def _handle_undo_effect(ctx: CommandContext) -> dict[str, Any]:
@@ -2331,15 +2537,10 @@ def _register_builtin_commands() -> None:
         ),
         CommandSpec(
             command_type=COMMAND_ADOPT_ARTIFACT,
-            handler=_handle_adopt_artifact_deferred,
+            handler=_handle_adopt_artifact,
             normalize=_norm_adopt_artifact,
-            resolve_scope=_resolve_empty_scope,
-            description="采纳产物（deferred：无 artifact/write-effect 服务）",
-            deferred_reason="artifact_adoption_service_not_implemented",
-            dependencies=(
-                "artifact/write-effect service",
-                "c-agent-client-sync adoption/root write path",
-            ),
+            resolve_scope=_resolve_adopt_artifact,
+            description="采纳可写产物（服务端写设定 + effect + adopted + 事件）",
         ),
         CommandSpec(
             command_type=COMMAND_UNDO_EFFECT,

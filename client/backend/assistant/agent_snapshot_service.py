@@ -49,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_account_service as account_service
 from assistant import agent_approval_service as approval_service
+from assistant import agent_artifact_service as artifact_service
 from assistant import agent_context_source_service as context_source_service
 from assistant import agent_interaction_service as interaction_service
 from assistant import agent_repository as repo
@@ -322,7 +323,13 @@ def _message_to_dict(message: Any) -> dict[str, Any]:
     }
 
 
-def _artifact_to_dict(artifact: AgentArtifact) -> dict[str, Any]:
+def _artifact_to_dict(
+    artifact: AgentArtifact,
+    *,
+    stale: bool = False,
+    adoptable: bool = False,
+) -> dict[str, Any]:
+    """artifact 行 + 服务端计算的 stale/adoptable（不改持久 status）。"""
     return {
         "id": artifact.id,
         "session_id": artifact.session_id,
@@ -336,6 +343,8 @@ def _artifact_to_dict(artifact: AgentArtifact) -> dict[str, Any]:
         "adopted_at": _iso(artifact.adopted_at),
         "created_at": _iso(artifact.created_at),
         "origin": artifact.origin,
+        "stale": bool(stale),
+        "adoptable": bool(adoptable),
     }
 
 
@@ -690,8 +699,18 @@ async def _list_artifacts(
     )
     rows = list((await db.scalars(stmt)).all())
     has_more = len(rows) > limit
+    views: list[dict[str, Any]] = []
+    for row in rows[:limit]:
+        # stale/adoptable 是服务端读时计算（目标版本 vs 当前设定版本、形状是否
+        # 可写），snapshot 仍是只读查询；客户端不得自行推算。
+        stale, adoptable = await artifact_service.artifact_view_state(
+            db, novel_id=session.novel_id, artifact=row
+        )
+        views.append(
+            _artifact_to_dict(row, stale=stale, adoptable=adoptable)
+        )
     return (
-        [_artifact_to_dict(row) for row in rows[:limit]],
+        views,
         {"has_more": has_more, "limit": limit},
     )
 

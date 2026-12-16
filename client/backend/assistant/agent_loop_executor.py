@@ -99,6 +99,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_approval_hub as approval_hub
 from assistant import agent_approval_service as approval_service
+from assistant import agent_artifact_service as artifact_service
 from assistant import agent_compaction_service as compaction_service
 from assistant import agent_context_source_service as context_source_service
 from assistant import agent_repository as repo
@@ -1829,14 +1830,35 @@ class _RunLoopExecution:
                 await self.ctx.record_plan_snapshot(plan)
                 await self._emit(EVENT_ASSISTANT_PLAN, {"plan": plan})
         elif etype == "artifact":
-            await self._emit(
-                EVENT_TOOL_ARTIFACT,
-                {
-                    "cardId": event.get("cardId"),
-                    "kind": event.get("kind"),
-                    "payload": event.get("payload"),
-                },
-            )
+            card_id = event.get("cardId")
+            kind = event.get("kind")
+            card_payload = event.get("payload")
+            body: dict[str, Any] = {
+                "cardId": card_id,
+                "kind": kind,
+                "payload": card_payload,
+            }
+            # 1.4：工具产物也落 agent_artifacts（同一 run/step 幂等）；只有形状
+            # 可写的世界草案为 draft，其余持久化为 read_only。事件带服务端
+            # artifact id/status/target 字段，客户端无需自行推算 adopted/stale。
+            if (
+                isinstance(card_id, str)
+                and card_id
+                and isinstance(kind, str)
+                and kind
+            ):
+                artifact = await self.ctx.record_tool_artifact(
+                    card_id=card_id,
+                    kind=kind,
+                    payload=card_payload if isinstance(card_payload, Mapping) else {},
+                )
+                if artifact is not None:
+                    body.update(
+                        artifact_service.artifact_event_payload(
+                            artifact, card_id=card_id
+                        )
+                    )
+            await self._emit(EVENT_TOOL_ARTIFACT, body)
         elif etype == "error":
             message = str(event.get("message") or "模型调用失败")
             self._error_message = message

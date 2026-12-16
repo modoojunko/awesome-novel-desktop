@@ -423,6 +423,10 @@ export interface AgentArtifact {
   adopted_at: string | null;
   created_at: string | null;
   origin: string | null;
+  /** 服务端读时计算：目标版本已变化（仅 draft）。客户端不得自行推算。 */
+  stale?: boolean;
+  /** 服务端判断这张卡当前是否真的可采纳（draft + 可写形状）。 */
+  adoptable?: boolean;
   [key: string]: unknown;
 }
 

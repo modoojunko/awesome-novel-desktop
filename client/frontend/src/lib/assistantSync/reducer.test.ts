@@ -1620,6 +1620,69 @@ describe("3.4 授权卡按服务端事件更新", () => {
   });
 });
 
+describe("tool.artifact 持久 artifact 字段（1.4）", () => {
+  it("事件用 artifact_id 对齐 snapshot 主键并带服务端 status/adopted/target；重复合并去重", () => {
+    const base = freshSnapshotState();
+    const payload = {
+      artifact_id: "art-tool",
+      cardId: "run-0-1",
+      kind: "text",
+      payload: {
+        topic: "世界舞台",
+        draft: "新舞台内容",
+        origin: "divergent",
+        value: null,
+        shape: "text",
+      },
+      status: "draft",
+      adoptable: true,
+      stale: false,
+      target_key: "world.stage",
+      target_version: "2",
+      adopted_at: null,
+      origin: "runtime",
+      created_at: "2026-12-15T10:00:00",
+    };
+    const created = syncReducer(base, {
+      type: "session_event",
+      event: sessionEvent(8, "tool.artifact", payload, "run-0"),
+    }).state;
+    const session = selectSession(created, "s-current")!;
+    const artifact = session.artifacts.find((item) => item.id === "art-tool")!;
+    expect(artifact.id).toBe("art-tool");
+    expect(artifact.payload).toEqual(payload.payload);
+    expect(artifact.status).toBe("draft");
+    expect(artifact.adoptable).toBe(true);
+    expect(artifact.stale).toBe(false);
+    expect(artifact.target_key).toBe("world.stage");
+    expect(artifact.target_version).toBe("2");
+    expect(session.artifacts.some((item) => item.id === "run-0-1")).toBe(false);
+
+    const adopted = syncReducer(created, {
+      type: "session_event",
+      event: sessionEvent(
+        9,
+        "tool.artifact",
+        {
+          ...payload,
+          status: "adopted",
+          adoptable: false,
+          stale: false,
+          adopted_at: "2026-12-15T10:00:05",
+        },
+        "run-0",
+      ),
+    }).state;
+    const adoptedSession = selectSession(adopted, "s-current")!;
+    const same = adoptedSession.artifacts.filter((item) => item.id === "art-tool");
+    expect(same).toHaveLength(1);
+    expect(same[0]!.status).toBe("adopted");
+    expect(same[0]!.adoptable).toBe(false);
+    expect(same[0]!.adopted_at).toBe("2026-12-15T10:00:05");
+    expect(adoptedSession.artifacts).toHaveLength(session.artifacts.length);
+  });
+});
+
 describe("4.4/4.5 write.effect / write.effect.undone 与 undo_effect 回执", () => {
   function undoReceipt(result: Record<string, unknown>): CommandReceipt {
     return {

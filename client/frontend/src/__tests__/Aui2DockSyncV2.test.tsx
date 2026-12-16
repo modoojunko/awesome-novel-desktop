@@ -2702,12 +2702,12 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
     expect(syncRuntimeMock.refreshThread).toHaveBeenCalled();
   });
 
-  it("产物卡按服务端 adopted/stale 状态显示；adopt_artifact deferred → 不渲染可点采纳、不调旧 adopt 端点", async () => {
+  it("产物卡按服务端 adopted/stale/read_only 状态显示；不可采纳卡不渲染按钮", async () => {
     const staleStore = createAssistantSyncStore(
       createSyncStateFromThreadSnapshot(
         snapshotResponse((r) => {
           r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
-            a.id === "art-draft" ? { ...a, status: "stale" } : a,
+            a.id === "art-draft" ? { ...a, status: "stale", adoptable: false } : a,
           );
         }),
       ),
@@ -2720,26 +2720,196 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
     expect(screen.getByTestId("aui2-artifact-status").getAttribute("data-status")).toBe("stale");
     expect(screen.getByTestId("chat-card-draft").getAttribute("data-status")).toBe("stale");
     expect(screen.queryByTestId("chat-adopt")).toBeNull();
-    expect(screen.getByTestId("aui2-artifact-readonly-note").textContent).toContain("采纳命令暂未开放");
+    expect(screen.getByTestId("aui2-artifact-readonly-note").textContent).toContain("不会写入作品");
+    expect(screen.getByTestId("aui2-artifact-readonly-note").textContent).not.toContain("暂未开放");
     first.unmount();
+
+    const readonlyStore = createAssistantSyncStore(
+      createSyncStateFromThreadSnapshot(
+        snapshotResponse((r) => {
+          r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+            a.id === "art-draft" ? { ...a, status: "read_only", adoptable: false } : a,
+          );
+        }),
+      ),
+    );
+    syncRuntimeMock.store = readonlyStore;
+    const second = render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />,
+    );
+    await waitFor(() => expect(screen.getByTestId("chat-card-draft")).toBeTruthy());
+    expect(screen.queryByTestId("chat-adopt")).toBeNull();
+    expect(screen.getByTestId("aui2-artifact-readonly-note").textContent).toContain("只作回看参考");
+    second.unmount();
 
     const adoptedStore = createAssistantSyncStore(
       createSyncStateFromThreadSnapshot(
         snapshotResponse((r) => {
           r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
-            a.id === "art-draft" ? { ...a, status: "adopted" } : a,
+            a.id === "art-draft" ? { ...a, status: "adopted", adoptable: false } : a,
           );
         }),
       ),
     );
     syncRuntimeMock.store = adoptedStore;
-    render(
+    const third = render(
       <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-artifact-status")).toBeTruthy());
     expect(screen.getByTestId("aui2-artifact-status").getAttribute("data-status")).toBe("adopted");
     expect(screen.getByTestId("chat-card-draft").getAttribute("data-status")).toBe("adopted");
     expect(screen.queryByTestId("chat-adopt")).toBeNull();
+    third.unmount();
+  });
+
+  it("可采纳 draft 只在服务端 adoptable 时显示「采纳 · 写入」；点击发一条 adopt_artifact 命令并按回执/刷新收敛", async () => {
+    const makeAdoptable = (r: ThreadSnapshotResponse) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? {
+              ...a,
+              kind: "text",
+              payload: {
+                topic: "世界舞台",
+                draft: "新舞台内容",
+                origin: "divergent",
+                value: null,
+                shape: "text",
+              },
+              target_key: "world.stage",
+              target_version: "2",
+              status: "draft",
+              stale: true,
+              adoptable: true,
+            }
+          : a,
+      );
+    };
+    const store = seedStore(makeAdoptable);
+    let adoptedReady = false;
+    syncRuntimeMock.postCommand.mockImplementationOnce(async () => {
+      adoptedReady = true;
+      return interactionReceipt("adopt_artifact", {
+        outcome: "adopted",
+        applied: true,
+        changed: true,
+        version_changed: true,
+        artifact_id: "art-draft",
+        artifact_status: "adopted",
+        message: "这张产物生成后目标内容已有更新，已按当前版本写入；可在写回执中撤销。",
+      });
+    });
+    syncRuntimeMock.refreshThread.mockImplementation(async () => {
+      if (!adoptedReady) return;
+      adoptedReady = false;
+      store.dispatch({
+        type: "thread_snapshot",
+        response: snapshotResponse((r) => {
+          r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+            a.id === "art-draft"
+              ? {
+                  ...a,
+                  kind: "text",
+                  payload: {
+                    topic: "世界舞台",
+                    draft: "新舞台内容",
+                    origin: "divergent",
+                    value: null,
+                    shape: "text",
+                  },
+                  target_key: "world.stage",
+                  target_version: "2",
+                  status: "adopted",
+                  stale: false,
+                  adoptable: false,
+                  adopted_at: "2026-01-01T12:00:05",
+                }
+              : a,
+          );
+        }),
+      });
+    });
+    const view = render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+
+    const button = await screen.findByTestId("chat-adopt");
+    expect(button.textContent).toBe("采纳 · 写入");
+    expect(screen.getByTestId("aui2-artifact-version-hint").textContent).toContain("目标内容已有更新");
+    expect(screen.getByTestId("chat-card-text").getAttribute("data-adoptable")).toBe("true");
+
+    fireEvent.click(button);
+    await waitFor(() => expect(syncRuntimeMock.postCommand).toHaveBeenCalledTimes(1));
+    const command = syncRuntimeMock.postCommand.mock.calls[0][0] as {
+      command_type: string;
+      command_id?: string;
+      payload?: Record<string, unknown>;
+    };
+    expect(command.command_type).toBe("adopt_artifact");
+    expect(command.payload).toEqual({
+      artifact_id: "art-draft",
+      expected_target_version: "2",
+    });
+    expect(command.command_id).toMatch(/^art_adopt_/);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-artifact-notice").textContent).toContain("已按当前版本写入"),
+    );
+    await waitFor(() => expect(syncRuntimeMock.refreshThread).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId("aui2-artifact-status").getAttribute("data-status")).toBe("adopted"));
+    expect(screen.getByTestId("chat-card-text").getAttribute("data-status")).toBe("adopted");
+    expect(screen.queryByTestId("chat-adopt")).toBeNull();
+    // 全程只发这一条 v2 命令；采纳状态来自服务端刷新，不做本地假 adopted。
+    expect(syncRuntimeMock.postCommand).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it("adopt 409 已处理/冲突给可读 notice 并刷新，不把失败当成功", async () => {
+    const makeAdoptable = (r: ThreadSnapshotResponse) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? {
+              ...a,
+              kind: "text",
+              payload: { topic: "世界舞台", draft: "新舞台内容", value: null, shape: "text" },
+              target_key: "world.stage",
+              target_version: "2",
+              status: "draft",
+              stale: false,
+              adoptable: true,
+            }
+          : a,
+      );
+    };
+    seedStore(makeAdoptable);
+    syncRuntimeMock.postCommand.mockRejectedValueOnce(
+      Object.assign(new Error("already adopted"), {
+        status: 409,
+        code: "artifact_already_adopted",
+      }),
+    );
+    const first = render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    fireEvent.click(await screen.findByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-artifact-notice").textContent).toContain("已经采纳过了"),
+    );
+    expect(syncRuntimeMock.refreshThread).toHaveBeenCalled();
+    // 没有本地翻成 adopted 徽标（等 snapshot 的真实状态）。
+    expect(screen.queryByTestId("aui2-artifact-status")).toBeNull();
+    first.unmount();
+
+    seedStore(makeAdoptable);
+    syncRuntimeMock.postCommand.mockRejectedValueOnce(
+      Object.assign(new Error("conflict"), { status: 409 }),
+    );
+    const second = render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    fireEvent.click(await screen.findByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(screen.getByTestId("aui2-artifact-error").textContent).toBe(
+        "当前状态已变化，请刷新后再试。",
+      ),
+    );
+    expect(syncRuntimeMock.refreshThread).toHaveBeenCalled();
+    expect(screen.queryByTestId("aui2-artifact-status")).toBeNull();
+    second.unmount();
   });
 
   it("expired / cancelled 与 superseded 状态文案互不混淆；均只读，无允许/拒绝、无撤销当前授权入口", async () => {

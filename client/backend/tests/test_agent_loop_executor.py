@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import ai_client as ai_client_mod
 import models  # noqa: F401 —— 注册 Base.metadata 全部表
 from assistant import agent_approval_service as approval_service
+from assistant import agent_artifact_service as artifact_service
 from assistant import agent_command_service as cmd
 from assistant import agent_fence_service as fence
 from assistant import agent_loop_executor as exec_mod
@@ -38,6 +39,7 @@ from assistant.tools import PreviewRejected, Tool, ToolResult
 from auth_local import service as auth_service
 from db import Base
 from models.agent_runtime import (
+    AgentArtifact,
     AgentAttempt,
     AgentEvent,
     AgentInbox,
@@ -45,6 +47,7 @@ from models.agent_runtime import (
     AgentRun,
 )
 from models.project import Novel
+from models.project_setting import ProjectSetting
 from models.volume import Volume
 
 # ── 测试基座 ─────────────────────────────────────────────────────────
@@ -215,6 +218,7 @@ def _install_fake_tool(
     kind: str = "read",
     called=None,
     name: str = "read_progress",
+    card: dict | None = None,
 ):
     async def fake_run_tool(ctx, name, args):
         if called is not None:
@@ -225,7 +229,7 @@ def _install_fake_tool(
                     "page_prose": getattr(ctx, "page_prose", ""),
                 }
             )
-        return ToolResult(ok=True, summary="读到的结果")
+        return ToolResult(ok=True, summary="读到的结果", card=card)
 
     tool = Tool(
         name=name,
@@ -512,6 +516,88 @@ def test_read_only_tool_step_text_persists_and_prose_never_leaks(
     _run(
         tmp_path,
         lambda factory: _tool_step_text_scenario(factory, tmp_path, monkeypatch),
+    )
+
+
+# ── 2b) tool 产物落 agent_artifacts（1.4）：事件带服务端字段 ─────────────
+
+
+async def _tool_artifact_persists_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    async with factory() as db:
+        db.add(
+            ProjectSetting(
+                root_path=str(tmp_path / "novel"),
+                key="world",
+                content=json.dumps(
+                    {
+                        "no_power": False,
+                        "stage": "旧舞台",
+                        "power": "",
+                        "cost": "",
+                        "history": [],
+                        "factions": [],
+                        "constraints": [],
+                        "extra": [],
+                    },
+                    ensure_ascii=False,
+                ),
+                version=2,
+            )
+        )
+        await db.commit()
+    await _submit(factory, "起草世界舞台", command_id="artifact-1")
+    card = {
+        "kind": "text",
+        "payload": {
+            "topic": "世界舞台",
+            "draft": "新舞台内容",
+            "origin": "divergent",
+            "value": None,
+            "shape": "text",
+        },
+    }
+    _install_fake_tool(monkeypatch, card=card)
+    client = _TextClient(
+        [_tool_action("read_progress", {"chapter": "vol-1-ch-1"}), _final("起草好了。")]
+    )
+    _patch_client(monkeypatch, client)
+    w = _worker(factory, AgentLoopExecutor())
+    records = await w.run_until_idle()
+    assert [r.status for r in records] == ["completed"]
+
+    async with factory() as db:
+        rows = list((await db.scalars(select(AgentArtifact))).all())
+        assert len(rows) == 1
+        artifact = rows[0]
+        assert artifact.run_id == records[0].run_id
+        assert artifact.kind == "text"
+        assert artifact.status == "draft"
+        assert artifact.target_key == "world.stage"
+        assert artifact.target_version == "2"
+        assert artifact.adopted_at is None
+        assert json.loads(artifact.payload_json)["draft"] == "新舞台内容"
+        event = await db.scalar(
+            select(AgentEvent).where(AgentEvent.type == "tool.artifact")
+        )
+        assert event is not None
+        payload = json.loads(event.payload_json)
+        assert payload["artifact_id"] == artifact.id
+        assert artifact.id == artifact_service.tool_artifact_id(
+            records[0].run_id, payload["cardId"]
+        )
+        assert payload["status"] == "draft"
+        assert payload["adoptable"] is True
+        assert payload["target_key"] == "world.stage"
+        assert payload["target_version"] == "2"
+
+
+def test_tool_artifact_event_persists_draft_artifact(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _tool_artifact_persists_scenario(
+            factory, tmp_path, monkeypatch
+        ),
     )
 
 

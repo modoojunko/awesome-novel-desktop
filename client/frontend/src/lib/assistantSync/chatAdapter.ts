@@ -209,6 +209,8 @@ export interface ChatArtifactCardData {
   serverStatus: string;
   adopted: boolean;
   stale: boolean;
+  /** 服务端计算：当前持久状态是否允许采纳（draft + 可写形状）。 */
+  adoptable: boolean;
   readOnly: boolean;
   messageId: string | null;
   runId: string | null;
@@ -405,6 +407,12 @@ export interface ChatViewOptions {
    * 未撤销的 effect 才可操作。默认 false（旧行为不变）。
    */
   allowEffectActions?: boolean;
+  /**
+   * 1.4：v2 的 cardsReadOnly 不再冻结产物卡的采纳入口；只有服务端计算
+   * ``adoptable === true`` 且当前会话可输入的 draft 卡才可按命令采纳。默认
+   * false（既有 caller 的卡片仍只读）。
+   */
+  allowArtifactActions?: boolean;
 }
 
 export function chatSessionRemountKey(sessionId: string | null): string {
@@ -583,6 +591,8 @@ function artifactCardData(
   projectId: string | undefined,
 ): ChatArtifactCardData {
   const status = artifact.status || "draft";
+  const stale = artifact.stale === true || status === "stale";
+  const adoptable = artifact.adoptable === true;
   const data: ChatArtifactCardData = {
     artifactId: artifact.id,
     cardId: artifact.id,
@@ -591,8 +601,11 @@ function artifactCardData(
     status,
     serverStatus: artifact.status,
     adopted: status === "adopted",
-    stale: status === "stale",
-    readOnly,
+    stale,
+    adoptable,
+    // 只读来源（历史/默认冻结）或服务端不可采纳 → 卡面不给操作。采纳结果
+    // 不做本地推算：刷新后由服务端 status/adoptable 决定。
+    readOnly: readOnly || !adoptable,
     messageId: artifact.message_id,
     runId: artifact.run_id,
     targetKey: artifact.target_key,
@@ -1042,6 +1055,7 @@ interface ViewCache {
   allowInteractionActions: boolean;
   allowApprovalActions: boolean;
   allowEffectActions: boolean;
+  allowArtifactActions: boolean;
   view: ChatSessionView;
   records: Map<string, CachedMessage>;
 }
@@ -1129,6 +1143,8 @@ function buildViewWithCache(
     readOnly || (cardsReadOnly && options.allowApprovalActions !== true);
   const effectsReadOnly =
     readOnly || (cardsReadOnly && options.allowEffectActions !== true);
+  const artifactsReadOnly =
+    readOnly || (cardsReadOnly && options.allowArtifactActions !== true);
   const isCurrent = Boolean(session?.isCurrent);
   const run = session?.run ?? null;
   const runActive = Boolean(run && isActiveRunStatus(run.status));
@@ -1402,7 +1418,7 @@ function buildViewWithCache(
         cards.push({
           code: "artifact",
           id: artifact.id,
-          data: artifactCardData(artifact, cardsReadOnly, projectId),
+          data: artifactCardData(artifact, artifactsReadOnly, projectId),
         });
       }
       if (attachedPlan && plan) {
@@ -1686,7 +1702,13 @@ function buildViewWithCache(
   }
   for (const artifact of standaloneArtifacts) {
     const id = `adapter:artifact:${artifact.id}`;
-    const inputs: unknown[] = [artifact, readOnly, cardsReadOnly, projectId ?? null];
+    const inputs: unknown[] = [
+      artifact,
+      readOnly,
+      cardsReadOnly,
+      options.allowArtifactActions === true,
+      projectId ?? null,
+    ];
     built.push(
       take(id, inputs, () => ({
         id,
@@ -1698,7 +1720,7 @@ function buildViewWithCache(
           {
             code: "artifact",
             id: artifact.id,
-            data: artifactCardData(artifact, cardsReadOnly, projectId),
+            data: artifactCardData(artifact, artifactsReadOnly, projectId),
           },
         ],
         meta: {
@@ -1957,6 +1979,7 @@ function buildViewWithCache(
       allowInteractionActions: options.allowInteractionActions === true,
       allowApprovalActions: options.allowApprovalActions === true,
       allowEffectActions: options.allowEffectActions === true,
+      allowArtifactActions: options.allowArtifactActions === true,
       view,
       records,
     },
@@ -2015,6 +2038,7 @@ export function createChatSessionViewSelector(): ChatSessionViewSelector {
           (options.allowPlanRestart ?? options.cardsReadOnly !== true) &&
         cache.allowInteractionActions === (options.allowInteractionActions === true) &&
         cache.allowApprovalActions === (options.allowApprovalActions === true) &&
+        cache.allowArtifactActions === (options.allowArtifactActions === true) &&
         cache.allowEffectActions === (options.allowEffectActions === true);
       if (same && cache) return cache.view;
       const next = buildViewWithCache(

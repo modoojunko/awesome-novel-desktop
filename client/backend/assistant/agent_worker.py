@@ -52,6 +52,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_approval_service as approval_service
+from assistant import agent_artifact_service as artifact_service
 from assistant import agent_fence_service as fence_service
 from assistant import agent_plan_snapshot as plan_snapshot_service
 from assistant import agent_queue_service as queue_service
@@ -746,6 +747,33 @@ class RunContext:
             )
 
         await self._write(_writer)
+
+    async def record_tool_artifact(
+        self,
+        *,
+        card_id: str,
+        kind: str,
+        payload: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """经 lease/fence 校验后幂等持久化本 run 的工具产物卡。
+
+        同一 run/step（cardId）重复事件不重复插入、不覆盖已采纳状态；只
+        flush/提交 artifact 行，事件仍由 executor 的 ``tool.artifact`` 发送。
+        """
+
+        async def _writer(db: AsyncSession, now: datetime) -> Any:
+            return await artifact_service.upsert_tool_artifact(
+                db,
+                session_id=self.session_id,
+                novel_id=self.novel_id,
+                run_id=self.run_id,
+                card_id=card_id,
+                kind=kind,
+                payload=payload,
+                now=now,
+            )
+
+        return await self._write(_writer)
 
     async def record_usage(self, usage: RunUsage) -> None:
         if not isinstance(usage, RunUsage):

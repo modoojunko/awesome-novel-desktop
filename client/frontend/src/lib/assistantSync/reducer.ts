@@ -1916,28 +1916,50 @@ function artifactFromToolEvent(
 ): AgentArtifact | null {
   const cardId = payload.cardId;
   const kind = payload.kind;
-  if (typeof cardId !== "string" || !cardId || typeof kind !== "string" || !kind) {
+  const artifactId =
+    typeof payload.artifact_id === "string" && payload.artifact_id
+      ? payload.artifact_id
+      : typeof payload.artifactId === "string" && payload.artifactId
+        ? payload.artifactId
+        : cardId;
+  if (
+    typeof artifactId !== "string" ||
+    !artifactId ||
+    typeof kind !== "string" ||
+    !kind
+  ) {
     return null;
   }
   const artifactPayload = (payload.payload ?? {}) as JsonValue;
+  const targetVersion = payload.target_version;
   return {
-    id: cardId,
+    id: artifactId,
     session_id: session.id,
-    run_id: event.run_id,
-    message_id: null,
+    run_id:
+      typeof payload.run_id === "string" && payload.run_id
+        ? payload.run_id
+        : event.run_id,
+    message_id:
+      typeof payload.message_id === "string" ? payload.message_id : null,
     kind,
     payload: artifactPayload,
-    target_key: null,
-    target_version: null,
+    target_key: typeof payload.target_key === "string" ? payload.target_key : null,
+    target_version:
+      typeof targetVersion === "string" || typeof targetVersion === "number"
+        ? targetVersion
+        : null,
     status:
       typeof payload.status === "string"
         ? payload.status
         : kind === PLAN_SNAPSHOT_ARTIFACT_KIND
           ? "read_only"
           : "draft",
-    adopted_at: null,
-    created_at: event.created_at,
-    origin: "runtime",
+    adopted_at: typeof payload.adopted_at === "string" ? payload.adopted_at : null,
+    created_at:
+      typeof payload.created_at === "string" ? payload.created_at : event.created_at,
+    origin: typeof payload.origin === "string" ? payload.origin : "runtime",
+    stale: payload.stale === true,
+    adoptable: payload.adoptable === true,
   };
 }
 

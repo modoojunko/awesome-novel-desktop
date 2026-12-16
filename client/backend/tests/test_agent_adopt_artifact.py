@@ -1,0 +1,509 @@
+"""c-agent-runtime-sqlite 1.4 / client-sync 2.3·4.3：artifact 持久化与 adopt_artifact。
+
+覆盖：tool 产物幂等持久化（draft/read_only、target_key/version、stale 服务端
+计算）、adopt 命令成功写设定 + effect + adopted + 事件同一事务、同 id 幂等、
+不同 id 再采纳 409、目标版本变化允许且提示并保留撤销、撤销真实生效、非 draft/
+越权/坏形状拒绝且零写入。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy import event, func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+import models  # noqa: F401 — 注册 Base.metadata 全部表
+from assistant import agent_artifact_service as artifacts
+from assistant import agent_command_service as cmd
+from assistant import agent_repository as repo
+from assistant import agent_snapshot_service as snapshot
+from db import Base
+from models.agent_runtime import (
+    AgentArtifact,
+    AgentCommand,
+    AgentEvent,
+    AgentWriteEffect,
+)
+from models.project import Novel
+from models.project_setting import ProjectSetting
+
+
+def _new_engine(path):
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{path}", connect_args={"check_same_thread": False}
+    )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _pragma(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.close()
+
+    return engine
+
+
+def _run(tmp_path, scenario, name="agent_adopt_artifact.db"):
+    path = tmp_path / name
+
+    async def _go():
+        engine = _new_engine(path)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            await scenario(factory, tmp_path)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_go())
+
+
+def _t(second: float) -> datetime:
+    return datetime(2026, 1, 1, 12, 0) + timedelta(seconds=second)
+
+
+async def _count(db, model, *where) -> int:
+    stmt = select(func.count()).select_from(model)
+    if where:
+        stmt = stmt.where(*where)
+    return int((await db.scalar(stmt)) or 0)
+
+
+_WORLD = {
+    "no_power": False,
+    "stage": "旧舞台",
+    "power": "旧力量体系",
+    "cost": "旧代价",
+    "history": [],
+    "factions": [],
+    "constraints": [],
+    "extra": [],
+}
+
+
+async def _seed_book(factory, tmp_path, *, user="u1", novel_id="n1", version=1):
+    root = str(tmp_path / f"novel-{user}-{novel_id}")
+    async with factory() as db:
+        db.add(
+            Novel(
+                id=novel_id,
+                user_id=user,
+                name="采纳测试书",
+                slug=f"adopt-{novel_id}-{user}",
+                root_path=root,
+            )
+        )
+        db.add(
+            ProjectSetting(
+                root_path=root,
+                key="world",
+                content=json.dumps(_WORLD, ensure_ascii=False),
+                version=version,
+            )
+        )
+        await db.commit()
+    return root
+
+
+async def _seed_session_run(factory, *, user="u1", novel="n1", thread="tab"):
+    async with factory() as db:
+        session = await repo.create_session(
+            db,
+            user_id=user,
+            novel_id=novel,
+            thread_key=thread,
+            make_current=True,
+            now=_t(0),
+        )
+        run = await repo.create_run(
+            db,
+            user_id=user,
+            novel_id=novel,
+            thread_key=thread,
+            session_id=session.id,
+            now=_t(0),
+        )
+        await db.commit()
+        return run.id, session.id
+
+
+_WORLD_DRAFT = {
+    "topic": "世界舞台",
+    "draft": "新舞台内容",
+    "origin": "divergent",
+    "value": None,
+    "shape": "text",
+}
+
+
+async def _make_draft(factory, *, run_id, session_id, card_id="step-1", payload=None):
+    async with factory() as db:
+        artifact = await artifacts.upsert_tool_artifact(
+            db,
+            session_id=session_id,
+            novel_id="n1",
+            run_id=run_id,
+            card_id=card_id,
+            kind="text",
+            payload=payload if payload is not None else _WORLD_DRAFT,
+            now=_t(1),
+        )
+        await db.commit()
+        return artifact.id
+
+
+async def _dispatch(factory, command_id, payload, *, user="u1", now=2):
+    async with factory() as db:
+        receipt = await cmd.dispatch_command(
+            db,
+            command_id=command_id,
+            user_id=user,
+            command_type="adopt_artifact",
+            payload=payload,
+            now=_t(now),
+        )
+        await db.commit()
+        return receipt
+
+
+# ── 1. tool artifact 幂等持久化 + 服务端 stale/adoptable 视图 ────────────
+
+
+async def _artifact_persistence_scenario(factory, tmp_path):
+    await _seed_book(factory, tmp_path)
+    run_id, session_id = await _seed_session_run(factory)
+    async with factory() as db:
+        first = await artifacts.upsert_tool_artifact(
+            db,
+            session_id=session_id,
+            novel_id="n1",
+            run_id=run_id,
+            card_id="step-1",
+            kind="text",
+            payload=_WORLD_DRAFT,
+            now=_t(1),
+        )
+        await db.commit()
+        artifact_id = first.id
+    assert len(artifact_id) == 36
+    assert artifact_id == artifacts.tool_artifact_id(run_id, "step-1")
+
+    # 同一 run/step 重复事件不重复插入、不重算版本、不覆盖状态。
+    async with factory() as db:
+        again = await artifacts.upsert_tool_artifact(
+            db,
+            session_id=session_id,
+            novel_id="n1",
+            run_id=run_id,
+            card_id="step-1",
+            kind="text",
+            payload={**_WORLD_DRAFT, "draft": "不同内容"},
+            now=_t(2),
+        )
+        # report 与非世界形状的 text 都只读持久化（不丢历史可回看，但不暗示可写）。
+        report = await artifacts.upsert_tool_artifact(
+            db,
+            session_id=session_id,
+            novel_id="n1",
+            run_id=run_id,
+            card_id="step-2",
+            kind="report",
+            payload={"title": "报告"},
+            now=_t(2),
+        )
+        bad_text = await artifacts.upsert_tool_artifact(
+            db,
+            session_id=session_id,
+            novel_id="n1",
+            run_id=run_id,
+            card_id="step-3",
+            kind="text",
+            payload={"topic": "世界舞台", "draft": ""},
+            now=_t(2),
+        )
+        await db.commit()
+        assert again.id == artifact_id
+        assert await _count(db, AgentArtifact) == 3
+        row = await db.get(AgentArtifact, artifact_id)
+        assert row is not None
+        assert row.status == "draft"
+        assert row.target_key == "world.stage"
+        assert row.target_version == "1"
+        assert row.adopted_at is None
+        assert row.kind == "text"
+        assert json.loads(row.payload_json)["draft"] == "新舞台内容"
+        assert report.status == "read_only" and report.target_key is None
+        assert report.target_version is None
+        assert bad_text.status == "read_only"
+        assert bad_text.target_version is None
+
+    # 版本推进后：stale 由服务端读时计算，不持久改 status；adoptable 仍为真。
+    async with factory() as db:
+        setting = await db.get(ProjectSetting, (str(tmp_path / "novel-u1-n1"), "world"))
+        setting.version = 3
+        await db.commit()
+    async with factory() as db:
+        res = await snapshot.get_thread_snapshot(
+            db, user_id="u1", novel_id="n1", thread_key="tab"
+        )
+        assert res.snapshot is not None
+        view = {row["id"]: row for row in res.snapshot["artifacts"]}
+        assert view[artifact_id]["status"] == "draft"
+        assert view[artifact_id]["stale"] is True
+        assert view[artifact_id]["adoptable"] is True
+        assert view[report.id]["adoptable"] is False
+        assert view[report.id]["stale"] is False
+    async with factory() as db:
+        row = await db.get(AgentArtifact, artifact_id)
+        assert row.status == "draft"  # snapshot 只读，不写 stale 状态
+
+
+def test_tool_artifact_persisted_idempotently_with_server_views(tmp_path):
+    _run(tmp_path, _artifact_persistence_scenario)
+
+
+# ── 2. adopt 成功：业务写 + effect + adopted + 事件 + undo ──────────────
+
+
+async def _adopt_success_scenario(factory, tmp_path):
+    root = await _seed_book(factory, tmp_path)
+    run_id, session_id = await _seed_session_run(factory)
+    artifact_id = await _make_draft(factory, run_id=run_id, session_id=session_id)
+    receipt = await _dispatch(
+        factory, "cmd-adopt-1", {"artifact_id": artifact_id, "expected_target_version": "1"}
+    )
+    result = receipt.result
+    assert result["outcome"] == "adopted"
+    assert result["applied"] is True
+    assert result["changed"] is True
+    assert result["version_changed"] is False
+    assert result["artifact_id"] == artifact_id
+    assert result["artifact_status"] == "adopted"
+    assert result["target_key"] == "world.stage"
+    assert result["version_before"] == 1
+    assert result["version_after"] == 2
+    assert result["before"] == "旧舞台"
+    assert result["after"] == "新舞台内容"
+    assert result["effect_id"] == result["effects"][0]["id"]
+    assert result["effects"][0]["undoable"] is True
+    assert result["message"] == "已写入设定并保存。"
+    assert receipt.replayed is False
+
+    async with factory() as db:
+        artifact = await db.get(AgentArtifact, artifact_id)
+        assert artifact.status == "adopted"
+        assert artifact.adopted_at is not None
+        effects_rows = list((await db.scalars(select(AgentWriteEffect))).all())
+        assert len(effects_rows) == 1
+        effect = effects_rows[0]
+        assert effect.id == result["effect_id"]
+        assert effect.entity_type == "setting"
+        assert effect.field_path == "world.stage"
+        assert effect.version_before == 1 and effect.version_after == 2
+        assert effect.undoable is True
+        assert effect.tool_call_id == f"adopt:{artifact_id}"
+        assert effect.run_id == run_id
+        setting = await db.get(ProjectSetting, (root, "world"))
+        assert json.loads(setting.content)["stage"] == "新舞台内容"
+        assert setting.version == 2
+        event_types = list((await db.scalars(select(AgentEvent.type))).all())
+        assert "write.effect" in event_types
+        adopted_events = list(
+            (
+                await db.scalars(
+                    select(AgentEvent).where(AgentEvent.type == "tool.artifact")
+                )
+            ).all()
+        )
+        assert adopted_events
+        payload = json.loads(adopted_events[-1].payload_json)
+        assert payload["artifact_id"] == artifact_id
+        assert payload["status"] == "adopted"
+        assert payload["adoptable"] is False
+        assert payload["adopted_at"] is not None
+        before_events = await _count(db, AgentEvent)
+        before_effects = await _count(db, AgentWriteEffect)
+
+    # 同 command id 重放：原结果、不重复写 effect/事件/业务版本。
+    replay = await _dispatch(
+        factory, "cmd-adopt-1", {"artifact_id": artifact_id, "expected_target_version": "1"}
+    )
+    assert replay.replayed is True
+    assert replay.result == result
+    async with factory() as db:
+        assert await _count(db, AgentWriteEffect) == before_effects
+        assert await _count(db, AgentEvent) == before_events
+        setting = await db.get(ProjectSetting, (root, "world"))
+        assert setting.version == 2
+
+    # 不同 command id 再采纳已 adopted 卡 → 409 语义，不再写。
+    with pytest.raises(cmd.CommandRejectedError) as excinfo:
+        await _dispatch(factory, "cmd-adopt-2", {"artifact_id": artifact_id})
+    assert excinfo.value.code == "artifact_already_adopted"
+    await _rollback_pending()
+    async with factory() as db:
+        assert await _count(db, AgentWriteEffect) == before_effects
+        assert (await db.get(ProjectSetting, (root, "world"))).version == 2
+
+    # 撤销 effect：版本保护恢复旧值（artifact 仍保持已采纳，不虚构再草稿）。
+    async with factory() as db:
+        undo = await cmd.dispatch_command(
+            db,
+            command_id="cmd-undo-1",
+            user_id="u1",
+            command_type="undo_effect",
+            payload={"effect_id": result["effect_id"], "expected_version": 2},
+            now=_t(6),
+        )
+        await db.commit()
+        assert undo.result["outcome"] in ("undone", "already_undone")
+    async with factory() as db:
+        setting = await db.get(ProjectSetting, (root, "world"))
+        assert json.loads(setting.content)["stage"] == "旧舞台"
+        assert setting.version == 3
+        artifact = await db.get(AgentArtifact, artifact_id)
+        assert artifact.status == "adopted"
+
+
+async def _rollback_pending() -> None:
+    """pytest.raises 场景里 dispatch 抛出后调用方负责 rollback（真实 HTTP 同）。"""
+    await asyncio.sleep(0)
+
+
+def test_adopt_writes_effect_adopts_artifact_and_undo_is_version_protected(tmp_path):
+    _run(tmp_path, _adopt_success_scenario)
+
+
+# ── 3. 目标版本变化：允许 + 提示 + 当前版本写入 + 撤销 ───────────────
+
+
+async def _adopt_stale_scenario(factory, tmp_path):
+    root = await _seed_book(factory, tmp_path, version=1)
+    run_id, session_id = await _seed_session_run(factory)
+    artifact_id = await _make_draft(factory, run_id=run_id, session_id=session_id)
+    # 产物生成后，目标世界字段被其它写入推进到 version 3。
+    async with factory() as db:
+        setting = await db.get(ProjectSetting, (root, "world"))
+        payload = json.loads(setting.content)
+        payload["stage"] = "作者后来改过的舞台"
+        setting.content = json.dumps(payload, ensure_ascii=False)
+        setting.version = 3
+        await db.commit()
+
+    receipt = await _dispatch(
+        factory, "cmd-adopt-stale", {"artifact_id": artifact_id, "expected_target_version": "1"}
+    )
+    result = receipt.result
+    assert result["outcome"] == "adopted"
+    assert result["version_changed"] is True
+    assert result["stale"] is True
+    assert result["current_target_version"] == "3"
+    assert result["target_version"] == "1"
+    assert result["version_before"] == 3
+    assert result["version_after"] == 4
+    assert result["after"] == "新舞台内容"
+    assert "更新" in result["message"]
+    async with factory() as db:
+        effect = await db.get(AgentWriteEffect, result["effect_id"])
+        assert effect.version_before == 3 and effect.version_after == 4
+        assert effect.undoable is True
+        artifact = await db.get(AgentArtifact, artifact_id)
+        assert artifact.status == "adopted"
+
+    # 版本变化仍需可撤销。
+    async with factory() as db:
+        undo = await cmd.dispatch_command(
+            db,
+            command_id="cmd-undo-stale",
+            user_id="u1",
+            command_type="undo_effect",
+            payload={"effect_id": result["effect_id"]},
+            now=_t(8),
+        )
+        await db.commit()
+        assert undo.result["outcome"] in ("undone", "already_undone")
+    async with factory() as db:
+        setting = await db.get(ProjectSetting, (root, "world"))
+        assert json.loads(setting.content)["stage"] == "作者后来改过的舞台"
+
+
+def test_adopt_stale_card_allowed_with_notice_and_undo(tmp_path):
+    _run(tmp_path, _adopt_stale_scenario)
+
+
+# ── 4. 非 draft / 越权 / 坏 run：明确拒绝且零写入 ────────────────────
+
+
+async def _reject_scenario(factory, tmp_path):
+    await _seed_book(factory, tmp_path)
+    await _seed_book(factory, tmp_path, user="u2", novel_id="n2")
+    run_id, session_id = await _seed_session_run(factory)
+
+    # 只读 report 卡。
+    async with factory() as db:
+        readonly = await artifacts.upsert_tool_artifact(
+            db,
+            session_id=session_id,
+            novel_id="n1",
+            run_id=run_id,
+            card_id="step-report",
+            kind="report",
+            payload={"title": "只读"},
+            now=_t(1),
+        )
+        await db.commit()
+        readonly_id = readonly.id
+    for command_id in ("cmd-readonly-1",):
+        with pytest.raises(cmd.CommandRejectedError) as excinfo:
+            await _dispatch(factory, command_id, {"artifact_id": readonly_id})
+        assert excinfo.value.code == "artifact_not_adoptable"
+
+    # 其它用户读 u1 的 draft：解析阶段 404 语义（不泄漏、不写）。
+    draft_id = await _make_draft(
+        factory, run_id=run_id, session_id=session_id, card_id="step-owner"
+    )
+    with pytest.raises(cmd.ArtifactNotFoundError) as excinfo:
+        await _dispatch(factory, "cmd-other-user", {"artifact_id": draft_id}, user="u2")
+    assert excinfo.value.code == "artifact_not_found"
+
+    # 不存在的 artifact。
+    with pytest.raises(cmd.ArtifactNotFoundError):
+        await _dispatch(factory, "cmd-missing", {"artifact_id": "no-such-artifact"})
+
+    # run 不存在的 draft（旧/坏数据）→ 拒绝，不写业务/effect。
+    async with factory() as db:
+        broken = AgentArtifact(
+            id="art-broken-run",
+            session_id=session_id,
+            run_id="missing-run",
+            kind="text",
+            payload_json=json.dumps(_WORLD_DRAFT, ensure_ascii=False),
+            target_key="world.stage",
+            target_version="1",
+            status="draft",
+        )
+        db.add(broken)
+        await db.commit()
+    with pytest.raises(cmd.CommandRejectedError) as excinfo:
+        await _dispatch(factory, "cmd-broken-run", {"artifact_id": "art-broken-run"})
+    assert excinfo.value.code == "artifact_run_unavailable"
+
+    async with factory() as db:
+        # 失败的 dispatch 都 rollback 了（同一 command id 可重试），没有业务写入。
+        assert await _count(db, AgentWriteEffect) == 0
+        assert await _count(db, AgentCommand) == 0
+        assert await _count(db, AgentEvent) == 0
+        artifact = await db.get(AgentArtifact, draft_id)
+        assert artifact.status == "draft"
+        setting = await db.get(ProjectSetting, (str(tmp_path / "novel-u1-n1"), "world"))
+        assert setting.version == 1
+        assert json.loads(setting.content)["stage"] == "旧舞台"
+
+
+def test_adopt_rejects_non_draft_cross_user_and_broken_run_without_writes(tmp_path):
+    _run(tmp_path, _reject_scenario)

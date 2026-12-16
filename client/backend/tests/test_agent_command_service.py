@@ -2,7 +2,7 @@
 
 覆盖：submit_input、cancel_run、approve/deny、队列编辑移除继续、/new、
 continue_session、clear_archived_session、/auth、interaction 四个命令、
-account.logout/switch、deleted cleanup/retry、deferred adopt、undo、真实 /compact。
+account.logout/switch、deleted cleanup/retry、真实 adopt、undo、真实 /compact。
 """
 
 import asyncio
@@ -269,10 +269,10 @@ async def _matrix_scenario(factory):
         "account.cleanup_retry",
     ):
         assert expected in specs, expected
-    for deferred in ("adopt_artifact",):
-        assert specs[deferred]["deferred"] is True
-        assert specs[deferred]["reason"]
-        assert specs[deferred]["dependencies"]
+    # adopt_artifact 已接真实 artifact/write-effect 服务（不再 deferred）。
+    assert specs["adopt_artifact"]["deferred"] is False
+    assert specs["adopt_artifact"]["reason"] is None
+    assert specs["adopt_artifact"]["dependencies"] == []
     # /compact 已接真实上下文压缩服务（不再 deferred）。
     assert specs["compact"]["deferred"] is False
     assert specs["compact"]["reason"] is None
@@ -2846,7 +2846,7 @@ def test_account_cleanup_failure_persists_receipt_then_retry_succeeds(tmp_path):
     _run(tmp_path, _account_cleanup_retry_scenario)
 
 
-# ── 14. deferred：adopt_artifact + 扩展注册（undo / compact 已接真实服务）──
+# ── 14. 真实 adopt 的不可见拒绝 + 扩展注册（undo / compact 已接真实服务）──
 
 
 async def _deferred_scenario(factory):
@@ -2861,7 +2861,9 @@ async def _deferred_scenario(factory):
     )
     async with factory() as db:
         before = {model.__name__: await _count(db, model) for model in models_to_check}
-        with pytest.raises(cmd.CommandDeferredError) as exc_info:
+        # adopt_artifact 已接真实服务：不存在的 artifact 是 404 语义的不可见错误，
+        # 不写命令占位/effect/业务行，同一 command id 可在目标存在后重试。
+        with pytest.raises(cmd.ArtifactNotFoundError) as exc_info:
             await cmd.dispatch_command(
                 db,
                 command_id="adopt-1",
@@ -2870,14 +2872,9 @@ async def _deferred_scenario(factory):
                 payload={"artifact_id": "a1"},
                 now=_t(1),
             )
-        error = exc_info.value
-        assert error.code == "deferred"
-        assert error.command_type == "adopt_artifact"
-        assert error.reason == "artifact_adoption_service_not_implemented"
-        assert error.dependencies
-        as_dict = error.to_dict()
-        assert as_dict["ok"] is False and as_dict["deferred"] is True
-        assert cmd.command_error_to_dict(error)["code"] == "deferred"
+        assert exc_info.value.code == "artifact_not_found"
+        assert cmd.is_command_deferred("adopt_artifact") is False
+        assert cmd.command_error_to_dict(exc_info.value)["code"] == "artifact_not_found"
         await db.rollback()
         assert await repo.get_command(db, "adopt-1") is None
         for model in models_to_check:
