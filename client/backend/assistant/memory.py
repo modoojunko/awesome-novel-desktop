@@ -1,13 +1,14 @@
 """book memory——书级 agent 记忆与项目决策（c-agent-chat-memory 批3/批4）。
 
 四层记忆 scope 的「按书」新增层：助手对一本书积累的写作规矩（book_agent_memory，
-DB 表）＋协作方向性结论留痕（决策档案，c-agent-decision-archive 起改文件）。注入
+DB 表）＋协作方向性结论留痕（决策档案，book_decisions 表）。注入
 L1 系统提示词（身份→人格→书记忆→围栏→协议→域纪律的书记忆位）；助手经记忆工具
 自主维护（免授权——只影响后续提示词，不碰书稿）。生命周期随书：删书时应用层级
 联清理（novels/router.py delete 调 delete_book_memory；image_assets 先例同款）。
 
-决策档案（c-agent-decision-archive）：DATA_ROOT/decisions/<novel_id>.jsonl
-append-only 全量留痕——**永不截断**。注入分层：预算内最近决策全文→更早决策
+决策档案（c-agent-decision-archive）：SQLite `book_decisions` append-only 全量
+留痕——**永不截断**。运行时读写全部走 DB，旧 JSONL 只由启动迁移/旧账号导入
+读取。注入分层：预算内最近决策全文→更早决策
 降级一行索引→尾注告知在档总数（模型经 recall_decisions 按需召回全文）。
 旧的「超限静默丢弃」行为退役——半年前的决定不再被预算挤掉。
 
@@ -17,19 +18,15 @@ append-only 全量留痕——**永不截断**。注入分层：预算内最近�
 
 from __future__ import annotations
 
-import asyncio
-import json
 import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import DATA_ROOT
 from models.assistant import BookAgentMemory, BookDecision
 
 # 注入容量护栏（字符预算）：记忆条目超限裁剪；决策超限降级索引（不丢弃）
@@ -40,7 +37,7 @@ MAX_MEMORY_CONTENT_LENGTH = 2000
 
 # 书级记忆的分类（c-agent-kb-memory 3.1）：
 #   writing_rule —— 已确认的写作规则，正文生成 + 助手对话都注入
-#   decision     —— 只用于对话的项目决定（book_decisions 文件档案仍是另一来源）
+#   decision     —— 只用于对话的项目决定（book_decisions 表仍是另一来源）
 #   note         —— 只用于对话的笔记（旧库搬迁默认；历史数据绝不自动进正文）
 MEMORY_KIND_WRITING_RULE = "writing_rule"
 MEMORY_KIND_DECISION = "decision"
@@ -122,21 +119,38 @@ async def list_memories(
 
 
 async def list_decisions(
-    novel_id: str, *, include_inactive: bool = False
+    novel_id: str,
+    *,
+    include_inactive: bool = False,
+    db: AsyncSession | None = None,
 ) -> list[DecisionRow]:
-    """该书项目决策（决策档案文件；按时间新→旧——注入与召回同一口径）。
+    """该书项目决策（SQLite book_decisions；按时间新→旧——注入与召回同一口径）。
 
     默认只返回有效（未逐条停用）决策；管理投影可传 include_inactive=True。
+    ``db`` 可传入调用方已开启的会话（避免长事务里另开连接）；不传则自开短会话。
     """
-    rows = _read_decisions(novel_id)
+    _check_decision_novel_id(novel_id)
+    stmt = select(BookDecision).where(BookDecision.novel_id == novel_id)
     if not include_inactive:
-        rows = [d for d in rows if not getattr(d, "disabled_at", "")]
-    return sorted(rows, key=lambda d: (d.created_at, d.id), reverse=True)
+        stmt = stmt.where(BookDecision.disabled_at.is_(None))
+    stmt = stmt.order_by(
+        BookDecision.created_at.desc(), BookDecision.id.desc()
+    )
+    if db is not None:
+        rows = list((await db.execute(stmt)).scalars())
+    else:
+        from db import async_session
+
+        async with async_session() as session:
+            rows = list((await session.execute(stmt)).scalars())
+    out = [_decision_row(row) for row in rows]
+    out.sort(key=lambda d: (d.created_at, d.id), reverse=True)
+    return out
 
 
 @dataclass
 class DecisionRow:
-    """决策档案行（文件行的内存形态；字段名与原 BookDecision ORM 行同形）。"""
+    """决策档案行（ORM 行的内存形态；字段名与 BookDecision ORM 行同形）。"""
 
     id: str
     decision: str
@@ -146,41 +160,21 @@ class DecisionRow:
     disabled_at: str = ""
 
 
-def _decisions_path(novel_id: str) -> Path:
+def _check_decision_novel_id(novel_id: str) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", novel_id or ""):
         raise ValueError(f"bad novel_id: {novel_id!r}")
-    return Path(DATA_ROOT) / "decisions" / f"{novel_id}.jsonl"
 
 
-def _read_decisions(novel_id: str) -> list[DecisionRow]:
-    """读决策档案（坏行/半行跳过——崩溃残迹容忍，会话文件同款口径）。"""
-    path = _decisions_path(novel_id)
-    if not path.is_file():
-        return []
-    out: list[DecisionRow] = []
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return out
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict) and obj.get("id"):
-            out.append(
-                DecisionRow(
-                    id=str(obj.get("id") or ""),
-                    decision=str(obj.get("decision") or ""),
-                    reason=str(obj.get("reason") or ""),
-                    created_at=str(obj.get("created_at") or ""),
-                    disabled_at=str(obj.get("disabled_at") or ""),
-                )
-            )
-    return out
+def _decision_row(row: BookDecision) -> DecisionRow:
+    """ORM 行 → 决策档案内存行（datetime 停用时间转字符串，旧字段缺省空串）。"""
+    disabled = getattr(row, "disabled_at", None)
+    return DecisionRow(
+        id=str(row.id or ""),
+        decision=str(row.decision or ""),
+        reason=str(row.reason or ""),
+        created_at=str(row.created_at or ""),
+        disabled_at=_now(disabled) if disabled is not None else "",
+    )
 
 
 async def upsert_memory(
@@ -286,89 +280,125 @@ async def set_memory_disabled(
     return row
 
 
-async def add_decision(novel_id: str, decision: str, reason: str = "") -> DecisionRow:
-    """追加一条项目决策（决策档案 append-only 一行；空决策拒绝）。"""
+async def add_decision(
+    novel_id: str,
+    decision: str,
+    reason: str = "",
+    *,
+    db: AsyncSession | None = None,
+    commit: bool = True,
+) -> DecisionRow:
+    """追加一条项目决策（SQLite append-only 一行；空决策拒绝）。
+
+    不传 ``db`` 时自开短会话并提交；调用方带事务时传 ``db``（可传
+    ``commit=False`` 并入外层事务，由调用方统一提交）。
+    """
+    _check_decision_novel_id(novel_id)
     text = (decision or "").strip()
     if not text:
         raise ValueError("决策内容不能为空")
-    row = DecisionRow(
+    row = BookDecision(
         id=_new_id(),
+        novel_id=novel_id,
         decision=text,
         reason=(reason or "").strip(),
         created_at=_now(),
     )
-    path = _decisions_path(novel_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        f.write(
-            json.dumps(
-                {"id": row.id, "decision": row.decision, "reason": row.reason,
-                 "created_at": row.created_at},
-                ensure_ascii=False,
-            )
-            + "\n"
-        )
-    return row
+    if db is None:
+        from db import async_session
 
-
-def _write_decisions(novel_id: str, rows: list[DecisionRow]) -> None:
-    path = _decisions_path(novel_id)
-    if not rows:
-        path.unlink(missing_ok=True)
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lines = []
-    for row in rows:
-        obj = {
-            "id": row.id, "decision": row.decision, "reason": row.reason,
-            "created_at": row.created_at,
-        }
-        if getattr(row, "disabled_at", ""):
-            obj["disabled_at"] = row.disabled_at
-        lines.append(json.dumps(obj, ensure_ascii=False))
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        async with async_session() as session:
+            session.add(row)
+            await session.flush()
+            out = _decision_row(row)
+            await session.commit()
+            return out
+    db.add(row)
+    await db.flush()
+    out = _decision_row(row)
+    if commit:
+        await db.commit()
+    return out
 
 
 async def set_decision_disabled(
-    novel_id: str, decision_id: str, *, disabled: bool = True,
+    novel_id: str,
+    decision_id: str,
+    *,
+    disabled: bool = True,
+    db: AsyncSession | None = None,
+    commit: bool = True,
 ) -> DecisionRow | None:
     """逐条停用/恢复项目决策（不删除审计，不提供批量入口）。"""
-    rows = _read_decisions(novel_id)
-    target = next((d for d in rows if d.id == decision_id), None)
+    _check_decision_novel_id(novel_id)
+    if db is None:
+        from db import async_session
+
+        async with async_session() as session:
+            return await set_decision_disabled(
+                novel_id, decision_id, disabled=disabled, db=session, commit=True
+            )
+    target = (
+        await db.execute(
+            select(BookDecision).where(
+                BookDecision.id == decision_id,
+                BookDecision.novel_id == novel_id,
+            )
+        )
+    ).scalars().first()
     if target is None:
         return None
-    target.disabled_at = _now() if disabled else ""
-    _write_decisions(novel_id, rows)
-    return target
+    target.disabled_at = _utc_naive() if disabled else None
+    await db.flush()
+    out = _decision_row(target)
+    if commit:
+        await db.commit()
+    return out
 
 
-async def delete_decision(novel_id: str, decision_id: str) -> bool:
+async def delete_decision(
+    novel_id: str,
+    decision_id: str,
+    *,
+    db: AsyncSession | None = None,
+    commit: bool = True,
+) -> bool:
     """逐条删除一条项目决策（只删除指定 id；不批量、不碰其它决策/记忆）。"""
-    rows = _read_decisions(novel_id)
-    kept = [d for d in rows if d.id != decision_id]
-    if len(kept) == len(rows):
-        return False
-    _write_decisions(novel_id, kept)
-    return True
+    _check_decision_novel_id(novel_id)
+    if db is None:
+        from db import async_session
+
+        async with async_session() as session:
+            return await delete_decision(
+                novel_id, decision_id, db=session, commit=True
+            )
+    result = await db.execute(
+        sa_delete(BookDecision).where(
+            BookDecision.id == decision_id,
+            BookDecision.novel_id == novel_id,
+        )
+    )
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
+    return bool(result.rowcount)
 
 
 async def delete_book_memory(
     db: AsyncSession, novel_id: str, *, commit: bool = True
 ) -> None:
-    """删书级联：清空该书全部 agent 记忆（DB）＋决策档案文件（零孤儿）。
+    """删书级联：清空该书全部 agent 记忆与项目决策（DB，零孤儿）。
 
     ``commit=False`` 供删书路由把清理放进同一事务（由路由随后提交）；
     默认保持旧调用方的提交语义。
     """
     await db.execute(sa_delete(BookAgentMemory).where(BookAgentMemory.novel_id == novel_id))
+    await db.execute(sa_delete(BookDecision).where(BookDecision.novel_id == novel_id))
     if commit:
         await db.commit()
     else:
         await db.flush()
-    try:
-        _decisions_path(novel_id).unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 # ── 分组软清空（3.3）：只写 cleared_at 水位，不删审计，不碰其它组 ────────
@@ -662,7 +692,7 @@ def render_memory_section(
 async def load_book_memory_section(db: AsyncSession, novel_id: str) -> str:
     """按书装载助手记忆段（注入与工具读同源；已清除/停用不注入；空书空串）。"""
     memories = await list_memories(db, novel_id)
-    decisions = await list_decisions(novel_id)
+    decisions = await list_decisions(novel_id, db=db)
     return render_memory_section(memories, decisions)
 
 
@@ -672,55 +702,14 @@ async def load_writing_rules_section(db: AsyncSession, novel_id: str) -> str:
     return render_writing_rules_section(memories)
 
 
-async def migrate_book_decisions() -> dict[str, int]:
-    """DB book_decisions 存量 → 决策档案（c-agent-decision-archive D5）。
+async def migrate_book_decisions(
+    *, data_root: object | None = None
+) -> dict[str, int]:
+    """旧 ``DATA_ROOT/decisions/*.jsonl`` → SQLite ``book_decisions`` 的兼容入口。
 
-    幂等：同 id 已在档即跳过；fail-soft 由调用方兜（本函数只管搬）。
-    DB 行保留归档（代码不再读写）。"""
-    from db import async_session
+    实现在 :mod:`assistant.decision_migration`；保留本名字供既有启动流程/调用方
+    使用。运行时读写不经过这里。
+    """
+    from assistant.decision_migration import migrate_book_decisions as _migrate
 
-    out = {"migrated": 0, "skipped": 0}
-
-    async def _read_legacy():
-        async with async_session() as db:
-            rows = (
-                await db.execute(
-                    select(BookDecision).order_by(BookDecision.created_at, BookDecision.id)
-                )
-            )
-            return list(rows.scalars())
-
-    # 锁竞争退避重试（CI 实锤）——读幂等＋文件追加按 id 幂等，重试安全
-    legacy = []
-    for i in range(4):
-        try:
-            legacy = await _read_legacy()
-            break
-        except Exception as e:  # noqa: BLE001——重试判定：SQLite 锁竞争
-            if "database is locked" not in str(e).lower() or i == 3:
-                raise
-            await asyncio.sleep(1.5 * (i + 1))
-    seen: set[str] = set()
-    paths: dict[str, Path] = {}
-    for row in legacy:
-        if row.novel_id not in paths:
-            paths[row.novel_id] = _decisions_path(row.novel_id)
-        path = paths[row.novel_id]
-        existing = {d.id for d in _read_decisions(row.novel_id)}
-        if row.id in seen or row.id in existing:
-            out["skipped"] += 1
-            seen.add(row.id)
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as f:
-            f.write(
-                json.dumps(
-                    {"id": row.id, "decision": row.decision, "reason": row.reason,
-                     "created_at": row.created_at},
-                    ensure_ascii=False,
-                )
-                + "\n"
-            )
-        seen.add(row.id)
-        out["migrated"] += 1
-    return out
+    return await _migrate(data_root=data_root)

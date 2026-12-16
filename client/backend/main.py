@@ -226,15 +226,16 @@ async def lifespan(app: FastAPI):
     except Exception as _e:  # noqa: BLE001 — 迁移失败不挡启动（下次启动重试）
         _log.warning("assistant session migration failed: %s", _e)
 
-    # ── 决策档案迁移：book_decisions 存量 → decisions/ 目录 JSONL（c-agent-decision-archive）──
+    # ── 决策档案迁移：旧 decisions/*.jsonl → SQLite book_decisions（c-agent-decision-archive）──
+    # 一次性＋幂等（按 id 去重；成功文件改名 .jsonl.migrated 归档）＋fail-soft。
     try:
         from assistant.memory import migrate_book_decisions
 
         _dmig = await migrate_book_decisions()
-        if _dmig.get("migrated"):
+        if _dmig.get("migrated") or _dmig.get("failed"):
             _log.info(
-                "book decision migration: migrated=%s skipped=%s",
-                _dmig.get("migrated"), _dmig.get("skipped"),
+                "book decision migration: migrated=%s skipped=%s failed=%s",
+                _dmig.get("migrated"), _dmig.get("skipped"), _dmig.get("failed"),
             )
     except Exception as _e:  # noqa: BLE001 — 迁移失败不挡启动（下次启动重试）
         _log.warning("book decision migration failed: %s", _e)

@@ -800,14 +800,16 @@ async def restore_book_assistant(
             continue
         new_id = str(uuid.uuid4())
         try:
+            kwargs = {
+                "id": new_id,
+                "novel_id": novel_id,
+                "decision": _text(decision.get("decision")),
+                "reason": _text(decision.get("reason")),
+                "created_at": _text(decision.get("created_at")),
+            }
+            _opt_dt(kwargs, "disabled_at", decision.get("disabled_at"))
             async with db.begin_nested():
-                db.add(BookDecision(
-                    id=new_id,
-                    novel_id=novel_id,
-                    decision=_text(decision.get("decision")),
-                    reason=_text(decision.get("reason")),
-                    created_at=_text(decision.get("created_at")),
-                ))
+                db.add(BookDecision(**kwargs))
                 await db.flush()
                 registration = await register_binding(
                     db,

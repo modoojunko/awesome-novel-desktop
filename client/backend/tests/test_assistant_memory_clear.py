@@ -32,6 +32,20 @@ def _run(tmp_path, scenario, name="kb_memory_clear.db"):
     asyncio.run(_go())
 
 
+async def _add_decision(factory, novel_id, decision, reason=""):
+    async with factory() as db:
+        row = await memory.add_decision(
+            novel_id, decision, reason, db=db
+        )
+        await db.commit()
+        return row
+
+
+async def _list_decisions(factory, novel_id, **kwargs):
+    async with factory() as db:
+        return await memory.list_decisions(novel_id, db=db, **kwargs)
+
+
 async def _pending(factory, *, user_id="u1", novel_id="n-clear", kind="writing_rule_confirm"):
     async with factory() as db:
         created = await interactions.create_interaction(
@@ -64,8 +78,8 @@ def test_clear_writing_rules_only_group_soft_watermark_and_pending(tmp_path):
             await db.commit()
             rule_id, note_id, decision_id = rule.id, note.id, decision.id
 
-        await memory.add_decision("n-clear", "项目决策不动", "理由也不动")
-        before_decisions = await memory.list_decisions("n-clear")
+        await _add_decision(factory, "n-clear", "项目决策不动", "理由也不动")
+        before_decisions = await _list_decisions(factory, "n-clear")
         wr_pending = await _pending(factory, kind="writing_rule_confirm")
         prof_pending = await _pending(factory, kind="profile_proposal")
         other_pending = await _pending(
@@ -110,9 +124,9 @@ def test_clear_writing_rules_only_group_soft_watermark_and_pending(tmp_path):
             assert "RULE 要清除的写作规矩" not in assistant
             assert "NOTE 不清的笔记" in assistant
             assert "DECISION 不清的决定" in assistant
-        assert [d.id for d in await memory.list_decisions("n-clear")] == [
-            d.id for d in before_decisions
-        ]
+        assert [
+            d.id for d in await _list_decisions(factory, "n-clear")
+        ] == [d.id for d in before_decisions]
 
         # 重复清空幂等：不再写 cleared_at/事件/撤回
         async with factory() as db:
@@ -138,7 +152,7 @@ def test_clear_writing_rules_only_group_soft_watermark_and_pending(tmp_path):
                 db, "n-clear"
             )
             assert new_rule.id != rule_id
-        assert await memory.list_decisions("n-clear") == before_decisions
+        assert await _list_decisions(factory, "n-clear") == before_decisions
 
     _run(tmp_path, scenario)
 
@@ -157,8 +171,8 @@ def test_clear_notes_only_note_and_never_bulk_decisions(tmp_path):
             )
             await db.commit()
             note_id = note.id
-        await memory.add_decision("n-clear", "决策档案不动")
-        before = await memory.list_decisions("n-clear")
+        await _add_decision(factory, "n-clear", "决策档案不动")
+        before = await _list_decisions(factory, "n-clear")
         wr_pending = await _pending(factory, kind="writing_rule_confirm")
         prof_pending = await _pending(factory, kind="profile_proposal")
 
@@ -182,7 +196,7 @@ def test_clear_notes_only_note_and_never_bulk_decisions(tmp_path):
             assert "RULE 不动" in await memory.load_writing_rules_section(
                 db, "n-clear"
             )
-        assert await memory.list_decisions("n-clear") == before
+        assert await _list_decisions(factory, "n-clear") == before
 
         # 明确没有批量清决策/all 的入口（未知 group 拒绝）
         async with factory() as db:
@@ -195,7 +209,7 @@ def test_clear_notes_only_note_and_never_bulk_decisions(tmp_path):
                     raise AssertionError(f"不允许的 group 被接受: {bad!r}")
             await db.rollback()
             assert (await db.get(BookAgentMemory, decision.id)).cleared_at is None
-            assert await memory.list_decisions("n-clear") == before
+            assert await _list_decisions(factory, "n-clear") == before
 
     _run(tmp_path, scenario, name="kb_memory_clear_notes.db")
 

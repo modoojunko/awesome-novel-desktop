@@ -271,3 +271,5 @@ class BookDecision(Base):
     decision: Mapped[str] = mapped_column(Text, nullable=False, default="")
     reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    # 单条停用（NULL＝有效）；停用不删除审计，旧库缺列搬入/补列后为 NULL
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

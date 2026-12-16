@@ -52,6 +52,7 @@ def _old_ddl(with_new_columns: bool) -> dict[str, str]:
         ", kind TEXT, cleared_at TIMESTAMP" if with_new_columns else ""
     )
     new_profile = ", cleared_at TIMESTAMP" if with_new_columns else ""
+    new_decision = ", disabled_at TIMESTAMP" if with_new_columns else ""
     return {
         "novels": (
             "CREATE TABLE novels (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, slug TEXT,"
@@ -80,6 +81,11 @@ def _old_ddl(with_new_columns: bool) -> dict[str, str]:
             "CREATE TABLE writer_profiles (user_id TEXT PRIMARY KEY,"
             " sections_json TEXT NOT NULL, paused BOOLEAN NOT NULL, updated_at TEXT NOT NULL"
             + new_profile + ")"
+        ),
+        "book_decisions": (
+            "CREATE TABLE book_decisions (id TEXT PRIMARY KEY, novel_id TEXT NOT NULL,"
+            " decision TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL"
+            + new_decision + ")"
         ),
         # 旧版动态上下文来源表：缺少 2.4 新列 content_ref_json /
         # rendered_text_encrypted / rendered_text_bytes。
@@ -154,6 +160,14 @@ def _write_old_db(root: Path, *, with_new_columns: bool = False) -> Path:
         if with_new_columns:
             row["cleared_at"] = None
         _insert(con, "writer_profiles", row)
+    for i in (1, 2):
+        row = {
+            "id": f"d{i}", "novel_id": "n1", "decision": f"旧决定{i}",
+            "reason": f"旧理由{i}", "created_at": f"2026-01-0{i} 00:00:00",
+        }
+        if with_new_columns:
+            row["disabled_at"] = None
+        _insert(con, "book_decisions", row)
     con.execute(
         "INSERT INTO agent_context_sources (id, request_id, session_id, source,"
         " revision, text_hash, created_at)"
@@ -205,6 +219,10 @@ def test_metadata_declares_new_columns_and_semantic_server_defaults():
     assert profile["cleared_at"].nullable is True
     assert profile["cleared_at"].server_default is None
 
+    decision = Base.metadata.tables["book_decisions"].columns
+    assert decision["disabled_at"].nullable is True
+    assert decision["disabled_at"].server_default is None
+
 
 def test_create_all_ddl_fills_missing_new_columns_with_server_defaults(tmp_path):
     """SQLite create_all 后，SQL 直插（绕过 ORM Python default）也拿语义默认。"""
@@ -250,6 +268,9 @@ def test_create_all_ddl_fills_missing_new_columns_with_server_defaults(tmp_path)
     assert "cleared_at" in {
         c["name"] for c in inspector.get_columns("writer_profiles")
     }
+    assert "disabled_at" in {
+        c["name"] for c in inspector.get_columns("book_decisions")
+    }
 
 
 # ── 旧库列交集搬运 ───────────────────────────────────────────────────────
@@ -261,7 +282,9 @@ def test_carry_old_db_missing_new_columns_uses_semantic_defaults(sandbox):
     rep = run_migration(root, "novel.db", active)
     assert rep["status"] == "ok", rep
     assert rep["complete"] is True, rep
-    for t in ("kb_book_entries", "book_agent_memory", "writer_profiles"):
+    for t in (
+        "kb_book_entries", "book_agent_memory", "writer_profiles", "book_decisions"
+    ):
         assert not any(s["table"] == t for s in rep["tables_skipped"]), rep["tables_skipped"]
         assert _entry(rep, t)["rows_missing"] == 0, _entry(rep, t)
 
@@ -275,6 +298,15 @@ def test_carry_old_db_missing_new_columns_uses_semantic_defaults(sandbox):
     assert _scalar_values(active, "writer_profiles", ["cleared_at", "sections_json"]) == [
         (None, '{"style": "旧1"}'), (None, '{"style": "旧2"}'),
     ]
+    # 旧决策缺 disabled_at 列：搬入后补 NULL（有效），旧内容/时间不丢
+    assert _scalar_values(
+        active, "book_decisions",
+        ["id", "decision", "reason", "created_at", "disabled_at"],
+    ) == [
+        ("d1", "旧决定1", "旧理由1", "2026-01-01 00:00:00", None),
+        ("d2", "旧决定2", "旧理由2", "2026-01-02 00:00:00", None),
+    ]
+    assert _entry(rep, "book_decisions")["server_default_fills"] == []
     # 旧知识副本基线未知：0/''/false/available/NULL —— 首次同步须按保守冲突
     assert _scalar_values(
         active, "kb_book_entries",
@@ -339,13 +371,18 @@ def test_carry_preserves_old_values_and_heals_null_new_columns(sandbox):
     con.execute(
         "UPDATE writer_profiles SET cleared_at='2026-02-02 03:04:05' WHERE user_id='u1'"
     )
+    con.execute(
+        "UPDATE book_decisions SET disabled_at='2026-02-02 03:04:05' WHERE id='d1'"
+    )
     con.commit()
     con.close()
 
     rep = run_migration(root, "novel.db", active)
     assert rep["status"] == "ok", rep
     assert rep["complete"] is True, rep
-    for t in ("kb_book_entries", "book_agent_memory", "writer_profiles"):
+    for t in (
+        "kb_book_entries", "book_agent_memory", "writer_profiles", "book_decisions"
+    ):
         assert _entry(rep, t)["rows_missing"] == 0, _entry(rep, t)
         # 列存在 → 无 server_default 回填记录
         assert _entry(rep, t)["server_default_fills"] == []
@@ -379,6 +416,12 @@ def test_carry_preserves_old_values_and_heals_null_new_columns(sandbox):
         assert con.execute(
             "SELECT cleared_at FROM writer_profiles WHERE user_id='u2'"
         ).fetchone() == (None,)
+        assert con.execute(
+            "SELECT disabled_at FROM book_decisions WHERE id='d1'"
+        ).fetchone() == ("2026-02-02 03:04:05",)
+        assert con.execute(
+            "SELECT disabled_at FROM book_decisions WHERE id='d2'"
+        ).fetchone() == (None,)
     finally:
         con.close()
 
@@ -396,6 +439,10 @@ def test_repeated_carry_keeps_defaults_and_rows_missing_zero(sandbox):
              "source_state", "resolved_source_version"],
         ),
         "profile": _scalar_values(active, "writer_profiles", ["user_id", "cleared_at"]),
+        "decisions": _scalar_values(
+            active, "book_decisions",
+            ["id", "decision", "reason", "created_at", "disabled_at"],
+        ),
     }
     assert all(kind == "note" for _, kind, _ in snapshot["mem"])
     assert all(row[1:4] == (0, "", 0) and row[4] == "available" and row[5] is None
@@ -403,7 +450,9 @@ def test_repeated_carry_keeps_defaults_and_rows_missing_zero(sandbox):
 
     rep2 = run_migration(root, "novel.db", active)
     assert rep2["status"] == "ok", rep2
-    for t in ("kb_book_entries", "book_agent_memory", "writer_profiles"):
+    for t in (
+        "kb_book_entries", "book_agent_memory", "writer_profiles", "book_decisions"
+    ):
         e = _entry(rep2, t)
         assert e["rows_inserted"] == 0, e
         assert e["rows_missing"] == 0, e
@@ -415,11 +464,16 @@ def test_repeated_carry_keeps_defaults_and_rows_missing_zero(sandbox):
              "source_state", "resolved_source_version"],
         ),
         "profile": _scalar_values(active, "writer_profiles", ["user_id", "cleared_at"]),
+        "decisions": _scalar_values(
+            active, "book_decisions",
+            ["id", "decision", "reason", "created_at", "disabled_at"],
+        ),
     }
     # 默认归为 note 的数量在重带报告里仍可核对（源行数），无重复行
     mem_fills = _entry(rep2, "book_agent_memory")["server_default_fills"]
     assert {"column": "kind", "value": "note", "rows": 3} in mem_fills
     assert len(snapshot["mem"]) == 3 and len(snapshot["kb"]) == 3
+    assert all(row[-1] is None for row in snapshot["decisions"])
 
 
 

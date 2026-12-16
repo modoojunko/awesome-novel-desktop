@@ -7,6 +7,7 @@ import json
 from datetime import datetime
 
 from fastapi import HTTPException
+from sqlalchemy import delete as sa_delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import models  # noqa: F401
@@ -24,7 +25,7 @@ from assistant.router import (
     pause_writer_profile,
 )
 from db import Base
-from models.assistant import BookAgentMemory
+from models.assistant import BookAgentMemory, BookDecision
 from models.project import Novel
 
 
@@ -51,10 +52,11 @@ class _Req:
 
 
 async def _seed(factory):
-    # book_decisions 文件在共享 DATA_ROOT；每场景先清 n1/n2/n3，避免跨测试累积。
-    for nid in ("n1", "n2", "n3"):
-        memory._decisions_path(nid).unlink(missing_ok=True)
     async with factory() as db:
+        # 独立测试库里的决策行；每场景先清 n1/n2/n3，避免重复场景累积。
+        await db.execute(sa_delete(BookDecision).where(
+            BookDecision.novel_id.in_(("n1", "n2", "n3"))
+        ))
         db.add(Novel(
             id="n1", user_id="u1", name="管理书", slug="management-book",
             root_path="/tmp/management-book",
@@ -93,7 +95,8 @@ async def _seed(factory):
             db, "n2", "OTHER BOOK RULE", kind="writing_rule"
         )
         await db.commit()
-        dec = await memory.add_decision("n1", "FILE DECISION", "理由")
+        dec = await memory.add_decision("n1", "FILE DECISION", "理由", db=db)
+        await db.commit()
         return {
             "rule": rule.id, "disabled": disabled.id, "cleared": cleared.id,
             "note": note.id, "decision_memory": disc.id,
@@ -219,15 +222,25 @@ def test_disable_enable_delete_single_item_and_cross_book_isolation(tmp_path):
             assert dr["ok"] is True and dr["deleted"] is True
             assert await db.get(BookAgentMemory, ids["note"]) is None
             assert await db.get(BookAgentMemory, ids["rule"]) is not None
-            assert len(await memory.list_decisions("n1")) == 1
-            # 文件型决策逐条 disable/enable/delete
-            await memory.set_decision_disabled("n1", ids["file_decision"], disabled=True)
-            assert await memory.list_decisions("n1") == []
-            assert len(await memory.list_decisions("n1", include_inactive=True)) == 1
-            await memory.set_decision_disabled("n1", ids["file_decision"], disabled=False)
-            assert len(await memory.list_decisions("n1")) == 1
-            assert await memory.delete_decision("n1", ids["file_decision"]) is True
-            assert await memory.list_decisions("n1", include_inactive=True) == []
+            assert len(await memory.list_decisions("n1", db=db)) == 1
+            # SQLite 决策逐条 disable/enable/delete
+            await memory.set_decision_disabled(
+                "n1", ids["file_decision"], disabled=True, db=db
+            )
+            assert await memory.list_decisions("n1", db=db) == []
+            assert len(await memory.list_decisions(
+                "n1", include_inactive=True, db=db
+            )) == 1
+            await memory.set_decision_disabled(
+                "n1", ids["file_decision"], disabled=False, db=db
+            )
+            assert len(await memory.list_decisions("n1", db=db)) == 1
+            assert await memory.delete_decision(
+                "n1", ids["file_decision"], db=db
+            ) is True
+            assert await memory.list_decisions(
+                "n1", include_inactive=True, db=db
+            ) == []
 
         # 跨书：用 n1 的 API key 去停用 n2 的记忆 → 404，n2 数据不动
         async with factory() as db:

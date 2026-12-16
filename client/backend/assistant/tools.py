@@ -1084,7 +1084,7 @@ async def _memory_recall(ctx: ToolContext) -> ToolResult:
 
     async with async_session() as session:
         memories = await list_memories(session, ctx.novel_id)
-    decisions = await list_decisions(ctx.novel_id)
+        decisions = await list_decisions(ctx.novel_id, db=session)
     if not memories and not decisions:
         return ToolResult(ok=True, summary="（这本书我还没记下什么规矩或决定。）")
     labels = {

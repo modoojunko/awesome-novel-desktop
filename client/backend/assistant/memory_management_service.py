@@ -109,9 +109,10 @@ def memory_item(row: BookAgentMemory) -> dict[str, Any]:
 
 
 def decision_item(row: Any) -> dict[str, Any]:
-    """book_decisions 文件档案条目 → 管理投影条目。"""
+    """book_decisions 条目 → 管理投影条目。"""
     disabled = bool(getattr(row, "disabled_at", ""))
     status = "disabled" if disabled else "active"
+    disabled_at = _iso(getattr(row, "disabled_at", None)) if disabled else None
     return {
         "id": row.id,
         "kind": "decision",
@@ -123,9 +124,9 @@ def decision_item(row: Any) -> dict[str, Any]:
         "cleared": False,
         "disabled": disabled,
         "cleared_at": None,
-        "disabled_at": getattr(row, "disabled_at", "") or None,
+        "disabled_at": disabled_at,
         "created_at": row.created_at or None,
-        "updated_at": getattr(row, "disabled_at", "") or row.created_at or None,
+        "updated_at": disabled_at or row.created_at or None,
         "revision": memory_revision(f"{row.decision}\n{row.reason}"),
         "version": memory_revision(f"{row.decision}\n{row.reason}"),
         "source": {"kind": "book_decisions", "message_id": None,
@@ -141,7 +142,9 @@ async def book_memory_management_view(
 ) -> dict[str, Any]:
     """书级记忆主入口投影：用于正文 / 只用于对话（笔记、项目决定）/ inactive。"""
     memories = await memory.list_memories(db, novel_id, include_inactive=True)
-    decisions = await memory.list_decisions(novel_id, include_inactive=True)
+    decisions = await memory.list_decisions(
+        novel_id, include_inactive=True, db=db
+    )
     active = [m for m in memories if memory.is_memory_effective(m)]
     inactive_memories = [m for m in memories if not memory.is_memory_effective(m)]
 
@@ -290,9 +293,9 @@ async def disable_memory_item(
     )
     if row is not None:
         return memory_item(row)
-    # 文件型 book_decisions 逐条停用
+    # SQLite book_decisions 逐条停用
     decision = await memory.set_decision_disabled(
-        novel_id, item_id, disabled=disabled
+        novel_id, item_id, disabled=disabled, db=db, commit=False
     )
     if decision is not None:
         return decision_item(decision)
@@ -302,10 +305,12 @@ async def disable_memory_item(
 async def delete_memory_item(
     db: AsyncSession, *, novel_id: str, item_id: str
 ) -> bool:
-    """逐条删除记忆/文件型决策（按 novel 归属过滤；无批量入口）。"""
+    """逐条删除记忆/项目决策（按 novel 归属过滤；无批量入口）。"""
     if await memory.delete_memory(db, novel_id, item_id):
         return True
-    return await memory.delete_decision(novel_id, item_id)
+    return await memory.delete_decision(
+        novel_id, item_id, db=db, commit=False
+    )
 
 
 __all__ = [

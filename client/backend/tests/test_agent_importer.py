@@ -562,6 +562,7 @@ def test_jsonl_and_legacy_db_coexist_jsonl_wins_db_fills_gaps(tmp_path):
                     "decision": "DB 决策",
                     "reason": "",
                     "created_at": "2026-01-01",
+                    "disabled_at": None,
                 },
                 {
                     "id": "d-db",
@@ -569,6 +570,7 @@ def test_jsonl_and_legacy_db_coexist_jsonl_wins_db_fills_gaps(tmp_path):
                     "decision": "只 DB 决策",
                     "reason": "",
                     "created_at": "2026-01-02",
+                    "disabled_at": datetime(2026, 3, 4, 5, 6, 7),
                 },
             ],
         )
@@ -589,6 +591,7 @@ def test_jsonl_and_legacy_db_coexist_jsonl_wins_db_fills_gaps(tmp_path):
                     "decision": "只 JSONL 决策",
                     "reason": "",
                     "created_at": "2026-01-02",
+                    "disabled_at": "2026-03-05 06:07:08.0",
                 },
             ],
         )
@@ -618,6 +621,9 @@ def test_jsonl_and_legacy_db_coexist_jsonl_wins_db_fills_gaps(tmp_path):
         decisions = {d.id: d for d in await _rows(factory, BookDecision)}
         assert set(decisions) == {"d-dup", "d-db", "d-jsonl"}
         assert decisions["d-dup"].decision == "JSONL 决策"
+        assert decisions["d-dup"].disabled_at is None
+        assert decisions["d-db"].disabled_at is not None
+        assert decisions["d-jsonl"].disabled_at is not None
         assert report.by_novel["n1"]["imported"]["decisions"] == 3
 
     _run(tmp_path, scenario)

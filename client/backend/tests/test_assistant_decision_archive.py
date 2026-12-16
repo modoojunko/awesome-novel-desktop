@@ -3,13 +3,14 @@
 - 档案契约：append-only 全量留痕（永不截断）、坏行容忍、删书级联清文件；
 - 分层注入三态：全在预算（无索引无尾注）／部分索引／尾注计数守恒；
 - recall_decisions 工具：命中/空档/limit/裁剪；
-- 存量迁移：DB 播种 → 对拍 → 幂等。
+- 存量迁移：旧 JSONL → SQLite 对拍 → 幂等（旧文件改名归档）。
 
 注入层「半年前的决定」主场景：老决策（日期 2026-05）掉出全文预算后索引仍在，
 agent 凭索引调 recall_decisions 拉全文——SHALL NOT 静默丢弃。
 """
 
 import json
+import uuid
 
 import pytest
 
@@ -35,31 +36,48 @@ def test_archive_append_and_list_order():
     asyncio.run(t())
 
 
-def test_archive_tolerates_broken_lines():
-    """崩溃残迹容忍：坏行/半行跳过不炸。"""
-    path = mem._decisions_path("bookBroken")
+@pytest.mark.asyncio
+async def test_archive_tolerates_broken_lines(tmp_path):
+    """崩溃残迹容忍：旧 JSONL 的坏行/半行跳过不炸，好行迁入 DB。"""
+    novel_id = f"bookBroken{uuid.uuid4().hex[:10]}"
+    root = tmp_path / "data"
+    path = root / "decisions" / f"{novel_id}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    good = '{"id": "g1", "decision": "有效决定", "reason": "", "created_at": "2026-11-18 10:00:00.0"}'
+    good = json.dumps({
+        "id": f"g-{novel_id}", "decision": "有效决定", "reason": "",
+        "created_at": "2026-11-18 10:00:00.0",
+    }, ensure_ascii=False)
     path.write_text(good + "\n{broken half lin\n\n", encoding="utf-8")
-    rows = mem._read_decisions("bookBroken")
+    out = await mem.migrate_book_decisions(data_root=root)
+    assert out["migrated"] == 1
+    assert out["bad_lines"] == 1
+    rows = await mem.list_decisions(novel_id)
     assert [r.decision for r in rows] == ["有效决定"]
+    assert not path.exists()
+    assert path.with_name(path.name + ".migrated").exists()
 
 
-def test_delete_book_memory_removes_archive_file():
-    """删书级联：决策档案文件一并移除（零孤儿）。"""
-    import asyncio
+@pytest.mark.asyncio
+async def test_delete_book_memory_removes_db_decisions():
+    """删书级联：book_decisions 行一并移除（零孤儿）。"""
+    from sqlalchemy import func, select
 
-    async def t():
-        await mem.add_decision("bookDead", "注定被删的决定")
-        path = mem._decisions_path("bookDead")
-        assert path.exists()
-        from db import async_session
+    from db import async_session
+    from models.assistant import BookDecision
 
-        async with async_session() as db:
-            await mem.delete_book_memory(db, "bookDead")
-        assert not path.exists()
-
-    asyncio.run(t())
+    novel_id = f"bookDead{uuid.uuid4().hex[:10]}"
+    await mem.add_decision(novel_id, "注定被删的决定")
+    assert len(await mem.list_decisions(novel_id)) == 1
+    async with async_session() as db:
+        await mem.delete_book_memory(db, novel_id)
+    assert await mem.list_decisions(novel_id, include_inactive=True) == []
+    async with async_session() as db:
+        count = await db.scalar(
+            select(func.count()).select_from(BookDecision).where(
+                BookDecision.novel_id == novel_id
+            )
+        )
+    assert count == 0
 
 
 def _render_decisions(texts_dates: list[tuple[str, str]]) -> str:
@@ -132,33 +150,36 @@ async def test_recall_decisions_tool_hit_miss_and_trim():
 
 
 @pytest.mark.asyncio
-async def test_db_migration_exports_and_idempotent():
-    """迁移钉：DB 播种 → 对拍 → 幂等重跑 → 注入可见。"""
-    from pathlib import Path
+async def test_jsonl_migration_imports_retires_and_is_idempotent(tmp_path):
+    """迁移钉：旧 JSONL → SQLite；源文件改名归档；同 id 重带幂等。"""
+    novel_id = f"n_migdec{uuid.uuid4().hex[:10]}"
+    sid = f"mig-dec-{uuid.uuid4().hex[:10]}"
+    root = tmp_path / "data"
+    path = root / "decisions" / f"{novel_id}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "id": sid, "decision": "半年前拍板：主角不能飞",
+        "reason": "代价体系", "created_at": "2026-05-03 09:00:00.0",
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    from config import DATA_ROOT
-    from db import async_session
-    from models.assistant import BookDecision
+    out = await mem.migrate_book_decisions(data_root=root)
+    assert out["migrated"] == 1
+    archived = path.with_name(path.name + ".migrated")
+    assert archived.is_file() and not path.exists()
+    archived_row = json.loads(archived.read_text(encoding="utf-8").splitlines()[0])
+    assert archived_row["id"] == sid and archived_row["decision"] == payload["decision"]
 
-    sid = "mig-dec-0001"
-    async with async_session() as db:
-        db.add(BookDecision(
-            id=sid, novel_id="n_migdec", decision="半年前拍板：主角不能飞",
-            reason="代价体系", created_at="2026-05-03 09:00:00.0",
-        ))
-        await db.commit()
+    # 无源文件再跑：幂等无写入
+    out2 = await mem.migrate_book_decisions(data_root=root)
+    assert out2["migrated"] == 0
+    # 同 id 源文件再次出现（重试场景）：不重复入库
+    path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+    out3 = await mem.migrate_book_decisions(data_root=root)
+    assert out3["migrated"] == 0 and out3["skipped"] >= 1
 
-    await mem.migrate_book_decisions()
-    path = Path(DATA_ROOT) / "decisions" / "n_migdec.jsonl"
-    assert path.exists()
-    lines = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
-    assert any(l["id"] == sid and l["decision"] == "半年前拍板：主角不能飞" for l in lines)
-    # 幂等：重跑不重复
-    out2 = await mem.migrate_book_decisions()
-    lines2 = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
-    assert len(lines2) == len(lines)
-    assert out2["skipped"] >= 1
-    # 注入可见（迁移的老决策以全文或索引出现）
-    rows = await mem.list_decisions("n_migdec")
+    rows = await mem.list_decisions(novel_id)
+    assert len(rows) == 1
+    assert rows[0].id == sid and rows[0].reason == "代价体系"
     sec = mem.render_memory_section([], rows)
     assert "主角不能飞" in sec

@@ -63,7 +63,7 @@ MEMORY_FIELDS = (
     "source_message_id", "source_interaction_id", "consent_kind",
     "created_at", "updated_at",
 )
-DECISION_FIELDS = ("id", "decision", "reason", "created_at")
+DECISION_FIELDS = ("id", "decision", "reason", "created_at", "disabled_at")
 
 
 def _json_value(value):

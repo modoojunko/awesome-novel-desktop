@@ -51,6 +51,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_repository as repo
+from assistant.decision_migration import parse_legacy_disabled_at
 from models.agent_runtime import (
     AgentApproval,
     AgentArtifact,
@@ -1920,6 +1921,7 @@ async def _import_decisions(
                     decision=str(row.get("decision") or ""),
                     reason=str(row.get("reason") or ""),
                     created_at=created_at,
+                    disabled_at=parse_legacy_disabled_at(row.get("disabled_at")),
                 )
             )
             _bump(report, "imported", "decisions", novel_id)
