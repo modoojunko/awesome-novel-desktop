@@ -256,7 +256,7 @@ const SINK_MAX_RETRIES = 120;
 export function useChatMessageBridge(
   sinkRef: ChatMessageSinkRef,
   view: ChatSessionView,
-  /** false=不接管 sink（旧 ChatAnywhere 路径或 v2 灰度关闭）；重新启用时整表重放。 */
+  /** false=不接管 sink（旧 ChatAnywhere 路径或 v2 显式回退关闭）；重新启用时整表重放。 */
   enabled = true,
 ): void {
   const appliedRef = useRef<ChatSessionView | null>(null);

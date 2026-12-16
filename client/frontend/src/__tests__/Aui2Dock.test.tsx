@@ -106,6 +106,8 @@ function captureStream() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // 本文件钉旧 v1 路径；v2 默认开启后显式设 env=0 走已保留的回退分支。
+  vi.stubEnv("VITE_ASSISTANT_SYNC_V2", "0");
   window.localStorage.clear();
   chatApiState.loadAssistantSession.mockResolvedValue(sess());
   chatApiState.setPermissionTier.mockResolvedValue(undefined);
