@@ -224,4 +224,83 @@ test.describe("6.2 协议注入浏览器 e2e（隔离栈）", () => {
     // 重取可能晚于首条真实消息渲染（退避/轮询时序），轮到第二次才算恢复。
     await expect.poll(() => scopeCalls, { timeout: 25000 }).toBeGreaterThanOrEqual(2);
   });
+
+  test("follow SSE 乱序 + 重复事件：先到 seq+2 缓冲，seq+1 到达后按序排空，最终只出现一张已撤销 effect 卡", async ({
+    page,
+  }) => {
+    const bookId = await makeBookWithMessage("dupe", "乱序重复事件前置消息");
+    const snap = (await (
+      await fetch(`${ORIGIN}/api/assistant/v2/books/${bookId}/threads/vol/snapshot`, {
+        headers: authHeaders(token),
+      })
+    ).json()) as {
+      snapshot: { current_session_id: string; last_event_cursor: { session_seq: number } };
+    };
+    const sessionId = snap.snapshot.current_session_id;
+    const base = snap.snapshot.last_event_cursor?.session_seq ?? 0;
+    const effectId = `eff-dupe-${Date.now()}`;
+    const mk = (seq: number, type: string, payload: Record<string, unknown>) => ({
+      kind: "session_event",
+      session_id: sessionId,
+      session_seq: seq,
+      scope_type: null,
+      scope_id: null,
+      scope_seq: null,
+      thread_key: null,
+      global_id: 7000 + seq,
+      run_id: "run-dupe",
+      type,
+      payload,
+      created_at: "2026-12-16T00:50:00",
+      durable: true,
+      cursor: { session_id: sessionId, session_seq: seq },
+    });
+    const effect = mk(base + 1, "write.effect", {
+      effect_id: effectId,
+      run_id: "run-dupe",
+      tool_call_id: "call-dupe",
+      entity_type: "volume",
+      entity_id: "vol-dupe",
+      field_path: "summary",
+      before: "乱序旧值",
+      after: "乱序新值",
+      version_before: 1,
+      version_after: 2,
+      undoable: true,
+      receipt_message_id: null,
+    });
+    const undone = mk(base + 2, "write.effect.undone", {
+      effect_id: effectId,
+      undo_of_effect_id: effectId,
+      undo_receipt_message_id: null,
+      restored: "乱序旧值",
+      replaced: "乱序新值",
+      version_before: 2,
+      version_after: 3,
+    });
+    const wire = (frames: unknown[]) =>
+      frames.map((frame) => `event: session_event\ndata: ${JSON.stringify(frame)}\n\n`).join("");
+    // 先 seq+2（缺 seq+1 → 必须缓冲），并重复投一次；再 seq+1，并重复投一次。
+    const body = wire([undone, undone, effect, effect]);
+    await page.route(
+      `**/api/assistant/v2/books/${bookId}/threads/vol/follow*`,
+      (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body,
+        }),
+    );
+    await openWorkbench(page, bookId);
+
+    const card = page.getByTestId(`write-effect-${effectId}`);
+    await expect(card).toBeVisible({ timeout: 25000 });
+    await expect(card).toHaveCount(1);
+    // seq+2 曾被缓冲；seq+1 到达并排空后 undo 生效 → 卡片显示已撤销。
+    await expect(page.getByTestId(`write-effect-undone-${effectId}`)).toContainText(
+      "已撤销",
+      { timeout: 25000 },
+    );
+    await expect(page.getByTestId(`write-effect-undo-${effectId}`)).toHaveCount(0);
+  });
 });

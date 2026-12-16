@@ -80,10 +80,11 @@ async function v2Command(type: string, payload: Record<string, unknown>) {
   return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> };
 }
 
-async function getSnapshot(bookId: string) {
-  const r = await fetch(`${ORIGIN}/api/assistant/v2/books/${bookId}/threads/${THREAD}/snapshot`, {
-    headers: authHeaders(token),
-  });
+async function getSnapshot(bookId: string, threadKey = THREAD) {
+  const r = await fetch(
+    `${ORIGIN}/api/assistant/v2/books/${bookId}/threads/${encodeURIComponent(threadKey)}/snapshot`,
+    { headers: authHeaders(token) },
+  );
   if (!r.ok) throw new Error(`snapshot ${r.status}: ${await r.text()}`);
   return (await r.json()) as {
     snapshot: { current_session_id: string; queue: { items: Array<{ id: string }> } };
@@ -439,5 +440,186 @@ test.describe("6.6 client-sync 写 effect 撤销浏览器 e2e（真实 API + DB 
       await fetch(`${ORIGIN}/api/novels/${bookId}/volumes`, { headers: authHeaders(token) })
     ).json()) as Array<{ summary?: string }>;
     expect(after[0]?.summary).toBe("作者后来改的新摘要");
+  });
+
+  test("本地草稿与回执两动作：dirty 设置字段刷新前快照、载入草稿只回表单不发保存；整页刷新后草稿消失但回执撤销仍可用", async ({
+    page,
+  }, testInfo) => {
+    // 建书 + 在设定页签线程（set:default）建会话，回执卡就显示在这个线程上。
+    const cr = await fetch(`${ORIGIN}/api/novels`, {
+      method: "POST",
+      headers: authHeaders(token),
+      body: JSON.stringify({ name: `e2e-v2-draft-${Date.now()}`, source: "manual" }),
+    });
+    if (!cr.ok) throw new Error(`建书失败 ${cr.status}`);
+    const crBody = (await cr.json()) as { id?: string; data?: { id?: string } };
+    const bookId = crBody.data?.id ?? crBody.id ?? "";
+    const settingsThread = "set:genre";
+    const sub = await v2Command("submit_input", {
+      novel_id: bookId,
+      thread_key: settingsThread,
+      text: "设定页 tab 的会话",
+    });
+    if (sub.status !== 200) throw new Error(`submit 失败 ${JSON.stringify(sub.body)}`);
+    const settingsSnap = await getSnapshot(bookId, settingsThread);
+    for (const item of settingsSnap.snapshot.queue.items) {
+      await v2Command("queue_remove", { inbox_id: item.id });
+    }
+    const settingsSession = settingsSnap.snapshot.current_session_id;
+    if (!settingsSession) throw new Error("设定线程没有当前会话");
+
+    // seed 一个真实可撤销的卷纲 effect + run。
+    const volume = await createVolumeAndUpdate(bookId);
+    const sfx = randomUUID().slice(0, 8);
+    const effectId = `eff-draft-${sfx}`;
+    const runId = `run-draft-${sfx}`;
+    seedEffectRows({
+      bookId,
+      sessionId: settingsSession,
+      volumeId: volume.id,
+      versionAfter: volume.version,
+      effectId,
+      runId,
+    });
+
+    await page.addInitScript((t) => localStorage.setItem("auth_token", t), token);
+    await page.route("**/api/auth/check-auth", (route) =>
+      route.fulfill({ json: { code: 0, data: {} } }),
+    );
+    // 首屏默认是设定页签；follow 请求必须在插入 write.effect 事件之前建立。
+    const follow = page.waitForRequest(
+      (req) => decodeURIComponent(req.url()).includes("/threads/set:genre/follow"),
+      { timeout: 30000 },
+    );
+    const settingsLoaded = page.waitForResponse(
+      (resp) =>
+        resp.url().includes(`/api/novels/${bookId}/settings/genre`) &&
+        resp.request().method() === "GET",
+      { timeout: 30000 },
+    );
+    await page.goto(`${ORIGIN}/#/novel/${bookId}`, { waitUntil: "domcontentloaded" });
+    await page.keyboard.press("Escape");
+    if (!(await page.locator('[data-ai-field="promise_note"]').isVisible().catch(() => false))) {
+      await page.locator(".mtab", { hasText: "设定" }).first().click();
+    }
+    const field = page.locator('[data-ai-field="promise_note"]');
+    await expect(field).toBeVisible({ timeout: 20000 });
+    await follow;
+    await settingsLoaded;
+    await page.waitForTimeout(200);
+    const originalValue = await field.inputValue();
+
+    insertWriteEvent({
+      sessionId: settingsSession,
+      volumeId: volume.id,
+      versionAfter: volume.version,
+      effectId,
+      runId,
+    });
+    const effectCard = page.getByTestId(`write-effect-${effectId}`);
+    await expect(effectCard).toBeVisible({ timeout: 20000 });
+    await expect(page.getByTestId(`write-effect-undo-${effectId}`)).toBeVisible();
+
+    // 写一个未保存草稿，触发 4.2 的 settings effect-refresh 快照路径。
+    await field.fill("本地未保存草稿：不要丢");
+    // 失焦后出现“已修改”提示，证明 React 渲染 + useDirtyState 已把 dirty 回调发上去。
+    await field.blur();
+    await expect(page.locator('[data-od-id="field-restore"]')).toBeVisible({
+      timeout: 10000,
+    });
+    await page.waitForTimeout(150);
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("app:data-changed", { detail: { domains: ["settings"] } }),
+      );
+    });
+    const prompt = page.getByTestId("draft-coverage-prompt");
+    await expect(prompt).toBeVisible({ timeout: 20000 });
+    await expect(prompt).toContainText("你没保存的草稿已在本页保留");
+    const loadButton = page.locator('[data-testid^="draft-load-"]').first();
+    await expect(loadButton).toContainText("载入我的未保存草稿");
+    // 两个动作分离：提示文案只解释“撤销是另一个独立动作”，提示内没有该按钮；
+    // 回执撤销是独立的另一张卡按钮（真实存在且可点）。
+    await expect(prompt).toContainText("是另一个独立动作");
+    await expect(
+      prompt.getByRole("button", { name: "撤销助手这次更新" }),
+    ).toHaveCount(0);
+    await expect(effectCard.getByTestId(`write-effect-undo-${effectId}`)).toBeVisible();
+    await testInfo.attach("draft-coverage-two-actions", {
+      body: await page.screenshot({ fullPage: false }),
+      contentType: "image/png",
+    });
+
+    // 点“载入我的未保存草稿”：只回表单（仍 dirty），绝不能发保存/写入请求。
+    const nonGet: string[] = [];
+    const listener = (req: import("@playwright/test").Request) => {
+      if (req.method() !== "GET" && req.url().includes(`/api/novels/${bookId}`)) {
+        nonGet.push(`${req.method()} ${req.url()}`);
+      }
+    };
+    page.on("request", listener);
+    await loadButton.click();
+    await expect(field).toHaveValue("本地未保存草稿：不要丢");
+    await page.waitForTimeout(300);
+    expect(nonGet.filter((u) => u.includes("/settings") || u.includes("/volumes"))).toEqual(
+      [],
+    );
+    page.off("request", listener);
+    // 载入草稿没有顺手把 effect 撤销掉。
+    await expect(effectCard.getByTestId(`write-effect-undone-${effectId}`)).toHaveCount(0);
+
+    // 等 effect 本机缓存落盘，再整页刷新：本地草稿快照只在本页挂载期，刷新即丢。
+    const storageKey = `ai-novel:write-effects:${bookId}`;
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          ([key, id]) => {
+            try {
+              return (
+                JSON.parse(localStorage.getItem(key) ?? "[]") as Array<{ id: string }>
+              ).some((item) => item.id === id);
+            } catch {
+              return false;
+            }
+          },
+          [storageKey, effectId],
+        ),
+      )
+      .toBe(true);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.keyboard.press("Escape");
+    if (!(await page.locator('[data-ai-field="promise_note"]').isVisible().catch(() => false))) {
+      await page.locator(".mtab", { hasText: "设定" }).first().click();
+    }
+    await expect(page.locator('[data-ai-field="promise_note"]')).toBeVisible({
+      timeout: 20000,
+    });
+    expect(await page.locator('[data-ai-field="promise_note"]').inputValue()).toBe(
+      originalValue,
+    );
+    await expect(page.getByTestId("draft-coverage-prompt")).toHaveCount(0);
+
+    // 草稿没了，但回执撤销仍可用（localStorage hydrate），点击后真实 undo_effect 成功。
+    await expect(page.getByTestId(`write-effect-${effectId}`)).toBeVisible({
+      timeout: 20000,
+    });
+    await page.getByTestId(`write-effect-undo-${effectId}`).scrollIntoViewIfNeeded();
+    await page.waitForTimeout(150);
+    await testInfo.attach("after-reload-draft-lost-receipt-still-undoable", {
+      body: await page.screenshot({ fullPage: false }),
+      contentType: "image/png",
+    });
+    await page.getByTestId(`write-effect-undo-${effectId}`).click();
+    // 回执事件带 undoReceiptMessageId 时短文案为“已撤销”，否则是长文案
+    // “已撤销助手这次更新”；两者都是已撤销终态，定时序不同不钉死长文案。
+    await expect(page.getByTestId(`write-effect-undone-${effectId}`)).toContainText(
+      "已撤销",
+      { timeout: 20000 },
+    );
+    const after = (await (
+      await fetch(`${ORIGIN}/api/novels/${bookId}/volumes`, { headers: authHeaders(token) })
+    ).json()) as Array<{ summary?: string }>;
+    expect(after[0]?.summary).toBe("旧摘要");
   });
 });

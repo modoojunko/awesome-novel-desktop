@@ -93,10 +93,11 @@ type QueueSnapshot = {
   };
 };
 
-async function getSnapshot(bookId: string): Promise<QueueSnapshot> {
-  const r = await fetch(`${ORIGIN}/api/assistant/v2/books/${bookId}/threads/${THREAD}/snapshot`, {
-    headers: authHeaders(token),
-  });
+async function getSnapshot(bookId: string, threadKey = THREAD): Promise<QueueSnapshot> {
+  const r = await fetch(
+    `${ORIGIN}/api/assistant/v2/books/${bookId}/threads/${encodeURIComponent(threadKey)}/snapshot`,
+    { headers: authHeaders(token) },
+  );
   if (!r.ok) throw new Error(`snapshot ${r.status}: ${await r.text()}`);
   return (await r.json()) as QueueSnapshot;
 }
@@ -139,6 +140,60 @@ async function makePausedQueue(
     stdio: ["pipe", "pipe", "inherit"],
   });
   return { bookId };
+}
+
+function seedRunningRun(bookId: string, sessionId: string, runId: string, threadKey = "vol") {
+  const data = Buffer.from(
+    JSON.stringify({ bookId, sessionId, username, runId, threadKey }),
+  ).toString("base64");
+  const py = [
+    "import sqlite3, json, base64",
+    `data = json.loads(base64.b64decode(${JSON.stringify(data)}).decode())`,
+    "con = sqlite3.connect('/app/data/novel-dev.db')",
+    "con.execute('INSERT OR REPLACE INTO agent_runs (id,user_id,novel_id,thread_key,session_id,status) VALUES (?,?,?,?,?,?)', (data['runId'], data['username'], data['bookId'], data['threadKey'], data['sessionId'], 'running'))",
+    "con.commit(); con.close()",
+  ].join("\n");
+  execFileSync("docker", ["exec", "-i", CONTAINER, "python3", "-"], {
+    input: py,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+}
+
+/** 以 worker 的同一收口入口结束一个 run（completed → 自动调度队首）。 */
+function completeRunViaQueueService(runId: string) {
+  const py = [
+    "import asyncio",
+    "from db import async_session",
+    "from assistant import agent_queue_service as queue_service",
+    "async def main():",
+    "    async with async_session() as db:",
+    "        res = await queue_service.apply_run_outcome(db, run_id=" + JSON.stringify(runId) + ", status='completed')",
+    "        await db.commit()",
+    "        print('dispatched', [getattr(run, 'id', None) for run in res.dispatched_runs])",
+    "asyncio.run(main())",
+  ].join("\n");
+  const out = execFileSync("docker", ["exec", "-i", CONTAINER, "python3", "-"], {
+    input: py,
+    stdio: ["pipe", "pipe", "inherit"],
+  }).toString();
+  return out.trim();
+}
+
+function freeUserConcurrency() {
+  // 同一文件的早先用例会留下活跃 run（continue_one/continue_all），占满每用户
+  // 并发名额。并发满用例要验证“完成占用 run 后自动调度”，先以测试数据方式
+  // 把这些遗留 run 收口释放名额（只动隔离 DB 的当前测试账号）。
+  const py = [
+    "import sqlite3",
+    "con = sqlite3.connect('/app/data/novel-dev.db')",
+    "con.execute(\"UPDATE agent_runs SET status='completed' WHERE user_id=? AND status IN ('running','waiting_approval','cancelling')\", (" + JSON.stringify(username) + ",))",
+    "con.execute(\"UPDATE agent_inbox SET status='paused', status_reason='user_stop' WHERE user_id=? AND status='queued'\", (" + JSON.stringify(username) + ",))",
+    "con.commit(); con.close()",
+  ].join("\n");
+  execFileSync("docker", ["exec", "-i", CONTAINER, "python3", "-"], {
+    input: py,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
 }
 
 async function openWorkbench(page: Page, bookId: string) {
@@ -466,5 +521,89 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
       );
       expect(after.snapshot.active_run).toBeNull();
     }
+  });
+
+  test("并发满排队后自动开始：book 名额被占→提交 queued/concurrency_wait；完成占用 run 后自动启动下一个 run", async ({
+    page,
+  }) => {
+    freeUserConcurrency();
+    // 书 A：vol 线程建会话（待用），chat 线程建另一个会话并占用本书并发名额。
+    const create = await fetch(`${ORIGIN}/api/novels`, {
+      method: "POST",
+      headers: authHeaders(token),
+      body: JSON.stringify({ name: `e2e-v2-conc-${Date.now()}`, source: "manual" }),
+    });
+    if (!create.ok) throw new Error(`建书失败 ${create.status}`);
+    const created = (await create.json()) as { id?: string; data?: { id?: string } };
+    const bookId = created.data?.id ?? created.id ?? "";
+    const otherThread = "chat";
+    const volSub = await v2Command("submit_input", {
+      novel_id: bookId,
+      thread_key: THREAD,
+      text: "vol 待处理",
+    });
+    expect(volSub.status).toBe(200);
+    const volSnap = await getSnapshot(bookId);
+    // 清掉 vol 的首条，让这个测试的队列状态从干净开始。
+    for (const item of volSnap.snapshot.queue.items) {
+      await v2Command("queue_remove", { inbox_id: item.id });
+    }
+    const volSession = volSnap.snapshot.current_session_id;
+
+    const chatSub = await v2Command("submit_input", {
+      novel_id: bookId,
+      thread_key: otherThread,
+      text: "chat 占并发",
+    });
+    expect(chatSub.status).toBe(200);
+    const chatSnap = await getSnapshot(bookId, otherThread);
+    const chatSession = chatSnap.snapshot.current_session_id;
+    for (const item of chatSnap.snapshot.queue.items) {
+      await v2Command("queue_remove", { inbox_id: item.id });
+    }
+    const occupyingRunId = `run-conc-${randomUUID().slice(0, 8)}`;
+    seedRunningRun(bookId, chatSession, occupyingRunId, otherThread);
+
+    // vol 提交：书并发名额被 chat 的活跃 run 占满 → queued + concurrency_wait。
+    const queuedSub = await v2Command("submit_input", {
+      novel_id: bookId,
+      thread_key: THREAD,
+      text: "并发满排队的这条",
+    });
+    expect(queuedSub.status).toBe(200);
+    const queuedSnap = await getSnapshot(bookId);
+    const queuedItem = queuedSnap.snapshot.queue.items.find(
+      (item) => item.status_reason === "concurrency_wait",
+    );
+    expect(queuedItem, JSON.stringify(queuedSnap.snapshot.queue)).toBeTruthy();
+    expect(queuedSnap.snapshot.active_run).toBeNull();
+
+    const follow = page.waitForRequest(
+      (req) => req.url().includes("/threads/vol/follow"),
+      { timeout: 30000 },
+    );
+    await openWorkbench(page, bookId);
+    await follow;
+    await expect(page.getByTestId("aui2-queue")).toBeVisible({ timeout: 20000 });
+
+    // 以 worker 的收口入口完成占用 run：completed 应自动调度 vol 的排队项。
+    completeRunViaQueueService(occupyingRunId);
+
+    await expect
+      .poll(async () => {
+        const s = await getSnapshot(bookId);
+        return {
+          pending: s.snapshot.queue.pending_count,
+          activeId: s.snapshot.active_run?.id ?? null,
+        };
+      }, { timeout: 20000 })
+      .toMatchObject({ pending: 0 });
+
+    const after = await getSnapshot(bookId);
+    expect(after.snapshot.active_run?.id).toBeTruthy();
+    expect(after.snapshot.active_run?.id).not.toBe(occupyingRunId);
+    // 浏览器也收到 follow/scope，排队面板退场（说明自动开始的 run 已占线程）。
+    await expect(page.getByTestId("aui2-queue")).toHaveCount(0, { timeout: 20000 });
+    expect(volSession).toBeTruthy();
   });
 });

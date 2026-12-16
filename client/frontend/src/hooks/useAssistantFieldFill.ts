@@ -114,11 +114,23 @@ export function useAssistantFieldFill(options: AssistantFieldFillOptions) {
 
   useEffect(() => {
     // 页面卸载/切页/切书：本地草稿快照和“载入我的未保存草稿”立即消失。
-    return () => clearLocalDraftSnapshotsForOwner(ownerId);
+    // dev StrictMode 会在挂载后立刻 cleanup 再重跑 effect；同步 clear 会把刚
+    // adopt 的刷新快照删掉。延到微任务，若已重新挂载（mountedRef=true）则保留。
+    return () => {
+      queueMicrotask(() => {
+        if (!mountedRef.current) clearLocalDraftSnapshotsForOwner(ownerId);
+      });
+    };
   }, [ownerId]);
 
+  const appliedResetKeyRef = useRef(options.resetKey);
   useEffect(() => {
-    clearLocalDraftSnapshotsForOwner(ownerId);
+    // 首挂载沿用新 owner（无旧草稿）；只有 resetKey 真的变了才清旧页快照。
+    // StrictMode 会重复 setup 同一个 resetKey，那一次不能清掉刚 adopt 的快照。
+    if (appliedResetKeyRef.current !== options.resetKey) {
+      appliedResetKeyRef.current = options.resetKey;
+      clearLocalDraftSnapshotsForOwner(ownerId);
+    }
     generationRef.current += 1;
     abortRef.current?.abort();
     chainRef.current = Promise.resolve();
