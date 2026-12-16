@@ -333,11 +333,41 @@ async def migrate_anti_ai_into_style(root_path: str) -> None:
       导出/导入兜底不受影响；清理属后续版本独立清理项
     - 无 anti-ai 数据（新书）只落标记，零改写
     """
-    from db import async_session
+    from filesystem.storage import get_storage
 
-    async with async_session() as session:
-        await migrate_anti_ai_into_style_in_session(session, root_path)
-        await session.commit()
+    raw = await get_storage().read_yaml(root_path, "settings/writing-style.yaml") or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    if raw.get(BANNED_MIGRATED_KEY):
+        return
+    anti = await get_storage().read_yaml(root_path, ANTI_AI_PATH) or {}
+    if not isinstance(anti, dict):
+        anti = {}
+    words: list[str] = []
+    fw = anti.get("fatigue_words_zh")
+    if isinstance(fw, dict):
+        for cat in fw.values():
+            if isinstance(cat, list):
+                # 只收字符串（评审 P2-3）：毒数据 dict/数字 str() 成字面量会变垃圾词
+                words.extend(w for w in cat if isinstance(w, str) and w.strip())
+    tics = anti.get("structural_tic_patterns")
+    tics = tics if isinstance(tics, list) else []
+
+    # 合并而非覆盖（评审 P1-1）：raw 里已有 banned_words/tic_patterns（如迁移前
+    # 跑过蒸馏 commit）时，extra 整键覆盖会把它们顶掉——先归一 base 再追加，
+    # normalize 内部按 _word_key/pattern 去重，天然防 anti 词与已有词重复
+    base = normalize_style(raw)
+    merged = normalize_style({
+        **base,
+        "banned_words": [*base.get("banned_words", []), *words],
+        "tic_patterns": [*base.get("tic_patterns", []), *tics],
+    })
+    # legacy 留底（评审 P1-2）：迁移读也会剥离旧键，与 put_style 同款回滚基准
+    raw_snapshot = raw
+    if _has_legacy_keys(raw_snapshot) and "_legacy_style" not in raw_snapshot:
+        merged.setdefault("_legacy_style", raw_snapshot)
+    merged[BANNED_MIGRATED_KEY] = True
+    await get_storage().write_yaml(root_path, "settings/writing-style.yaml", merged)
 
 
 async def read_style_migrated(root_path: str) -> dict:

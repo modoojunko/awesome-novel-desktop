@@ -209,3 +209,8 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
 - 验证：前端全量 218 files / 2571 passed | 1 skipped；`tsc`、`design:lint` 通过；`git diff --check` OK。后端 slice 3 相关 70 passed / 11 skipped（全量 4311 passed / 323 skipped）；`ruff` 通过。
 - **任务状态：全部勾完**——runtime 40/40、client-sync 37/37、context 16/16、policy 21/21、kb-memory 22/22（136/136）。
 - 备注：三处面板 AI 采纳尚未接服务端写 effect / `undo_effect` 回执（本轮只做了服务端唯一写入口；旧的本地撤销回执已移除，dirty 本地草稿恢复保留）；如后续需要「撤销面板 AI 采纳」应扩 effect 账本到非 run 来源（本文件 §15 之前已有架构方案）。
+
+### 16.1 CI 回归修复：`migrate_anti_ai_into_style` 独立路径恢复 get_storage
+
+- slice 3 把 `migrate_anti_ai_into_style(root_path)` 的独立路径改成自开 `db.async_session()` 的 in-session 版本。测试环境/全局库下，这条路会在每次 `read_style_migrated`（snapshot 的 context_capacity → readiness 的 style check）时多开真实 DB 会话并等待 ~5s；整库测试里每个 snapshot 请求 +5.4s、同一测试挂到 6min+，CI Test 步骤 40min+ 不出结果（本地 `test_agent_sync_api.py::test_snapshot_http_current_pagination_alias_and_snapshot_required` 由 0.95s 变 54.9s 可复现）。
+- 修复：恢复独立的 `migrate_anti_ai_into_style` 为原 `get_storage()` 读写实现（测试猴补丁可替换、无额外 DB session）；保留 `migrate_anti_ai_into_style_in_session` 给 `/style/kb-adopt` 端点同事务使用。修复后该测试 0.95s、`test_style_kb_draft.py` 17 passed。
