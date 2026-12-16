@@ -125,3 +125,18 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
 - `14c7ac37`：`writeEffectRefreshDomain`/标签补 `chapter→chapters`、`setting→settings`；v2 `hostNotice` 本地 `role="alert"` 通知（`aui2-host-notice`，可关闭、不写 store/队列）；新 runtime 成功工具步在 `_on_step_end` 发 `assistant.effect` 瞬态帧（仅非 runtime write-effect 工具；`payload={action,domain,target?,description}`，不落库、不占 durable seq）；v2 reducer 新增 `uiEffects`（按 seq 排序、cap 64、重复帧 no-op），Aui2Dock 首次挂载只 seed 不重放、之后每个新帧调一次 `onEffect`。
 - `6d27bf33`：重新应用默认开启 v2（`assistantSyncV2 ?? env !== "0"`），旧 v1 行为测试显式 stub env=0；不设 env 全量 vitest `2692 passed / 1 skipped`，`tsc` 通过，隔离 e2e 46 passed。
 - 仍未补：`adopt_artifact` still deferred（v2 产物卡只读）。因此默认开启是在「产物采纳只读」前提下进行；若产品要求 v2 默认可采纳产物，需先实现该命令。
+
+## 10. 当前任务状态快照（最近一轮，基于各 change tasks.md）
+
+| change | 已完成/总数 | 剩余任务 |
+|---|---|---|
+| c-agent-runtime-sqlite | 36/40 | 1.2、1.4、4.1、4.5 |
+| c-agent-client-sync | 32/37 | 1.2、2.3、4.1、4.3、5.3 |
+| c-agent-context-compaction | 14/16 | 3.1、3.2 |
+| c-agent-policy-approval | 19/21 | 1.2、1.4 |
+| c-agent-kb-memory | 21/22 | 4.1 |
+
+- 已勾选要点（相对 §5/§6 的旧快照）：runtime 4.3；client-sync 3.4/5.2/6.1/6.2/6.4/6.5/6.6/6.3/5.5；policy 4.2；kb-memory 5.2/5.4；runtime 5.1–5.4/5.6；policy 2.3；runtime 2.5。
+- 决策档案已切 SQLite：`book_decisions` 唯一运行时存储（含 `disabled_at`）；旧 `decisions/*.jsonl` 仅由启动迁移读取并幂等导入，成功后改名为 `.jsonl.migrated`；`main.py` 的 `migrate_book_decisions()` 调用现走新迁移（`assistant/decision_migration.py`）。因此 runtime 1.2/4.1 中「decisions JSONL 运行时读写」部分已完成；剩余的旧 `assistant_sessions/assistant_messages`/`session_store` JSONL 仍在旧 router 回退路径中。
+- v2 同步默认开启（`assistantSyncV2 ?? env !== "0"`，`6d27bf33`）；v2 parity 缺口 1–3 已补（`14c7ac37`）；`adopt_artifact` 仍 deferred（runtime 1.4 / client-sync 2.3/4.3 的唯一阻塞）。
+- 最新 CI（`6d27bf33`）：前端 `check` pass（5m55s），后端 `test` pass（16m7s）；`git status` 干净。
