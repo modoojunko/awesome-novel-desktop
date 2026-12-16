@@ -1,5 +1,5 @@
 /**
- * c-agent-client-sync 3.3：v2 同步路径的线程队列 UI（四态 + 编辑/移除/继续）。
+ * c-agent-client-sync 3.3：v2 灰度路径的线程队列 UI（四态 + 编辑/移除/继续）。
  *
  * 只消费 store 中线程级唯一队列（ThreadQueueState）；不持有业务镜像：
  * - 摘要横幅/队列项文案由 assistantSyncQueue 纯函数按固定口径产出；

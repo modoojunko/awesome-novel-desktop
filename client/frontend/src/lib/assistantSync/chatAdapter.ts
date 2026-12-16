@@ -380,7 +380,7 @@ export interface ChatViewOptions {
   historyBeforeSeq?: number;
   /**
    * 仅把卡片冻结为只读（不改变消息的 history/readOnly 标记）。用于 3.2 的 v2
-   * v2 路径：消息已由新 store 渲染，但审批/产物/交互卡按钮的 v2 命令接线分别属于
+   * 灰度路径：消息已由新 store 渲染，但审批/产物/交互卡按钮的 v2 命令接线分别属于
    * 3.4/3.5；冻结卡片可避免误打旧 approve/adopt 端点。默认 false（旧行为不变）。
    */
   cardsReadOnly?: boolean;
@@ -1121,7 +1121,7 @@ function buildViewWithCache(
   };
 
   const readOnly = !session || session.readOnly || session.isCurrent === false;
-  // 消息的 history/readOnly 语义仍由会话决定；卡片动作另可被 v2 路径冻结。
+  // 消息的 history/readOnly 语义仍由会话决定；卡片动作另可被灰度路径冻结。
   const cardsReadOnly = readOnly || options.cardsReadOnly === true;
   const interactionsReadOnly =
     readOnly || (cardsReadOnly && options.allowInteractionActions !== true);

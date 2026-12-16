@@ -100,8 +100,6 @@ function sseResponse(lines: string[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // 本文件钉旧 v1 对话框编排/芯片路径；v2 默认开启后显式设 env=0 回退。
-  vi.stubEnv("VITE_ASSISTANT_SYNC_V2", "0");
   window.localStorage.clear();
   setDialogProseEnabled(true);
   // 模型状态归零（各用例按需注入；默认就绪、无候选＝不渲染生成模型选择位）

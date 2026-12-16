@@ -1,8 +1,8 @@
 /**
- * c-agent-client-sync 3.2：Aui2Dock 的 v2 同步路径（默认开启）。
+ * c-agent-client-sync 3.2：Aui2Dock 的 v2 灰度路径（默认关）。
  * 验证：3.1 store/adapter 渲染（snapshot/transient/durable settlement）、submitInput
  * （run 中入队不打断）、按 runId 停止、只读卡片降级（不误打旧 approve/adopt）、
- * 显式 env=0 / prop false 时回退旧 UI。
+ * 开关关闭时旧 UI 不受影响。
  * 真实 transport/manager/hook 由 src/lib/assistantSync/*.test 覆盖。
  */
 
@@ -228,7 +228,7 @@ beforeEach(() => {
   });
 });
 
-describe("Aui2Dock 3.2 v2 后台 run 摘要（v2 默认开启）", () => {
+describe("Aui2Dock 3.2 v2 后台 run 摘要（灰度开关）", () => {
   it("开关打开时渲染各线程后台 run/队列，并按该行 runId 发停止命令", async () => {
     syncRuntimeMock.rows = [
       {
@@ -286,17 +286,7 @@ describe("Aui2Dock 3.2 v2 后台 run 摘要（v2 默认开启）", () => {
     );
   });
 
-  it("默认即开启 v2：不传 prop/不设 env 时走 v2 snapshot，旧 load 不执行", async () => {
-    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
-    // seedStore 的 snapshot 内容只能在 v2 store/adapter 路径出现。
-    await waitFor(() =>
-      expect(screen.getAllByText(/先把这一章的设定核对一下/).length).toBeGreaterThan(0),
-    );
-    expect(chatApiState.loadAssistantSession).not.toHaveBeenCalled();
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
-  });
-
-  it("显式回退旧 v1：VITE_ASSISTANT_SYNC_V2=0 或 prop false 时不渲染 v2 后台条，仍走旧 session 装载", async () => {
+  it("默认不开开关：即使 hook 返回了摘要也不渲染，旧路径不受影响", async () => {
     syncRuntimeMock.rows = [
       {
         scopeId: "p1:chat",
@@ -306,29 +296,15 @@ describe("Aui2Dock 3.2 v2 后台 run 摘要（v2 默认开启）", () => {
         pendingCount: 1,
       },
     ];
-    vi.stubEnv("VITE_ASSISTANT_SYNC_V2", "0");
-    try {
-      const envView = render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
-      await waitFor(() => expect(chatApiState.loadAssistantSession).toHaveBeenCalled());
-      expect(screen.queryByTestId("aui2-sync-bg")).toBeNull();
-      expect(screen.getByTestId("aui2-authbar")).toBeTruthy();
-      envView.unmount();
-    } finally {
-      vi.unstubAllEnvs();
-    }
-    chatApiState.loadAssistantSession.mockClear();
-    chatApiState.streamAssistantChat.mockClear();
-    render(
-      <Aui2Dock
-        projectId="p1"
-        page="工作台 · 章纲"
-        scope={SCOPE}
-        assistantSyncV2={false}
-      />,
-    );
-    await waitFor(() => expect(chatApiState.loadAssistantSession).toHaveBeenCalled());
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    await screen.findByTestId("aui2-dock");
     expect(screen.queryByTestId("aui2-sync-bg")).toBeNull();
+    expect(screen.queryByTestId("aui2-sync-stop-chat")).toBeNull();
+    // 旧输入框/授权栏仍按旧链渲染
     expect(screen.getByTestId("aui2-authbar")).toBeTruthy();
+    expect(syncRuntimeMock.cancelRun).not.toHaveBeenCalled();
+    // 旧链仍走旧 session 装载（不是 new store 的 snapshot 内容）。
+    await waitFor(() => expect(chatApiState.loadAssistantSession).toHaveBeenCalled());
   });
 
   it("开关打开但没有后台 run/队列时不渲染空条", async () => {
