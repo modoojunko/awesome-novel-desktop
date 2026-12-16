@@ -4,9 +4,8 @@
 3.2 新增 `assistantSyncTransport`（/api/assistant/v2 fetch/SSE）、
 `assistantSyncManager`（书级多路复用 + 线程 follow + 命令）、
 `useAssistantSyncRuntime`（外部 lifecycle 的 runtime hook）与模块级 runtime registry。
-`Aui2Dock` 通过默认关闭的灰度开关（prop `assistantSyncV2` 或
-`VITE_ASSISTANT_SYNC_V2=1`）接入：submit_input 发送（run 中入队）、按 runId 的
-cancel_run、store/adapter 消息渲染；旧路径与开关关闭时行为不变。
+`Aui2Dock` 现只走 v2 同步：submit_input 发送（run 中入队）、按 runId 的
+cancel_run、store/adapter 消息渲染。旧 v1 对话运行时及其灰度回退开关已随后端退役一起删除。
 
 ## 文件
 

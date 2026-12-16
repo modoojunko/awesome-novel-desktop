@@ -25,15 +25,6 @@ import type {
   TransientFrame,
 } from "../lib/assistantSync/protocol";
 
-const chatApiState = vi.hoisted(() => ({
-  loadAssistantSession: vi.fn(),
-  streamAssistantChat: vi.fn(),
-  approveGate: vi.fn(),
-  setPermissionTier: vi.fn(),
-  stopAssistantRun: vi.fn(),
-  adoptAssistantMessage: vi.fn(),
-}));
-
 const syncRuntimeMock = vi.hoisted(() => ({
   store: null as AssistantSyncStore | null,
   rows: [] as Array<{
@@ -74,19 +65,6 @@ vi.mock("@/hooks/useModelStatus", () => ({
     aiState: "ready",
   }),
 }));
-
-vi.mock("@/lib/chatApi", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    loadAssistantSession: chatApiState.loadAssistantSession,
-    streamAssistantChat: chatApiState.streamAssistantChat,
-    approveGate: chatApiState.approveGate,
-    setPermissionTier: chatApiState.setPermissionTier,
-    stopAssistantRun: chatApiState.stopAssistantRun,
-    adoptAssistantMessage: chatApiState.adoptAssistantMessage,
-  };
-});
 
 vi.mock("@/lib/assistantSync/useAssistantSyncRuntime", () => ({
   useAssistantSyncRuntime: (opts: {
@@ -220,12 +198,6 @@ beforeEach(() => {
   }));
   syncRuntimeMock.connection = "connected";
   seedStore();
-  chatApiState.loadAssistantSession.mockResolvedValue({
-    sessionId: "s1",
-    pageCursor: "",
-    grants: { tier: "confirm_each" },
-    messages: [],
-  });
 });
 
 describe("Aui2Dock 3.2 v2 后台 run 摘要（v2 默认开启）", () => {
@@ -247,7 +219,7 @@ describe("Aui2Dock 3.2 v2 后台 run 摘要（v2 默认开启）", () => {
       },
     ];
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
 
     const strip = await screen.findByTestId("aui2-sync-bg");
@@ -264,7 +236,6 @@ describe("Aui2Dock 3.2 v2 后台 run 摘要（v2 默认开启）", () => {
       expect(syncRuntimeMock.cancelRun).toHaveBeenCalledWith("run-77"),
     );
     // 后台线程的停止不会触发旧的按线程 stop 端点。
-    expect(chatApiState.stopAssistantRun).not.toHaveBeenCalled();
   });
 
   it("当前页签的 run 也显示，且 isCurrent 文案为当前页签", async () => {
@@ -277,7 +248,7 @@ describe("Aui2Dock 3.2 v2 后台 run 摘要（v2 默认开启）", () => {
         pendingCount: 0,
       },
     ];
-    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />);
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />);
     const row = await screen.findByTestId("aui2-sync-thread-tab");
     expect(row.textContent).toContain("当前页签 · tab · 等待授权");
     fireEvent.click(screen.getByTestId("aui2-sync-stop-tab"));
@@ -292,69 +263,30 @@ describe("Aui2Dock 3.2 v2 后台 run 摘要（v2 默认开启）", () => {
     await waitFor(() =>
       expect(screen.getAllByText(/先把这一章的设定核对一下/).length).toBeGreaterThan(0),
     );
-    expect(chatApiState.loadAssistantSession).not.toHaveBeenCalled();
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
-  });
-
-  it("显式回退旧 v1：VITE_ASSISTANT_SYNC_V2=0 或 prop false 时不渲染 v2 后台条，仍走旧 session 装载", async () => {
-    syncRuntimeMock.rows = [
-      {
-        scopeId: "p1:chat",
-        threadKey: "chat",
-        isCurrent: false,
-        activeRun: { id: "run-77", status: "running" },
-        pendingCount: 1,
-      },
-    ];
-    vi.stubEnv("VITE_ASSISTANT_SYNC_V2", "0");
-    try {
-      const envView = render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
-      await waitFor(() => expect(chatApiState.loadAssistantSession).toHaveBeenCalled());
-      expect(screen.queryByTestId("aui2-sync-bg")).toBeNull();
-      expect(screen.getByTestId("aui2-authbar")).toBeTruthy();
-      envView.unmount();
-    } finally {
-      vi.unstubAllEnvs();
-    }
-    chatApiState.loadAssistantSession.mockClear();
-    chatApiState.streamAssistantChat.mockClear();
-    render(
-      <Aui2Dock
-        projectId="p1"
-        page="工作台 · 章纲"
-        scope={SCOPE}
-        assistantSyncV2={false}
-      />,
-    );
-    await waitFor(() => expect(chatApiState.loadAssistantSession).toHaveBeenCalled());
-    expect(screen.queryByTestId("aui2-sync-bg")).toBeNull();
-    expect(screen.getByTestId("aui2-authbar")).toBeTruthy();
   });
 
   it("开关打开但没有后台 run/队列时不渲染空条", async () => {
     syncRuntimeMock.rows = [];
-    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />);
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />);
     await screen.findByTestId("aui2-dock");
     expect(screen.queryByTestId("aui2-sync-bg")).toBeNull();
   });
 });
 
 describe("Aui2Dock 3.2 v2 消息渲染（store → chatAdapter → ChatAnywhere）", () => {
-  it("snapshot 的 durable 消息来自新 store；旧 loadAssistantSession 不执行", async () => {
+  it("snapshot 的 durable 消息来自新 store；不拉旧 session 接口", async () => {
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getAllByText(/先把这一章的设定核对一下/).length).toBeGreaterThan(0),
     );
-    expect(chatApiState.loadAssistantSession).not.toHaveBeenCalled();
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
   });
 
   it("transient 帧实时上屏，durable settlement 到达后替换且不重复", async () => {
     const store = syncRuntimeMock.store!;
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getAllByText(/先把这一章的设定核对一下/).length).toBeGreaterThan(0),
@@ -410,8 +342,6 @@ describe("Aui2Dock 3.2 v2 消息渲染（store → chatAdapter → ChatAnywhere�
     );
     expect(screen.queryByTestId("chat-incomplete")).toBeNull();
     // 旧 render 没有被调用，/api/assistant/chat 旧流完全没启动
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
-    expect(chatApiState.loadAssistantSession).not.toHaveBeenCalled();
   });
 });
 
@@ -423,7 +353,7 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         autoAsk={{ seq: 1, message: "第一条，入队" }}
       />,
     );
@@ -440,7 +370,6 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
     expect(first.snapshot.thinking).toBe(true);
     expect(typeof first.requestId).toBe("string");
     // 旧 /assistant/chat SSE 完全没启动；当前 run（snapshot.active_run=run-1）还在跑。
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
     expect(store.getState().sessions["s-current"]?.run?.id).toBe("run-1");
     expect(syncRuntimeMock.cancelRun).not.toHaveBeenCalled();
 
@@ -450,7 +379,7 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         autoAsk={{ seq: 2, message: "第二条，run 中入队" }}
       />,
     );
@@ -460,7 +389,6 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
     });
     // 发送不触发停止、不触发旧流
     expect(syncRuntimeMock.cancelRun).not.toHaveBeenCalled();
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
     expect(store.getState().sessions["s-current"]?.run?.status).toBe("running");
     // 本地 echo（requestId 临时身份）在 store 接纳前可见
     await waitFor(() =>
@@ -468,7 +396,7 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
     );
   });
 
-  it("v2 下停止按钮按 runId 调用 cancelRun（不调用旧 stopAssistantRun）", async () => {
+  it("v2 下停止按钮按 runId 调用 cancelRun（不调用旧按线程停止端点）", async () => {
     syncRuntimeMock.rows = [
       {
         scopeId: "p1:tab",
@@ -479,14 +407,13 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
       },
     ];
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await screen.findByTestId("aui2-sync-stop-tab");
     fireEvent.click(screen.getByTestId("aui2-sync-stop-tab"));
     await waitFor(() =>
       expect(syncRuntimeMock.cancelRun).toHaveBeenCalledWith("run-1"),
     );
-    expect(chatApiState.stopAssistantRun).not.toHaveBeenCalled();
   });
 
   it("v2 的 /new 与 /compact 走 /commands（不进 submit_input、不落旧流）", async () => {
@@ -495,7 +422,7 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         autoAsk={{ seq: 1, message: "/new" }}
       />,
     );
@@ -508,14 +435,13 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
     expect(command.command_type).toBe("new");
     expect(command.payload).toEqual({ novel_id: "p1", thread_key: "vol" });
     expect(syncRuntimeMock.submitInput).not.toHaveBeenCalled();
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
 
     rerender(
       <Aui2Dock
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         autoAsk={{ seq: 2, message: "/compact" }}
       />,
     );
@@ -534,7 +460,7 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         autoAsk={{ seq: 1, message: "这条会失败" }}
       />,
     );
@@ -548,19 +474,18 @@ describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
     expect(screen.getByDisplayValue("这条会失败")).toBeTruthy();
     expect(document.querySelectorAll('[id^="local:"]')).toHaveLength(0);
     expect(syncRuntimeMock.cancelRun).not.toHaveBeenCalled();
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
   });
 });
 
 describe("Aui2Dock 3.2/3.4 v2 卡片服务端驱动（授权可操作，产物仍只读）", () => {
   it("pending 授权卡提供允许/拒绝；superseded/终态只读；产物采纳仍禁用不误打旧端点", async () => {
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getAllByTestId("aui2-auth-card").length).toBeGreaterThan(0),
     );
-    // 3.4：当前会话 pending 授权卡走 /commands 的允许/拒绝；不是旧 approveGate。
+    // 3.4：当前会话 pending 授权卡走 /commands 的允许/拒绝，不走旧 v1 批复端点。
     expect(screen.getAllByTestId("aui2-gate-approve").length).toBeGreaterThan(0);
     expect(screen.getAllByTestId("aui2-gate-deny").length).toBeGreaterThan(0);
     expect(screen.getAllByTestId("aui2-gate-status").length).toBeGreaterThan(0);
@@ -574,8 +499,6 @@ describe("Aui2Dock 3.2/3.4 v2 卡片服务端驱动（授权可操作，产物�
     expect(screen.queryByTestId("chat-adopt")).toBeNull();
     expect(screen.getAllByTestId("chat-interaction").length).toBeGreaterThan(0);
     // 没打旧端点
-    expect(chatApiState.approveGate).not.toHaveBeenCalled();
-    expect(chatApiState.adoptAssistantMessage).not.toHaveBeenCalled();
   });
 
   it("只读历史（loaded session 非 current）：只读提示 + 发送被拒 + 不调 submitInput", async () => {
@@ -605,7 +528,7 @@ describe("Aui2Dock 3.2/3.4 v2 卡片服务端驱动（授权可操作，产物�
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         assistantSyncSessionId="s-hist"
         autoAsk={{ seq: 1, message: "历史里不该发出" }}
       />,
@@ -624,7 +547,6 @@ describe("Aui2Dock 3.2/3.4 v2 卡片服务端驱动（授权可操作，产物�
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(syncRuntimeMock.submitInput).not.toHaveBeenCalled();
     expect(screen.getByDisplayValue("历史里不该发出")).toBeTruthy();
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
   });
 
   it("只读历史里的 pending 审批卡：按服务端状态显示等待你确认，但不渲染允许/拒绝，也不打旧端点", async () => {
@@ -650,7 +572,7 @@ describe("Aui2Dock 3.2/3.4 v2 卡片服务端驱动（授权可操作，产物�
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         assistantSyncSessionId="s-archived"
       />,
     );
@@ -661,12 +583,11 @@ describe("Aui2Dock 3.2/3.4 v2 卡片服务端驱动（授权可操作，产物�
     );
     expect(within(card).queryByTestId("aui2-gate-approve")).toBeNull();
     expect(within(card).queryByTestId("aui2-gate-deny")).toBeNull();
-    expect(chatApiState.approveGate).not.toHaveBeenCalled();
   });
 
   it("v2 授权 pill 可打开，只能看到书级两层选项；不提供第三档 allow_all", async () => {
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await screen.findByTestId("aui2-auth-pill");
     const pill = screen.getByTestId("aui2-auth-pill") as HTMLButtonElement;
@@ -677,7 +598,6 @@ describe("Aui2Dock 3.2/3.4 v2 卡片服务端驱动（授权可操作，产物�
     expect(screen.getByTestId("aui2-auth-item-allow_book")).toBeTruthy();
     expect(screen.queryByTestId("aui2-auth-item-allow_all")).toBeNull();
     expect(screen.getByTestId("aui2-auth-item-allow_book").getAttribute("data-max-only")).toBe("true");
-    expect(chatApiState.setPermissionTier).not.toHaveBeenCalled();
   });
 });
 
@@ -686,7 +606,7 @@ describe("Aui2Dock 3.3 v2 线程队列 UI", () => {
   it("渲染 store 队列；继续这一条/移除走 postCommand + refreshThread", async () => {
     seedStore(makePausedQueue);
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-queue")).toBeTruthy());
     expect(screen.getByTestId("aui2-queue-summary").textContent).toBe(
@@ -736,7 +656,7 @@ describe("Aui2Dock 3.3 v2 线程队列 UI", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         autoAsk={{ seq: 1, message: "队列满时也别丢我" }}
       />,
     );
@@ -754,7 +674,6 @@ describe("Aui2Dock 3.3 v2 线程队列 UI", () => {
     expect(screen.getByTestId("aui2-queue")).toBeTruthy();
     fireEvent.click(screen.getByTestId("aui2-queue-view"));
     expect(syncRuntimeMock.refreshThread).not.toHaveBeenCalled();
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
   });
 });
 
@@ -797,7 +716,7 @@ describe("Aui2Dock 3.10 v2 终态文案与半截内容", () => {
       ];
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getAllByText(/重启前已经写出的半截正文/).length).toBeGreaterThan(0),
@@ -819,7 +738,7 @@ describe("Aui2Dock 3.10 v2 终态文案与半截内容", () => {
   it("断线重连中：只显示“连接断开，正在重新连接…”，不显示已中断/未完成标记", async () => {
     syncRuntimeMock.connection = "reconnecting";
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-reconnecting").textContent).toBe(
@@ -843,7 +762,7 @@ describe("Aui2Dock 3.8 scope 事件 → store → UI 收敛", () => {
   it("book scope grants.changed 更新 v2 tier 读数（不重新 GET session、不调旧档位端点）", async () => {
     const store = seedStore();
     const { rerender } = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("每写必确认"),
@@ -862,7 +781,7 @@ describe("Aui2Dock 3.8 scope 事件 → store → UI 收敛", () => {
     });
     // mock hook 不订阅 store：手工重渲染模拟真实 useAssistantSyncRuntime 的 state 更新。
     rerender(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-auth-pill").textContent).toContain(
@@ -870,8 +789,6 @@ describe("Aui2Dock 3.8 scope 事件 → store → UI 收敛", () => {
       ),
     );
     expect(store.getState().books.p1?.grants.tier).toBe("allow_book");
-    expect(chatApiState.setPermissionTier).not.toHaveBeenCalled();
-    expect(chatApiState.loadAssistantSession).not.toHaveBeenCalled();
   });
 });
 
@@ -936,7 +853,7 @@ describe("Aui2Dock 3.11 计划卡终态与重新发起", () => {
   it("进行中→已完成：徽标/未完成项/还有 1 件没做；terminal 后才出现“重新发起”+旁注", async () => {
     const store = seedStore();
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("chat-plan")).toBeTruthy());
     expect(within(screen.getByTestId("chat-plan")).getByTestId("chat-plan-badge").textContent).toBe(
@@ -967,7 +884,7 @@ describe("Aui2Dock 3.11 计划卡终态与重新发起", () => {
     const store = seedStore();
     applyTerminalEventsToStore(store, "failed");
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(
@@ -989,7 +906,7 @@ describe("Aui2Dock 3.11 计划卡终态与重新发起", () => {
     const store = seedStore();
     applyTerminalEventsToStore(store, "interrupted");
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(
@@ -1054,7 +971,7 @@ describe("Aui2Dock 3.11 计划卡终态与重新发起", () => {
     const store = seedStore(withExpiredPlanApproval);
     applyTerminalEventsToStore(store, "interrupted");
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(within(screen.getByTestId("chat-plan")).getByTestId("chat-plan-badge").textContent).toBe(
@@ -1091,7 +1008,7 @@ describe("Aui2Dock 3.11 计划卡终态与重新发起", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         assistantSyncSessionId="s-hist"
       />,
     );
@@ -1239,7 +1156,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
   it("六态徽标 + 写作规矩/画像 pending 四按钮与脚注；终态无操作按钮；superseded 给新卡入口", async () => {
     const store = seedStore(addProfilePending);
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-pending")).toBeTruthy());
 
@@ -1286,7 +1203,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
   it("点“修改”进入编辑态并提示；取消编辑不发命令、不改服务端状态", async () => {
     const store = seedStore();
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-pending")).toBeTruthy());
     const card = interactionCardEl("it-pending")!;
@@ -1337,7 +1254,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
       };
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-pending")).toBeTruthy());
     const card = interactionCardEl("it-pending")!;
@@ -1393,7 +1310,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
       final_text: "每次写正文前先列大纲",
     }));
     const { unmount } = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-pending")).toBeTruthy());
     fireEvent.click(within(interactionCardEl("it-pending")!).getByTestId("chat-interaction-deny"));
@@ -1427,7 +1344,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
       final_text: "喜欢冷硬派叙述",
     }));
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-profile-pending")).toBeTruthy());
     const card = interactionCardEl("it-profile-pending")!;
@@ -1448,7 +1365,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
     const store = seedStore();
     syncRuntimeMock.postCommand.mockRejectedValueOnce(new Error("网络连接失败，请重试"));
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-pending")).toBeTruthy());
     fireEvent.click(within(interactionCardEl("it-pending")!).getByTestId("chat-interaction-confirm"));
@@ -1499,7 +1416,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
       scopeInteractionChanged(store, "it-pending", "pending", 2);
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-pending")).toBeTruthy());
     fireEvent.click(within(interactionCardEl("it-pending")!).getByTestId("chat-interaction-confirm"));
@@ -1554,7 +1471,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
       final_text: "每次写正文前先列大纲",
     }));
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-pending")).toBeTruthy());
     fireEvent.click(within(interactionCardEl("it-pending")!).getByTestId("chat-interaction-confirm"));
@@ -1575,7 +1492,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
   it("多窗口 interaction.changed：scope 事件收敛 denied，旧窗口按钮消失且不再发命令", async () => {
     const store = seedStore();
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-pending")).toBeTruthy());
     scopeInteractionChanged(store, "it-pending", "denied", 2);
@@ -1620,7 +1537,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         assistantSyncSessionId="s-hist"
       />,
     );
@@ -1648,7 +1565,7 @@ describe("Aui2Dock 3.5 记忆确认与敏感画像提案", () => {
       final_text: "每次写正文前先列大纲",
     }));
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(interactionCardEl("it-pending")).toBeTruthy());
     fireEvent.click(within(interactionCardEl("it-pending")!).getByTestId("chat-interaction-withdraw"));
@@ -1783,7 +1700,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         autoAsk={{ seq: 1, message: "并发满了也能排上" }}
       />,
     );
@@ -1818,7 +1735,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
       }),
     );
     const first = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "书并发" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "书并发" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-submit-notice").textContent).toBe(
@@ -1839,7 +1756,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
       }),
     );
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 2, message: "线程忙" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 2, message: "线程忙" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-submit-notice").textContent).toBe(
@@ -1866,7 +1783,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
         }),
       );
       const view = render(
-        <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "继承队列" }} />,
+        <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "继承队列" }} />,
       );
       await waitFor(() =>
         expect(screen.getByTestId("aui2-sync-submit-notice").textContent).toBe(expected),
@@ -1890,7 +1807,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
       }),
     );
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "队列满时也别丢我" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "队列满时也别丢我" }} />,
     );
     const exact =
       "这个对话的待处理消息已满（上限 12 条）。请等前面的消息处理完，或先移除一条，再发送。";
@@ -1918,7 +1835,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
       }),
     );
     const first = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "维护中发消息" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "维护中发消息" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-notice").getAttribute("data-status")).toBe(
@@ -1935,7 +1852,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
     abort.name = "AbortError";
     syncRuntimeMock.submitInput.mockRejectedValueOnce(abort);
     const second = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "取消掉的发送" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "取消掉的发送" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-notice").getAttribute("data-status")).toBe(
@@ -1953,7 +1870,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
     seedStore();
     syncRuntimeMock.submitInput.mockRejectedValueOnce(new Error("网络连接失败，请重试"));
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "失败后重试" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "失败后重试" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-notice").textContent).toContain(
@@ -1990,12 +1907,12 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
       () => new Promise<{ ok: boolean }>((resolve) => { release = resolve; }),
     );
     const { rerender } = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "只发一次" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "只发一次" }} />,
     );
     await waitFor(() => expect(syncRuntimeMock.submitInput).toHaveBeenCalledTimes(1));
     const requestId = lastSubmitInput().requestId;
     rerender(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 2, message: "只发一次" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 2, message: "只发一次" }} />,
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(syncRuntimeMock.submitInput).toHaveBeenCalledTimes(1);
@@ -2021,7 +1938,7 @@ describe("Aui2Dock 3.6 提交回显与错误收口", () => {
       });
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "服务端身份替换" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "服务端身份替换" }} />,
     );
     await waitFor(() => expect(document.getElementById("m-new")).toBeTruthy());
     expect(document.getElementById("m-new")!.textContent).toContain("服务端身份替换");
@@ -2118,7 +2035,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
     });
 
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     fireEvent.click(screen.getByTestId("aui2-history-open"));
     await waitFor(() =>
@@ -2152,7 +2069,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
   it("多窗口 current_session_changed：历史 current 标记按 store/scope 更新并重拉历史页", async () => {
     const store = seedStore();
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     fireEvent.click(screen.getByTestId("aui2-history-open"));
     await waitFor(() =>
@@ -2195,7 +2112,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
       });
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     fireEvent.click(screen.getByTestId("aui2-history-open"));
     await waitFor(() =>
@@ -2249,7 +2166,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
       return response;
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     fireEvent.click(screen.getByTestId("aui2-history-open"));
     await waitFor(() => expect(screen.getByTestId("aui2-history-error")).toBeTruthy());
@@ -2277,7 +2194,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
     );
     syncRuntimeMock.refreshThread.mockResolvedValueOnce(undefined);
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     fireEvent.click(screen.getByTestId("aui2-history-open"));
     await waitFor(() =>
@@ -2314,7 +2231,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
       }),
     );
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     fireEvent.click(screen.getByTestId("aui2-history-open"));
     await waitFor(() =>
@@ -2341,7 +2258,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
       }),
     );
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     fireEvent.click(screen.getByTestId("aui2-history-open"));
     await waitFor(() =>
@@ -2372,7 +2289,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
   it("清空归档会话：固定确认弹层文案/按钮；当前无入口；成功消失且不影响 current", async () => {
     const store = seedStore();
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     fireEvent.click(screen.getByTestId("aui2-history-open"));
     await waitFor(() =>
@@ -2432,7 +2349,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
       }),
     );
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/new" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "/new" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-submit-notice").textContent).toContain(
@@ -2464,7 +2381,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
       }),
     );
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/new" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "/new" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-notice").textContent).toContain(
@@ -2492,7 +2409,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
       }),
     );
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/compact" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "/compact" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-notice").textContent).toContain(
@@ -2527,7 +2444,7 @@ describe("Aui2Dock 3.7 历史会话与线程结构命令", () => {
       }),
     );
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/compact" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "/compact" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-sync-notice").textContent).toContain(
@@ -2576,7 +2493,7 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
       return receipt;
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     const newCard = await waitFor(() => {
       const card = gateCardById("ap-new");
@@ -2604,7 +2521,6 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
       tool_policy_hash: "tph-1",
     });
     expect(syncRuntimeMock.refreshThread).toHaveBeenCalled();
-    expect(chatApiState.approveGate).not.toHaveBeenCalled();
     // approved 的卡不可再点/再打旧端点
     expect(within(newCard).queryByTestId("aui2-gate-approve")).toBeNull();
     // 旧 superseded 卡依旧是只读
@@ -2629,7 +2545,7 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
       return receipt;
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     const newCard = await waitFor(() => {
       const card = gateCardById("ap-new");
@@ -2649,12 +2565,11 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
     expect((syncRuntimeMock.postCommand.mock.calls[0]![0] as { payload: unknown }).payload).toEqual({
       approval_id: "ap-new",
     });
-    expect(chatApiState.approveGate).not.toHaveBeenCalled();
   });
 
   it("superseded 旧卡只读：固定正文/徽标/由新卡替代/查看新卡可定位；新卡显示内容已变化与由上一张更新而来；点旧卡只提示", async () => {
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(gateCardById("ap-old")).toBeTruthy());
     const oldCard = gateCardById("ap-old")!;
@@ -2706,7 +2621,7 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
       });
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     const newCard = await waitFor(() => {
       const card = gateCardById("ap-new");
@@ -2726,7 +2641,6 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
     );
     expect(within(newCard).queryByTestId("aui2-gate-approve")).toBeNull();
     expect(syncRuntimeMock.refreshThread).toHaveBeenCalled();
-    expect(chatApiState.approveGate).not.toHaveBeenCalled();
   });
 
   it("approve 回执 reconfirm_required：旧卡转 superseded，新快照追加新卡并带由上一张关系", async () => {
@@ -2770,7 +2684,7 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
       });
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(gateCardById("ap-new")).toBeTruthy());
     fireEvent.click(within(gateCardById("ap-new")!).getByTestId("aui2-gate-approve"));
@@ -2800,7 +2714,7 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
     );
     syncRuntimeMock.store = staleStore;
     const first = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-artifact-status")).toBeTruthy());
     expect(screen.getByTestId("aui2-artifact-status").getAttribute("data-status")).toBe("stale");
@@ -2820,13 +2734,12 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
     );
     syncRuntimeMock.store = adoptedStore;
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-artifact-status")).toBeTruthy());
     expect(screen.getByTestId("aui2-artifact-status").getAttribute("data-status")).toBe("adopted");
     expect(screen.getByTestId("chat-card-draft").getAttribute("data-status")).toBe("adopted");
     expect(screen.queryByTestId("chat-adopt")).toBeNull();
-    expect(chatApiState.adoptAssistantMessage).not.toHaveBeenCalled();
   });
 
   it("expired / cancelled 与 superseded 状态文案互不混淆；均只读，无允许/拒绝、无撤销当前授权入口", async () => {
@@ -2853,7 +2766,7 @@ describe("Aui2Dock 3.4 授权卡与产物卡服务端驱动", () => {
       ];
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(gateCardById("ap-expired")).toBeTruthy());
     expect(gateCardById("ap-expired")!.textContent).toContain("已过期 · 这一步没有执行");
@@ -2922,7 +2835,7 @@ describe("Aui2Dock 书级授权（c-agent-policy-approval 3.1）", () => {
       return receipt;
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("每写必确认"),
@@ -2945,7 +2858,6 @@ describe("Aui2Dock 书级授权（c-agent-policy-approval 3.1）", () => {
     expect(command.command_id).toMatch(/^auth_/);
     expect(command.payload).toEqual({ novel_id: "p1", tier: "allow_book" });
     expect(syncRuntimeMock.refreshBook).toHaveBeenCalled();
-    expect(chatApiState.setPermissionTier).not.toHaveBeenCalled();
   });
 
   it("MAX 不足 / 409 拒绝：回滚显示并给可点击重试；重试复用同一 command id，成功后才切档", async () => {
@@ -2966,7 +2878,7 @@ describe("Aui2Dock 书级授权（c-agent-policy-approval 3.1）", () => {
       return receipt;
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("每写必确认"),
@@ -2994,13 +2906,12 @@ describe("Aui2Dock 书级授权（c-agent-policy-approval 3.1）", () => {
       "新档位从下一轮对话生效；正在进行的一轮仍按开始时的授权设置执行。",
     );
     expect(screen.queryByTestId("aui2-auth-error")).toBeNull();
-    expect(chatApiState.setPermissionTier).not.toHaveBeenCalled();
   });
 
   it("网络错误明确提示且回滚，不伪造成拒绝或成功；保留重试出口", async () => {
     syncRuntimeMock.postCommand.mockRejectedValueOnce(new Error("Failed to fetch"));
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("每写必确认"),
@@ -3015,7 +2926,6 @@ describe("Aui2Dock 书级授权（c-agent-policy-approval 3.1）", () => {
     expect(screen.getByTestId("aui2-auth-retry")).toBeTruthy();
     expect(screen.queryByTestId("aui2-auth-notice")).toBeNull();
     expect(screen.queryByText(/已拒绝/)).toBeNull();
-    expect(chatApiState.setPermissionTier).not.toHaveBeenCalled();
   });
 
   it("存量 allow_all 读作自动档（不出现第三档）", async () => {
@@ -3025,7 +2935,7 @@ describe("Aui2Dock 书级授权（c-agent-policy-approval 3.1）", () => {
       grants.raw_tier = "allow_all";
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-auth-pill").textContent).toContain("自动执行·本书内"),
@@ -3040,7 +2950,7 @@ describe("Aui2Dock 策略 gate 卡（c-agent-policy-approval 3.2）", () => {
   it("assistant.gate upgrade_required → 升级卡显示服务端 refusal/tier_required，不显示执行成功", async () => {
     const store = seedStore();
     const { rerender } = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     const event = policySessionEvent(store, "assistant.gate", {
       gate_event: {
@@ -3062,7 +2972,7 @@ describe("Aui2Dock 策略 gate 卡（c-agent-policy-approval 3.2）", () => {
       store.dispatch({ type: "session_event", event });
     });
     rerender(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-upgrade-card")).toBeTruthy());
     expect(screen.getByTestId("aui2-policy-gate-message").textContent).toBe(
@@ -3078,7 +2988,7 @@ describe("Aui2Dock 策略 gate 卡（c-agent-policy-approval 3.2）", () => {
   it("硬地板 gate 事件无审批行时先显示硬地板卡；approval.created 到来后由真实审批卡接管", async () => {
     const store = seedStore();
     const { rerender } = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     const gate = policySessionEvent(store, "assistant.gate", {
       gate_event: {
@@ -3098,7 +3008,7 @@ describe("Aui2Dock 策略 gate 卡（c-agent-policy-approval 3.2）", () => {
       store.dispatch({ type: "session_event", event: gate });
     });
     rerender(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-hard-floor-card")).toBeTruthy());
     expect(screen.getByTestId("aui2-hard-floor-card").getAttribute("data-human-only")).toBe("true");
@@ -3123,7 +3033,7 @@ describe("Aui2Dock 策略 gate 卡（c-agent-policy-approval 3.2）", () => {
       store.dispatch({ type: "session_event", event: approvalEvent });
     });
     rerender(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(document.querySelector('[data-approval-id="ap-hard"]')).toBeTruthy(),
@@ -3138,7 +3048,7 @@ describe("Aui2Dock 策略 gate 卡（c-agent-policy-approval 3.2）", () => {
     seedStore();
     syncRuntimeMock.postCommand.mockRejectedValueOnce(new Error("网络连接失败"));
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(gateCardById("ap-new")).toBeTruthy());
     const card = gateCardById("ap-new")!;
@@ -3151,7 +3061,6 @@ describe("Aui2Dock 策略 gate 卡（c-agent-policy-approval 3.2）", () => {
     expect(within(card).getByTestId("aui2-gate-approve")).toBeTruthy();
     expect(card.textContent).not.toContain("已拒绝 · 这一步没有执行");
     expect(card.textContent).not.toContain("已允许");
-    expect(chatApiState.approveGate).not.toHaveBeenCalled();
     expect(syncRuntimeMock.refreshThread).toHaveBeenCalled();
   });
 });
@@ -3172,7 +3081,7 @@ describe("Aui2Dock v2 /auth 命令（书级档位与选择器共用）", () => {
     );
     const before = store.getState().sessions["s-current"]!.messages.length;
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/auth" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "/auth" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-auth-notice").textContent).toContain(
@@ -3203,7 +3112,7 @@ describe("Aui2Dock v2 /auth 命令（书级档位与选择器共用）", () => {
       return receipt;
     });
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/auth allow_book" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "/auth allow_book" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-auth-notice").textContent).toContain(
@@ -3227,7 +3136,7 @@ describe("Aui2Dock v2 /auth 命令（书级档位与选择器共用）", () => {
   it("/auth 非法参数给固定提示且不发命令；MAX 不足报错保留重试", async () => {
     seedStore();
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 autoAsk={{ seq: 1, message: "/auth weird" }} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  autoAsk={{ seq: 1, message: "/auth weird" }} />,
     );
     await waitFor(() =>
       expect(screen.getByTestId("aui2-auth-notice").textContent).toBe(
@@ -3284,14 +3193,14 @@ describe("Aui2Dock v2 写 effect 回执与撤销", () => {
       result: { effect_id: "eff-1", outcome: "undone", receipt_message_id: "undo-msg-1" },
     } as never);
     const { rerender } = render(
-      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE}  onEffects={onEffects} />,
     );
     const event = writeEffectEvent(store);
     act(() => {
       store.dispatch({ type: "session_event", event });
     });
     rerender(
-      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE}  onEffects={onEffects} />,
     );
     await waitFor(() => expect(screen.getByTestId("write-effect-eff-1")).toBeTruthy());
     expect(screen.getByTestId("write-effect-eff-1").textContent).toContain("旧卷名");
@@ -3314,7 +3223,6 @@ describe("Aui2Dock v2 写 effect 回执与撤销", () => {
         "已撤销助手这次更新，字段已恢复为更新前的值。",
       ),
     );
-    expect(chatApiState.approveGate).not.toHaveBeenCalled();
   });
 
   it("版本冲突不覆盖：显示固定冲突文案与重新载入出口；不可撤销 effect 不显示撤销按钮", async () => {
@@ -3328,7 +3236,7 @@ describe("Aui2Dock v2 写 effect 回执与撤销", () => {
       }),
     );
     const { rerender } = render(
-      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE}  onEffects={onEffects} />,
     );
     act(() => {
       store.dispatch({
@@ -3337,7 +3245,7 @@ describe("Aui2Dock v2 写 effect 回执与撤销", () => {
       });
     });
     rerender(
-      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE}  onEffects={onEffects} />,
     );
     await waitFor(() => expect(screen.getByTestId("write-effect-undo-eff-1")).toBeTruthy());
     onEffects.mockClear();
@@ -3365,7 +3273,7 @@ describe("Aui2Dock v2 写 effect 回执与撤销", () => {
       });
     });
     rerender(
-      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE} assistantSyncV2 onEffects={onEffects} />,
+      <Aui2Dock projectId="p1" page="工作台 · 卷纲" scope={SCOPE}  onEffects={onEffects} />,
     );
     await waitFor(() => expect(screen.getByTestId("write-effect-eff-2")).toBeTruthy());
     expect(screen.queryByTestId("write-effect-undo-eff-2")).toBeNull();
@@ -3375,7 +3283,7 @@ describe("Aui2Dock v2 写 effect 回执与撤销", () => {
 describe("5.2 parity：上下文容量条走 store context_capacity", () => {
   it("syncV2 下显示服务端 estimated_tokens/window/pct 的容量条（不再读旧 ctx 镜像）", async () => {
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-ctx-meter")).toBeTruthy());
     const meter = screen.getByTestId("aui2-ctx-meter");
@@ -3388,7 +3296,7 @@ describe("6.4 IME 与键盘可访问性", () => {
   it("队列操作是原生按钮；编辑框自动聚焦，IME 组合期间不保存，组合后 Ctrl+Enter 才保存", async () => {
     seedStore(makePausedQueue);
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-queue")).toBeTruthy());
 
@@ -3433,7 +3341,7 @@ describe("6.4 IME 与键盘可访问性", () => {
   it("编辑框 Escape 取消且不发命令、不改服务端队列", async () => {
     seedStore(makePausedQueue);
     render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-queue")).toBeTruthy());
     fireEvent.click(screen.getByTestId("aui2-queue-edit-inbox-1"));
@@ -3449,7 +3357,7 @@ describe("6.4 IME 与键盘可访问性", () => {
   it("终态横幅与队列回执使用 role=status（aria-live 区域）播报", async () => {
     const store = syncRuntimeMock.store!;
     const first = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() =>
       expect(screen.getAllByText(/先把这一章的设定核对一下/).length).toBeGreaterThan(0),
@@ -3469,7 +3377,7 @@ describe("6.4 IME 与键盘可访问性", () => {
     seedStore(makePausedQueue);
     syncRuntimeMock.postCommand.mockResolvedValueOnce({ ok: true });
     const view = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  />,
     );
     await waitFor(() => expect(screen.getByTestId("aui2-queue")).toBeTruthy());
     fireEvent.click(screen.getByTestId("aui2-queue-remove-inbox-1"));
@@ -3516,7 +3424,7 @@ describe("Aui2Dock v2 hostNotice / assistant.effect 宿主动作", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         hostNotice={{ seq: 1, message: "正文生成失败：连接中断" }}
       />,
     );
@@ -3529,7 +3437,6 @@ describe("Aui2Dock v2 hostNotice / assistant.effect 宿主动作", () => {
     // 本地 notice，不污染服务端消息/队列，也不启动旧 SSE。
     expect(store.getState().sessions["s-current"]!.messages).toHaveLength(beforeMessages);
     expect(store.getState().threads["p1:vol"]!.queue.items).toHaveLength(beforeQueue);
-    expect(chatApiState.streamAssistantChat).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("aui2-host-notice-close"));
     await waitFor(() => expect(screen.queryByTestId("aui2-host-notice")).toBeNull());
     // seq 变化才消费下一条；同 seq 不重复冒出来。
@@ -3538,7 +3445,7 @@ describe("Aui2Dock v2 hostNotice / assistant.effect 宿主动作", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         hostNotice={{ seq: 1, message: "正文生成失败：连接中断" }}
       />,
     );
@@ -3548,7 +3455,7 @@ describe("Aui2Dock v2 hostNotice / assistant.effect 宿主动作", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         hostNotice={{ seq: 2, message: "第二次生成失败" }}
       />,
     );
@@ -3565,7 +3472,7 @@ describe("Aui2Dock v2 hostNotice / assistant.effect 宿主动作", () => {
     const store = syncRuntimeMock.store!;
     const onEffect = vi.fn();
     const view = render(
-      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} assistantSyncV2 onEffect={onEffect} />,
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE}  onEffect={onEffect} />,
     );
     await waitFor(() =>
       expect(screen.getAllByText(/先把这一章的设定核对一下/).length).toBeGreaterThan(0),
@@ -3619,7 +3526,7 @@ describe("Aui2Dock v2 hostNotice / assistant.effect 宿主动作", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         onEffect={onEffectAgain}
       />,
     );
@@ -3639,7 +3546,7 @@ describe("Aui2Dock v2 write.effect 刷新域 chapter/setting", () => {
         projectId="p1"
         page="工作台 · 章纲"
         scope={SCOPE}
-        assistantSyncV2
+
         onEffects={onEffects}
       />,
     );

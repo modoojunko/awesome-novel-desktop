@@ -77,13 +77,13 @@ up() {
   else
     # 用子 shell 先重定向 stdout/stderr 再 exec：后台子 shell 不会持有工具管道；
     # pid 就是 vite 进程，down 能准确停掉（nohup 抵御 SIGHUP）。
-    ( cd "$FRONTEND" && exec nohup env VITE_ASSISTANT_SYNC_V2=1 \
+    ( cd "$FRONTEND" && exec nohup env \
         VITE_API_PROXY="http://127.0.0.1:$BACKEND_PORT" \
         ./node_modules/.bin/vite --host 127.0.0.1 --port "$VITE_PORT" --strictPort ) \
         >"$VITE_LOG" 2>&1 </dev/null &
     echo $! >"$VITE_PIDFILE"
     wait_for 30 "vite dev" curl -s -m 2 -o /dev/null "http://127.0.0.1:$VITE_PORT/"
-    echo "vite dev (VITE_ASSISTANT_SYNC_V2=1): 127.0.0.1:$VITE_PORT"
+    echo "vite dev (v2 only): 127.0.0.1:$VITE_PORT"
   fi
   cat <<MSG
 

@@ -1,8 +1,8 @@
 /**
- * c-agent-client-sync 5.1/6.2 浏览器 smoke：VITE_ASSISTANT_SYNC_V2=1 的隔离栈。
+ * c-agent-client-sync 5.1/6.2 浏览器 smoke：v2-only 隔离栈。
  *
  * 隔离前提（不碰共享栈/真实数据）：
- *   E2E_BASE_URL      = http://127.0.0.1:15174   （vite dev，VITE_ASSISTANT_SYNC_V2=1）
+ *   E2E_BASE_URL      = http://127.0.0.1:15174   （vite dev，v2-only）
  *   E2E_S_API         = http://127.0.0.1:19001/api/web
  *   E2E_CLIENT_DATA   = <隔离数据目录>/client   （含 config.json；必须显式给出）
  *

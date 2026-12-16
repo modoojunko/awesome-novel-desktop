@@ -439,60 +439,6 @@ export default function NovelWorkspace() {
   // 可见写回注册表（c-agent-visible-page-fill）：目标键含 projectId；页面加载完成
   // 才注册，离开即注销。未注册＝目标不可见/未加载——返回 null，由 dock 回落后台写回。
   const visibleRegistryRef = useRef<VisibleFieldRegistry>(createVisibleFieldRegistry());
-  const streamChapterFields = useCallback(
-    async (ref: string, fields: Record<string, unknown>, auto?: boolean) => {
-      const registry = visibleRegistryRef.current;
-      const target = visibleTarget(projectId, "chapter", ref, "fields");
-      if (!registry.has(target)) return null;
-      return await registry.apply(target, fields, { auto });
-    },
-    [projectId],
-  );
-  const streamVolumeFields = useCallback(
-    async (ref: string, fields: Record<string, unknown>, auto?: boolean) => {
-      const registry = visibleRegistryRef.current;
-      const target = visibleTarget(projectId, "volume", ref, "fields");
-      if (!registry.has(target)) return null;
-      return await registry.apply(target, fields, { auto });
-    },
-    [projectId],
-  );
-  const streamSettingsField = useCallback(
-    async (stype: string, field: string, value: unknown, label?: string, auto?: boolean) => {
-      const registry = visibleRegistryRef.current;
-      // 01 题材目录卡＝theme+sub_genre 成对写；任一段不可见则整卡回落后台写回。
-      if (stype === "genre" && field === "catalog") {
-        const one = (value ?? {}) as { theme?: string; sub_genre?: string };
-        const theme = String(one.theme ?? "").trim();
-        const sub = String(one.sub_genre ?? "").trim();
-        const themeTarget = visibleTarget(projectId, "settings", "genre", "theme");
-        if (!theme || !registry.has(themeTarget)) return null;
-        await registry.apply(themeTarget, theme, { label, auto });
-        if (sub) {
-          const subTarget = visibleTarget(projectId, "settings", "genre", "sub_genre");
-          if (registry.has(subTarget)) await registry.apply(subTarget, sub, { label, auto });
-        }
-        return `已写进 01 题材：${theme}${sub ? ` / ${sub}` : ""}。`;
-      }
-      const target = visibleTarget(projectId, "settings", stype, field);
-      if (!registry.has(target)) return null;
-      return await registry.apply(target, value, { label, auto });
-    },
-    [projectId],
-  );
-
-  /** 文风批量可见写回（c-style-quant-retire-draft-style）：draft_style 卡采纳链。
-   *  文风面板开着＝目标已注册（逐组可见填入）；未开返回 null 回落后台写回。 */
-  const streamStyleFields = useCallback(
-    async (fields: Record<string, unknown>) => {
-      const registry = visibleRegistryRef.current;
-      const target = visibleTarget(projectId, "settings", "style", "fields");
-      if (!registry.has(target)) return null;
-      return await registry.apply(target, fields);
-    },
-    [projectId],
-  );
-
   const doProseStart = useCallback(() => {
     const pending = pendingStartRef.current;
     pendingStartRef.current = null;
@@ -551,56 +497,6 @@ export default function NovelWorkspace() {
       runAiAction(action);
     },
     [railData?.archived, runAiAction],
-  );
-
-  // 方案卡「开始生成」宿主桥（c-agent-dialog-prose）：卡上提示词全文＝发给正文
-  // 模型的 user 素材（所见即所发）；picks 随 body.kb_picks 下发（键存在＝agent
-  // 模式）；modelSelection＝卡上「生成模型」所选的按次模型对（c-prose-plan-model-select）
-  const handleProsePlanStart = useCallback(
-    (
-      payload: Record<string, unknown>,
-      onStarted?: () => void,
-      modelSelection?: ModelSelection,
-    ) => {
-      if (railData?.archived) {
-        toast.info("本章已归档 · 恢复编辑后可用");
-        return;
-      }
-      // 方案卡按章持久（ch:prose 线程跨章共享）——别的章的卡不得在本章开流
-      // （会清空重写当前章；review P1）
-      if (isForeignProsePlan(payload, chapterRef)) {
-        toast.info("这张方案卡是另一章的——先切回那一章再生成。");
-        return;
-      }
-      const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-      const picksRaw = Array.isArray(payload.picks) ? payload.picks : [];
-      const kbPicks = picksRaw
-        .filter(
-          (p): p is Record<string, unknown> => p != null && typeof p === "object",
-        )
-        .filter((p) => typeof p.entry_id === "string" && p.entry_id)
-        .map((p) => ({
-          entry_id: p.entry_id as string,
-          ...(typeof p.reason === "string" && p.reason ? { reason: p.reason } : {}),
-        }));
-      // 形状兜底：半对/空串不随行（后端仍会整对校验）
-      const modelSel =
-        modelSelection &&
-        typeof modelSelection.api_config_id === "string" &&
-        modelSelection.api_config_id &&
-        typeof modelSelection.model === "string" &&
-        modelSelection.model
-          ? modelSelection
-          : undefined;
-      beginProseWrite(
-        prompt || undefined,
-        { kbPicks },
-        modelSel,
-        onStarted,
-        payload.has_existing_prose === true,
-      );
-    },
-    [railData?.archived, chapterRef, beginProseWrite],
   );
 
   // PreviewView 挂载即调 onRefresh 且以它为 effect 依赖——内联箭头每次渲染都是
@@ -1701,11 +1597,6 @@ export default function NovelWorkspace() {
                 setStyleAi((n) => ({ seq: n.seq + 1, key: "kb" }));
               }
             }}
-            onProsePlanStart={handleProsePlanStart}
-            streamSettingsField={streamSettingsField}
-            streamStyleFields={streamStyleFields}
-            streamChapterFields={streamChapterFields}
-            streamVolumeFields={streamVolumeFields}
             onStreamingChange={(v) => {
               // 流式存活上抛（树锁定守卫；Aui2 契约与 ChatDock 同款）
               chatStreamingRef.current = v;
