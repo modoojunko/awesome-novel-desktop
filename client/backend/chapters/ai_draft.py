@@ -34,6 +34,14 @@ _FILLABLE_KEYS = {
     "summary", "characters", "changes", "prohibitions", "mood",
 }
 _LIST_KEYS = {"characters", "changes", "prohibitions"}
+# 补全 canonical 键 → 章纲页面/写核字段键（panel AI 采纳入参沿用 fills 键）。
+_FILL_TO_CHAPTER_FIELD = {
+    "summary": "summary",
+    "characters": "characters",
+    "changes": "required_changes",
+    "prohibitions": "prohibitions",
+    "mood": "primary_mood",
+}
 
 
 def _sanitize_fills(d: dict) -> dict:
@@ -142,6 +150,60 @@ async def fill_outline_gaps(
     if not fills:
         raise HTTPException(502, "补全结果为空或结构不完整，可重试")
     return {"ok": True, "fills": fills}
+
+
+@router.post("/fill-gaps/adopt")
+@ai_feature("ai-plan")
+async def adopt_outline_gaps(
+    project_id: str,
+    chapter_ref: str,
+    body: dict,
+    user: dict = Depends(get_current_user),
+    _: bool = Depends(require_ai_access),
+    __: bool = Depends(require_novel_model),
+    db: AsyncSession = Depends(get_db),
+):
+    """面板 AI 章纲「补缺失」采纳：服务端唯一写入口（无模型调用、不建 effect）。
+
+    ``/fill-gaps`` 保持只读生成（assistant 工具同用）；本端点只收 canonical fills，
+    经同一章纲写核校验/映射/落库并推进版本。同值重放 ``changed=false`` 不推版本。
+    """
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    _validate_ref(chapter_ref)
+    fills = _sanitize_fills(body)
+    if not fills:
+        raise HTTPException(400, "没有可采纳的补全字段")
+    fields = {
+        _FILL_TO_CHAPTER_FIELD[k]: v
+        for k, v in fills.items()
+        if k in _FILL_TO_CHAPTER_FIELD
+    }
+    if not fields:
+        raise HTTPException(400, "没有可采纳的补全字段")
+
+    from assistant.agent_chapter_effect_adapter import apply_chapter_fields_write
+    from assistant.agent_write_effect_service import (
+        WriteEffectNotFoundError,
+        WriteEffectValidationError,
+    )
+
+    try:
+        out = await apply_chapter_fields_write(
+            db, project=project, chapter_ref=chapter_ref, fields=fields
+        )
+    except WriteEffectNotFoundError as e:
+        raise HTTPException(404, str(e)) from e
+    except WriteEffectValidationError as e:
+        raise HTTPException(400, str(e)) from e
+    await db.commit()
+    return {
+        "ok": True,
+        "fields": {field: out["after"][field] for field in fields},
+        "changed": bool(out["changed"]),
+        "version": out["version_after"],
+    }
 
 
 async def _setting_blocks(db, project, ctx) -> list[str]:

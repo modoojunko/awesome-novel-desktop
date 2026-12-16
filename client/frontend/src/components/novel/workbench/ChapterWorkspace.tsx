@@ -55,15 +55,12 @@ import {
   ogFormIssues,
   ogGaps,
   chapterAssistantFieldsToOgForm,
-  chapterAssistantFieldsToPartial,
   ogFormToAssistantFlat,
-  ogPatchFromFills,
   ogToForm,
   ogToPartial,
   type OgForm,
 } from "./chapterForm";
 import {
-  AutoWriteSkippedError,
   FieldNotVisibleError,
   useAssistantFieldFill,
 } from "@/hooks/useAssistantFieldFill";
@@ -89,7 +86,7 @@ import {
   type CastWriteRequest,
 } from "@/lib/castReviewApi";
 import { isNameTaken } from "@/lib/charactersApi";
-import { fillOutlineGaps, type AiCheckKind } from "@/lib/aiCheck";
+import { adoptOutlineGaps, fillOutlineGaps, type AiCheckKind } from "@/lib/aiCheck";
 import type { useOutline } from "@/hooks/useOutline";
 import type { useWorkbench } from "@/hooks/useWorkbench";
 import { api, errMessage } from "@/lib/api";
@@ -488,6 +485,17 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
       ogAutoSaveTimerRef.current = null;
     }
   }, []);
+  /** 服务端已写章纲字段：前移本页已保存基线、作废旧自动保存并重算脏徽标。
+   *  ogCleanTick 同时是自动保存 effect 的依赖——余下用户未保存编辑会重新计时保存。 */
+  const commitOgServerBaseline = useCallback(
+    (nextSnap: string) => {
+      ogSnapRef.current = nextSnap;
+      clearOgAutoSave();
+      ogSaveEpochRef.current++;
+      setOgCleanTick((n) => n + 1);
+    },
+    [clearOgAutoSave],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -624,7 +632,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     }, 3000);
     return () => clearOgAutoSave();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ogKey, chapterRef, outline.saveChapter, outline.chaptersMap, ogForm]);
+  }, [ogKey, chapterRef, outline.saveChapter, outline.chaptersMap, ogForm, ogCleanTick]);
 
   // ── 章纲查看/编辑两态（对齐卷纲）：进编辑＝表单可写（3s 自动保存只认快照差）；
   //    取消＝回退到最近一次落库值（ogSnapRef 恒等于已持久化内容，含自动保存）。
@@ -691,44 +699,6 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     setOgForm((f) => ({ ...f, ...formPatch }));
     setOgEditing(true);
   }, []);
-  const saveOgFlat = useCallback(
-    async (patch: Record<string, unknown>) => {
-      clearOgAutoSave();
-      ogSaveEpochRef.current++;
-      // 兑现与约束两键共用一张子表（整表替换）：单键写也要带上兄弟列出现值，
-      // 否则未提及的一列会被保存端清空。现值取快照（最近落库值）而非活表单——
-      // 作家在另一列的未保存编辑不得被 agent 的授权写代提交（AutoWriteSkipped
-      // 同口径：作家版本优先，留在表单里等它自己的自动保存）。
-      let snapOg: OgForm | null = null;
-      try {
-        snapOg = JSON.parse(ogSnapRef.current) as OgForm;
-      } catch {
-        /* 快照损坏退回活表单（整表合同优先于隔离） */
-      }
-      const curOg = snapOg ?? ogFormRef.current;
-      const partial = chapterAssistantFieldsToPartial(patch, {
-        must_resolve: curOg.mres
-          .split("\n")
-          .map((x) => x.trim())
-          .filter(Boolean),
-        must_hold: curOg.mhold
-          .split("\n")
-          .map((x) => x.trim())
-          .filter(Boolean),
-      });
-      await outline.saveChapterPatch(chapterRef, partial);
-      const formPatch = chapterAssistantFieldsToOgForm(patch);
-      let snap: Record<string, unknown> = {};
-      try {
-        snap = JSON.parse(ogSnapRef.current) as Record<string, unknown>;
-      } catch {
-        /* 快照损坏：只保留本次写入 */
-      }
-      ogSnapRef.current = JSON.stringify({ ...snap, ...formPatch });
-      setOgForm((f) => ({ ...f, ...formPatch }));
-    },
-    [clearOgAutoSave, outline, chapterRef],
-  );
   const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       summary: { kind: "text" },
@@ -746,7 +716,6 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     },
     read: readOgFlat,
     write: writeOgFlat,
-    saveFields: saveOgFlat,
     resetKey: `${projectId}:${chapterRef}`,
     // 自动授权写保护：该格有未保存编辑就不抢（自动保存窗口/失败后同保护）。
     isFieldDirty: (field) => {
@@ -762,10 +731,11 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     },
     resolveElement: (field) => document.getElementById(OG_FIELD_IDS[field] ?? `wf-${field}`),
   });
+  /** 服务端已写成功后的章纲可见呈现：只播放填入，不再保存（hook 无 saveFields）。 */
   const applyAssistantChapterFields = useCallback(
     async (
       fields: Record<string, unknown>,
-      meta?: { label?: string; auto?: boolean },
+      meta?: { label?: string },
     ): Promise<string | null> => {
       if (chTab !== "og" || archived || ogLoadingRef.current) return null;
       const flat: Record<string, unknown> = {};
@@ -784,14 +754,10 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
           receipt: "已写进章纲并保存。",
           recordText: "已写进章纲并保存。",
           announce: "已写进章纲。",
-          source: meta?.auto ? "auto" : "adopt",
+          source: "adopt",
         });
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;
-        if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-          return null;
-        }
         throw e;
       }
     },
@@ -872,7 +838,8 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
   const [aiCheckKind, setAiCheckKind] = useState<AiCheckKind | null>(null);
   const [gapsLoading, setGapsLoading] = useState(false);
 
-  /** 章纲缺项补全：缺口清单 → AI 产物回填表单；落库走 3s 自动保存/手动保存。 */
+  /** 章纲缺项补全：缺口清单 → 只读生成 → 服务端唯一写入口采纳 → 仅把权威值
+   *  呈现/回填到表单（不再经 saveFields/PUT/自动保存二次落库）。 */
   const handleFillGaps = useCallback(async () => {
     const missing = ogGaps(ogForm)
       .map((g) => GAP_TO_FILL_KEY[g.key])
@@ -881,37 +848,64 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     setGapsLoading(true);
     try {
       const fills = await fillOutlineGaps(projectId, chapterRef, missing);
-      // 后端 fills 键 → 章纲可见写回的后端字段键
+      if (Object.keys(fills).length === 0) {
+        toast.info("没补出可用的字段，可重试");
+        return;
+      }
+      // 服务端唯一写入口：/fill-gaps 只读生成；采纳由 adopt 落库（返回页面权威字段）。
+      const adopted = await adoptOutlineGaps(projectId, chapterRef, fills);
+      const pageFields = adopted.fields ?? {};
       const fields: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(fills)) {
-        if (k === "changes") fields.required_changes = v;
-        else if (k === "mood") fields.primary_mood = v;
-        else if (k === "summary" || k === "characters" || k === "prohibitions") fields[k] = v;
+      for (const key of Object.keys(OG_FIELD_IDS)) {
+        if (key in pageFields) fields[key] = pageFields[key];
       }
       const n = Object.keys(fields).length;
       if (n === 0) {
         toast.info("没补出可用的字段，可重试");
         return;
       }
-      // 章纲页可见：逐字/逐项落入并立即保存；否则回填表单走既有自动保存。
+      const formPatch = chapterAssistantFieldsToOgForm(fields);
+      let snap: Record<string, unknown> = {};
+      try {
+        snap = JSON.parse(ogSnapRef.current) as Record<string, unknown>;
+      } catch {
+        /* 快照损坏：只落本次权威字段 */
+      }
+      const nextSnap = JSON.stringify({ ...snap, ...formPatch });
+      // 服务端已落库：冻结旧自动保存，避免本地再发一次 PUT 覆盖/重复保存。
+      clearOgAutoSave();
+      ogSaveEpochRef.current++;
+      // 章纲页可见：用服务端权威值播放填入（hook 无 saveFields，只呈现）；
       if (chTab === "og" && !archived) {
         const receipt = await applyAssistantChapterFields(fields, { label: "补缺失" });
         if (receipt) {
+          commitOgServerBaseline(nextSnap);
           toast.success(`已补 ${n} 项并保存`);
           return;
         }
       }
-      const patch = ogPatchFromFills(fills);
-      setOgForm((f) => ({ ...f, ...patch }));
-      setOgEditing(true);
-      toast.success(`已补 ${n} 项，检查后保存`);
+      // 章纲页不可见/呈现被跳过：服务端已写成功，只把权威值写回本地表单并
+      // 前移已保存基线——不调用 saveFields/PUT，也不让 3s 自动保存再次提交。
+      writeOgFlat(fields);
+      commitOgServerBaseline(nextSnap);
+      toast.success(`已补 ${n} 项并保存`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "补全失败，请重试");
     } finally {
       setGapsLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, chapterRef, ogForm, chTab, archived, applyAssistantChapterFields]);
+  }, [
+    projectId,
+    chapterRef,
+    ogForm,
+    chTab,
+    archived,
+    applyAssistantChapterFields,
+    writeOgFlat,
+    clearOgAutoSave,
+    commitOgServerBaseline,
+  ]);
 
   // ── 章内剧情（c-plot-split）：门槛拦截 → 三版抽卡 → 采纳/撤销 → 提示词软提示 ──
   const plotDraw = usePlotDraw(projectId, chapterRef);
@@ -1393,7 +1387,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
         castReview.state.phase === "reviewing" ||
         castReview.state.phase === "drawing" ||
         castReview.state.writing,
-      onFillGaps: () => void handleFillGaps(),
+      onFillGaps: () => handleFillGaps(),
       gapsLoading,
       onAiCheck: setAiCheckKind,
       onHooksAi: (action) => hooksAiRef.current?.runAi(action),

@@ -44,7 +44,7 @@ export interface RailChapterData {
   /** chapter-rewrite：下游「基于旧设定」章计数（NovelWorkspace 由树计算注入） */
   staleDownstream?: number;
   /** 章纲缺项补全（AI 产物回填章纲表单） */
-  onFillGaps?: () => void;
+  onFillGaps?: () => void | Promise<void>;
   gapsLoading?: boolean;
   /** 六类案头检查（就地弹窗） */
   onAiCheck?: (kind: AiCheckKind) => void;

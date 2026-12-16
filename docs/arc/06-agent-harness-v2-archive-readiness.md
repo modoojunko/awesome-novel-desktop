@@ -194,3 +194,10 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
   - e2e：8 个既有 spec 仅加截图调用/夹具与少量状态用例，新增 `e2e/login-expiry-notice.spec.ts`；隔离栈：`55 passed`（assistant-sync 系列 + account-cleanup + ui-evidence + login-expiry）。
   - 未采集（图集 §4 明确列出）：计划卡其它终态（仅单测）、审批 expired/cancelled、source_removed 有真实条目、画像弹窗敏感提案终态在 modal 内单采、写作记忆删除确认/画像保存成功。
 - 验证：`node scripts/design-lint.mjs` exit 0（严格扫描 30 文件）。产品源码未改（仅 e2e 截图调用）。
+
+## 15. 面板 AI 采纳迁移到服务端唯一写入口（client-sync 4.1/5.3 收尾）
+
+- **slice 1 · 简介候选采纳**（`b944ae27`）：新端点 `POST /api/novels/{id}/settings/ai/intro/adopt`（`{value, request_id?}` → `{ok,value,before,version,changed}`；门控同生成端点、不调模型；复用 `apply_setting_write("story","synopsis")` 写核；空/超500字 400、同值 changed=false）。前端 `adoptIntroSynopsis`；`SettingsView.streamSynopsis` 先服务端写再动画呈现，hook 不再 `saveFields`/`record`，不发 PUT；无服务端撤销回执（旧本地撤销移除），本地 dirty 草稿恢复保留。
+- **slice 2 · 章纲「补缺失」采纳**（本轮）：`/fill-gaps` 保持只读生成（assistant 工具 `settings_og_fill` 不变）；新端点 `POST /api/novels/{id}/chapters/{ref}/outline/fill-gaps/adopt`（body `{fills}`，同门控 `ai_feature("ai-plan")` 等）。从 `agent_chapter_effect_adapter` 抽出 run 无关公开写核 `apply_chapter_fields_write(db, project=…, chapter_ref=…, fields=…)`（`write_chapter_fields_with_effect` 改为复用，effect/事件行为不变）；canonical fills → 页面字段 `changes→required_changes`、`mood→primary_mood`；返回 `{ok,fields,changed,version}`，同值不推版本。前端 `adoptOutlineGaps`；`ChapterWorkspace.handleFillGaps`：生成 fills → adopt → 用服务端权威 page fields 仅呈现（`applyAssistantChapterFields` 不再带 `saveFields`；`saveOgFlat`/`record` 移除；清 3s 自动保存 + 前移 `ogSnapRef` 基线 `commitOgServerBaseline`；不可见 fallback 也只回填表单不发保存）。`railData.onFillGaps` 类型允许 Promise。
+- 验证：前端全量 219 files / 2594 passed（+3） / 1 skipped；`tsc --noEmit` 通过（修了新增测试 mock 类型的 `api.put`）。后端相关 34 passed / 28 skipped（缺模板源跳过）；新增 adopt 4 例通过；`ruff` 通过。
+- 仍剩 **slice 3 · 文风页「按题材填文风」KB 采纳**（`StyleSettingForm.applyStylePatch` → `applyPatchVisible → saveFields`，`styleKbApi.draft` 之后由前端勾选计算 patch）。迁完后即可勾 4.1/5.3。

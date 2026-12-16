@@ -3,6 +3,7 @@
  * - runAiCheck：六类案头检查（卷纲/关系/伏笔冲突、文风一致性、标记偏离、建议补边），
  *   产出 findings 就地弹窗消费，不落库。
  * - fillOutlineGaps：按缺口清单补全章纲字段，产物由表单承接后走既有保存链。
+ * - adoptOutlineGaps：把 canonical fills 交给服务端唯一写入口落库，返回页面权威字段。
  */
 import { api } from "./api";
 
@@ -54,4 +55,25 @@ export async function fillOutlineGaps(
     { missing },
   )) as { fills?: Record<string, unknown> };
   return data.fills ?? {};
+}
+
+/** 章纲补缺采纳回执：fields 为页面字段键（summary/characters/required_changes/
+ *  prohibitions/primary_mood），version 为服务端写入后的章版本。 */
+export interface OutlineGapsAdoptResult {
+  ok: boolean;
+  fields: Record<string, unknown>;
+  changed: boolean;
+  version: number;
+}
+
+/** 章纲补缺采纳：服务端唯一写入口（不调模型、前端不得再保存同一字段）。 */
+export async function adoptOutlineGaps(
+  projectId: string,
+  chapterRef: string,
+  fills: Record<string, unknown>,
+): Promise<OutlineGapsAdoptResult> {
+  return (await api.post(
+    `/novels/${projectId}/chapters/${chapterRef}/outline/fill-gaps/adopt`,
+    { fills },
+  )) as OutlineGapsAdoptResult;
 }

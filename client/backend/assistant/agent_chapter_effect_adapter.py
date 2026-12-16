@@ -134,6 +134,85 @@ async def _apply_chapter_patch(
     await db.flush()
 
 
+async def apply_chapter_fields_write(
+    db: AsyncSession,
+    *,
+    project: Novel,
+    chapter_ref: str,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    """校验并写章纲字段（只 flush 不 commit）——run 无关的公开写核。
+
+    返回实际变更键 ``fields``、写前/写后值（含未变化字段）、版本与变更标记；
+    无实际变化时不写业务值、不推进版本。调用方负责提交、effect/事件或响应装配。
+    """
+    if not isinstance(fields, dict) or not fields:
+        raise effects.WriteEffectValidationError("没有要写的字段。")
+    unknown = [k for k in fields if k not in CHAPTER_EFFECT_FIELDS]
+    if unknown:
+        raise effects.WriteEffectValidationError(
+            f"不支持的章纲字段：{'、'.join(str(k) for k in unknown)}",
+            details={"fields": sorted(str(k) for k in unknown)},
+        )
+    ref = strip_suffix(str(chapter_ref or "").strip())
+    if not ref:
+        raise effects.WriteEffectValidationError("没说要写哪一章。")
+    row = await chapter_repo.get_by_ref(db, project.id, ref)
+    if row is None:
+        raise effects.WriteEffectNotFoundError(
+            f"章节 {ref} 不存在。",
+            code="chapter_not_found",
+            details={"chapter_ref": ref},
+        )
+    current = assemble_chapter(row)
+    try:
+        data = build_chapter_patch(fields, _current_payoff(current))
+    except CapabilityError as exc:
+        raise effects.WriteEffectValidationError(str(exc.message)) from exc
+    before = {k: _chapter_prev_value(current, k) for k in fields}
+    expected_after = {k: _chapter_after_value(data, k) for k in fields}
+    changed = [
+        k for k in fields if not _same_value(before[k], expected_after[k])
+    ]
+    version_before = int(row.version or 0)
+    if not changed:
+        return {
+            "ok": True,
+            "changed": False,
+            "entity_type": ENTITY_TYPE_CHAPTER,
+            "entity_id": row.id,
+            "entity_ref": row.ref,
+            "version_before": version_before,
+            "version_after": version_before,
+            "fields": [],
+            "before": before,
+            "after": before,
+        }
+
+    await _apply_chapter_patch(db, row, data)
+    after_assembled = assemble_chapter(row)
+    after = {k: _chapter_prev_value(after_assembled, k) for k in fields}
+    version_after = int(row.version or 0)
+    if version_after <= version_before:
+        raise effects.WriteEffectError(
+            "章版本未推进，不能记录可撤销 effect。",
+            code="version_not_advanced",
+            details={"version_before": version_before, "version_after": version_after},
+        )
+    return {
+        "ok": True,
+        "changed": True,
+        "entity_type": ENTITY_TYPE_CHAPTER,
+        "entity_id": row.id,
+        "entity_ref": row.ref,
+        "version_before": version_before,
+        "version_after": version_after,
+        "fields": changed,
+        "before": before,
+        "after": after,
+    }
+
+
 async def write_chapter_fields_with_effect(
     db: AsyncSession,
     *,
@@ -164,69 +243,35 @@ async def write_chapter_fields_with_effect(
             code="novel_not_found",
             details={"novel_id": run.novel_id},
         )
-    if not isinstance(fields, dict) or not fields:
-        raise effects.WriteEffectValidationError("没有要写的字段。")
-    unknown = [k for k in fields if k not in CHAPTER_EFFECT_FIELDS]
-    if unknown:
-        raise effects.WriteEffectValidationError(
-            f"不支持的章纲字段：{'、'.join(str(k) for k in unknown)}",
-            details={"fields": sorted(str(k) for k in unknown)},
-        )
-    ref = strip_suffix(str(chapter_ref or "").strip())
-    if not ref:
-        raise effects.WriteEffectValidationError("没说要写哪一章。")
-    row = await chapter_repo.get_by_ref(db, project.id, ref)
-    if row is None:
-        raise effects.WriteEffectNotFoundError(
-            f"章节 {ref} 不存在。",
-            code="chapter_not_found",
-            details={"chapter_ref": ref},
-        )
-    current = assemble_chapter(row)
-    try:
-        data = build_chapter_patch(fields, _current_payoff(current))
-    except CapabilityError as exc:
-        raise effects.WriteEffectValidationError(str(exc.message)) from exc
-    before = {k: _chapter_prev_value(current, k) for k in fields}
-    expected_after = {k: _chapter_after_value(data, k) for k in fields}
-    changed = [
-        k for k in fields if not _same_value(before[k], expected_after[k])
-    ]
-    if not changed:
+    out = await apply_chapter_fields_write(
+        db, project=project, chapter_ref=chapter_ref, fields=fields
+    )
+    if not out["changed"]:
         return {
             "ok": True,
             "changed": False,
             "entity_type": ENTITY_TYPE_CHAPTER,
-            "entity_id": row.id,
-            "entity_ref": row.ref,
-            "version_before": int(row.version or 0),
-            "version_after": int(row.version or 0),
+            "entity_id": out["entity_id"],
+            "entity_ref": out["entity_ref"],
+            "version_before": out["version_before"],
+            "version_after": out["version_before"],
             "fields": [],
             "effects": [],
             "receipt_message_id": receipt_message_id,
         }
 
-    version_before = int(row.version or 0)
-    await _apply_chapter_patch(db, row, data)
-    after_assembled = assemble_chapter(row)
-    after = {k: _chapter_prev_value(after_assembled, k) for k in changed}
-    version_after = int(row.version or 0)
-    if version_after <= version_before:
-        raise effects.WriteEffectError(
-            "章版本未推进，不能记录可撤销 effect。",
-            code="version_not_advanced",
-            details={"version_before": version_before, "version_after": version_after},
-        )
+    version_before = out["version_before"]
+    version_after = out["version_after"]
     recorded: list[Any] = []
-    for field_path in changed:
+    for field_path in out["fields"]:
         effect = await effects.record_effect(
             db,
             run_id=run_id,
             entity_type=ENTITY_TYPE_CHAPTER,
-            entity_id=row.id,
+            entity_id=out["entity_id"],
             field_path=field_path,
-            before=before[field_path],
-            after=after[field_path],
+            before=out["before"][field_path],
+            after=out["after"][field_path],
             version_before=version_before,
             version_after=version_after,
             undoable=effects.supports_effect(ENTITY_TYPE_CHAPTER, field_path),
@@ -242,11 +287,11 @@ async def write_chapter_fields_with_effect(
         "ok": True,
         "changed": True,
         "entity_type": ENTITY_TYPE_CHAPTER,
-        "entity_id": row.id,
-        "entity_ref": row.ref,
+        "entity_id": out["entity_id"],
+        "entity_ref": out["entity_ref"],
         "version_before": version_before,
         "version_after": version_after,
-        "fields": changed,
+        "fields": out["fields"],
         "effects": [effects.effect_to_dict(e) for e in recorded],
         "receipt_message_id": receipt_message_id,
     }
@@ -830,6 +875,7 @@ __all__ = [
     "CHAPTER_STATE_FIELD",
     "ENTITY_TYPE_CHAPTER",
     "ChapterEffectAdapter",
+    "apply_chapter_fields_write",
     "register_chapter_effect_adapter",
     "write_chapter_fields_with_effect",
     "write_chapter_fields_with_runtime_receipt",
