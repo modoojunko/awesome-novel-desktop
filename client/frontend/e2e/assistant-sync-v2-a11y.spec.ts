@@ -6,6 +6,7 @@
  */
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { cleanupSessionNovels, writeConfigAtomic } from "./helpers";
@@ -15,6 +16,7 @@ const ORIGIN = process.env.E2E_BASE_URL || "";
 const S_API = process.env.E2E_S_API || "http://127.0.0.1:19001/api/web";
 const CLIENT_DATA = process.env.E2E_CLIENT_DATA || "";
 const CONFIG_PATH = CLIENT_DATA ? path.join(CLIENT_DATA, "config.json") : "";
+const CONTAINER = process.env.E2E_CLIENT_CONTAINER || "vcs-e2e-client-backend";
 const PASSWORD = "TestPass789!";
 const THREAD = "vol";
 
@@ -247,5 +249,159 @@ test.describe("6.4 主输入框 IME / reduced-motion / ARIA 浏览器 e2e", () =
     await expect(historyOpen).toHaveAttribute("aria-expanded", "true");
     await historyOpen.click();
     await expect(historyOpen).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("可计算对比度：dock 标题 / 历史会话 / 授权 pill 文字对比度 ≥ 4.5:1", async ({
+    page,
+  }) => {
+    const bookId = await setupBookWithSession("contrast");
+    await openWorkbench(page, bookId);
+    // 等 snapshot 真正落进 store（容量条取自 context_capacity），再做样式计算。
+    await expect(page.getByTestId("aui2-ctx-meter")).toBeVisible({ timeout: 15000 });
+    const results = await page.evaluate(() => {
+      type RGBA = [number, number, number, number];
+      const clamp = (x: number) => Math.max(0, Math.min(1, x));
+      const parse = (value: string): RGBA => {
+        const text = value.trim();
+        if (text.startsWith("oklch(")) {
+          const m = text.match(
+            /oklch\(([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)(?:\s*\/\s*([-\d.]+))?\)/,
+          );
+          if (!m) throw new Error(`bad oklch: ${text}`);
+          const L = parseFloat(m[1]!);
+          const C = parseFloat(m[2]!);
+          const H = parseFloat(m[3]!) * (Math.PI / 180);
+          const A = m[4] ? parseFloat(m[4]) : 1;
+          const a = C * Math.cos(H);
+          const b = C * Math.sin(H);
+          const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+          const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+          const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+          const l = l_ ** 3;
+          const mm = m_ ** 3;
+          const ss = s_ ** 3;
+          return [
+            clamp(4.0767416621 * l - 3.3077115913 * mm + 0.2309699292 * ss),
+            clamp(-1.2684380046 * l + 2.6097574011 * mm - 0.3413193965 * ss),
+            clamp(-0.0041960863 * l - 0.7034186147 * mm + 1.707614701 * ss),
+            A,
+          ];
+        }
+        const m = text.match(/rgba?\(([^)]+)\)/);
+        if (!m) throw new Error(`bad rgb: ${text}`);
+        const parts = m[1]!.split(",").map((v) => parseFloat(v.trim()));
+        const a = parts.length > 3 ? parts[3]! : 1;
+        const toLinear = (v: number) => {
+          const c = clamp(v / 255);
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        };
+        return [toLinear(parts[0]!), toLinear(parts[1]!), toLinear(parts[2]!), a];
+      };
+      const composite = (front: RGBA, back: RGBA): RGBA => {
+        const a = front[3] + back[3] * (1 - front[3]);
+        if (a === 0) return [0, 0, 0, 0];
+        return [
+          (front[0] * front[3] + back[0] * back[3] * (1 - front[3])) / a,
+          (front[1] * front[3] + back[1] * back[3] * (1 - front[3])) / a,
+          (front[2] * front[3] + back[2] * back[3] * (1 - front[3])) / a,
+          a,
+        ];
+      };
+      const bgOf = (el: Element): RGBA => {
+        const stack: RGBA[] = [];
+        for (let n: Element | null = el; n; n = n.parentElement) {
+          const c = parse(getComputedStyle(n).backgroundColor);
+          if (c[3] > 0) stack.push(c);
+        }
+        let out: RGBA = [1, 1, 1, 1];
+        for (let i = stack.length - 1; i >= 0; i -= 1) out = composite(stack[i]!, out);
+        return out;
+      };
+      const lum = ([r, g, b]: RGBA) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const contrast = (front: RGBA, back: RGBA): number => {
+        const fg = composite(front, back);
+        const l1 = lum(fg);
+        const l2 = lum(back);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const read = (sel: string) => {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        return {
+          ratio: Number(contrast(parse(cs.color), bgOf(el)).toFixed(2)),
+          color: cs.color,
+          fontSize: cs.fontSize,
+        };
+      };
+      return {
+        head: read(".chatdock-head b"),
+        history: read('[data-testid="aui2-history-open"]'),
+        auth: read('[data-testid="aui2-auth-pill"]'),
+        ctx: read('[data-testid="aui2-ctx-meter"] .cd-ctx-label'),
+      };
+    });
+    for (const [name, value] of Object.entries(results)) {
+      expect(value, `${name} 找不到`).toBeTruthy();
+      expect(value!.ratio, `${name} contrast ${JSON.stringify(value)}`).toBeGreaterThanOrEqual(
+        4.5,
+      );
+    }
+  });
+
+  test("run.terminal 事件 → 浏览器 aria-live 终态横幅（role=status）显示已完成", async ({
+    page,
+  }) => {
+    const bookId = await setupBookWithSession("terminal");
+    const snap = await (
+      await fetch(`${ORIGIN}/api/assistant/v2/books/${bookId}/threads/${THREAD}/snapshot`, {
+        headers: authHeaders(token),
+      })
+    ).json();
+    const sessionId = (snap as { snapshot?: { current_session_id?: string } }).snapshot
+      ?.current_session_id;
+    if (!sessionId) throw new Error("没有当前会话");
+
+    const follow = page.waitForRequest(
+      (req) => req.url().includes("/threads/vol/follow"),
+      { timeout: 30000 },
+    );
+    await openWorkbench(page, bookId);
+    await follow;
+    const runId = `run-term-${randomUUID().slice(0, 6)}`;
+    const payload = {
+      run_id: runId,
+      status: "completed",
+      status_reason: null,
+      ended_at: "2026-12-16T00:45:00",
+    };
+    const data = Buffer.from(
+      JSON.stringify({
+        session_id: sessionId,
+        run_id: runId,
+        type: "run.terminal",
+        payload_json: JSON.stringify(payload),
+      }),
+    ).toString("base64");
+    const py = [
+      "import sqlite3, json, base64",
+      `data = json.loads(base64.b64decode(${JSON.stringify(data)}).decode())`,
+      "con = sqlite3.connect('/app/data/novel-dev.db')",
+      "cur = con.cursor()",
+      "row = cur.execute('select coalesce(max(session_seq),0)+1 from agent_events where session_id=?', (data['session_id'],)).fetchone()",
+      "data['session_seq'] = row[0]",
+      "cur.execute('INSERT INTO agent_events (session_id,session_seq,run_id,type,payload_json) VALUES (?,?,?,?,?)', (data['session_id'], data['session_seq'], data['run_id'], data['type'], data['payload_json']))",
+      "con.commit(); con.close()",
+    ].join("\n");
+    execFileSync("docker", ["exec", "-i", CONTAINER, "python3", "-"], {
+      input: py,
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+
+    const terminal = page.getByTestId("aui2-terminal");
+    await expect(terminal).toBeVisible({ timeout: 20000 });
+    await expect(terminal).toHaveText("已完成");
+    await expect(terminal).toHaveAttribute("role", "status");
+    await expect(terminal).toHaveAttribute("data-status", "completed");
   });
 });

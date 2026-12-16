@@ -200,7 +200,12 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
     await expect(queue).toHaveAttribute("data-queue-state", "paused", { timeout: 20000 });
     await expect(page.getByTestId("aui2-queue-continue-one")).toHaveText("继续这一条");
     await expect(page.getByTestId("aui2-queue-continue-all")).toHaveText("全部继续（2 条）");
-    await page.getByTestId("aui2-queue-continue-one").click();
+    // 键盘可达：focus 继续按钮，Enter 激活（native button）。
+    const continueOne = page.getByTestId("aui2-queue-continue-one");
+    expect(await continueOne.evaluate((el) => el.tagName)).toBe("BUTTON");
+    await continueOne.focus();
+    await expect(continueOne).toBeFocused();
+    await page.keyboard.press("Enter");
 
     await expect
       .poll(async () => {
@@ -340,5 +345,126 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
     );
     expect(after.snapshot.active_run).toBeNull();
     expect(added).toBeTruthy();
+  });
+
+  test("队列满 10 条：主输入框发送失败固定文案、保留原文、无幽灵消息", async ({ page }) => {
+    const create = await fetch(`${ORIGIN}/api/novels`, {
+      method: "POST",
+      headers: authHeaders(token),
+      body: JSON.stringify({ name: `e2e-v2-full-${Date.now()}`, source: "manual" }),
+    });
+    if (!create.ok) throw new Error(`建书失败 ${create.status}`);
+    const created = (await create.json()) as { id?: string; data?: { id?: string } };
+    const bookId = created.data?.id ?? created.id ?? "";
+    for (let i = 0; i < 10; i += 1) {
+      const sub = await v2Command("submit_input", {
+        novel_id: bookId,
+        thread_key: THREAD,
+        text: `队列满占位 ${i + 1}`,
+      });
+      if (sub.status !== 200) throw new Error(`第 ${i + 1} 条入队失败 ${JSON.stringify(sub.body)}`);
+    }
+    const before = await getSnapshot(bookId);
+    expect(before.snapshot.queue.pending_count).toBe(10);
+
+    await openWorkbench(page, bookId);
+    const box = page.getByTestId("aui2-dock").getByRole("textbox").first();
+    await expect(box).toBeVisible();
+    await expect(box).toBeEnabled();
+    await box.fill("队列满时保留我这条输入");
+    await box.press("Enter");
+
+    const notice = page.getByTestId("aui2-sync-notice");
+    await expect(notice).toContainText(
+      "这个对话的待处理消息已满（上限 10 条）。请等前面的消息处理完，或先移除一条，再发送。",
+      { timeout: 20000 },
+    );
+    // 输入没有被清空，也没有新建本地幽灵消息。
+    expect(await box.inputValue()).toBe("队列满时保留我这条输入");
+    expect(await page.getByTestId("aui2-queue-view").count()).toBeGreaterThan(0);
+    const after = await getSnapshot(bookId);
+    expect(after.snapshot.queue.pending_count).toBe(10);
+    expect(after.snapshot.queue.items.some((item) => item.id)).toBe(true);
+  });
+
+  test("同一 continue_one command id 重复提交：第二次是幂等重放，不会重复放行/重复起 run", async ({
+    page,
+  }) => {
+    const { bookId } = await makePausedQueue("dup-id");
+    const commandId = `dup_continue_${Date.now()}`;
+    const makeBody = () =>
+      JSON.stringify({
+        command_id: commandId,
+        request_id: commandId,
+        command_type: "continue_one",
+        payload: { novel_id: bookId, thread_key: THREAD },
+      });
+    const first = await fetch(`${ORIGIN}/api/assistant/v2/commands`, {
+      method: "POST",
+      headers: authHeaders(token),
+      body: makeBody(),
+    });
+    expect(first.status, await first.clone().text()).toBe(200);
+    const firstBody = (await first.json()) as Record<string, unknown>;
+    const mid = await getSnapshot(bookId);
+    // 第一次确实有副作用：队首被释放为 queued，或直接起了活跃 run。
+    expect(
+      mid.snapshot.active_run !== null ||
+        mid.snapshot.queue.items.some((item) => item.status === "queued"),
+    ).toBe(true);
+    const second = await fetch(`${ORIGIN}/api/assistant/v2/commands`, {
+      method: "POST",
+      headers: authHeaders(token),
+      body: makeBody(),
+    });
+    expect(second.status, await second.clone().text()).toBe(200);
+    const secondBody = (await second.json()) as Record<string, unknown>;
+    // 同一 command id 重放返回同一收据；不产生第二次副作用。
+    const summarize = (body: Record<string, unknown>) => ({
+      command_type: body.command_type,
+      outcome: body.outcome,
+      result: body.result,
+    });
+    expect(summarize(secondBody)).toEqual(summarize(firstBody));
+    const after = await getSnapshot(bookId);
+    // 第二次同 id 重放不再改状态：快照与第一次完成后完全一致。
+    const shape = (snap: typeof mid) => ({
+      pending: snap.snapshot.queue.pending_count,
+      activeRunId: snap.snapshot.active_run?.id ?? null,
+      items: snap.snapshot.queue.items.map((item) => ({
+        id: item.id,
+        status: item.status,
+        reason: item.status_reason,
+      })),
+    });
+    expect(shape(after)).toEqual(shape(mid));
+  });
+
+  test("held_after_restart / held_after_logout 期间新提交继承 held（不自动开始）", async ({
+    page,
+  }) => {
+    for (const [state, reason] of [
+      ["held_after_restart", "app_restart"],
+      ["held_after_logout", "logout"],
+    ] as const) {
+      const { bookId } = await makePausedQueue(`inherit-${state}`, state, reason);
+      await openWorkbench(page, bookId);
+      const box = page.getByTestId("aui2-dock").getByRole("textbox").first();
+      await expect(box).toBeVisible();
+      await box.fill(`held 期间新提交 ${state}`);
+      await box.press("Enter");
+      const notice = page.getByTestId("aui2-sync-submit-notice");
+      await expect(notice).toHaveText("已加入待处理队列（队列当前已暂挂）。", {
+        timeout: 20000,
+      });
+      expect(await notice.getAttribute("data-status")).toBe("held");
+      const after = await getSnapshot(bookId);
+      expect(after.snapshot.queue.pending_count).toBe(3);
+      expect(after.snapshot.queue.items.every((i) => i.status === state)).toBe(true);
+      expect(after.snapshot.queue.items.every((i) => i.status_reason === reason)).toBe(
+        true,
+      );
+      expect(after.snapshot.active_run).toBeNull();
+    }
   });
 });

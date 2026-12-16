@@ -157,6 +157,20 @@ function seedRows(payload: { approvals?: Record<string, unknown>[]; interactions
   runPython(py);
 }
 
+function seedRunningRun(bookId: string, sessionId: string) {
+  const data = Buffer.from(
+    JSON.stringify({ bookId, sessionId, username, runId: "run-1" }),
+  ).toString("base64");
+  const py = [
+    "import sqlite3, json, base64",
+    `data = json.loads(base64.b64decode(${JSON.stringify(data)}).decode())`,
+    "con = sqlite3.connect('/app/data/novel-dev.db')",
+    "con.execute('INSERT OR REPLACE INTO agent_runs (id,user_id,novel_id,thread_key,session_id,status) VALUES (?,?,?,?,?,?)', (data['runId'], data['username'], data['bookId'], 'vol', data['sessionId'], 'running'))",
+    "con.commit(); con.close()",
+  ].join("\n");
+  runPython(py);
+}
+
 async function openWorkbench(page: Page, bookId: string) {
   await page.addInitScript((t) => localStorage.setItem("auth_token", t), token);
   await page.route("**/api/auth/check-auth", (route) =>
@@ -362,7 +376,18 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
     // 1) 确认写作规矩
     const c1 = card(ids.confirm);
     expect(await c1.getByTestId("chat-interaction-status").innerText()).toBe("待确认");
-    await c1.getByTestId("chat-interaction-confirm").click();
+    // 键盘可达：确认按钮是原生 button，focus 后 Enter 触发同一 approve 命令。
+    const confirmA = c1.getByTestId("chat-interaction-confirm");
+    expect(await confirmA.evaluate((el) => el.tagName)).toBe("BUTTON");
+    await confirmA.focus();
+    await expect(confirmA).toBeFocused();
+    const refreshAfterConfirm = page.waitForResponse(
+      (resp) =>
+        resp.url().includes(`/threads/${THREAD}/snapshot`) &&
+        resp.request().method() === "GET",
+      { timeout: 15000 },
+    );
+    await page.keyboard.press("Enter");
     await expect(c1.getByTestId("chat-interaction-status")).toHaveText("已记住 · 用于正文", {
       timeout: 20000,
     });
@@ -372,6 +397,10 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
         return s.snapshot.session_interactions.find((i) => i.id === ids.confirm)?.status;
       })
       .toBe("approved");
+    // 等这一轮的 refreshThread 快照真正返回并落到 store，再点下一张卡
+    // （避免并发 snapshot 与下一张卡的 receipt 竞态导致测试页回到 pending）。
+    await refreshAfterConfirm;
+    await page.waitForTimeout(200);
 
     // 2) 不记住
     const c2 = card(ids.deny);
@@ -525,5 +554,158 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
     await expect.poll(() => snapCount, { timeout: 15000 }).toBeGreaterThan(snapBefore);
     // 没有把失败误当批准成功：服务端仍是 pending，卡面仍可重新点击。
     await expect(card.getByTestId("aui2-gate-approve")).toBeVisible();
+  });
+
+  test("迟到点击真实过期授权卡：后端先收口 expired，refresh snapshot 后卡面显示“已过期 · 这一步没有执行”", async ({
+    page,
+  }) => {
+    const { bookId, sessionId } = await createBookWithSession("late-expire");
+    const sfx = randomUUID().slice(0, 8);
+    const id = `ap-exp-${sfx}`;
+    // 有活跃 run 时才轮到 expires_at 收口；否则会先按 run 非活跃判 cancelled。
+    seedRunningRun(bookId, sessionId);
+    seedRows({
+      approvals: [
+        {
+          id,
+          user_id: username,
+          novel_id: bookId,
+          thread_key: THREAD,
+          session_id: sessionId,
+          message_id: "m-a0",
+          run_id: "run-1",
+          tool_call_id: "call-1",
+          tool_name: "update_setting",
+          args_hash: "hash-exp",
+          args_json: JSON.stringify({ field: "x", value: "expired" }),
+          preview_json: JSON.stringify({ field: "x" }),
+          preview_hash: "ph-exp",
+          human_only: 0,
+          status: "pending",
+          // 已经过期：作者迟到批准时，后端负责把它收口为 expired。
+          expires_at: "2020-01-01 00:00:00",
+          created_at: "2026-12-16 00:00:01",
+          decided_at: null,
+          decided_by: null,
+          target_versions_json: JSON.stringify({ "chapter:1": 1 }),
+          tool_policy_hash: "tph-1",
+          binding_hash: "bind-exp",
+          supersedes_approval_id: null,
+          superseded_by_approval_id: null,
+          superseded_at: null,
+          origin: "runtime",
+          legacy_status: null,
+        },
+      ],
+    });
+    await openWorkbench(page, bookId);
+    const card = page.locator(`[data-approval-id="${id}"]`);
+    await expect(card).toBeVisible({ timeout: 20000 });
+    await expect(card.getByTestId("aui2-gate-approve")).toBeVisible();
+    await card.getByTestId("aui2-gate-approve").click();
+
+    await expect(card.getByTestId("aui2-gate-status")).toHaveText(
+      "已过期 · 这一步没有执行",
+      { timeout: 20000 },
+    );
+    await expect(card.getByTestId("aui2-gate-approve")).toHaveCount(0);
+    await expect(card.getByTestId("aui2-gate-deny")).toHaveCount(0);
+
+    const after = await getSnapshot(bookId);
+    const row = after.snapshot.approval_history.find((a) => a.id === id);
+    expect(row?.status).toBe("expired");
+    expect(after.snapshot.pending_approvals.some((a) => a.id === id)).toBe(false);
+  });
+
+  test("记忆确认多窗口：窗口 A 点确认 → 窗口 B 经 follow/scope 就地变已记住，无需刷新", async ({
+    page,
+  }) => {
+    const { bookId, sessionId } = await createBookWithSession("ix-multi");
+    const sfx = randomUUID().slice(0, 8);
+    const id = `ix-mw-${sfx}`;
+    seedRows({
+      interactions: [
+        {
+          id,
+          user_id: username,
+          novel_id: bookId,
+          session_id: sessionId,
+          kind: "writing_rule_confirm",
+          payload_json: JSON.stringify({
+            original_text: "多窗口记忆确认文案",
+            final_text: "多窗口记忆确认文案",
+            target: null,
+            validation: null,
+            edited_by: null,
+            edited_at: null,
+          }),
+          source_message_id: null,
+          source_run_id: null,
+          consent_kind: null,
+          consent_message_id: null,
+          target_key: `rule:${sfx}:mw`,
+          status: "pending",
+          created_at: "2026-12-16 00:00:03",
+          updated_at: "2026-12-16 00:00:03",
+          decided_at: null,
+          decided_by: null,
+          superseded_by_id: null,
+          revision: 1,
+        },
+      ],
+    });
+    const other = await page.context().newPage();
+    const followA = page.waitForRequest(
+      (req) => req.url().includes("/threads/vol/follow"),
+      { timeout: 30000 },
+    );
+    const followB = other.waitForRequest(
+      (req) => req.url().includes("/threads/vol/follow"),
+      { timeout: 30000 },
+    );
+    try {
+      await openWorkbench(page, bookId);
+      await other.addInitScript((t) => localStorage.setItem("auth_token", t), token);
+      await other.route("**/api/auth/check-auth", (route) =>
+        route.fulfill({ json: { code: 0, data: {} } }),
+      );
+      await other.goto(`${ORIGIN}/#/novel/${bookId}`, { waitUntil: "domcontentloaded" });
+      await other.keyboard.press("Escape");
+      await other.locator(".mtab", { hasText: "写作" }).first().click();
+      await expect(other.getByTestId("aui2-dock")).toBeVisible({ timeout: 20000 });
+      await Promise.all([followA, followB]);
+
+      const cardA = page.locator(`[data-interaction-id="${id}"]`);
+      const cardB = other.locator(`[data-interaction-id="${id}"]`);
+      await expect(cardA).toBeVisible({ timeout: 20000 });
+      await expect(cardB).toBeVisible({ timeout: 20000 });
+      await other.evaluate(() => {
+        (window as unknown as { __vcsNoReload?: number }).__vcsNoReload = 42;
+      });
+
+      await cardA.getByTestId("chat-interaction-confirm").click();
+      await expect(cardA.getByTestId("chat-interaction-status")).toHaveText(
+        "已记住 · 用于正文",
+        { timeout: 20000 },
+      );
+      // 窗口 B 不刷新就收敛（follow scope event）。
+      await expect(cardB.getByTestId("chat-interaction-status")).toHaveText(
+        "已记住 · 用于正文",
+        { timeout: 20000 },
+      );
+      expect(
+        await other.evaluate(
+          () => (window as unknown as { __vcsNoReload?: number }).__vcsNoReload,
+        ),
+      ).toBe(42);
+      await expect
+        .poll(async () => {
+          const s = await getSnapshot(bookId);
+          return s.snapshot.session_interactions.find((i) => i.id === id)?.status;
+        })
+        .toBe("approved");
+    } finally {
+      await other.close();
+    }
   });
 });

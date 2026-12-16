@@ -315,4 +315,62 @@ test.describe("6.1 client-sync 历史会话浏览器 e2e（真实 API）", () =>
     expect(late.status).toBe(409);
     expect((late.body as { code?: string }).code).toBe("session_unavailable");
   });
+
+  test("陈旧 current_session 指针竞态：另一窗口 /new 后旧列表点继续 → 409 current_session_changed + 刷新出口", async ({
+    page,
+  }) => {
+    const { bookId, oldSession, newSession } = await makeHistoryScenario("race");
+    // 屏住 follow，让当前窗口的 store 停留在旧 current（newSession）；随后外部窗口改 current。
+    await page.route(
+      `**/api/assistant/v2/books/${bookId}/threads/${THREAD}/follow*`,
+      () => {
+        /* 故意不响应：保持旧 store，不把外部 /new 的 scope 事件送进来 */
+      },
+    );
+    await page.addInitScript((t) => localStorage.setItem("auth_token", t), token);
+    await page.route("**/api/auth/check-auth", (route) =>
+      route.fulfill({ json: { code: 0, data: {} } }),
+    );
+    await page.goto(`${ORIGIN}/#/novel/${bookId}`, { waitUntil: "domcontentloaded" });
+    await page.keyboard.press("Escape");
+    await page.locator(".mtab", { hasText: "写作" }).first().click();
+    await expect(page.getByTestId("aui2-dock")).toBeVisible({ timeout: 20000 });
+    await expect(page.getByTestId("aui2-history-open")).toBeVisible({ timeout: 15000 });
+    // 等首轮 snapshot/overview/scope dataset 全部完成后，再让外部窗口改 current；
+    // 否则仍在飞的 overview/scope 会在 /new 之后回来把 store 悄悄更新成新 current。
+    await expect(page.getByTestId("aui2-ctx-meter")).toBeVisible({ timeout: 15000 });
+    await page.waitForTimeout(800);
+
+    // 另一窗口（Node API）把 current 从 newSession 再切到新会话 C。
+    const switched = await v2Command("new", { novel_id: bookId, thread_key: THREAD });
+    expect(switched.status, JSON.stringify(switched.body)).toBe(200);
+    const afterNew = await getSnapshot(bookId);
+    const newest = afterNew.snapshot.current_session_id;
+    expect(newest).not.toBe(newSession);
+
+    await page.getByTestId("aui2-history-open").click();
+    await expect(page.getByTestId(`aui2-history-item-${oldSession}`)).toBeVisible({
+      timeout: 15000,
+    });
+    // UI 仍以为 current=newSession，点击历史继续 → 400/409 current_session_changed。
+    await page.getByTestId(`aui2-history-continue-${oldSession}`).click();
+    await expect(page.getByTestId("aui2-sync-notice")).toContainText(
+      "当前状态已变化，请刷新后再试",
+      { timeout: 20000 },
+    );
+    expect(await page.getByTestId("aui2-sync-notice").getAttribute("data-status")).toBe(
+      "rejected",
+    );
+    await expect(page.getByTestId("aui2-history-refresh")).toBeVisible();
+    // 没悄悄把 current 切到 oldSession；服务端 current 仍是 C。
+    expect((await getSnapshot(bookId)).snapshot.current_session_id).toBe(newest);
+
+    await page.getByTestId("aui2-history-refresh").click();
+    await expect
+      .poll(async () => {
+        const mark = page.getByTestId(`aui2-history-current-mark-${newest}`);
+        return (await mark.count()) > 0;
+      }, { timeout: 20000 })
+      .toBe(true);
+  });
 });

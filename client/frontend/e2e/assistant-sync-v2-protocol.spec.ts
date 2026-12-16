@@ -221,6 +221,7 @@ test.describe("6.2 协议注入浏览器 e2e（隔离栈）", () => {
     await expect(page.getByTestId("aui2-dock")).toContainText(message, {
       timeout: 25000,
     });
-    expect(scopeCalls).toBeGreaterThanOrEqual(2);
+    // 重取可能晚于首条真实消息渲染（退避/轮询时序），轮到第二次才算恢复。
+    await expect.poll(() => scopeCalls, { timeout: 25000 }).toBeGreaterThanOrEqual(2);
   });
 });
