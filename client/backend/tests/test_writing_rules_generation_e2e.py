@@ -31,6 +31,8 @@ _tmp_data_root = tempfile.mkdtemp(prefix="test_writing_rules_generation_e2e_")
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_tmp_db.name}"
 os.environ["DATA_ROOT"] = _tmp_data_root
 
+from sqlalchemy import select  # noqa: E402
+
 import ai_client as ai_client_mod  # noqa: E402
 import auth_local.service as _service  # noqa: E402
 from auth_local.deps import require_novel_model, require_project_limit  # noqa: E402
@@ -39,7 +41,6 @@ from db import Base, async_session, engine, get_db  # noqa: E402
 from main import app  # noqa: E402
 from models.project import Novel  # noqa: E402
 from models.user import User  # noqa: E402
-from sqlalchemy import select  # noqa: E402
 
 USER_ID = "wre_body_user"
 OTHER_ID = "wre_other_user"
@@ -70,7 +71,7 @@ def _set_member():
         {
             "tier": "max",
             "expires_at": (
-                datetime.datetime.now(datetime.timezone.utc)
+                datetime.datetime.now(datetime.UTC)
                 + datetime.timedelta(days=30)
             ).date().isoformat(),
             "api_key": "sk-test",
