@@ -563,7 +563,6 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
           label: "按题材填文风",
           receipt: "已写进文风并保存。",
           announce: "已写进文风。",
-          source: "adopt",
         });
       } catch (e) {
         if (e instanceof FieldNotVisibleError || e instanceof FillAbortedError) {

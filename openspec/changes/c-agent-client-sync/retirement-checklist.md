@@ -3,7 +3,7 @@
 > 日期：2026-12-16（工作树 `c-agent-harness-v2`）。
 > 范围：`client/frontend/src` 的助手对话前端契约，及其在 `assistant-chat-ui` / `assistant-visible-write` / `assistant-effects` / `writing-assistant` 主规格中的对应条款；后端与规格只在判断契约归属时引用。
 > 结论先行（2026-12-16 晚更新）：**旧 v1 对话运行时已整体删除**——后端 `1c21bb06` 删除旧 `/chat`、`/stop`、`/session`、`/approve`、`/permission-tier`、`/undo`、`/messages/{id}/adopt`、`session_store` JSONL、旧 `write_gate`/旧 compact，前端 `e347ee7f` 删除 `Aui2Dock` 旧 SSE/mirror/旧协议/旧 chatApi/旧 flag（v2 现为**唯一且默认**路径），`adb7e048` 清理旧 fields-target 可见写回注册。以下「清单」是退役前快照，其「旧路径保留」描述已过期，保留作历史对照。
-> **剩余**：`adopt_artifact` 仍 deferred（`3.4`/`2.3`/`4.3` 的产物采纳行）；`useAssistantFieldFill` 的 `applyPatchVisible→saveFields` 仍被三个面板 AI 动作使用（文风 KB 采纳、章纲补缺失、简介 AI 卡采纳）→ 4.1/5.3 不整项勾；1.2 原型见 design-c 状态文档（非可交互 HTML）。
+> **后续（2026-12-16 深夜更新）**：三项均已关闭——`adopt_artifact` 已实现（`b2169c46`）；三个面板 AI 采纳已迁服务端唯一写（简介 `b944ae27`、章纲补缺失 `a7587cc1`、文风 KB `8dd55dcd`）；`useAssistantFieldFill` 已只做可见呈现+草稿快照（移除 saveFields/record/串行与 `dockWriteBack`）；`client-sync 1.2` 以真实实现状态图集替代自造 HTML 原型（`c393d843`）。client-sync tasks 全部勾完。
 
 ## 状态记号
 

@@ -1566,8 +1566,7 @@ export const IntroPanel = forwardRef<
                   label,
                   receipt: "已写进简介并保存。",
                   announce: "已写进简介。",
-                  source: "adopt",
-                },
+                        },
               );
             } catch (e) {
               if (e instanceof FieldNotVisibleError || e instanceof FillAbortedError) {

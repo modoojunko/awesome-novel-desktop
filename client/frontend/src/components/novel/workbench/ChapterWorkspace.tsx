@@ -752,9 +752,7 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
         return await applyPatchVisible(flat, {
           label: meta?.label,
           receipt: "已写进章纲并保存。",
-          recordText: "已写进章纲并保存。",
           announce: "已写进章纲。",
-          source: "adopt",
         });
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;

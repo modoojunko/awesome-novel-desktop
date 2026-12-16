@@ -32,11 +32,8 @@ afterEach(() => {
 });
 
 function setup() {
-  let baseline = "已保存";
+  const baseline = "已保存";
   const form = { current: { synopsis: "作家旧草稿" } as Record<string, unknown> };
-  const save = vi.fn(async (fields: Record<string, unknown>) => {
-    baseline = String(fields.synopsis ?? "");
-  });
   const el = document.createElement("div");
   Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
   el.scrollIntoView = vi.fn();
@@ -47,22 +44,21 @@ function setup() {
       write: (patch) => {
         form.current = { ...form.current, ...patch };
       },
-      saveFields: save,
       resolveElement: () => el,
       isFieldDirty: () => form.current.synopsis !== baseline,
     }),
   );
-  return { form, save, hook, getBaseline: () => baseline };
+  return { form, hook };
 }
 
 describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
   it("dirty 覆盖前快照并展示非阻塞提示；载入只回表单、不保存、仍 dirty；卸载重挂后动作消失", async () => {
     const prompt = render(<DraftCoveragePrompt />);
-    const { form, save, hook } = setup();
+    const { form, hook } = setup();
     await act(async () => {
       await hook.result.current.applyPatchVisible(
         { synopsis: "助手新值" },
-        { receipt: "写进简介。", label: "简介", source: "auto" },
+        { receipt: "写进简介。", label: "简介" },
       );
     });
     await waitFor(() =>
@@ -78,11 +74,9 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
     expect(form.current.synopsis).toBe("助手新值");
-    expect(save).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "载入我的未保存草稿" }));
     await waitFor(() => expect(form.current.synopsis).toBe("作家旧草稿"));
-    expect(save).toHaveBeenCalledTimes(1); // 只写表单，不发第二次保存/请求
     expect(form.current.synopsis).not.toBe("助手新值"); // 仍是未保存草稿（未 save）
     expect(screen.getByTestId("draft-coverage-notice").textContent).toBe(
       "已载入你的未保存草稿（还没有保存）。",
@@ -92,7 +86,7 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
     await act(async () => {
       await hook.result.current.applyPatchVisible(
         { synopsis: "助手再写" },
-        { receipt: "写进简介。", label: "简介", source: "auto" },
+        { receipt: "写进简介。", label: "简介" },
       );
     });
     await waitFor(() => expect(getLocalDraftSnapshotState().entries.length).toBe(1));
@@ -105,8 +99,7 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
         specs: { synopsis: { kind: "text" } },
         read: () => ({ synopsis: "助手再写" }),
         write: () => {},
-        saveFields: async () => {},
-        resolveElement: () => document.createElement("div"),
+          resolveElement: () => document.createElement("div"),
       }),
     );
     expect(screen.queryByText("载入我的未保存草稿")).toBeNull();
@@ -126,7 +119,6 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
       write: (patch: Record<string, unknown>) => {
         form.current = { ...form.current, ...patch };
       },
-      saveFields: async () => {},
       resolveElement: () => el,
       resetKey: "book-a",
       isFieldDirty: () => true,
@@ -137,7 +129,7 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
     await act(async () => {
       await hook.result.current.applyPatchVisible(
         { synopsis: "助手新值" },
-        { receipt: "写进简介。", label: "简介", source: "auto" },
+        { receipt: "写进简介。", label: "简介" },
       );
     });
     await waitFor(() => expect(screen.getByText("载入我的未保存草稿")).toBeTruthy());
@@ -151,17 +143,15 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
 
   it("撤销助手这次更新之前 capture 当前仍有 dirty 的字段：只快照、不保存、可回表单", async () => {
     // setup 的 form 相对已保存基线仍是 dirty（即已载入草稿的同类场景）。
-    const { form, save, hook } = setup();
+    const { form, hook } = setup();
     expect(form.current.synopsis).toBe("作家旧草稿");
     expect(captureLocalDraftSnapshotBeforeUndo("卷纲 · title")).toBe(1);
     const entry = getLocalDraftSnapshotState().entries[0]!;
     expect(entry.prompt).toContain("助手已更新「卷纲 · title」");
     expect(entry.prompt).toContain("你没保存的草稿已在本页保留");
-    expect(save).not.toHaveBeenCalled();
     const prompt = render(<DraftCoveragePrompt />);
     fireEvent.click(screen.getByRole("button", { name: "载入我的未保存草稿" }));
     await waitFor(() => expect(form.current.synopsis).toBe("作家旧草稿"));
-    expect(save).not.toHaveBeenCalled();
     prompt.unmount();
     hook.unmount();
   });
@@ -176,8 +166,7 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
         write: (patch) => {
           oldForm.current = { ...oldForm.current, ...patch };
         },
-        saveFields: async () => {},
-        resolveElement: () => document.createElement("div"),
+          resolveElement: () => document.createElement("div"),
         resetKey: "project-a",
         isFieldDirty: () => true,
       }),
@@ -196,7 +185,6 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
     expect(screen.getByTestId("draft-coverage-prompt")).toBeTruthy();
 
     const newForm = { current: { synopsis: "助手新值" } as Record<string, unknown> };
-    const newSave = vi.fn(async () => {});
     const newHook = renderHook(() =>
       useAssistantFieldFill({
         specs: { synopsis: { kind: "text" } },
@@ -204,7 +192,6 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
         write: (patch) => {
           newForm.current = { ...newForm.current, ...patch };
         },
-        saveFields: newSave,
         resolveElement: () => document.createElement("div"),
         resetKey: "project-a",
         isFieldDirty: () => newForm.current.synopsis !== "助手新值",
@@ -213,7 +200,6 @@ describe("DraftCoveragePrompt · 本地草稿快照与载入", () => {
     // 新 hook mount 后 adopt snapshot，仍可从同一提示里载入旧草稿。
     fireEvent.click(screen.getByRole("button", { name: "载入我的未保存草稿" }));
     await waitFor(() => expect(newForm.current.synopsis).toBe("作家旧草稿"));
-    expect(newSave).not.toHaveBeenCalled();
     expect(newForm.current.synopsis).not.toBe("助手新值"); // 只回表单，仍 dirty
     expect(screen.getByTestId("draft-coverage-notice").textContent).toBe(
       "已载入你的未保存草稿（还没有保存）。",
