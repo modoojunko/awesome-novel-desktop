@@ -359,6 +359,19 @@ async def _all_events(factory) -> list[AgentEvent]:
         )
 
 
+async def _wait_for_event_type(factory, event_type: str, *, timeout: float = 5.0):
+    """等到指定 durable 事件出现再读取——approval 行先于 gate 事件提交（enter_approval_wait
+    先落库，loop 随后才 yield gate），中途断言事件集合会竞态。"""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        events = await _all_events(factory)
+        if any(e.type == event_type for e in events):
+            return events
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(f"没有等到 durable 事件 {event_type}")
+        await asyncio.sleep(0.01)
+
+
 async def _wait_for_pending_approval(factory, run_id: str, *, timeout: float = 5.0) -> str:
     deadline = asyncio.get_running_loop().time() + timeout
     while True:
@@ -1064,7 +1077,7 @@ async def _write_tool_gate_scenario(factory, tmp_path, monkeypatch):
             )
             assert run.lease_owner == "w1" and run.lease_until is not None
             assert called == []
-            events = await _all_events(factory)
+            events = await _wait_for_event_type(factory, "assistant.gate")
             types = [e.type for e in events]
             assert "approval.created" in types
             assert "run.waiting_approval" in types
