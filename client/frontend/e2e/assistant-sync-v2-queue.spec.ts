@@ -1,0 +1,306 @@
+/**
+ * c-agent-client-sync 6.1 浏览器 e2e（真实 v2 API + 隔离 DB seed）：
+ * - 暂停队列：继续这一条只释放队首，其它保持 paused；随后 active run 占用线程
+ * - 全部继续：所有 paused 项转 queued 并自动开始排空（不再有 paused/held 项）
+ * - 按钮可用性来自服务端快照（有活跃 run 时禁用）
+ */
+import { test, expect, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { cleanupSessionNovels, writeConfigAtomic } from "./helpers";
+import { entitlementFor } from "./tier-features";
+
+const ORIGIN = process.env.E2E_BASE_URL || "";
+const S_API = process.env.E2E_S_API || "http://127.0.0.1:19001/api/web";
+const CLIENT_DATA = process.env.E2E_CLIENT_DATA || "";
+const CONFIG_PATH = CLIENT_DATA ? path.join(CLIENT_DATA, "config.json") : "";
+const CONTAINER = process.env.E2E_CLIENT_CONTAINER || "vcs-e2e-client-backend";
+const PASSWORD = "TestPass789!";
+const THREAD = "vol";
+
+let token = "";
+let username = "";
+let originalConfig = "";
+
+const authHeaders = (t: string) => ({
+  Authorization: `Bearer ${t}`,
+  "Content-Type": "application/json",
+});
+
+async function registerAndLogin(): Promise<string> {
+  username = `e2e_q_${Date.now()}_${randomUUID().slice(0, 4)}`;
+  const reg = await fetch(`${S_API}/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username,
+      password: PASSWORD,
+      security_question: "最喜欢的颜色",
+      security_answer: "蓝色",
+    }),
+  });
+  const rb = (await reg.json()) as { code: number };
+  if (rb.code !== 0) throw new Error(`S端 register 失败: ${JSON.stringify(rb)}`);
+  const login = await fetch(`${S_API}/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password: PASSWORD }),
+  });
+  const lb = (await login.json()) as { code: number; data?: { token?: string } };
+  if (lb.code !== 0 || !lb.data?.token) throw new Error(`S端 login 失败: ${JSON.stringify(lb)}`);
+  return lb.data.token;
+}
+
+async function waitForToken() {
+  for (let i = 0; i < 30; i += 1) {
+    const r = await fetch(`${ORIGIN}/api/novels`, { headers: authHeaders(token) }).catch(
+      () => null,
+    );
+    if (r?.ok) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error("隔离 client-backend 未读到新写入的 token");
+}
+
+async function v2Command(type: string, payload: Record<string, unknown>) {
+  const rid = `q_${type}_${Date.now()}_${randomUUID().slice(0, 4)}`;
+  const r = await fetch(`${ORIGIN}/api/assistant/v2/commands`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify({
+      command_id: rid,
+      request_id: rid,
+      command_type: type,
+      payload: type === "submit_input" ? { ...payload, request_id: rid } : payload,
+    }),
+  });
+  return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, unknown> };
+}
+
+type QueueSnapshot = {
+  snapshot: {
+    current_session_id: string;
+    active_run: { id: string; status: string } | null;
+    queue: {
+      queue_state: string;
+      queue_reason: string | null;
+      pending_count: number;
+      counts: { paused: number; queued: number };
+      items: Array<{ id: string; status: string; status_reason: string | null }>;
+    };
+  };
+};
+
+async function getSnapshot(bookId: string): Promise<QueueSnapshot> {
+  const r = await fetch(`${ORIGIN}/api/assistant/v2/books/${bookId}/threads/${THREAD}/snapshot`, {
+    headers: authHeaders(token),
+  });
+  if (!r.ok) throw new Error(`snapshot ${r.status}: ${await r.text()}`);
+  return (await r.json()) as QueueSnapshot;
+}
+
+/** 建书 → 两次 submit_input 落两条 queued inbox → DB 把线程/条目改成 paused/user_stop。 */
+async function makePausedQueue(
+  tag: string,
+  queueState = "paused",
+  queueReason = "user_stop",
+) {
+  const r = await fetch(`${ORIGIN}/api/novels`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify({ name: `e2e-v2-${tag}-${Date.now()}`, source: "manual" }),
+  });
+  if (!r.ok) throw new Error(`建书失败 ${r.status}`);
+  const body = (await r.json()) as { id?: string; data?: { id?: string } };
+  const bookId = body.data?.id ?? body.id ?? "";
+  for (const text of ["暂停队列一", "暂停队列二"]) {
+    const sub = await v2Command("submit_input", {
+      novel_id: bookId,
+      thread_key: THREAD,
+      text,
+    });
+    if (sub.status !== 200) throw new Error(`submit 失败 ${JSON.stringify(sub.body)}`);
+  }
+  const payload = Buffer.from(
+    JSON.stringify({ bookId, username, queueState, queueReason }),
+  ).toString("base64");
+  const py = [
+    "import sqlite3, json, base64",
+    `data = json.loads(base64.b64decode(${JSON.stringify(payload)}).decode())`,
+    "con = sqlite3.connect('/app/data/novel-dev.db')",
+    "con.execute(\"update agent_threads set queue_state=?, queue_reason=? where user_id=? and novel_id=? and thread_key='vol'\", (data['queueState'], data['queueReason'], data['username'], data['bookId']))",
+    "con.execute(\"update agent_inbox set status=?, status_reason=? where user_id=? and novel_id=? and thread_key='vol' and status='queued'\", (data['queueState'], data['queueReason'], data['username'], data['bookId']))",
+    "con.commit(); con.close()",
+  ].join("\n");
+  execFileSync("docker", ["exec", "-i", CONTAINER, "python3", "-"], {
+    input: py,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  return { bookId };
+}
+
+async function openWorkbench(page: Page, bookId: string) {
+  await page.addInitScript((t) => localStorage.setItem("auth_token", t), token);
+  await page.route("**/api/auth/check-auth", (route) =>
+    route.fulfill({ json: { code: 0, data: {} } }),
+  );
+  await page.goto(`${ORIGIN}/#/novel/${bookId}`, { waitUntil: "domcontentloaded" });
+  await page.keyboard.press("Escape");
+  await page.locator(".mtab", { hasText: "写作" }).first().click();
+  await expect(page.getByTestId("aui2-dock")).toBeVisible({ timeout: 20000 });
+}
+
+test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + DB seed）", () => {
+  test.skip(!ORIGIN || !CLIENT_DATA, "需要 E2E_BASE_URL 与 E2E_CLIENT_DATA 指向隔离 v2 栈");
+
+  test.beforeAll(async () => {
+    originalConfig = fs.readFileSync(CONFIG_PATH, "utf-8");
+    token = await registerAndLogin();
+    const cfg = JSON.parse(originalConfig) as Record<string, unknown>;
+    cfg.token = token;
+    cfg.username = username;
+    cfg.tier = "trial";
+    cfg.entitlement = entitlementFor("trial");
+    cfg.expires_at = "2099-12-31";
+    cfg.last_login_at = new Date().toISOString();
+    cfg.pc_hash = randomUUID().replace(/-/g, "");
+    writeConfigAtomic(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+    await waitForToken();
+  });
+
+  test.afterAll(async () => {
+    if (token) {
+      try {
+        await cleanupSessionNovels(ORIGIN, token);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (originalConfig) {
+      try {
+        writeConfigAtomic(CONFIG_PATH, originalConfig);
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+
+  test("继续这一条：只释放队首，队尾保持 paused；有活跃 run 后继续按钮禁用", async ({ page }) => {
+    const { bookId } = await makePausedQueue("one");
+    const before = await getSnapshot(bookId);
+    expect(before.snapshot.queue.pending_count).toBe(2);
+    const ids = before.snapshot.queue.items.map((item) => item.id);
+    expect(ids).toHaveLength(2);
+    expect(before.snapshot.queue.items.every((i) => i.status === "paused")).toBe(true);
+
+    await openWorkbench(page, bookId);
+    const queue = page.getByTestId("aui2-queue");
+    await expect(queue).toHaveAttribute("data-queue-state", "paused", { timeout: 20000 });
+    await expect(page.getByTestId("aui2-queue-continue-one")).toHaveText("继续这一条");
+    await expect(page.getByTestId("aui2-queue-continue-all")).toHaveText("全部继续（2 条）");
+    await page.getByTestId("aui2-queue-continue-one").click();
+
+    await expect
+      .poll(async () => {
+        const s = await getSnapshot(bookId);
+        return {
+          pending: s.snapshot.queue.pending_count,
+          active: Boolean(s.snapshot.active_run),
+        };
+      }, { timeout: 20000 })
+      .toEqual({ pending: 1, active: true });
+
+    const after = await getSnapshot(bookId);
+    // 队首被消费/成为 run；只剩原来的队列第 2 条，仍是 paused/user_stop。
+    expect(after.snapshot.queue.items.map((item) => item.id)).toEqual([ids[1]]);
+    expect(after.snapshot.queue.items[0]!.status).toBe("paused");
+    expect(after.snapshot.queue.items[0]!.status_reason).toBe("user_stop");
+    expect(after.snapshot.active_run?.id).toBeTruthy();
+    // 有活跃 run：两个继续按钮都禁用（只看服务端快照）。
+    await expect(page.getByTestId("aui2-queue-continue-one")).toBeDisabled({ timeout: 20000 });
+    await expect(page.getByTestId("aui2-queue-continue-all")).toBeDisabled();
+  });
+
+  test("全部继续：paused 全部释放为 queued 并开启排空，不再有 paused/held 项", async ({
+    page,
+  }) => {
+    const { bookId } = await makePausedQueue("all");
+    const before = await getSnapshot(bookId);
+    expect(before.snapshot.queue.counts.paused).toBe(2);
+
+    await openWorkbench(page, bookId);
+    await expect(page.getByTestId("aui2-queue")).toHaveAttribute(
+      "data-queue-state",
+      "paused",
+      { timeout: 20000 },
+    );
+    await page.getByTestId("aui2-queue-continue-all").click();
+
+    await expect
+      .poll(async () => {
+        const s = await getSnapshot(bookId);
+        return {
+          active: Boolean(s.snapshot.active_run),
+          paused: s.snapshot.queue.counts.paused,
+          anyPausedItem: s.snapshot.queue.items.some((i) => i.status !== "queued"),
+        };
+      }, { timeout: 20000 })
+      .toEqual({ active: true, paused: 0, anyPausedItem: false });
+
+    const after = await getSnapshot(bookId);
+    expect(after.snapshot.queue.items.every((item) => item.status === "queued")).toBe(
+      true,
+    );
+    // 已没有 paused/held 项：按设计整组“继续”操作入口不再渲染。
+    await expect(page.getByTestId("aui2-queue-continue-all")).toHaveCount(0, {
+      timeout: 20000,
+    });
+  });
+
+  test("held_after_restart / held_after_logout：刷新后仍在、固定文案、不自动继续", async ({
+    page,
+  }) => {
+    const cases = [
+      {
+        state: "held_after_restart",
+        reason: "app_restart",
+        summary: "应用重新打开后，2 条待处理消息已暂停，不会自动发送。",
+      },
+      {
+        state: "held_after_logout",
+        reason: "logout",
+        summary: "已退出账号，2 条待处理消息已暂停；重新登录后可选择继续或移除。",
+      },
+    ] as const;
+    for (const item of cases) {
+      const { bookId } = await makePausedQueue(
+        `held-${item.state}`,
+        item.state,
+        item.reason,
+      );
+      await openWorkbench(page, bookId);
+      const queue = page.getByTestId("aui2-queue");
+      await expect(queue).toHaveAttribute("data-queue-state", item.state, {
+        timeout: 20000,
+      });
+      await expect(page.getByTestId("aui2-queue-summary")).toHaveText(item.summary);
+      await expect(page.getByTestId("aui2-queue-continue-all")).toHaveText(
+        "全部继续（2 条）",
+      );
+
+      // 刷新页面重新从服务端 snapshot 读：held 项仍存在，不自动继续。
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.keyboard.press("Escape");
+      await page.locator(".mtab", { hasText: "写作" }).first().click();
+      await expect(page.getByTestId("aui2-dock")).toBeVisible({ timeout: 20000 });
+      await expect(page.getByTestId("aui2-queue-summary")).toHaveText(item.summary, {
+        timeout: 20000,
+      });
+      const snap = await getSnapshot(bookId);
+      expect(snap.snapshot.queue.pending_count).toBe(2);
+      expect(snap.snapshot.active_run).toBeNull();
+    }
+  });
+});

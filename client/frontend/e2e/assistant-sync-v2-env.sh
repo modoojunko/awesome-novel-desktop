@@ -87,7 +87,7 @@ export E2E_S_API=$S_API
 export E2E_CLIENT_DATA=$CLIENT_DATA_DIR
 export E2E_CLIENT_CONTAINER=$CONTAINER
 cd $FRONTEND
-npx playwright test e2e/assistant-sync-v2-smoke.spec.ts e2e/assistant-sync-account-cleanup.spec.ts --reporter=list
+npx playwright test e2e/assistant-sync-*.spec.ts --reporter=list
 MSG
 }
 

@@ -1385,3 +1385,40 @@ aside.col-ai.as-off {
     scroll-behavior: auto !important;
   }
 }
+
+/* 6.1 e2e 实锤：历史块作为 .chatdock.aui2 直系孩子被通用规则 flex:1 拉高，
+   内容溢出后被后面的 ChatAnywhere 盖住（清空确认弹层按钮点不到）。历史块
+   按内容高度排布并自滚动，不再和消息区抢同一段垂直空间。 */
+.chatdock.aui2 .chatdock-history {
+  flex: none;
+  max-height: 55%;
+  overflow-y: auto;
+}
+.chatdock-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chatdock-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.chatdock-history-confirm {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.chatdock-history-confirm > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
