@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth_local.deps import ai_feature, require_tier_access
@@ -74,6 +76,126 @@ async def get_style_kb_draft(
     draft = await style_draft_from_kb(db, user_id=user["id"], theme=theme)
     draft["sub_genre"] = str(story.get("sub_genre") or "").strip()
     return draft
+
+
+_STYLE_ADOPT_PAGE_TO_API = {
+    "role": "role",
+    "rules": "rules",
+    "craft": "craft",
+    "banned": "banned_words",
+    "tics": "tic_patterns",
+    "styleSamples": "style_samples",
+}
+_STYLE_ADOPT_TIC_KEYS = {"pattern", "name", "threshold", "severity", "description"}
+
+
+def _style_adopt_payload(body: Any) -> dict:
+    """页面采纳 patch → put_style 白名单 payload（仅校验形状，归一在 put_style）。"""
+    if not isinstance(body, dict):
+        raise HTTPException(400, "文风采纳内容必须是对象")
+    unknown = sorted(k for k in body if k not in _STYLE_ADOPT_PAGE_TO_API)
+    if unknown:
+        raise HTTPException(400, f"未知的文风字段：{'、'.join(unknown)}")
+    payload: dict = {}
+    if "role" in body:
+        role = body["role"]
+        if not isinstance(role, str):
+            raise HTTPException(400, "role 必须是字符串")
+        if role.strip():
+            payload["role"] = role
+    for key in ("rules", "craft", "banned", "styleSamples"):
+        if key not in body:
+            continue
+        value = body[key]
+        if not isinstance(value, list) or any(not isinstance(x, str) for x in value):
+            raise HTTPException(400, f"{key} 必须是字符串数组")
+        if any(x.strip() for x in value):
+            payload[_STYLE_ADOPT_PAGE_TO_API[key]] = value
+    if "tics" in body:
+        tics = body["tics"]
+        if not isinstance(tics, list):
+            raise HTTPException(400, "tics 必须是对象数组")
+        for idx, item in enumerate(tics):
+            if not isinstance(item, dict):
+                raise HTTPException(400, f"tics[{idx}] 必须是对象")
+            extra = sorted(set(item) - _STYLE_ADOPT_TIC_KEYS)
+            if extra:
+                raise HTTPException(
+                    400, f"tics[{idx}] 含未知字段：{'、'.join(extra)}"
+                )
+            if not isinstance(item.get("pattern"), str):
+                raise HTTPException(400, f"tics[{idx}].pattern 必须是字符串")
+            for field in ("name", "severity", "description"):
+                if field in item and not isinstance(item[field], str):
+                    raise HTTPException(400, f"tics[{idx}].{field} 必须是字符串")
+            if "threshold" in item:
+                threshold = item["threshold"]
+                if isinstance(threshold, bool) or not isinstance(
+                    threshold, (int, float)
+                ):
+                    raise HTTPException(400, f"tics[{idx}].threshold 必须是数字")
+        if any(str(item.get("pattern") or "").strip() for item in tics):
+            payload["tic_patterns"] = tics
+    if not payload:
+        raise HTTPException(400, "没有可采纳的文风字段")
+    return payload
+
+
+@router.post("/style/kb-adopt")
+@ai_feature("kb-official")
+async def adopt_style_kb(
+    project_id: str,
+    body: Any = Body(default=None),
+    user: dict = Depends(get_current_user),
+    _gate: bool = Depends(require_tier_access),
+    db: AsyncSession = Depends(get_db),
+):
+    """按题材填文风采纳：服务端唯一写入口（不调模型、不新建 effect）。
+
+    门控与 ``/style/kb-draft`` 一致（kb-official：PRO 起，不查写作模型 Key）。
+    同一事务内先完成 anti-ai 存量迁移、再读现值、经 ``put_style`` 白名单归一
+    （去重/截断/正则校验语义与 PUT 一致）后写回 KV；内容变化才推进
+    ``ProjectSetting.version``，同值重放 ``changed=false`` 不推版本。
+    """
+    project = await get_novel(db, project_id, user["id"])
+    if not project:
+        raise HTTPException(404, "Project not found")
+    payload = _style_adopt_payload(body)
+
+    from filesystem.db_storage import read_yaml_in_session, write_yaml_in_session
+    from filesystem.paths import KEY_TO_PATH
+    from models.project_setting import ProjectSetting
+    from settings.style_model import (
+        migrate_anti_ai_into_style_in_session,
+        put_style,
+        read_style,
+    )
+
+    style_path = KEY_TO_PATH["style"]
+    await migrate_anti_ai_into_style_in_session(db, project.root_path)
+    raw = await read_yaml_in_session(db, project.root_path, style_path) or {}
+    merged = put_style(raw, payload)
+    changed = merged != raw
+    if changed:
+        row = await write_yaml_in_session(db, project.root_path, style_path, merged)
+    else:
+        row = await db.get(ProjectSetting, (project.root_path, "style"))
+    await db.commit()
+    version = int(row.version or 0) if row is not None else 0
+    view = read_style(merged)
+    return {
+        "ok": True,
+        "changed": changed,
+        "version": version,
+        "style": {
+            "role": str(view.get("role") or ""),
+            "rules": list(view.get("rules") or []),
+            "craft": list(view.get("craft") or []),
+            "banned": list(view.get("banned_words") or []),
+            "tics": list(view.get("tic_patterns") or []),
+            "styleSamples": list(view.get("style_samples") or []),
+        },
+    }
 
 
 @router.get("/{type}")

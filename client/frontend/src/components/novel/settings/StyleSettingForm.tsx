@@ -8,8 +8,8 @@
 //     save() payload 白名单只带 role/rules/craft；归一与迁移在后端 put_style 边界
 //   · 禁用词收编（banned-words-into-style）：禁用词（≤100）与句式规则（≤20）两个
 //     折叠组，提示词/体检单源取本卡（蒸馏并入来源已随蒸馏退役）
-//   · 按题材填文风（c-style-kb-fill）：知识库草稿 → 勾选卡 → 采纳（applyStylePatch
-//     可见写回＋落表保存）；draft_style 卡走同一采纳链（visibleRegistry 注册见 SettingsView）
+//   · 按题材填文风（c-style-kb-fill）：知识库草稿 → 勾选卡 → 服务端唯一写入口采纳
+//     （adoptStyleKb 落库后只用权威值做可见呈现/回填，不再二次保存）
 
 import {
   forwardRef,
@@ -22,13 +22,12 @@ import {
 } from "react";
 import { api } from "@/lib/api";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
-import { useSerialSave } from "@/hooks/useSerialSave";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { FillAbortedError } from "@/lib/assistantFill";
 import { Cfg, ListEditor, type SettingSaveHandle } from "./FormField";
 import { Ico, P } from "@/components/icons";
-import type { ChangeReceiptState } from "./ChangeReceipt";
-import { styleKbApi } from "@/lib/styleApi";
-import type { StyleKbDraft } from "@/lib/styleApi";
+import { adoptStyleKb, styleKbApi } from "@/lib/styleApi";
+import type { StyleKbAdoptPatch, StyleKbDraft, StyleKbStyle } from "@/lib/styleApi";
 import AiCardModal from "./AiCardModal";
 import { toast } from "@/lib/toast";
 
@@ -38,8 +37,6 @@ interface Props {
   settingKey: string;
   /** P2-1：脏状态回调（未保存修改时 true），父组件切换面板前据此确认 */
   onDirtyChange?: (dirty: boolean) => void;
-  /** 面板脚回执（采纳/重置类一触即变；经 SettingsView 的 ChangeReceiptBar 渲染） */
-  onReceiptChange?: (r: ChangeReceiptState | null) => void;
 }
 
 export interface StylePanelHandle extends SettingSaveHandle {
@@ -253,7 +250,7 @@ function checkResClass(res: string): string {
 }
 
 const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSettingForm(
-  { projectId, settingKey: _settingKey, onDirtyChange, onReceiptChange },
+  { projectId, settingKey: _settingKey, onDirtyChange },
   ref,
 ) {
   const [loading, setLoading] = useState(true);
@@ -285,6 +282,16 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
     samples: number[];
   } | null>(null);
   const kbBusyRef = useRef(false);
+  const kbAdoptBusyRef = useRef(false);
+  const [kbAdopting, setKbAdopting] = useState(false);
+  // 切书/卸载后晚到的采纳结果不得写到新书的表单（服务端写入本身不受影响）。
+  const kbAdoptGenRef = useRef(0);
+  useEffect(
+    () => () => {
+      kbAdoptGenRef.current += 1;
+    },
+    [projectId],
+  );
 
   // styleSamples 也进脏判定：示范段可经「按题材填文风」单独改动，漏了会让切面板
   // 无提示丢改动（顺带修掉原本删示范段不变脏的旧缺口）
@@ -331,20 +338,6 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-  const publishReceipt = (r: ChangeReceiptState | null) => onReceiptChange?.(r);
-
-  /** 采纳类动作：apply 后挂回执，撤销恢复快照（ChangeReceipt 语义）。 */
-  const record = (text: string, apply: () => void, revert: () => void) => {
-    apply();
-    publishReceipt({
-      text,
-      undo: () => {
-        revert();
-        toast.success("已撤销，恢复采纳前内容");
-      },
-    });
-  };
-
   async function handleSave(): Promise<boolean> {
     setError("");
     try {
@@ -364,7 +357,6 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
           .slice(0, 20),
       });
       markSaved();
-      publishReceipt(null);
       return true;
     } catch (e: unknown) {
       setError((e as Error).message || "保存失败");
@@ -385,7 +377,6 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
         setCardOpen(false);
         setKbOut(null);
         setKbSel(null);
-        publishReceipt(null);
       },
       runAi: async (key: string) => {
         if (key !== "kb") return;
@@ -426,39 +417,8 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
     }),
     [role, rules, craft, banned, tics, styleSamples],
   );
-  const saveStyleFields = useSerialSave(
-    useCallback(
-      async (fields: Record<string, unknown>) => {
-        const base = (await api.get(`/novels/${projectId}/settings/style`)) as Record<string, unknown> | null;
-        const payload: Record<string, unknown> = {
-          role: String(base?.role ?? ""),
-          rules: Array.isArray(base?.rules) ? base.rules : [],
-          craft: Array.isArray(base?.craft) ? base.craft : [],
-          banned_words: Array.isArray(base?.banned_words) ? base.banned_words : [],
-          tic_patterns: Array.isArray(base?.tic_patterns) ? base.tic_patterns : [],
-        };
-        if (Array.isArray(base?.style_samples) && base.style_samples.length > 0) {
-          payload.style_samples = base.style_samples;
-        }
-        if ("role" in fields) payload.role = String(fields.role ?? "");
-        if ("rules" in fields) payload.rules = (fields.rules as unknown[]).map(String).filter(Boolean);
-        if ("craft" in fields) {
-          payload.craft = (fields.craft as unknown[]).map(String).filter(Boolean).slice(0, 8);
-        }
-        if ("banned" in fields) {
-          payload.banned_words = (fields.banned as unknown[]).map(String).filter(Boolean).slice(0, 100);
-        }
-        if ("tics" in fields) payload.tic_patterns = fields.tics;
-        if ("styleSamples" in fields) {
-          payload.style_samples = (fields.styleSamples as unknown[]).map(String).filter(Boolean).slice(0, 6);
-        }
-        await api.put(`/novels/${projectId}/settings/style`, payload);
-        const snap = getSnapshot() as Record<string, unknown> | null;
-        snapshotLoaded({ ...(snap ?? {}), ...fields });
-      },
-      [projectId, getSnapshot, snapshotLoaded],
-    ),
-  );
+  // 服务端已由 adoptStyleKb 写入：hook 只做可见呈现与 4.2/4.4 草稿快照，
+  // 不再传 saveFields/record（不二次保存、不登记会写回的撤销回执）。
   const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       role: { kind: "text" },
@@ -470,8 +430,6 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
     },
     read: readStyleFlat,
     write: writeStyleFlat,
-    saveFields: saveStyleFields,
-    record: (text, revert) => record(text, () => {}, revert),
     resetKey: projectId,
     isFieldDirty: (field) => {
       const snap = getSnapshot() as Record<string, unknown> | null;
@@ -480,33 +438,6 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
     },
     resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
-  const applyStylePatch = useCallback(
-    async (fields: Record<string, unknown>, receipt: string) => {
-      try {
-        return await applyPatchVisible(fields, {
-          receipt,
-          recordText: receipt,
-          announce: receipt,
-          source: "adopt",
-        });
-      } catch (e) {
-        if (e instanceof FieldNotVisibleError) {
-          // 目标控件尚未渲染（如示范段空态不显示该折叠组）：直接落表 + 更新表单，
-          // 让控件随状态出现；观感上没有逐字动画，但不阻断采纳。
-          writeStyleFlat(fields);
-          await saveStyleFields(fields);
-          return receipt;
-        }
-        if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-          return null;
-        }
-        toast.error((e as Error)?.message || "文风保存失败，重试一次");
-        return null;
-      }
-    },
-    [applyPatchVisible, writeStyleFlat, saveStyleFields],
-  );
 
   // ── 按题材填文风（c-style-kb-fill）：知识库草稿 → 勾选弹窗 → 采纳进表单 ──
   /** 拉草稿并开卡；无题材/库空只给 toast，不弹空窗。 */
@@ -584,9 +515,10 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
       kbSel.samples.length
     : 0;
 
-  /** 采纳：勾中的三区替换现有、护栏合并去重；整页填好但不保存，可一步撤销。 */
-  function adoptKb() {
-    if (!kbOut || !kbSel) return;
+  /** 采纳：勾中的三区替换现有、护栏合并去重，先走服务端唯一写入口落库；
+   *  成功后只用返回的权威值做可见呈现/回填（不再 saveFields/PUT）。失败保留勾选卡。 */
+  async function adoptKb() {
+    if (!kbOut || !kbSel || kbAdoptBusyRef.current) return;
     const picked = {
       role: kbSel.role ? kbRoleText.trim() : "",
       rules: kbSel.rules.map((i) => kbOut.rules[i]).filter(Boolean),
@@ -595,29 +527,72 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
       tics: kbSel.tics.map((i) => kbOut.tic_patterns[i]).filter(Boolean),
       samples: kbSel.samples.map((i) => kbOut.style_samples[i]).filter(Boolean),
     };
-    // 先算「实际会落表」的结果：回执条数与页面所见一致（去重/上限之后），
-    // 不在截断前后各算一套。
+    // 护栏组与当前表单值合并去重（页面 patch 语义同旧版），服务端 put_style 再归一为准。
     const nextBanned = _dedupeText([...banned, ...picked.banned]).slice(0, 100);
     const nextTics = _mergeTics(tics, picked.tics);
     const nextSamples = _dedupeText([...styleSamples, ...picked.samples]).slice(0, 6);
-    const count =
-      (picked.role ? 1 : 0) +
-      picked.rules.length +
-      picked.craft.length +
-      picked.banned.length +
-      picked.tics.length +
-      picked.samples.length;
-    const patch: Record<string, unknown> = {};
+    const patch: StyleKbAdoptPatch = {};
     if (picked.role) patch.role = picked.role;
     if (picked.rules.length) patch.rules = picked.rules;
     if (picked.craft.length) patch.craft = picked.craft.slice(0, 8);
     if (picked.banned.length) patch.banned = nextBanned;
     if (picked.tics.length) patch.tics = nextTics;
     if (picked.samples.length) patch.styleSamples = nextSamples;
-    setCardOpen(false);
-    void applyStylePatch(patch, `按题材填了 ${count} 条并保存。`).then((r) => {
-      if (r) toast.success("已写进文风并保存，可继续改");
-    });
+    if (Object.keys(patch).length === 0) {
+      setCardError("勾选的内容是空的，先填一句叙事身份或勾别的。");
+      return;
+    }
+    const gen = kbAdoptGenRef.current;
+    kbAdoptBusyRef.current = true;
+    setKbAdopting(true);
+    setCardError("");
+    try {
+      const res = await adoptStyleKb(projectId, patch);
+      if (gen !== kbAdoptGenRef.current) return;
+      // 服务端已落库：关勾选卡，只用本次提交字段的权威值呈现（其它未提交的
+      // 本地编辑保持 dirty，不被服务端旧值覆盖）。
+      setCardOpen(false);
+      const style: Partial<StyleKbStyle> = res.style ?? {};
+      const fields: Record<string, unknown> = {};
+      for (const key of Object.keys(patch) as Array<keyof StyleKbAdoptPatch>) {
+        if (key in style) fields[key] = style[key];
+        else if (patch[key] !== undefined) fields[key] = patch[key];
+      }
+      try {
+        await applyPatchVisible(fields, {
+          label: "按题材填文风",
+          receipt: "已写进文风并保存。",
+          announce: "已写进文风。",
+          source: "adopt",
+        });
+      } catch (e) {
+        if (e instanceof FieldNotVisibleError || e instanceof FillAbortedError) {
+          // 控件尚未渲染（如示范段空态时折叠组不出现）：直接写表单 state，
+          // 让控件随服务端权威值出现；服务端已成功，不得报成保存失败。
+          if (gen === kbAdoptGenRef.current) writeStyleFlat(fields);
+        } else {
+          throw e;
+        }
+      }
+      if (gen === kbAdoptGenRef.current) {
+        // 服务端权威值＝新的已保存基线。只合并本次字段，保留其它格的未保存编辑。
+        const snap = (getSnapshot() as Record<string, unknown> | null) ?? {};
+        snapshotLoaded({ ...snap, ...fields });
+        toast.success(
+          res.changed
+            ? "已写进文风并保存，可继续改"
+            : "文风已是这份内容，没有重复写入",
+        );
+      }
+    } catch (e) {
+      if (gen !== kbAdoptGenRef.current) return;
+      const msg = (e as Error)?.message || "文风保存失败，重试一次";
+      setCardError(msg);
+      toast.error(msg);
+    } finally {
+      kbAdoptBusyRef.current = false;
+      setKbAdopting(false);
+    }
   }
 
 
@@ -796,7 +771,7 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
                 kind: "pick",
                 uiOnly: true,
                 adoptText: "采纳，填进文风",
-                canAdopt: kbSelCount > 0,
+                canAdopt: kbSelCount > 0 && !kbAdopting,
                 node: (
                   <div data-testid="kb-pick-card" data-od-id="kb-pick-card">
                     <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--muted)", lineHeight: 1.7 }}>
@@ -891,7 +866,9 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
                     </p>
                   </div>
                 ),
-                adopt: adoptKb,
+                adopt: () => {
+                  void adoptKb();
+                },
               }
             : null
         }

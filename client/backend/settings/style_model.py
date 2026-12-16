@@ -281,23 +281,20 @@ def put_style(raw: dict, body: dict) -> dict:
     return merged
 
 
-async def migrate_anti_ai_into_style(root_path: str) -> None:
-    """存量 anti-ai KV → 文风 KV 一次性迁移（banned-words-into-style design D3）。
+async def migrate_anti_ai_into_style_in_session(session, root_path: str) -> None:
+    """同事务版 anti-ai → 文风迁移（读/写均走调用方 session，只 flush 不 commit）。
 
-    - 幂等：完成后在文风 KV 落 ``BANNED_MIGRATED_KEY`` 标记，标记在即跳过——
-      作者此后对 banned_words 的删改不会被回灌
-    - anti-ai 原键**原样保留不删不改**：回滚版本读原键恢复全部能力，
-      导出/导入兜底不受影响；清理属后续版本独立清理项
-    - 无 anti-ai 数据（新书）只落标记，零改写
+    供需要「迁移 → 读现值 → 合并 → 回写」在同一事务内完成的端点复用，
+    避免外部 session 提交迁移后本 session 仍读到迁移前的旧行/旧版本。
     """
-    from filesystem.storage import get_storage
+    from filesystem.db_storage import read_yaml_in_session, write_yaml_in_session
 
-    raw = await get_storage().read_yaml(root_path, "settings/writing-style.yaml") or {}
+    raw = await read_yaml_in_session(session, root_path, "settings/writing-style.yaml") or {}
     if not isinstance(raw, dict):
         raw = {}
     if raw.get(BANNED_MIGRATED_KEY):
         return
-    anti = await get_storage().read_yaml(root_path, ANTI_AI_PATH) or {}
+    anti = await read_yaml_in_session(session, root_path, ANTI_AI_PATH) or {}
     if not isinstance(anti, dict):
         anti = {}
     words: list[str] = []
@@ -324,7 +321,23 @@ async def migrate_anti_ai_into_style(root_path: str) -> None:
     if _has_legacy_keys(raw_snapshot) and "_legacy_style" not in raw_snapshot:
         merged.setdefault("_legacy_style", raw_snapshot)
     merged[BANNED_MIGRATED_KEY] = True
-    await get_storage().write_yaml(root_path, "settings/writing-style.yaml", merged)
+    await write_yaml_in_session(session, root_path, "settings/writing-style.yaml", merged)
+
+
+async def migrate_anti_ai_into_style(root_path: str) -> None:
+    """存量 anti-ai KV → 文风 KV 一次性迁移（banned-words-into-style design D3）。
+
+    - 幂等：完成后在文风 KV 落 ``BANNED_MIGRATED_KEY`` 标记，标记在即跳过——
+      作者此后对 banned_words 的删改不会被回灌
+    - anti-ai 原键**原样保留不删不改**：回滚版本读原键恢复全部能力，
+      导出/导入兜底不受影响；清理属后续版本独立清理项
+    - 无 anti-ai 数据（新书）只落标记，零改写
+    """
+    from db import async_session
+
+    async with async_session() as session:
+        await migrate_anti_ai_into_style_in_session(session, root_path)
+        await session.commit()
 
 
 async def read_style_migrated(root_path: str) -> dict:
@@ -338,6 +351,5 @@ async def read_style_migrated(root_path: str) -> dict:
 
     raw = await get_storage().read_yaml(root_path, "settings/writing-style.yaml") or {}
     return read_style(raw)
-
 
 

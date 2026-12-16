@@ -820,7 +820,6 @@ export default function SettingsView({
                   projectId={projectId}
                   settingKey="style"
                   onDirtyChange={handleDirtyChange}
-                  onReceiptChange={handleReceiptChange}
                 />
               </>
             )}
