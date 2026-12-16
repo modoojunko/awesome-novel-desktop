@@ -1,0 +1,1133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>爱小说 · 写作助手对话状态原型（client-sync 1.2）</title>
+<!--
+  设计原型（评审工件，非产品基线）：c-agent-client-sync 1.2 / 写作助手 Harness v2 对话状态。
+  自包含单文件：内联 CSS + 原生 JS，无外部依赖，可直接 file:// 打开。
+  覆盖：队列四态与暂停/继续/编辑/移除；审批 superseded；记忆确认/敏感画像提案六态与修改后确认；
+        计划终态与重新发起（只预填）；历史会话分页/当前标记/只读/继续/清空；非阻塞覆盖提示两动作；
+        账号已删除清理页三态与普通登录过期。
+  对照说明：docs/design-c/drafts/ai-novel-c端-助手与知识库-v2原型对照.md
+  真实实现截图：docs/arc/captures/agent-harness-v2/
+-->
+<style>
+  :root{
+    --bg: oklch(98% 0.004 240);
+    --surface: oklch(100% 0 0);
+    --fg: oklch(20% 0.02 240);
+    --muted: oklch(50% 0.018 240);
+    --border: oklch(90% 0.006 240);
+    --accent: oklch(48% 0.11 170);
+    --accent-strong: oklch(41% 0.10 170);
+    --accent-soft: color-mix(in oklch, var(--accent) 12%, transparent);
+    --ok: oklch(52% 0.11 155);
+    --ok-soft: color-mix(in oklch, var(--ok) 14%, transparent);
+    --warn: oklch(50% 0.13 75);
+    --warn-soft: color-mix(in oklch, var(--warn) 16%, transparent);
+    --err: oklch(50% 0.17 25);
+    --err-soft: color-mix(in oklch, var(--err) 12%, transparent);
+    --fg-soft: color-mix(in oklch, var(--fg) 5%, transparent);
+    --on-accent: oklch(100% 0 0);
+    --shadow-card: 0 1px 2px color-mix(in oklch, var(--fg) 5%, transparent),
+                   0 12px 32px -12px color-mix(in oklch, var(--fg) 14%, transparent);
+    --font-display: 'Noto Serif SC', 'Songti SC', 'STSong', 'Iowan Old Style', Georgia, serif;
+    --font-body: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+    --font-mono: ui-monospace, 'SF Mono', Menlo, 'JetBrains Mono', monospace;
+    --radius: 10px;
+    --radius-lg: 16px;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none !important}
+  html{-webkit-text-size-adjust:100%}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 var(--font-body)}
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+  button:disabled{cursor:not-allowed;opacity:.45}
+  textarea,select,input{font:inherit;color:inherit}
+  h1,h2,h3,h4,p{margin:0}
+  ::selection{background:var(--accent-soft)}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+  .serif{font-family:var(--font-display)}
+  .num{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+
+  /* 文档头 */
+  .doc-head{max-width:1480px;margin:0 auto;padding:26px 32px 16px}
+  .eyebrow{display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:11.5px;letter-spacing:.08em;color:var(--accent);text-transform:uppercase}
+  .eyebrow:before{content:"";width:18px;height:1px;background:var(--accent)}
+  .doc-head h1{font-family:var(--font-display);font-size:34px;line-height:1.25;margin:8px 0 8px;font-weight:600}
+  .doc-sub{max-width:1020px;color:var(--muted);font-size:13.5px;line-height:1.8}
+  .doc-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+  .doc-chip{font-size:11.5px;padding:2px 9px;border:1px solid var(--border);border-radius:999px;color:var(--muted);background:var(--surface)}
+  .doc-chip.on{border-color:color-mix(in oklch,var(--accent) 35%,var(--border));color:var(--accent-strong);background:var(--accent-soft)}
+
+  /* 两栏：场景导航 + 舞台 */
+  .proto-layout{max-width:1480px;margin:0 auto;padding:0 32px 64px;display:grid;grid-template-columns:246px minmax(0,1fr);gap:22px;align-items:start}
+  .scenario-rail{position:sticky;top:16px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:2px}
+  .rail-kicker{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.08em;color:var(--muted);padding:5px 8px 7px}
+  .scn{display:flex;gap:9px;align-items:flex-start;text-align:left;width:100%;padding:8px;border-radius:10px;border:1px solid transparent}
+  .scn:hover{background:var(--fg-soft)}
+  .scn.on{background:var(--accent-soft);border-color:color-mix(in oklch,var(--accent) 28%,transparent)}
+  .scn-num{font-family:var(--font-mono);font-size:10.5px;color:var(--accent);padding-top:2px;min-width:18px}
+  .scn-tx b{display:block;font-size:12.5px;font-weight:600;line-height:1.45}
+  .scn-tx small{display:block;font-size:11px;color:var(--muted);line-height:1.5;margin-top:1px}
+  .rail-foot{margin-top:8px;border-top:1px solid var(--border);padding:9px 8px 4px;font-size:11px;color:var(--muted);line-height:1.65}
+
+  .stage-top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;padding:2px 2px 10px}
+  .stage-id{font-family:var(--font-mono);font-size:11px;color:var(--accent);border:1px solid color-mix(in oklch,var(--accent) 35%,var(--border));border-radius:999px;padding:1px 8px}
+  .stage-title{font-size:19px;font-weight:600}
+  .stage-desc{color:var(--muted);font-size:12px}
+  .app-window{background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-card);overflow:hidden;height:720px;display:flex;flex-direction:column;min-width:0;position:relative}
+  .demo-bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:10px 2px 0;font-size:12px;min-height:30px}
+  .demo-group{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .demo-label{color:var(--muted);font-size:11.5px}
+  .demo-btn{border:1px solid var(--border);border-radius:8px;padding:3px 9px;font-size:11.5px;background:var(--surface);color:var(--fg);line-height:1.5}
+  .demo-btn:hover{border-color:color-mix(in oklch,var(--accent) 40%,var(--border))}
+  .demo-btn.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+  .demo-select{border:1px solid var(--border);border-radius:8px;padding:3px 6px;font-size:11.5px;background:var(--surface)}
+  .demo-check{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted)}
+  .note-panel{margin-top:14px;border:1px dashed var(--border);border-radius:12px;padding:11px 14px;background:color-mix(in oklch,var(--surface) 72%,var(--bg));font-size:12px;color:var(--muted);line-height:1.75}
+  .note-panel b{color:var(--fg)}
+  .note-row{display:grid;grid-template-columns:88px minmax(0,1fr);gap:8px;padding:2px 0}
+  .note-k{font-family:var(--font-mono);font-size:10.5px;color:var(--muted);padding-top:1px;letter-spacing:.04em}
+  .note-panel code{font-family:var(--font-mono);font-size:11px;color:var(--fg);background:var(--fg-soft);border-radius:4px;padding:0 4px}
+
+  /* 模拟应用壳层 */
+  .appbar{height:46px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--border);background:var(--surface);font-size:12.5px;min-width:0}
+  .logo-mark{width:26px;height:26px;flex:none;border-radius:7px;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;font-family:var(--font-display);font-size:14px}
+  .logo{font-family:var(--font-display);font-weight:600;font-size:15px;letter-spacing:.04em}
+  .bar-sep{width:1px;height:18px;background:var(--border);flex:none}
+  .book-chip{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+  .modtabs{display:flex;gap:4px;margin-left:2px}
+  .modtab{padding:4px 9px;border-radius:8px;color:var(--muted);font-size:12px;white-space:nowrap}
+  .modtab.on{background:var(--accent-soft);color:var(--accent-strong);font-weight:600}
+  .bar-spacer{flex:1}
+  .acct{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);border-radius:999px;padding:3px 9px 3px 4px;font-size:11.5px;color:var(--muted);white-space:nowrap}
+  .acct-ava{width:20px;height:20px;border-radius:999px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-size:10.5px;font-weight:600}
+
+  .workbench{flex:1;min-height:0;display:grid;grid-template-columns:204px minmax(0,1fr) 426px}
+  .tree-col{border-right:1px solid var(--border);padding:14px 12px;display:flex;flex-direction:column;gap:9px;min-width:0;font-size:12px}
+  .tree-head{display:flex;align-items:baseline;gap:6px;color:var(--fg)}
+  .tree-head b{font-size:12.5px}
+  .tree-meta{color:var(--muted);font-size:10.5px}
+  .tree-empty{color:var(--muted);font-size:11.5px;line-height:1.7;margin:0}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid var(--border);border-radius:9px;padding:5px 12px;font-size:12px;background:var(--surface);color:var(--fg)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+  .btn.sm{padding:3px 10px;font-size:11.5px}
+  .btn.block{width:100%;height:36px;margin-top:12px}
+  .tree-add{align-self:flex-start;color:var(--accent);border-color:var(--border)}
+
+  .doc-col{min-width:0;padding:22px 24px;overflow:auto;background:var(--surface);display:flex;flex-direction:column;justify-content:center}
+  .doc-empty{max-width:430px;margin:0 auto;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.8}
+  .doc-empty .doc-title{color:var(--fg);font-size:22px;margin:4px 0 8px}
+  .doc-eyebrow{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.05em;color:var(--accent);margin:0}
+  .doc-acts{display:flex;gap:8px;justify-content:center;margin-top:14px}
+  .doc-form{display:flex;flex-direction:column;gap:8px;max-width:520px;width:100%;margin:0 auto}
+  .doc-form .doc-title{font-size:20px}
+  .coverage-note{border:1px solid color-mix(in oklch,var(--warn) 28%,var(--border));background:color-mix(in oklch,var(--warn-soft) 72%,var(--surface));border-radius:10px;padding:9px 11px;font-size:12px;line-height:1.65}
+  .coverage-note .helper{color:var(--muted);font-size:11.5px;margin:4px 0 5px}
+  .text-btn{color:var(--accent);font-size:12px;text-decoration:underline;text-underline-offset:2px}
+  .draft-flag{color:var(--muted);font-size:11px;margin-left:8px}
+  .field-label{font-size:11.5px;color:var(--muted);display:block;margin-top:6px}
+  .field-area,.field-input{display:block;width:100%;border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:8px 10px;font-size:12.5px;line-height:1.65;resize:vertical}
+  .field-area{min-height:100px}
+  .field-foot{font-size:11px;color:var(--muted)}
+
+  /* 助手 dock */
+  .dock{border-left:1px solid var(--border);display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--surface)}
+  .dock-head{display:flex;align-items:center;gap:8px;padding:11px 14px 7px;flex:none}
+  .dock-mark{width:24px;height:24px;flex:none;border-radius:999px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-size:12px;font-weight:600}
+  .dock-title{line-height:1.25;min-width:0}
+  .dock-title b{display:block;font-size:12.5px;font-weight:600}
+  .dock-title small{display:block;color:var(--muted);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dock-tag{margin-left:auto;font-family:var(--font-mono);font-size:10px;color:var(--accent);border:1px solid color-mix(in oklch,var(--accent) 30%,var(--border));border-radius:999px;padding:0 6px}
+  .dock-chips{display:flex;gap:6px;flex-wrap:wrap;padding:0 14px 8px;flex:none}
+  .dock-chip{border:1px solid var(--border);border-radius:999px;padding:2px 9px;font-size:10.5px;color:var(--muted);white-space:nowrap}
+  .dock-scroll{flex:1;min-height:0;overflow:auto;padding:8px 12px 12px;display:flex;flex-direction:column;gap:8px;background:color-mix(in oklch,var(--bg) 55%,var(--surface))}
+  .dock-composer{flex:none;padding:8px 12px 10px;border-top:1px solid var(--border);background:var(--surface)}
+  .dock-sendbox{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;border:1px solid var(--border);border-radius:12px;padding:9px 10px;min-height:44px;font-size:12px;color:var(--muted);background:var(--surface)}
+  .dock-sendbox.is-disabled{background:var(--fg-soft);color:var(--muted)}
+  .send-ph{line-height:1.5}
+  .send-arrow{font-size:14px;color:var(--accent);line-height:1.4}
+  .dock-sendmeta{display:flex;align-items:center;gap:6px;margin-top:5px;font-size:10.5px;color:var(--muted)}
+  .send-dot{width:6px;height:6px;border-radius:999px;background:var(--ok);display:inline-block}
+  .send-right{margin-left:auto;font-family:var(--font-mono)}
+  .composer-textarea{display:block;width:100%;border:1px solid var(--accent);border-radius:10px;padding:8px 9px;font-size:12px;line-height:1.65;background:var(--surface);resize:vertical}
+  .composer-meta{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:11px;color:var(--muted)}
+  .composer-meta .send-arrow{margin-left:auto}
+
+  .msg{display:flex;align-items:flex-start;gap:6px}
+  .msg.user{justify-content:flex-end}
+  .msg-ava{width:22px;height:22px;flex:none;border-radius:999px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-size:10.5px;font-weight:600}
+  .msg-bubble{border:1px solid var(--border);background:var(--surface);border-radius:10px;padding:6px 9px;font-size:12px;line-height:1.65;max-width:88%;white-space:pre-wrap;word-break:break-word}
+  .msg.user .msg-bubble{background:var(--accent-soft);border-color:color-mix(in oklch,var(--accent) 24%,var(--border))}
+
+  /* 文案 / 回执小块 */
+  .cd-dim{color:var(--muted);font-size:11.5px;line-height:1.6}
+  .cd-quote{font-size:12.5px;line-height:1.7;margin:4px 0;white-space:pre-wrap;word-break:break-word}
+  .cd-body{font-size:12.5px;line-height:1.7;margin:3px 0 6px}
+  .cd-notice{margin-top:6px;border:1px solid color-mix(in oklch,var(--accent) 26%,transparent);background:var(--accent-soft);border-radius:8px;padding:5px 8px;font-size:11.5px;line-height:1.6;color:var(--fg)}
+  .cd-err{margin-top:6px;border:1px solid color-mix(in oklch,var(--err) 30%,transparent);background:var(--err-soft);border-radius:8px;padding:5px 8px;font-size:11.5px;line-height:1.6;color:var(--err)}
+  .cd-badge{display:inline-flex;align-items:center;border-radius:999px;padding:1px 8px;font-size:10.5px;line-height:1.6;white-space:nowrap;background:var(--fg-soft);color:var(--muted)}
+  .cd-badge.ok{background:var(--ok-soft);color:var(--ok)}
+  .cd-badge.warn{background:var(--warn-soft);color:var(--warn)}
+  .cd-badge.err{background:var(--err-soft);color:var(--err)}
+  .cd-badge.info{background:var(--accent-soft);color:var(--accent-strong)}
+  .cd-badge.muted{background:var(--fg-soft);color:var(--muted)}
+  .cd-btn{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:8px;padding:4px 9px;font-size:11.5px;line-height:1.45;background:var(--surface);color:var(--fg);white-space:nowrap}
+  .cd-btn:hover{border-color:color-mix(in oklch,var(--accent) 40%,var(--border))}
+  .cd-btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+  .cd-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:7px}
+
+  /* 队列 */
+  .queue-panel{border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:9px 10px}
+  .queue-head{display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:2px}
+  .queue-summary{font-size:12px;line-height:1.65;margin:3px 0 5px;color:var(--fg)}
+  .queue-continue{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 5px}
+  .queue-list{list-style:none;margin:0;padding:0}
+  .queue-item{border:1px solid var(--border);border-radius:10px;padding:7px 8px;margin-top:6px;background:var(--surface)}
+  .queue-item-head{display:flex;align-items:center;gap:6px;margin-bottom:3px}
+  .queue-pos{font-family:var(--font-mono);font-size:10.5px;color:var(--muted)}
+  .queue-status{font-size:10.5px;color:var(--muted);background:var(--fg-soft);border-radius:999px;padding:0 7px;line-height:1.7}
+  .queue-text{font-size:12px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+  .queue-actions{display:flex;gap:6px;margin-top:5px}
+  .queue-edit-area{display:block;width:100%;border:1px solid var(--border);border-radius:8px;padding:6px 7px;font-size:12px;line-height:1.6;background:var(--surface);resize:vertical}
+  .queue-empty{border:1px dashed var(--border);border-radius:10px;padding:12px;text-align:center;color:var(--muted);font-size:12px}
+
+  /* 授权 / 记忆卡 */
+  .cd-card{border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:9px 10px;font-size:12px;line-height:1.6}
+  .cd-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px}
+  .cd-card-head b{font-size:12.5px;font-weight:600}
+  .cd-plan-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .gate-old{border-style:dashed}
+  .gate-link{margin-top:5px}
+  .focus-ring{outline:2px solid var(--accent);outline-offset:2px}
+  .gate-banner{font-size:12px;color:var(--warn);margin-bottom:5px;line-height:1.6}
+  .pv-row{display:grid;grid-template-columns:44px minmax(0,1fr);gap:6px;font-size:11.5px;line-height:1.65;margin:3px 0}
+  .pv-label{color:var(--muted);font-family:var(--font-mono);font-size:10.5px}
+  .pv-old{color:var(--muted)}
+  .pv-arrow{color:var(--accent)}
+  .cd-details{margin-top:4px;font-size:11.5px}
+  .cd-details summary{cursor:pointer;color:var(--muted)}
+  .cd-details p{margin:4px 0 0;color:var(--muted)}
+  .cd-interaction-final{margin:4px 0;font-size:12px;line-height:1.65}
+  .cd-foot{border-top:1px solid var(--border);margin-top:7px;padding-top:6px;color:var(--muted);font-size:10.5px;line-height:1.6}
+  .cd-foot p{margin:0}
+  .mem-edit-area{min-height:58px}
+  .cd-superseded{margin-top:6px}
+
+  /* 计划卡 */
+  .cd-plan-list{margin:4px 0 5px}
+  .cd-plan-item{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:6px;align-items:baseline;padding:2px 0;font-size:12px}
+  .plan-mark{width:7px;height:7px;border-radius:999px;border:1px solid var(--border);display:inline-block;background:var(--surface);transform:translateY(-1px)}
+  .plan-done{background:var(--ok);border-color:var(--ok)}
+  .plan-active{background:var(--accent);border-color:var(--accent)}
+  .plan-pending{background:var(--surface)}
+  .plan-failed{background:var(--err);border-color:var(--err)}
+  .plan-name{line-height:1.65}
+  .plan-st{font-size:10.5px;color:var(--muted)}
+  .cd-plan-item:has(.plan-done) .plan-st{color:var(--ok)}
+  .cd-plan-item:has(.plan-active) .plan-st{color:var(--accent)}
+  .cd-plan-note{margin:5px 0 0;font-size:11.5px;color:var(--muted);line-height:1.65}
+  .cd-plan-restart{display:flex;flex-wrap:wrap;align-items:center;gap:6px;border-top:1px dashed var(--border);margin-top:7px;padding-top:7px}
+
+  /* 历史 */
+  .hist-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px}
+  .hist-head b{font-size:12.5px}
+  .hist-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}
+  .hist-item{border:1px solid var(--border);border-radius:10px;padding:7px 8px;background:var(--surface)}
+  .hist-item-head{display:flex;align-items:flex-start;justify-content:space-between;gap:6px}
+  .hist-name{font-size:12px;font-weight:600;line-height:1.55;word-break:break-word}
+  .hist-time{font-size:10.5px;color:var(--muted);margin-top:1px}
+  .hist-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:5px}
+  .hist-more{display:flex;align-items:center;gap:8px;margin-top:7px}
+  .hist-end{margin-top:7px}
+  .hist-detail-title{font-size:14px;font-weight:600;line-height:1.55;margin:5px 0 1px}
+  .hist-readonly{border:1px solid color-mix(in oklch,var(--accent) 26%,var(--border));background:var(--accent-soft);border-radius:8px;padding:5px 8px;font-size:11.5px;line-height:1.6;margin:6px 0}
+  .hist-confirm{border:1px solid color-mix(in oklch,var(--warn) 30%,var(--border));background:var(--warn-soft);border-radius:10px;padding:8px 9px;font-size:11.5px;line-height:1.65;margin-top:8px}
+  .hist-confirm h4{font-size:12px;margin-bottom:3px}
+
+  /* 清理 / 登录全屏 */
+  .full-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:var(--bg);padding:24px;overflow:auto}
+  .cleanup-stage{background:color-mix(in oklch,var(--bg) 76%,var(--surface))}
+  .cleanup-card{width:min(620px,94%);background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-card);padding:22px 24px;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+  .cleanup-card h1{font-size:20px;font-weight:600}
+  .cleanup-copy{font-size:13.5px;line-height:1.8}
+  .cleanup-acts{display:flex;gap:8px;flex-wrap:wrap}
+  .cleanup-spinner{width:22px;height:22px;border-radius:999px;border:2px solid var(--border);border-top-color:var(--accent);animation:spin 1s linear infinite}
+  .cleanup-foot{font-size:11.5px;color:var(--muted)}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .login-stage{flex-direction:column;gap:14px;background:color-mix(in oklch,var(--bg) 80%,var(--accent-soft))}
+  .login-brand{display:flex;align-items:center;gap:9px}
+  .login-brand .logo-mark{width:32px;height:32px;font-size:17px}
+  .logo-big{font-family:var(--font-display);font-size:20px;font-weight:600;letter-spacing:.06em}
+  .login-card{width:min(390px,94%);background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-card);padding:22px 24px}
+  .login-card h2{font-family:var(--font-display);font-size:21px;margin-bottom:9px}
+  .login-notice{border:1px solid color-mix(in oklch,var(--warn) 30%,var(--border));background:var(--warn-soft);border-radius:9px;padding:7px 9px;font-size:12px;line-height:1.65;margin-bottom:8px;color:var(--fg)}
+  .login-card .field-label{margin-top:8px}
+  .login-hint{font-size:11px;color:var(--muted);line-height:1.65;margin-top:9px}
+  .login-foot{font-size:11px;color:var(--muted)}
+
+  @media (max-width:1100px){
+    .proto-layout{grid-template-columns:1fr}
+    .scenario-rail{position:static;flex-direction:row;flex-wrap:wrap}
+    .scn{width:auto}
+    .rail-foot{display:none}
+    .workbench{grid-template-columns:180px minmax(0,1fr) 380px}
+  }
+  @media (max-width:860px){
+    .doc-head{padding:20px 16px 12px}
+    .proto-layout{padding:0 16px 40px}
+    .app-window{height:auto}
+    .workbench{grid-template-columns:1fr}
+    .tree-col{display:none}
+    .dock{border-left:0;border-top:1px solid var(--border)}
+  }
+</style>
+</head>
+<body>
+<header class="doc-head">
+  <div class="eyebrow">设计原型 · C 端 · c-agent-client-sync 1.2 · 2026-12-16</div>
+  <h1>写作助手对话 · 状态原型</h1>
+  <p class="doc-sub">
+    v2 对话是唯一路径。本页把 <b>队列四态/暂停继续、审批 superseded、记忆确认与敏感画像提案六态、计划终态与重新发起、
+    历史会话、非阻塞覆盖提示两动作、账号清理与普通登录过期</b> 做成可直接点按的状态机：左侧选场景，下方切换演示状态，
+    所有操作都只改本页内存，不连后端、不写数据。视觉与文案沿用现有实现截图与状态目录。
+  </p>
+  <div class="doc-chips">
+    <span class="doc-chip on">队列四态与继续</span>
+    <span class="doc-chip">审批 superseded</span>
+    <span class="doc-chip">记忆确认 / 敏感画像提案 六态</span>
+    <span class="doc-chip">计划终态 · 重新发起只预填</span>
+    <span class="doc-chip">历史会话分页 / 只读</span>
+    <span class="doc-chip">覆盖提示两个动作分离</span>
+    <span class="doc-chip">账号清理 / 登录过期</span>
+  </div>
+</header>
+<div class="proto-layout">
+  <nav class="scenario-rail" id="scenarioRail" aria-label="状态场景"></nav>
+  <main class="stage-shell">
+    <div class="stage-top">
+      <span class="stage-id num" id="stageNo">01</span>
+      <h2 class="stage-title serif" id="stageTitle">队列四态与暂停继续</h2>
+      <span class="stage-desc" id="stageDesc"></span>
+    </div>
+    <div class="app-window" id="appWindow"></div>
+    <div class="demo-bar" id="demoBar"></div>
+    <div class="note-panel" id="notePanel"></div>
+  </main>
+</div>
+<script>
+(function(){
+  'use strict';
+
+  var RULE_TEXT = '每次写正文前先列大纲，再动笔。';
+  var PROFILE_TEXT = '我喜欢克制一点的身份信息，不要给角色太多光环。';
+  var FOOT_RULE = '只有你本人明确要求记住，或在这里确认，才会保存。助手自己说‘你同意了’、引用或转述书稿/知识库里的话不算。';
+  var FOOT_PROFILE = '这类信息会先让你确认；确认前不会写入作家画像。';
+  var FOOT_PROFILE2 = '这类信息会先让你确认；确认前不会写入作家画像。';
+  var EDIT_HINT = '你可以改到满意再确认；确认后以你修改后的文字为准。';
+  var RECEIPT = {
+    rule: '已记住，下一次对话或正文生成时生效；这一轮已发出的内容不变。',
+    profile: '已写入作家画像，后续助手起草会使用；不会进入章节正文生成。',
+    deny: '未记住，不会用于后续对话或正文生成。',
+    withdraw: '已撤下，未保存。'
+  };
+  var CONTINUE_BLOCKED = '这个页签还有助手在运行，或还有待处理消息，暂时不能继续这段历史对话。请等它结束，或先停止并处理完这些消息。';
+  var CONTINUE_SUCCESS = '已继续这段对话，并设为当前对话；原来的当前对话已保存到‘历史会话’。';
+  var CLEAR_TITLE = '清空这段对话？';
+  var CLEAR_BODY = '将永久删除这段对话中的消息、过程、卡片和待确认内容，无法恢复。不会删除书稿、设定、知识库、书级记忆、书级决策或作家画像，也不会撤销已经写入作品的内容。当前对话不受影响。';
+  var PLAN_NOTE = {
+    cancelled: '你停止了这一轮，已生成的内容保留。未完成项没有执行。',
+    failed: '这一轮没有完成。已生成的内容保留，可重新发起。',
+    interrupted: '应用重新打开，这一轮没有完成。未完成项不会自动继续。'
+  };
+  var PLAN_BADGE = { running:'进行中', cancelled:'已停止', failed:'本轮失败', interrupted:'已中断', budget_exhausted:'达到用量上限', completed:'已完成' };
+
+  var SCENES = [
+    { id:'queue', no:'01', title:'队列四态与暂停继续', short:'queued / paused / held_after_restart / held_after_logout', desc:'编辑 · 移除 · 继续这一条 · 全部继续 · 排队与暂挂的固定摘要' },
+    { id:'approval', no:'02', title:'审批 superseded', short:'旧卡只读 + 新卡追加（内容已变化，请重新确认）', desc:'旧授权卡失效后保留在时间线；新卡追加在下方，不覆盖旧卡' },
+    { id:'memory', no:'03', title:'记忆确认 / 敏感画像提案 六态', short:'pending / approved / denied / expired / superseded / withdrawn', desc:'写作规矩确认与敏感画像提案：确认、拒绝、修改后确认、撤下' },
+    { id:'plan', no:'04', title:'计划卡终态与「重新发起」', short:'已中断 / 已停止 / 本轮失败 / 达到用量上限', desc:'终态只读；重新发起只把可编辑说明预填进输入框并聚焦，不自动发送' },
+    { id:'history', no:'05', title:'历史会话：分页 / 当前标记 / 只读', short:'加载更多 · 当前会话 · 只读历史 · 继续此对话 · 清空', desc:'归档会话只读；继续此对话才设为当前；线程忙时拒绝并给出出口' },
+    { id:'draft', no:'06', title:'非阻塞覆盖提示 · 两个动作分离', short:'载入我的未保存草稿 / 撤销助手这次更新', desc:'不等待确认、不暂停 run；两个动作互不替代' },
+    { id:'cleanup', no:'07', title:'账号已删除清理页 · 普通登录过期', short:'pending / failed / done / 登录已过期', desc:'清理是三态固定文案；401 只清本地凭据，不进入清理页' }
+  ];
+
+  function esc(v){
+    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function initQueue(){
+    return {
+      mode:'paused', reason:'user_stop', activeRun:false, editingId:null, error:'', notice:'',
+      items:[
+        { id:'q1', text:'把第一章的开场改得更克制一点，不要先交代身世。', status:'paused', reason:'user_stop' },
+        { id:'q2', text:'顺手检查一下林野的说话口吻有没有跑偏。', status:'paused', reason:'user_stop' },
+        { id:'q3', text:'最后把这一章的卷纲 summary 收紧到三句话。', status:'paused', reason:'user_stop' }
+      ]
+    };
+  }
+  function initApproval(){ return { oldHint:false, newStatus:'pending', focusNew:false }; }
+  function initMemory(){
+    return { kind:'writing_rule_confirm', status:'pending', editing:false,
+      original:RULE_TEXT, final:RULE_TEXT, draft:RULE_TEXT, edited:false, notice:'', error:'' };
+  }
+  function initPlan(){
+    return { status:'interrupted', prefilled:false,
+      prefill:'请重新发起这个计划。\n先检查当前进度，不要重复已完成内容。\n还有 2 件没做：给出改写后的首段、核对人物口吻',
+      notice:'',
+      items:[
+        { title:'读取章纲与上一章结尾', status:'done' },
+        { title:'列出本章三个节拍', status:'done' },
+        { title:'给出改写后的首段', status:'active' },
+        { title:'核对人物口吻', status:'pending' }
+      ] };
+  }
+  function initHistory(){
+    return {
+      sessions:[
+        { id:'s0', title:'雨夜来客 · 第一章开场', time:'2026-12-16 11:20', preview:['把第一章的开场改得更克制一点。','好，我先只改开头两句，保留原来的悬念。'] },
+        { id:'s1', title:'把主角的动机写得更克制', time:'2026-12-15 22:04', preview:['主角想活下去的动机是不是写得太直白了？','可以，我们把「想活」落到动作上，不急着解释。'] },
+        { id:'s2', title:'第三卷结尾的伏笔要不要收', time:'2026-12-15 18:40', preview:['那封信到底要不要在卷末揭开？','先留一半：让读者知道信存在，但不知道写了什么。'] },
+        { id:'s3', title:'统一全篇的叙述视角', time:'2026-12-14 09:12', preview:['这几章一会儿第一人称一会儿第三人称。','确认后我按第一人称回看一遍。'] },
+        { id:'s4', title:'整理人物关系表', time:'2026-12-13 16:30', preview:['把目前出场的人物关系列一下。','已列出 6 人，2 条关系待确认。'] }
+      ],
+      visible:3, currentId:'s0', viewId:null, clearTarget:null, blocked:false, continueBlocked:false, notice:''
+    };
+  }
+  function initDraft(){
+    return {
+      before:'她雨夜去了档案馆。',
+      after:'她雨夜潜入档案馆，在第三排架子后找到了一封没有寄出的信。',
+      local:'她拿走了信，却把伞落在门厅。',
+      value:'她雨夜潜入档案馆，在第三排架子后找到了一封没有寄出的信。',
+      loaded:false, unsaved:false, undo:'available', conflict:false, canReload:false,
+      notice:'', err:''
+    };
+  }
+  function initCleanup(){ return { phase:'failed', notice:'' }; }
+  function initState(){
+    return { scene:'queue', queue:initQueue(), approval:initApproval(), memory:initMemory(), plan:initPlan(), history:initHistory(), draft:initDraft(), cleanup:initCleanup() };
+  }
+  function resetScene(id){
+    if(id === 'queue') S.queue = initQueue();
+    if(id === 'approval') S.approval = initApproval();
+    if(id === 'memory') S.memory = initMemory();
+    if(id === 'plan') S.plan = initPlan();
+    if(id === 'history') S.history = initHistory();
+    if(id === 'draft') S.draft = initDraft();
+    if(id === 'cleanup') S.cleanup = initCleanup();
+  }
+
+  /* ─── 场景：队列 ─── */
+  function queueStatusLabel(it){
+    if(it.status === 'queued') return it.reason === 'concurrency_wait' ? '排队中 · 等待并发名额' : '排队中';
+    if(it.status === 'paused'){
+      if(it.reason === 'user_stop') return '已暂停 · 已停止当前回复';
+      if(it.reason === 'run_failed') return '已暂停 · 上一条未完成';
+      if(it.reason === 'budget_exhausted') return '已暂停 · 达到用量上限';
+      return '已暂停';
+    }
+    if(it.status === 'held_after_restart') return '已暂挂 · 应用重启';
+    if(it.status === 'held_after_logout') return '已暂挂 · 已退出账号';
+    return String(it.status || '');
+  }
+  function queueSummaryText(q){
+    var count = q.items.length;
+    if(!count) return '';
+    if(q.mode === 'queued') return q.reason === 'concurrency_wait' ? '当前并发名额已满，已排队，有空位后自动开始。' : '排队中';
+    if(q.mode === 'paused'){
+      if(q.reason === 'user_stop') return '已停止当前回复，后面还有 ' + count + ' 条消息，已暂停发送。';
+      if(q.reason === 'run_failed') return '上一条没有完成，后面 ' + count + ' 条消息已暂停。';
+      if(q.reason === 'budget_exhausted') return '本轮已达到用量上限，后面 ' + count + ' 条消息已暂停。';
+      return '已暂停发送（' + count + ' 条待处理消息）。';
+    }
+    if(q.mode === 'held_after_restart') return '应用重新打开后，' + count + ' 条待处理消息已暂停，不会自动发送。';
+    if(q.mode === 'held_after_logout') return '已退出账号，' + count + ' 条待处理消息已暂停；重新登录后可选择继续或移除。';
+    return '';
+  }
+  function queueModeLabel(mode){
+    if(mode === 'queued') return '排队中';
+    if(mode === 'paused') return '已暂停';
+    if(mode === 'held_after_restart') return '已暂挂 · 应用重启';
+    if(mode === 'held_after_logout') return '已暂挂 · 已退出账号';
+    return mode;
+  }
+  function defaultReason(mode){
+    if(mode === 'queued') return 'thread_busy';
+    if(mode === 'paused') return 'user_stop';
+    if(mode === 'held_after_restart') return 'app_restart';
+    return 'logout';
+  }
+  function setQueueMode(mode, reason){
+    var q = S.queue;
+    q.mode = mode; q.reason = reason; q.editingId = null; q.error = ''; q.notice = '';
+    q.activeRun = mode === 'queued';
+    q.items.forEach(function(it){
+      if(mode === 'queued'){ it.status = 'queued'; it.reason = reason; }
+      else if(mode === 'paused'){ it.status = 'paused'; it.reason = reason; }
+      else { it.status = mode; it.reason = null; }
+    });
+  }
+  function queueDock(){
+    var q = S.queue, count = q.items.length;
+    var badge = '<span class="cd-badge ' + (q.mode === 'queued' ? 'info' : 'warn') + '">' + queueModeLabel(q.mode) + '</span>';
+    var h = '<div class="msg"><span class="msg-ava">助</span><div class="msg-bubble">收到。我先读一遍章纲和前情，再开始写这一章；这期间你还可以继续发消息，我会排在队尾。</div></div>';
+    if(q.notice) h += '<div class="cd-notice" role="status">' + esc(q.notice) + '</div>';
+    if(!count){ h += '<div class="queue-empty">队列里没有待处理消息。</div>'; return h; }
+    var pausedLike = q.mode === 'paused' || q.mode === 'held_after_restart' || q.mode === 'held_after_logout';
+    h += '<div class="queue-panel">';
+    h += '<div class="queue-head"><b>待处理队列（' + count + '）</b>' + badge + '</div>';
+    h += '<p class="queue-summary" role="status">' + esc(queueSummaryText(q)) + '</p>';
+    if(pausedLike && count > 0){
+      h += '<div class="queue-continue">';
+      h += '<button type="button" class="cd-btn primary" data-act="q-continue-one" ' + (q.activeRun ? 'disabled' : '') + '>继续这一条</button>';
+      h += '<button type="button" class="cd-btn" data-act="q-continue-all" ' + (q.activeRun ? 'disabled' : '') + '>全部继续（' + count + ' 条）</button>';
+      if(q.activeRun) h += '<span class="cd-dim">当前回复还未结束，等它结束后再继续。</span>';
+      h += '</div>';
+    }
+    h += '<ol class="queue-list">';
+    q.items.forEach(function(it, idx){
+      h += '<li class="queue-item">';
+      h += '<div class="queue-item-head"><span class="queue-pos num">#' + (idx + 1) + '</span><span class="queue-status">' + esc(queueStatusLabel(it)) + '</span></div>';
+      if(q.editingId === it.id){
+        h += '<textarea id="qEdit_' + it.id + '" class="queue-edit-area" rows="2" aria-label="编辑待处理消息">' + esc(it.text) + '</textarea>';
+        h += '<div class="queue-actions"><button type="button" class="cd-btn primary" data-act="q-save-edit" data-id="' + it.id + '">保存</button>';
+        h += '<button type="button" class="cd-btn" data-act="q-cancel-edit">取消</button></div>';
+      } else {
+        h += '<div class="queue-text">' + esc(it.text) + '</div>';
+        h += '<div class="queue-actions"><button type="button" class="cd-btn" data-act="q-edit" data-id="' + it.id + '">编辑</button>';
+        h += '<button type="button" class="cd-btn" data-act="q-remove" data-id="' + it.id + '">移除</button></div>';
+      }
+      h += '</li>';
+    });
+    h += '</ol>';
+    if(q.error) h += '<div class="cd-err" role="alert">' + esc(q.error) + '</div>';
+    h += '</div>';
+    return h;
+  }
+  function queueDemo(){
+    var q = S.queue;
+    var reasons;
+    if(q.mode === 'queued') reasons = [['thread_busy','thread_busy · 线程正忙'],['concurrency_wait','concurrency_wait · 并发名额已满']];
+    else if(q.mode === 'paused') reasons = [['user_stop','user_stop · 已停止当前回复'],['run_failed','run_failed · 上一条未完成'],['budget_exhausted','budget_exhausted · 达到用量上限']];
+    else if(q.mode === 'held_after_restart') reasons = [['app_restart','app_restart']];
+    else reasons = [['logout','logout']];
+    var h = '<div class="demo-group"><span class="demo-label">队列状态</span>';
+    ['queued','paused','held_after_restart','held_after_logout'].forEach(function(mode){
+      h += '<button type="button" class="demo-btn' + (q.mode === mode ? ' on' : '') + '" data-act="q-mode" data-mode="' + mode + '">' + mode + '</button>';
+    });
+    h += '</div><div class="demo-group"><label class="demo-label" for="qReasonSelect">状态原因</label><select id="qReasonSelect" class="demo-select" data-act="q-reason">';
+    reasons.forEach(function(r){ h += '<option value="' + r[0] + '"' + (q.reason === r[0] ? ' selected' : '') + '>' + esc(r[1]) + '</option>'; });
+    h += '</select></div>';
+    h += '<label class="demo-check"><input type="checkbox" data-act="q-active" ' + (q.activeRun ? 'checked' : '') + '> 当前有活跃回复（阻断继续）</label>';
+    h += '<button type="button" class="demo-btn" data-act="q-reset">重置本场景</button>';
+    return h;
+  }
+
+  /* ─── 场景：审批 ─── */
+  function gateOldCard(){
+    var a = S.approval;
+    var h = '<div class="cd-card gate-old" data-act="appr-old-click">';
+    h += '<div class="cd-card-head"><b>授权写入</b><span class="cd-badge warn">已失效 · 需重新确认</span></div>';
+    h += '<p class="cd-body">这一步的内容已经变化，之前的授权不再适用。请在新的授权卡上确认后才会执行。</p>';
+    h += '<div class="cd-dim">卷纲 · summary</div>';
+    h += '<p class="cd-quote">她雨夜去了档案馆。</p>';
+    h += '<div class="cd-dim">由新的授权卡替代</div>';
+    h += '<div class="gate-link"><button type="button" class="cd-btn" data-act="appr-view-new">查看新的授权卡</button></div>';
+    if(a.oldHint) h += '<div class="cd-err" role="status">这张授权卡已经失效，请查看新的授权卡。</div>';
+    h += '</div>';
+    return h;
+  }
+  function gateNewCard(){
+    var a = S.approval;
+    var badge = a.newStatus === 'pending' ? '等待你确认' : (a.newStatus === 'approved' ? '已允许' : '已拒绝 · 这一步没有执行');
+    var tone = a.newStatus === 'pending' ? 'warn' : (a.newStatus === 'approved' ? 'ok' : 'muted');
+    var h = '<div class="cd-card gate-new' + (a.focusNew ? ' focus-ring' : '') + '">';
+    h += '<div class="cd-card-head"><b>授权写入</b><span class="cd-badge ' + tone + '">' + badge + '</span></div>';
+    h += '<div class="gate-banner"><div>内容已变化，请重新确认。</div><div class="cd-dim">由上一张授权卡更新而来</div></div>';
+    h += '<div class="pv-row"><span class="pv-label">字段</span><span>卷纲 · summary</span></div>';
+    h += '<div class="pv-row"><span class="pv-label">变化</span><span><span class="pv-old">她雨夜去了档案馆。</span><span class="pv-arrow"> → </span><span>她雨夜潜入档案馆，在第三排架子后找到了一封没有寄出的信。</span></span></div>';
+    if(a.newStatus === 'pending'){
+      h += '<div class="cd-acts"><button type="button" class="cd-btn primary" data-act="appr-allow">允许</button>';
+      h += '<button type="button" class="cd-btn" data-act="appr-deny">拒绝</button></div>';
+    }
+    h += '</div>';
+    return h;
+  }
+  function approvalDock(){
+    var h = '<div class="msg user"><div class="msg-bubble">把刚才那一步改成最终版本。</div></div>';
+    h += '<div class="msg"><span class="msg-ava">助</span><div class="msg-bubble">这一步要写入的内容变了。旧授权已经失效，新的授权卡在下面，请重新确认。</div></div>';
+    h += gateOldCard() + gateNewCard();
+    if(S.approval.focusNew) h += '<div class="cd-notice" role="status">已定位到新的授权卡；旧卡仍只读可见。</div>';
+    return h;
+  }
+  function approvalDemo(){
+    return '<div class="demo-group"><span class="demo-label">新卡操作</span>' +
+      '<button type="button" class="demo-btn" data-act="appr-reset">重置本场景</button></div>' +
+      '<span class="demo-label">提示：点旧卡空白处 → 失效提示；点「查看新的授权卡」→ 新卡聚焦；新卡可允许/拒绝。</span>';
+  }
+
+  /* ─── 场景：记忆确认 / 敏感画像提案 ─── */
+  function memoryIsProfile(){ return S.memory.kind === 'profile_proposal'; }
+  function memoryStatusLabel(m){
+    if(m.status === 'pending') return '待确认';
+    if(m.status === 'approved') return m.kind === 'profile_proposal' ? '已写入作家画像 · 仅用于助手起草' : '已记住 · 用于正文';
+    if(m.status === 'denied') return '未记住';
+    if(m.status === 'expired') return '已失效 · 依据已变化';
+    if(m.status === 'superseded') return '已由新的确认卡替代';
+    if(m.status === 'withdrawn') return '已撤下，未保存';
+    return m.status;
+  }
+  function memoryStatusTone(m){
+    if(m.status === 'approved') return 'ok';
+    if(m.status === 'pending') return '';
+    return 'muted';
+  }
+  function memoryCard(){
+    var m = S.memory, isProfile = memoryIsProfile();
+    var editable = m.status === 'pending';
+    var h = '<div class="cd-card cd-interaction">';
+    h += '<div class="cd-card-head"><b>' + (isProfile ? '敏感画像提案' : '写作规矩确认') + '</b><span class="cd-badge ' + memoryStatusTone(m) + '">' + memoryStatusLabel(m) + '</span></div>';
+    if(m.status === 'approved' && m.edited){
+      h += '<div class="cd-interaction-final">已按你的修改记住：' + esc(m.final) + '</div>';
+      h += '<details class="cd-details"><summary>原提案</summary><p>原提案：' + esc(m.original) + '</p></details>';
+    } else if(m.editing && editable){
+      h += '<textarea id="memEditInput" class="queue-edit-area mem-edit-area" rows="3" aria-label="修改确认卡内容">' + esc(m.draft) + '</textarea>';
+      h += '<p class="cd-dim">' + EDIT_HINT + '</p>';
+    } else {
+      h += '<p class="cd-quote">' + esc(m.final) + '</p>';
+    }
+    if(editable){
+      h += '<div class="cd-acts">';
+      if(m.editing){
+        h += '<button type="button" class="cd-btn primary" data-act="mem-confirm">' + (isProfile ? '按修改后的内容写入画像' : '按修改后的内容确认') + '</button>';
+        h += '<button type="button" class="cd-btn" data-act="mem-cancel-edit">取消编辑</button>';
+      } else {
+        h += '<button type="button" class="cd-btn primary" data-act="mem-confirm">' + (isProfile ? '确认并写入画像' : '确认并记住') + '</button>';
+        h += '<button type="button" class="cd-btn" data-act="mem-deny">' + (isProfile ? '不写入' : '不记住') + '</button>';
+        h += '<button type="button" class="cd-btn" data-act="mem-edit">修改</button>';
+        h += '<button type="button" class="cd-btn" data-act="mem-withdraw">撤下</button>';
+      }
+      h += '</div>';
+    }
+    if(m.status === 'pending' && m.error) h += '<div class="cd-err" role="alert">' + esc(m.error) + '</div>';
+    if(m.notice) h += '<div class="cd-notice" role="status">' + esc(m.notice) + '</div>';
+    if(m.status === 'superseded') h += '<div class="cd-superseded"><button type="button" class="cd-btn" data-act="mem-new-card">查看新的确认卡</button></div>';
+    h += '<div class="cd-foot"><p>' + FOOT_RULE + '</p>' + (isProfile ? '<p>' + FOOT_PROFILE + '</p>' : '') + '</div>';
+    h += '</div>';
+    return h;
+  }
+  function memoryDock(){
+    var isProfile = memoryIsProfile();
+    var h = '<div class="msg user"><div class="msg-bubble">' + (isProfile ? '我其实喜欢克制一点的身份信息，不要给角色太多光环。' : '以后写正文前，先列个大纲再动笔。') + '</div></div>';
+    h += '<div class="msg"><span class="msg-ava">助</span><div class="msg-bubble">' + (isProfile ? '这类信息我先不直接写进作家画像，等你确认。' : '我把它记成一条待确认的写作规矩，你确认后才会进入正文。') + '</div></div>';
+    h += memoryCard();
+    h += '<div class="cd-dim">这张卡不阻塞本轮，也不会锁定输入；确认只影响后续 run。刷新/重启后仍会保持 pending / 终态。</div>';
+    return h;
+  }
+  function memoryDemo(){
+    var m = S.memory;
+    var states = [['pending','待确认'],['approved','已记住'],['denied','未记住'],['expired','已失效'],['superseded','已被替代'],['withdrawn','已撤下']];
+    var h = '<div class="demo-group"><label class="demo-label" for="memKindSelect">卡片类型</label><select id="memKindSelect" class="demo-select" data-act="mem-kind">';
+    h += '<option value="writing_rule_confirm"' + (m.kind === 'writing_rule_confirm' ? ' selected' : '') + '>写作规矩确认</option>';
+    h += '<option value="profile_proposal"' + (m.kind === 'profile_proposal' ? ' selected' : '') + '>敏感画像提案</option>';
+    h += '</select></div><div class="demo-group"><span class="demo-label">状态</span>';
+    states.forEach(function(s){
+      var cls = 'demo-btn' + (m.status === s[0] ? ' on' : '');
+      h += '<button type="button" class="' + cls + '" data-act="mem-status" data-status="' + s[0] + '">' + s[0] + ' · ' + s[1] + '</button>';
+    });
+    h += '</div><button type="button" class="demo-btn" data-act="mem-reset">重置本场景</button>';
+    return h;
+  }
+
+  /* ─── 场景：计划卡 ─── */
+  function planDock(){
+    var p = S.plan, items = p.items;
+    var done = items.filter(function(it){ return it.status === 'done'; }).length;
+    var undone = items.length - done;
+    var terminal = p.status !== 'running';
+    var tone = p.status === 'failed' ? 'err' : (p.status === 'running' ? 'info' : (p.status === 'completed' ? 'ok' : 'warn'));
+    var h = '<div class="msg user"><div class="msg-bubble">先帮我把这一章理顺，再给我一版改写。</div></div>';
+    h += '<div class="cd-card cd-plan">';
+    h += '<div class="cd-card-head"><b>这次要做的事</b><span class="cd-plan-head"><span class="cd-badge ' + tone + '">' + PLAN_BADGE[p.status] + '</span><span class="cd-dim">' + (undone > 0 ? '做完 ' + done + ' 件 · 还有 ' + undone + ' 件没做' : '都做完了') + '</span></span></div>';
+    h += '<div class="cd-plan-list">';
+    items.forEach(function(it){
+      var st = it.status;
+      if(terminal && st === 'active') st = 'pending';
+      var label = st === 'done' ? '做完了' : st === 'active' ? '在做' : st === 'failed' ? '没做成' : (terminal ? '未完成' : '还没动');
+      h += '<div class="cd-plan-item"><span class="plan-mark plan-' + st + '"></span><span class="plan-name">' + esc(it.title) + '</span><span class="plan-st">' + label + '</span></div>';
+    });
+    h += '</div>';
+    if(terminal && PLAN_NOTE[p.status]) h += '<p class="cd-plan-note">' + PLAN_NOTE[p.status] + '</p>';
+    if(p.status === 'budget_exhausted') h += '<p class="cd-plan-note">本轮已达到用量上限；已完成的内容保留。</p>';
+    if(terminal && p.status !== 'completed' && undone > 0){
+      h += '<div class="cd-plan-restart"><button type="button" class="cd-btn" data-act="plan-restart">重新发起</button>';
+      h += '<span class="cd-dim">会新建一轮，不会从断点继续，也不会自动执行。发送前可以修改计划。</span></div>';
+    }
+    if(p.notice) h += '<div class="cd-notice" role="status">' + esc(p.notice) + '</div>';
+    h += '</div>';
+    if(p.prefilled) h += '<div class="msg"><span class="msg-ava">助</span><div class="msg-bubble">已把重新发起说明填进输入框；你可以改完再发送，我不会自动执行。</div></div>';
+    return h;
+  }
+  function planBuilderPrefill(){
+    var undone = S.plan.items.filter(function(it){ return it.status !== 'done'; });
+    var titles = undone.map(function(it){ return it.title; });
+    return '请重新发起这个计划。\n先检查当前进度，不要重复已完成内容。\n还有 ' + undone.length + ' 件没做：' + titles.join('、');
+  }
+  function planComposer(){
+    var p = S.plan;
+    if(!p.prefilled) return defaultComposer();
+    return '<textarea id="planPrefill" class="composer-textarea" rows="4" aria-label="重新发起的说明" data-field="planPrefill">' + esc(p.prefill) + '</textarea>' +
+      '<div class="composer-meta"><span class="cd-dim">已填入输入框，未发送；可改后发送。</span><button type="button" class="cd-btn primary" data-act="plan-send">发送</button></div>';
+  }
+  function planDemo(){
+    var p = S.plan;
+    var opts = [['running','执行中'],['interrupted','已中断'],['cancelled','已停止'],['failed','本轮失败'],['budget_exhausted','达到用量上限']];
+    var h = '<div class="demo-group"><span class="demo-label">计划状态</span>';
+    opts.forEach(function(o){
+      var cls = 'demo-btn' + (p.status === o[0] ? ' on' : '');
+      h += '<button type="button" class="' + cls + '" data-act="plan-status" data-status="' + o[0] + '">' + o[1] + '</button>';
+    });
+    h += '</div><button type="button" class="demo-btn" data-act="plan-reset">重置本场景</button>' +
+      '<span class="demo-label">点「重新发起」：只预填 + 聚焦输入框，不发送。</span>';
+    return h;
+  }
+
+  /* ─── 场景：历史会话 ─── */
+  function clearConfirmHtml(){
+    var h = S.history;
+    if(!h.clearTarget) return '';
+    return '<div class="hist-confirm" role="dialog" aria-label="' + CLEAR_TITLE + '"><h4>' + CLEAR_TITLE + '</h4><p>' + CLEAR_BODY + '</p>' +
+      '<div class="cd-acts"><button type="button" class="cd-btn primary" data-act="hist-clear-confirm">清空对话</button>' +
+      '<button type="button" class="cd-btn" data-act="hist-clear-cancel">取消</button></div></div>';
+  }
+  function historyContinueBlockedHtml(){
+    var h = S.history;
+    if(!h.continueBlocked || !h.notice) return '';
+    return '<div class="cd-err" role="alert">' + esc(h.notice) + '<div class="cd-acts">' +
+      '<button type="button" class="cd-btn" data-act="hist-current">查看当前对话</button>' +
+      '<button type="button" class="cd-btn" data-act="hist-queue">查看队列</button></div></div>';
+  }
+  function historyDock(){
+    var h = S.history;
+    if(h.viewId){
+      var s = h.sessions.filter(function(x){ return x.id === h.viewId; })[0];
+      if(s){
+        var d = '<div class="hist-head"><button type="button" class="cd-btn" data-act="hist-back">返回历史列表</button><span class="cd-dim">只读历史</span></div>';
+        d += '<div class="hist-detail-title">' + esc(s.title) + '</div>';
+        d += '<div class="hist-time num">' + esc(s.time) + '</div>';
+        d += '<div class="hist-readonly">当前会话是只读历史，不能发送消息。</div>';
+        s.preview.forEach(function(line, idx){
+          if(idx % 2 === 0) d += '<div class="msg user"><div class="msg-bubble">' + esc(line) + '</div></div>';
+          else d += '<div class="msg"><span class="msg-ava">助</span><div class="msg-bubble">' + esc(line) + '</div></div>';
+        });
+        d += '<div class="cd-acts">';
+        if(s.id !== h.currentId) d += '<button type="button" class="cd-btn primary" data-act="hist-continue" data-id="' + s.id + '">继续此对话</button>';
+        if(s.id !== h.currentId) d += '<button type="button" class="cd-btn" data-act="hist-clear" data-id="' + s.id + '">清空这段对话</button>';
+        d += '</div>';
+        if(h.notice) d += '<div class="cd-notice" role="status">' + esc(h.notice) + '</div>';
+        d += historyContinueBlockedHtml();
+        d += clearConfirmHtml();
+        return d;
+      }
+    }
+    var html = '<div class="hist-head"><b>历史会话</b><span class="cd-dim">最近活动倒序 · 分页加载</span></div>';
+    if(h.notice && !h.continueBlocked) html += '<div class="cd-notice" role="status">' + esc(h.notice) + '</div>';
+    html += historyContinueBlockedHtml();
+    html += '<ul class="hist-list">';
+    h.sessions.slice(0, h.visible).forEach(function(s){
+      var cur = s.id === h.currentId;
+      html += '<li class="hist-item">';
+      html += '<div class="hist-item-head"><span class="hist-name">' + esc(s.title) + '</span><span class="cd-badge ' + (cur ? 'ok' : 'muted') + '">' + (cur ? '当前' : '已归档') + '</span></div>';
+      html += '<div class="hist-time num">' + esc(s.time) + '</div>';
+      html += '<div class="hist-actions">';
+      if(cur) html += '<span class="cd-dim">当前会话</span>';
+      else {
+        html += '<button type="button" class="cd-btn" data-act="hist-view" data-id="' + s.id + '">查看</button>';
+        html += '<button type="button" class="cd-btn" data-act="hist-continue" data-id="' + s.id + '">继续此对话</button>';
+        html += '<button type="button" class="cd-btn" data-act="hist-clear" data-id="' + s.id + '">清空这段对话</button>';
+      }
+      html += '</div></li>';
+    });
+    html += '</ul>';
+    if(h.visible < h.sessions.length){
+      html += '<div class="hist-more"><button type="button" class="cd-btn" data-act="hist-more">加载更多</button>' +
+        '<span class="cd-dim">已显示 ' + Math.min(h.visible, h.sessions.length) + ' / ' + h.sessions.length + ' 条</span></div>';
+    } else {
+      html += '<div class="cd-dim hist-end">已经到底了。</div>';
+    }
+    html += clearConfirmHtml();
+    return html;
+  }
+  function historyComposer(){
+    var h = S.history;
+    if(h.viewId && h.viewId !== h.currentId){
+      return '<div class="dock-sendbox is-disabled"><span class="send-ph">当前会话是只读历史，不能发送消息。</span></div>' +
+        '<div class="dock-sendmeta"><span>只读历史 · 继续此对话后可输入</span></div>';
+    }
+    return defaultComposer();
+  }
+  function historyDemo(){
+    var h = S.history;
+    var out = '<label class="demo-check"><input type="checkbox" data-act="hist-blocked" ' + (h.blocked ? 'checked' : '') + '> 模拟当前有运行 / 待处理队列（继续会被拒绝）</label>';
+    out += '<button type="button" class="demo-btn" data-act="hist-reset">重置本场景</button>';
+    out += '<span class="demo-label">点「查看」进入只读历史；点「继续此对话」设为当前；点「清空这段对话」看确认文案。</span>';
+    return out;
+  }
+
+  /* ─── 场景：覆盖提示 ─── */
+  function draftDock(){
+    var d = S.draft;
+    var h = '<div class="msg"><span class="msg-ava">助</span><div class="msg-bubble">我把「卷纲 · summary」更新成了你刚才确认的版本。你的未保存草稿还在本页内存里。</div></div>';
+    h += '<div class="cd-card">';
+    h += '<div class="cd-card-head"><b>写入回执</b><span class="cd-badge ' + (d.undo === 'done' ? 'muted' : 'ok') + '">' + (d.undo === 'done' ? '已撤销' : '已写入') + '</span></div>';
+    h += '<div class="cd-dim">卷纲 · summary</div>';
+    h += '<p class="cd-quote">' + esc(d.before) + '</p>';
+    h += '<p class="cd-quote">' + esc(d.after) + '</p>';
+    h += '<div class="cd-dim">版本 v13（写入前 v12） · 回执来自服务端 effect</div>';
+    if(d.undo === 'available') h += '<div class="cd-acts"><button type="button" class="cd-btn" data-act="draft-undo">撤销助手这次更新</button></div>';
+    if(d.undo === 'done') h += '<p class="cd-dim">已撤销，字段已恢复为更新前的值。</p>';
+    if(d.err) h += '<div class="cd-err" role="alert">' + esc(d.err) + '</div>';
+    if(d.err && d.canReload) h += '<div class="cd-acts"><button type="button" class="cd-btn" data-act="draft-reload">重新载入</button></div>';
+    h += '</div>';
+    return h;
+  }
+  function draftDoc(){
+    var d = S.draft;
+    var h = '<div class="doc-form">';
+    h += '<div class="doc-eyebrow">设定 · 卷纲</div><h2 class="serif doc-title">第一卷 · 雨夜来客</h2>';
+    h += '<div class="coverage-note" role="status">';
+    h += '<div><b>助手已更新「卷纲 · summary」。</b>你没保存的草稿已在本页保留。</div>';
+    h += '<div class="helper">“载入我的未保存草稿”只把草稿放回表单，不会撤销助手已写入的内容。若这次写入可撤销，对话回执里的“撤销助手这次更新”是另一个独立动作。</div>';
+    h += '<button type="button" class="text-btn" data-act="draft-load">载入我的未保存草稿</button>';
+    h += '<span class="draft-flag">' + (d.loaded ? '未保存草稿已载入 · 还没有保存' : '当前显示：助手已写入的版本') + '</span>';
+    h += '</div>';
+    h += '<label class="field-label" for="draftField">卷纲 · summary</label>';
+    h += '<textarea id="draftField" class="field-area" rows="5" data-field="draftField">' + esc(d.value) + '</textarea>';
+    h += '<div class="field-foot">' + (d.unsaved ? '未保存的草稿 · 仅本页内存 · 刷新即丢失' : '已应用助手写入 · 版本 v12 → v13') + '</div>';
+    if(d.notice) h += '<div class="cd-notice" role="status">' + esc(d.notice) + '</div>';
+    h += '</div>';
+    return h;
+  }
+  function draftDemo(){
+    var d = S.draft;
+    return '<label class="demo-check"><input type="checkbox" data-act="draft-conflict" ' + (d.conflict ? 'checked' : '') + '> 模拟版本冲突（撤销时应提示、不覆盖）</label>' +
+      '<button type="button" class="demo-btn" data-act="draft-reset">重置本场景</button>' +
+      '<span class="demo-label">「载入我的未保存草稿」在中间表单；「撤销助手这次更新」在右栏写入回执里。</span>';
+  }
+
+  /* ─── 场景：清理 / 登录 ─── */
+  function cleanupRender(){
+    var c = S.cleanup;
+    if(c.phase === 'login'){
+      var login = '<div class="full-stage login-stage">' +
+        '<div class="login-brand"><span class="logo-mark serif">爱</span><span class="logo-big serif">爱小说</span></div>' +
+        '<div class="login-card"><h2>登录</h2>' +
+        '<div class="login-notice" role="status">登录已过期，请重新登录。</div>' +
+        '<label class="field-label" for="loginUser">用户名</label><input id="loginUser" class="field-input" value="modoojunko" readonly>' +
+        '<label class="field-label" for="loginPass">密码</label><input id="loginPass" class="field-input" type="password" value="password" readonly>' +
+        '<button type="button" class="btn primary block" data-act="cleanup-login">重新登录</button>' +
+        '<p class="login-hint">普通 401 / 会话过期只清本地登录凭据；助手历史、队列与记忆不会被清理。</p>' +
+        (c.notice ? '<p class="cleanup-foot">' + esc(c.notice) + '</p>' : '') +
+        '</div><div class="login-foot">爱小说 · 本地优先的写作工具</div></div>';
+      return login;
+    }
+    var body = '';
+    if(c.phase === 'pending') body = '<p class="cleanup-copy" role="status">正在清理本机助手数据……</p><div class="cleanup-spinner" aria-hidden="true"></div>';
+    if(c.phase === 'failed') body = '<p class="cleanup-copy" role="alert">清理还没有完成，助手数据可能仍有残留。请重试清理。</p><button type="button" class="btn primary" data-act="cleanup-retry">重试清理</button>';
+    if(c.phase === 'done') body = '<p class="cleanup-copy" role="status">账号已删除。助手对话、记忆、决策与画像已清理；作品仍保留在本机。</p><div class="cleanup-acts"><button type="button" class="btn primary" data-act="cleanup-ack">知道了</button><button type="button" class="btn" data-act="cleanup-continue">继续查看作品</button></div>';
+    return '<div class="full-stage cleanup-stage"><div class="cleanup-card"><h1 class="serif">账号已删除</h1>' + body + (c.notice ? '<p class="cleanup-foot">' + esc(c.notice) + '</p>' : '') + '</div></div>';
+  }
+  function cleanupDemo(){
+    var c = S.cleanup;
+    var opts = [['pending','清理中 · pending'],['failed','清理失败 · failed'],['done','清理完成 · done'],['login','普通登录过期']];
+    var h = '<div class="demo-group"><span class="demo-label">页面状态</span>';
+    opts.forEach(function(o){
+      var cls = 'demo-btn' + (c.phase === o[0] ? ' on' : '');
+      h += '<button type="button" class="' + cls + '" data-act="cleanup-phase" data-phase="' + o[0] + '">' + o[1] + '</button>';
+    });
+    h += '</div><span class="demo-label">只有 deleted=true 才进入清理页；普通 401 / 会话过期只回登录页。</span>';
+    return h;
+  }
+
+  /* ─── 共享壳层 ─── */
+  function defaultComposer(){
+    return '<div class="dock-sendbox"><span class="send-ph">给助手发消息…</span><span class="send-arrow">↑</span></div>' +
+      '<div class="dock-sendmeta"><span class="send-dot"></span>每步写确认 <span>·</span> 深度思考 <span class="send-right">上下文 <span class="num">14873</span>/32000</span></div>';
+  }
+  function appbarHtml(){
+    return '<div class="appbar"><span class="logo-mark serif">爱</span><span class="logo">爱小说</span><span class="bar-sep"></span>' +
+      '<span class="book-chip">雨夜来客</span><span class="modtabs"><span class="modtab">设定 <span class="num">0/6</span></span>' +
+      '<span class="modtab on">写作 <span class="num">0/0</span> 章纲</span><span class="modtab">预览</span></span>' +
+      '<span class="bar-spacer"></span><span class="acct"><span class="acct-ava">试</span>试 · 剩 <span class="num">26678</span> 天</span></div>';
+  }
+  function treeHtml(){
+    return '<aside class="tree-col"><div class="tree-head"><b>大纲</b><span class="tree-meta num">卷 1 · 章 0</span></div>' +
+      '<p class="tree-empty">还没有任何卷与章节。<br>点「＋ 新增一卷」先排上第一章。</p>' +
+      '<button type="button" class="btn sm tree-add">＋ 新增一卷</button></aside>';
+  }
+  function docEmptyHtml(){
+    return '<div class="doc-empty"><p class="doc-eyebrow">第 1 章 · 待写</p><h2 class="serif doc-title">这本书怎么开始？</h2>' +
+      '<p>自己动手：先在左侧排好卷与章，再点「新增一章」开始写；也可以让右侧的助手先帮你铺这一卷。</p>' +
+      '<div class="doc-acts"><span class="btn primary">＋ 新增一章</span><span class="btn">＋ 新增一卷</span></div></div>';
+  }
+  function chatShell(dockHtml, docHtml, composerHtml){
+    return appbarHtml() +
+      '<div class="workbench">' + treeHtml() +
+      '<main class="doc-col">' + (docHtml || docEmptyHtml()) + '</main>' +
+      '<aside class="dock"><div class="dock-head"><span class="dock-mark">助</span><div class="dock-title"><b>写作助手</b><small>雨夜来客 · 第 1 章</small></div><span class="dock-tag">v2</span></div>' +
+      '<div class="dock-chips"><span class="dock-chip">铺这一卷</span><span class="dock-chip">拆下一章</span><span class="dock-chip">卷纲体检</span><span class="dock-chip">历史会话</span></div>' +
+      '<div class="dock-scroll" id="dockScroll">' + dockHtml + '</div>' +
+      '<div class="dock-composer">' + (composerHtml || defaultComposer()) + '</div>' +
+      '</aside></div>';
+  }
+
+  /* ─── 各场景 appwindow 内容 ─── */
+  var appRenderers = {
+    queue: function(){ return chatShell(queueDock()); },
+    approval: function(){ return chatShell(approvalDock()); },
+    memory: function(){ return chatShell(memoryDock()); },
+    plan: function(){ return chatShell(planDock(), null, planComposer()); },
+    history: function(){ return chatShell(historyDock(), null, historyComposer()); },
+    draft: function(){ return chatShell(draftDock(), draftDoc()); },
+    cleanup: function(){ return cleanupRender(); }
+  };
+  var demoRenderers = { queue:queueDemo, approval:approvalDemo, memory:memoryDemo, plan:planDemo, history:historyDemo, draft:draftDemo, cleanup:cleanupDemo };
+  var noteRenderers = {
+    queue: function(){
+      return '<div class="note-row"><span class="note-k">覆盖</span><span>四态（queued / paused / held_after_restart / held_after_logout）固定摘要与队列项状态；暂停/逐条继续/全部继续的可用性（活跃 run 时禁用并提示）；编辑、保存、取消、空值错误；移除与继续回执。</span></div>' +
+        '<div class="note-row"><span class="note-k">真实截图</span><span>无独立队列态截图；文案对齐 <code>assistantSyncQueue.ts</code> 与状态目录 <code>ai-novel-c端-写作助手对话-状态原型.md</code>，dock 壳层见 <code>docs/arc/captures/agent-harness-v2/4.1-memory-confirm-cards-pending.png</code>。</span></div>' +
+        '<div class="note-row"><span class="note-k">已知差异</span><span>原型用本页内存模拟队列快照与回执；真实的排队/继续/多窗口收敛与断线重连不在本页演示。</span></div>';
+    },
+    approval: function(){
+      return '<div class="note-row"><span class="note-k">覆盖</span><span>旧卡只读 + 新卡追加（不覆盖旧卡）；<b>已失效 · 需重新确认</b> / <b>内容已变化，请重新确认。</b> / <b>由上一张授权卡更新而来</b> / 点旧卡的失效提示 / 「查看新的授权卡」定位；新卡可允许或拒绝。</span></div>' +
+        '<div class="note-row"><span class="note-k">真实截图</span><span>现有实现截图未覆盖 superseded 授权卡（缺素材）；文案逐字对齐 <code>assistantSyncApproval.ts</code> 与状态目录第 2 节。</span></div>' +
+        '<div class="note-row"><span class="note-k">已知差异</span><span>未模拟新卡允许/拒绝后的后续工具执行与真实服务端回执；旧卡点击后只给文案提示，不发起任何命令。</span></div>';
+    },
+    memory: function(){
+      return '<div class="note-row"><span class="note-k">覆盖</span><span>写作规矩确认与敏感画像提案两种卡；六态（pending / approved / denied / expired / superseded / withdrawn）与修改后确认（原提案折叠）；四按钮文案按 kind 区分；脚注与回执逐字对齐实现。</span></div>' +
+        '<div class="note-row"><span class="note-k">真实截图</span><span><code>4.1-memory-confirm-cards-pending.png</code>（写作规矩确认 pending 四按钮）与 <code>4.1-memory-profile-proposal-card.png</code>（敏感画像提案）；卡片壳层与文案一致。</span></div>' +
+        '<div class="note-row"><span class="note-k">已知差异</span><span>原型状态切换不经过服务端命令；真实实现的 pending 翻转为终态由服务端事件与快照收敛，原型用同页状态演示。</span></div>';
+    },
+    plan: function(){
+      return '<div class="note-row"><span class="note-k">覆盖</span><span>计划终态（已中断 / 已停止 / 本轮失败 / 达到用量上限）只读快照：未完成项保留、显示「还有 N 件没做」；「重新发起」只预填并聚焦输入框（不发送、不续跑）；预填文本含固定检查语与未完成项。</span></div>' +
+        '<div class="note-row"><span class="note-k">真实截图</span><span>现有实现截图未覆盖计划卡；文案对齐 <code>chatAdapter.ts</code>（PLAN_TERMINAL_COPY / buildPlanRestartPrefill）与状态目录第 4 节。</span></div>' +
+        '<div class="note-row"><span class="note-k">已知差异</span><span>原型点击输入框右边「发送」只给演示回执，不会真的创建 run；只读历史的重新发起禁用不在本场景演示。</span></div>';
+    },
+    history: function(){
+      return '<div class="note-row"><span class="note-k">覆盖</span><span>历史会话列表：当前标记、已归档、最近活动倒序、加载更多（分页游标）；点「查看」进入只读历史，输入区禁用；「继续此对话」才设为当前；线程忙时拒绝文案 + 查看当前/查看队列出口；清空归档会话确认弹层（固定标题、正文与按钮）。</span></div>' +
+        '<div class="note-row"><span class="note-k">真实截图</span><span>现有实现截图未覆盖历史面板；文案对齐 <code>assistantSyncHistory.ts</code> 与状态目录第 5 节，另有只读历史 e2e <code>assistant-sync-v2-history.spec.ts</code> 通过（本轮未跑）。</span></div>' +
+        '<div class="note-row"><span class="note-k">已知差异</span><span>原型用内存数组模拟分页游标；当前会话的列表与继续后的快照刷新未接后端；清空只从本页列表移除。</span></div>';
+    },
+    draft: function(){
+      return '<div class="note-row"><span class="note-k">覆盖</span><span>非阻塞覆盖提示（不等待确认、不暂停 run）；「载入我的未保存草稿」只把本地快照放回表单并给回执，不撤销服务端内容；「撤销助手这次更新」在右栏写入回执里独立出现，带版本保护；版本冲突文案与「重新载入」；两个动作可同时出现、互不替代。</span></div>' +
+        '<div class="note-row"><span class="note-k">真实截图</span><span>现有实现截图未覆盖覆盖提示（缺素材）；文案逐字对齐 <code>localDraftSnapshots.ts</code>、<code>DraftCoveragePrompt.tsx</code>、<code>assistantSyncEffect.ts</code> 与状态目录第 6 节。</span></div>' +
+        '<div class="note-row"><span class="note-k">已知差异</span><span>草稿快照只在本页内存演示，刷新即消失（与实现口径一致）；「撤销」不落在服务端 undo_effect 的真实事务上。</span></div>';
+    },
+    cleanup: function(){
+      return '<div class="note-row"><span class="note-k">覆盖</span><span>账号已删除清理页 pending / failed / done 三态固定文案与出口（重试清理、知道了、继续查看作品）；普通登录过期提示「登录已过期，请重新登录。」与清理页严格区分。</span></div>' +
+        '<div class="note-row"><span class="note-k">真实截图</span><span><code>4.3-account-cleanup-failed.png</code> 与 <code>4.3-account-cleanup-done.png</code>；普通登录过期无截图（缺素材），文案对齐状态目录第 7 节。</span></div>' +
+        '<div class="note-row"><span class="note-k">已知差异</span><span>原型不自动轮询清理进度（真实 pending 会自动收敛到 done / failed）；登录页只演示过期提示，不接真实登录。</span></div>';
+    }
+  };
+
+  var S = initState();
+
+  function render(){
+    var scn = SCENES.filter(function(x){ return x.id === S.scene; })[0];
+    document.getElementById('stageNo').textContent = scn.no;
+    document.getElementById('stageTitle').textContent = scn.title;
+    document.getElementById('stageDesc').textContent = scn.desc;
+    document.getElementById('appWindow').innerHTML = appRenderers[S.scene]();
+    document.getElementById('demoBar').innerHTML = demoRenderers[S.scene]();
+    document.getElementById('notePanel').innerHTML = noteRenderers[S.scene]();
+    var rail = document.getElementById('scenarioRail');
+    rail.innerHTML = '<div class="rail-kicker">状态场景 · 点选切换</div>' + SCENES.map(function(s){
+      return '<button type="button" class="scn' + (S.scene === s.id ? ' on' : '') + '" data-scn="' + s.id + '">' +
+        '<span class="scn-num">' + s.no + '</span><span class="scn-tx"><b>' + esc(s.title) + '</b><small>' + esc(s.short) + '</small></span></button>';
+    }).join('') +
+      '<div class="rail-foot">可交互原型 · 状态仅在本页内存。<br>真实实现截图：<br><code>docs/arc/captures/agent-harness-v2/</code></div>';
+  }
+
+  function setScene(id){
+    if(!appRenderers[id]) return;
+    S.scene = id;
+    resetScene(id);
+    render();
+  }
+
+  function updateQueueItemsFromMode(){
+    var q = S.queue;
+    q.items.forEach(function(it){
+      if(q.mode === 'queued'){ it.status = 'queued'; it.reason = q.reason; }
+      else if(q.mode === 'paused'){ it.status = 'paused'; it.reason = q.reason; }
+      else { it.status = q.mode; it.reason = null; }
+    });
+  }
+
+  function onAction(act, el){
+    var q = S.queue, a = S.approval, m = S.memory, p = S.plan, h = S.history, d = S.draft;
+    switch(act){
+      case 'q-mode':
+        setQueueMode(el.getAttribute('data-mode'), defaultReason(el.getAttribute('data-mode')));
+        render(); break;
+      case 'q-reset': resetScene('queue'); render(); break;
+      case 'q-edit': q.editingId = el.getAttribute('data-id'); q.error = ''; q.notice = ''; render(); break;
+      case 'q-cancel-edit': q.editingId = null; q.error = ''; render(); break;
+      case 'q-save-edit': {
+        var id = el.getAttribute('data-id');
+        var ta = document.getElementById('qEdit_' + id);
+        var val = ta ? ta.value.trim() : '';
+        if(!val){ q.error = '待处理消息不能为空。'; render(); break; }
+        var it = q.items.filter(function(x){ return x.id === id; })[0];
+        if(it){ it.text = val; }
+        q.editingId = null; q.error = ''; q.notice = '已保存这条待处理消息。'; render(); break;
+      }
+      case 'q-remove': {
+        var rid = el.getAttribute('data-id');
+        q.items = q.items.filter(function(x){ return x.id !== rid; });
+        if(q.editingId === rid) q.editingId = null;
+        q.error = ''; q.notice = '已移除这条待处理消息。'; render(); break;
+      }
+      case 'q-continue-one': {
+        if(q.activeRun) break;
+        var pausedCount = q.items.length;
+        if(pausedCount === 0) break;
+        q.items.shift();
+        q.activeRun = true;
+        q.editingId = null; q.error = '';
+        q.notice = '已继续这一条；其余 ' + Math.max(0, pausedCount - 1) + ' 条仍保持暂停，不会自动发送。';
+        render(); break;
+      }
+      case 'q-continue-all': {
+        if(q.activeRun) break;
+        q.items.forEach(function(it){ it.status = 'queued'; it.reason = 'thread_busy'; });
+        q.mode = 'queued'; q.reason = 'thread_busy'; q.activeRun = true;
+        q.editingId = null; q.error = ''; q.notice = '已恢复队列，将按顺序自动发送。';
+        render(); break;
+      }
+      case 'appr-old-click': a.oldHint = true; a.focusNew = false; render(); break;
+      case 'appr-view-new': a.focusNew = true; a.oldHint = false; render(); break;
+      case 'appr-allow': a.newStatus = 'approved'; render(); break;
+      case 'appr-deny': a.newStatus = 'denied'; render(); break;
+      case 'appr-reset': resetScene('approval'); render(); break;
+      case 'mem-status': {
+        m.status = el.getAttribute('data-status'); m.editing = false; m.error = '';
+        if(m.status === 'pending'){ m.notice = ''; m.edited = false; m.final = m.original; }
+        else if(m.status === 'approved'){ m.notice = memoryIsProfile() ? RECEIPT.profile : RECEIPT.rule; m.edited = false; m.final = m.original; }
+        else if(m.status === 'denied'){ m.notice = RECEIPT.deny; m.edited = false; m.final = m.original; }
+        else if(m.status === 'withdrawn'){ m.notice = RECEIPT.withdraw; m.edited = false; m.final = m.original; }
+        else { m.notice = ''; m.edited = false; m.final = m.original; }
+        render(); break;
+      }
+      case 'mem-edit': m.editing = true; m.draft = m.final; m.error = ''; m.notice = ''; render(); break;
+      case 'mem-cancel-edit': m.editing = false; m.error = ''; render(); break;
+      case 'mem-confirm': {
+        var isProf = memoryIsProfile();
+        if(m.editing){
+          var input = document.getElementById('memEditInput');
+          var txt = (input ? input.value : m.draft).trim();
+          if(!txt){ m.error = '修改后的内容不能为空。'; render(); break; }
+          m.final = txt; m.edited = m.final !== m.original;
+        } else {
+          m.edited = false;
+        }
+        m.status = 'approved'; m.editing = false; m.error = '';
+        m.notice = isProf ? RECEIPT.profile : RECEIPT.rule;
+        render(); break;
+      }
+      case 'mem-deny': m.status = 'denied'; m.editing = false; m.notice = RECEIPT.deny; m.error = ''; render(); break;
+      case 'mem-withdraw': m.status = 'withdrawn'; m.editing = false; m.notice = RECEIPT.withdraw; m.error = ''; render(); break;
+      case 'mem-new-card': m.notice = '已定位到新的确认卡（演示）。'; render(); break;
+      case 'mem-reset': resetScene('memory'); render(); break;
+      case 'plan-status':
+        p.status = el.getAttribute('data-status'); p.prefilled = false; p.notice = ''; render(); break;
+      case 'plan-restart':
+        p.prefill = planBuilderPrefill(); p.prefilled = true; p.notice = ''; render();
+        var pta = document.getElementById('planPrefill');
+        if(pta){ pta.focus(); if(pta.setSelectionRange){ pta.setSelectionRange(0, 0); } }
+        break;
+      case 'plan-send':
+        p.notice = '已发送：将创建全新的一轮（演示，不接后端）。'; p.prefilled = false; render(); break;
+      case 'plan-reset': resetScene('plan'); render(); break;
+      case 'hist-view': h.viewId = el.getAttribute('data-id'); h.notice = ''; h.continueBlocked = false; h.clearTarget = null; render(); break;
+      case 'hist-back': h.viewId = null; h.notice = ''; h.continueBlocked = false; h.clearTarget = null; render(); break;
+      case 'hist-more': h.visible = Math.min(h.sessions.length, h.visible + 2); render(); break;
+      case 'hist-continue': {
+        var cid = el.getAttribute('data-id');
+        if(h.blocked){
+          h.notice = CONTINUE_BLOCKED; h.continueBlocked = true; render(); break;
+        }
+        if(!h.sessions.some(function(s){ return s.id === cid; })) break;
+        h.currentId = cid; h.viewId = null; h.continueBlocked = false; h.clearTarget = null;
+        h.notice = CONTINUE_SUCCESS; render(); break;
+      }
+      case 'hist-clear': h.clearTarget = el.getAttribute('data-id'); h.continueBlocked = false; render(); break;
+      case 'hist-clear-cancel': h.clearTarget = null; render(); break;
+      case 'hist-clear-confirm': {
+        var delId = h.clearTarget;
+        h.sessions = h.sessions.filter(function(s){ return s.id !== delId; });
+        if(h.viewId === delId) h.viewId = null;
+        h.clearTarget = null; h.continueBlocked = false; h.notice = '已清空这段对话。'; render(); break;
+      }
+      case 'hist-current': h.viewId = null; h.notice = ''; h.continueBlocked = false; render(); break;
+      case 'hist-queue': h.notice = '已定位到当前会话的待处理队列（演示）。'; h.continueBlocked = false; h.viewId = null; render(); break;
+      case 'hist-reset': resetScene('history'); render(); break;
+      case 'draft-load':
+        d.value = d.local; d.loaded = true; d.unsaved = true; d.notice = '已载入你的未保存草稿（还没有保存）。'; d.err = ''; render(); break;
+      case 'draft-undo':
+        if(d.conflict){ d.err = '这个字段在你之后又被修改过，不能再撤销这次更新；当前内容没有被覆盖。'; d.canReload = true; d.notice = ''; render(); break; }
+        d.value = d.before; d.undo = 'done'; d.loaded = false; d.unsaved = false; d.notice = '已撤销助手这次更新，字段已恢复为更新前的值。'; d.err = ''; render(); break;
+      case 'draft-reload':
+        d.value = d.after; d.conflict = false; d.canReload = false; d.undo = 'available'; d.loaded = false; d.unsaved = false;
+        d.notice = '已重新载入当前内容，可重新选择是否撤销。'; d.err = ''; render(); break;
+      case 'draft-reset': resetScene('draft'); render(); break;
+      case 'cleanup-phase': S.cleanup.phase = el.getAttribute('data-phase'); S.cleanup.notice = ''; render(); break;
+      case 'cleanup-retry': S.cleanup.phase = 'done'; S.cleanup.notice = ''; render(); break;
+      case 'cleanup-ack': S.cleanup.notice = '已确认（演示）：真实实现返回登录 / 空态。'; render(); break;
+      case 'cleanup-continue': S.cleanup.notice = '继续查看作品（演示）：作品仍在本机。'; render(); break;
+      case 'cleanup-login': S.cleanup.notice = '正在登录（演示）…'; render(); break;
+      default: break;
+    }
+  }
+
+  document.addEventListener('click', function(e){
+    var target = e.target;
+    if(!target || !target.closest) return;
+    var scnBtn = target.closest('[data-scn]');
+    if(scnBtn){ setScene(scnBtn.getAttribute('data-scn')); return; }
+    var actEl = target.closest('[data-act]');
+    if(actEl){ onAction(actEl.getAttribute('data-act'), actEl); }
+  });
+
+  document.addEventListener('change', function(e){
+    var t = e.target;
+    if(!t || !t.getAttribute) return;
+    if(t.getAttribute('data-act') === 'q-reason'){ S.queue.reason = t.value; updateQueueItemsFromMode(); render(); return; }
+    if(t.getAttribute('data-act') === 'q-active'){ S.queue.activeRun = !!t.checked; render(); return; }
+    if(t.getAttribute('data-act') === 'mem-kind'){
+      var kind = t.value; var mm = S.memory;
+      mm.kind = kind; mm.status = 'pending'; mm.editing = false; mm.edited = false; mm.error = ''; mm.notice = '';
+      mm.original = kind === 'profile_proposal' ? PROFILE_TEXT : RULE_TEXT; mm.final = mm.original; mm.draft = mm.original;
+      render(); return;
+    }
+    if(t.getAttribute('data-act') === 'draft-conflict'){ S.draft.conflict = !!t.checked; if(!t.checked){ S.draft.err = ''; S.draft.canReload = false; } render(); return; }
+    if(t.getAttribute('data-act') === 'hist-blocked'){ S.history.blocked = !!t.checked; if(!t.checked){ S.history.continueBlocked = false; if(S.history.notice === CONTINUE_BLOCKED) S.history.notice = ''; } render(); return; }
+  });
+
+  document.addEventListener('input', function(e){
+    var t = e.target;
+    if(!t || !t.id) return;
+    if(t.id === 'planPrefill'){ S.plan.prefill = t.value; return; }
+    if(t.id === 'draftField'){ S.draft.value = t.value; S.draft.unsaved = true; return; }
+    if(t.id === 'memEditInput'){ S.memory.draft = t.value; return; }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

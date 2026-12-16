@@ -170,3 +170,15 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
 - 期间修复 CI 稳定性两处：`907eab45`（`test_agent_loop_executor.py` 的写工具审批场景等 `assistant.gate` 事件落库后再断言——approval 行先于 gate 事件提交导致竞态）；`cb982829`（`NovelWorkspace.test.tsx` 默认落写作视图渲染测试在 coverage 下 5s 超时，放宽到 20s）。
 - `c86a9c2e`：`assistant-sync-v2-env.sh` `down()` 的 `${CONTAINER}`/`${DATA_ROOT}` 加花括号（macOS bash 3.2 全角标点紧邻变量名报 unbound）；`up` 仍为「首启后自动重启一次隔离容器」；验证后已 `down` 隔离栈（容器+vite 停止，数据目录保留，gitignored）。
 - 工作区干净；PR #1214 Draft、`mergeable=MERGEABLE`、`mergeStateStatus=CLEAN`。
+
+## 13. 可交互原型补齐（client-sync 1.2 / kb-memory 4.1）
+
+- 新增两份自包含可交互 HTML 原型（内联 CSS + 原生 JS，`file://` 可开）：
+  - `docs/design-c/prototypes/ai-novel-c端-写作助手对话-原型.html`（7 场景：队列四态/编辑/移除/暂停/逐条继续/全部继续；审批 superseded 旧卡只读+新卡追加；记忆确认/敏感画像提案六态与修改后确认；计划终态+「重新发起」只预填；历史分页/当前标记/只读/继续/清空；覆盖提示两动作分离+冲突；账号清理 pending/failed/done 与普通登录过期）
+  - `docs/design-c/prototypes/ai-novel-c端-知识库记忆-原型.html`（书级知识同步入口/六组差异/冲突 keep_local|adopt_source|save_as_new 三选一/回执、官方不可见提示与来源不再提供、写作记忆分组/停用/恢复/删除/按组清空、记忆确认/敏感画像提案、画像状态/暂停/清空/水位/5 分区）
+- 对照说明：`docs/design-c/drafts/ai-novel-c端-助手与知识库-v2原型对照.md`（逐项状态→原型交互→对应真实实现截图、已知差异）；18 张原型截图 `docs/arc/captures/agent-harness-v2/proto-*.png`。
+- `docs/design-c/prototypes/ADJUSTMENTS.md` 末尾新增 2026-12-16 条目（覆盖规则、与真实实现截图的关系、已知偏差、未纳入状态）。
+- `client/frontend/scripts/design-vocab.mjs` strictGlobs 加入这两份原型；`node scripts/design-lint.mjs` → exit 0（严格扫描 32 文件，无违规；未新增豁免）。
+- 已勾：client-sync **1.2**、kb-memory **4.1**。任务总数更新为 runtime 40/40、client-sync 35/37、context 16/16、policy 21/21、kb-memory 22/22 → **134/136**。
+- 已知残留（非阻塞）：原型非 `design:check` parity 基线；部分状态（队列满、按 run 停止、审批 expired/cancelled、`/new` `/compact` 回执等）在对照 §1.3/§9 列为未纳入本轮原型；原型数据为本地模拟、dock 宽 426/286 与实现约 350 有偏差（ADJUSTMENTS 已登记）。
+- 仅剩 client-sync **4.1 / 5.3**（`useAssistantFieldFill.applyPatchVisible→saveFields` 仍被三个面板 AI 动作使用）。
