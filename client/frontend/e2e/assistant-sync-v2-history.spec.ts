@@ -373,4 +373,63 @@ test.describe("6.1 client-sync 历史会话浏览器 e2e（真实 API）", () =>
       }, { timeout: 20000 })
       .toBe(true);
   });
+
+  test("跨窗口 current 收敛：窗口 A continue_session 成功后，窗口 B 经 thread.current_session_changed 就地换 current 标记，无需刷新", async ({
+    page,
+  }) => {
+    const { bookId, oldSession, newSession } = await makeHistoryScenario("mwcur");
+    const followA = page.waitForRequest(
+      (req) => decodeURIComponent(req.url()).includes(`/threads/${THREAD}/follow`),
+      { timeout: 30000 },
+    );
+    await openWorkbench(page, bookId);
+    await followA;
+    const other = await page.context().newPage();
+    try {
+      const followB = other.waitForRequest(
+        (req) => decodeURIComponent(req.url()).includes(`/threads/${THREAD}/follow`),
+        { timeout: 30000 },
+      );
+      await openWorkbench(other, bookId);
+      await followB;
+      await openHistory(page, oldSession);
+      await openHistory(other, oldSession);
+      await expect(page.getByTestId(`aui2-history-current-mark-${newSession}`)).toBeVisible({
+        timeout: 15000,
+      });
+      await expect(
+        other.getByTestId(`aui2-history-current-mark-${newSession}`),
+      ).toBeVisible({ timeout: 15000 });
+      await other.evaluate(() => {
+        (window as unknown as { __vcsNoReload?: number }).__vcsNoReload = 42;
+      });
+
+      await page.getByTestId(`aui2-history-continue-${oldSession}`).click();
+      await expect(page.getByTestId("aui2-sync-submit-notice")).toContainText(
+        "已继续这段对话，并设为当前对话",
+        { timeout: 20000 },
+      );
+      await expect
+        .poll(async () => (await getSnapshot(bookId)).snapshot.current_session_id, {
+          timeout: 15000,
+        })
+        .toBe(oldSession);
+
+      // 窗口 B 没刷新：旧 current 标记消失、改标到 oldSession（scope 事件驱动）。
+      await expect(other.getByTestId(`aui2-history-current-mark-${oldSession}`)).toBeVisible({
+        timeout: 20000,
+      });
+      await expect(other.getByTestId(`aui2-history-current-mark-${newSession}`)).toHaveCount(0);
+      expect(
+        await other.evaluate(
+          () => (window as unknown as { __vcsNoReload?: number }).__vcsNoReload,
+        ),
+      ).toBe(42);
+      await expect(other.getByTestId(`aui2-history-state-${oldSession}`)).toHaveText(
+        "当前",
+      );
+    } finally {
+      await other.close();
+    }
+  });
 });

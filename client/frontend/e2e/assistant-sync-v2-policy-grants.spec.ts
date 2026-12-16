@@ -330,4 +330,56 @@ test.describe("policy 4.2 浏览器 e2e（隔离栈）", () => {
     ).toBe("confirm_each");
     await expect(page.getByTestId("aui2-auth-pill")).toContainText("自动执行·本书内");
   });
+
+  test("跨窗口 grants 收敛：窗口 A 经 UI 切 allow_book → 窗口 B 接受 grants.changed 就地更新，无需刷新", async ({
+    page,
+  }) => {
+    const bookId = await createBook(token, `e2e-v2-pol-mw-${Date.now()}`);
+    await submitInput(token, bookId, THREAD, "policy 跨窗口授权");
+    await clearQueue(token, bookId);
+    const followA = page.waitForRequest(
+      (req) => req.url().includes(`/threads/${THREAD}/follow`),
+      { timeout: 30000 },
+    );
+    await openWorkbench(page, bookId);
+    await followA;
+    const other = await page.context().newPage();
+    try {
+      const followB = other.waitForRequest(
+        (req) => req.url().includes(`/threads/${THREAD}/follow`),
+        { timeout: 30000 },
+      );
+      await openWorkbench(other, bookId);
+      await followB;
+      await expect(page.getByTestId("aui2-auth-pill")).toContainText("每写必确认", {
+        timeout: 20000,
+      });
+      await expect(other.getByTestId("aui2-auth-pill")).toContainText("每写必确认", {
+        timeout: 20000,
+      });
+      await other.evaluate(() => {
+        (window as unknown as { __vcsNoReload?: number }).__vcsNoReload = 42;
+      });
+
+      await switchAllowBookViaUi(page);
+      await expect(page.getByTestId("aui2-auth-pill")).toContainText(
+        "自动执行·本书内",
+      );
+      // 窗口 B 不点任何刷新/入口，纯靠 grants.changed scope 事件收敛。
+      await expect(other.getByTestId("aui2-auth-pill")).toContainText(
+        "自动执行·本书内",
+        { timeout: 20000 },
+      );
+      expect(
+        await other.evaluate(
+          () => (window as unknown as { __vcsNoReload?: number }).__vcsNoReload,
+        ),
+      ).toBe(42);
+      expect((await getSnapshot(token, bookId)).body.snapshot?.grants?.tier).toBe(
+        "allow_book",
+      );
+    } finally {
+      await other.close();
+    }
+  });
 });

@@ -708,4 +708,128 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
       await other.close();
     }
   });
+
+  test("只读历史里的 pending 授权卡 / 记忆确认卡：仍显示状态但无任何可操作按钮，输入区禁用", async ({
+    page,
+  }, testInfo) => {
+    const { bookId, sessionId: oldSession } = await createBookWithSession("rocard");
+    const created = await v2Command("new", { novel_id: bookId, thread_key: THREAD });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const snap = await getSnapshot(bookId);
+    expect(snap.snapshot.current_session_id).not.toBe(oldSession);
+    expect(snap.snapshot.current_session_id).toBeTruthy();
+
+    const sfx = randomUUID().slice(0, 8);
+    const approvalId = `ap-ro-${sfx}`;
+    const interactionId = `ix-ro-${sfx}`;
+    seedRows({
+      approvals: [
+        {
+          id: approvalId,
+          user_id: username,
+          novel_id: bookId,
+          thread_key: THREAD,
+          session_id: oldSession,
+          message_id: "m-ro-approval",
+          run_id: "run-ro",
+          tool_call_id: "call-ro",
+          tool_name: "update_setting",
+          preview_json: JSON.stringify({ field: "简介" }),
+          human_only: 0,
+          expires_at: "2099-01-01 00:00:00",
+          created_at: "2026-12-16 00:00:01",
+          decided_at: null,
+          decided_by: null,
+          tool_policy_hash: "tph-ro",
+          origin: "runtime",
+          legacy_status: null,
+          args_hash: "hash-ro",
+          args_json: JSON.stringify({ field: "简介", value: "只读历史里的待批内容" }),
+          preview_hash: "ph-ro",
+          status: "pending",
+          target_versions_json: JSON.stringify({ "chapter:1": 1 }),
+          binding_hash: "bind-ro",
+          supersedes_approval_id: null,
+          superseded_by_approval_id: null,
+          superseded_at: null,
+        },
+      ],
+      interactions: [
+        {
+          id: interactionId,
+          user_id: username,
+          novel_id: bookId,
+          session_id: oldSession,
+          kind: "writing_rule_confirm",
+          payload_json: JSON.stringify({
+            original_text: "只读历史里的写作规矩",
+            final_text: "只读历史里的写作规矩",
+            target: null,
+            validation: null,
+            edited_by: null,
+            edited_at: null,
+          }),
+          source_message_id: null,
+          source_run_id: null,
+          consent_kind: null,
+          consent_message_id: null,
+          target_key: `rule:${sfx}:ro`,
+          status: "pending",
+          created_at: "2026-12-16 00:00:02",
+          updated_at: "2026-12-16 00:00:02",
+          decided_at: null,
+          decided_by: null,
+          superseded_by_id: null,
+          revision: 1,
+        },
+      ],
+    });
+
+    await openWorkbench(page, bookId);
+    await page.getByTestId("aui2-history-open").click();
+    await expect(page.getByTestId(`aui2-history-item-${oldSession}`)).toBeVisible({
+      timeout: 15000,
+    });
+    await page.getByTestId(`aui2-history-view-${oldSession}`).click();
+    await expect(page.getByTestId("aui2-sync-readonly")).toHaveText(
+      "当前会话是只读历史，不能发送消息。",
+      { timeout: 15000 },
+    );
+    await expect(page.locator('textarea[data-sender-input="true"]').first()).toBeDisabled();
+
+    const approvalCard = page.locator(`[data-approval-id="${approvalId}"]`);
+    await expect(approvalCard).toBeVisible({ timeout: 20000 });
+    await expect(approvalCard.getByTestId("aui2-gate-status")).toHaveText("等待你确认");
+    await expect(approvalCard.getByTestId("aui2-gate-approve")).toHaveCount(0);
+    await expect(approvalCard.getByTestId("aui2-gate-deny")).toHaveCount(0);
+
+    const interactionCard = page.locator(`[data-interaction-id="${interactionId}"]`);
+    await expect(interactionCard).toBeVisible({ timeout: 20000 });
+    await expect(interactionCard.getByTestId("chat-interaction-status")).toHaveText(
+      "待确认",
+    );
+    await expect(interactionCard.getByTestId("chat-interaction-readonly")).toHaveText(
+      "只读 · 这张卡不可操作。",
+    );
+    for (const testId of [
+      "chat-interaction-confirm",
+      "chat-interaction-deny",
+      "chat-interaction-edit",
+      "chat-interaction-withdraw",
+    ]) {
+      await expect(interactionCard.getByTestId(testId)).toHaveCount(0);
+    }
+    await approvalCard.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(100);
+    await testInfo.attach("readonly-history-approval", {
+      body: await page.screenshot({ fullPage: false }),
+      contentType: "image/png",
+    });
+    await interactionCard.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(100);
+    await testInfo.attach("readonly-history-cards", {
+      body: await page.screenshot({ fullPage: false }),
+      contentType: "image/png",
+    });
+  });
 });

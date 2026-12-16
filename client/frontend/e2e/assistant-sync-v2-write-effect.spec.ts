@@ -587,6 +587,12 @@ test.describe("6.6 client-sync 写 effect 撤销浏览器 e2e（真实 API + DB 
       )
       .toBe(true);
 
+    const settingsReloaded = page.waitForResponse(
+      (resp) =>
+        resp.url().includes(`/api/novels/${bookId}/settings/genre`) &&
+        resp.request().method() === "GET",
+      { timeout: 30000 },
+    );
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.keyboard.press("Escape");
     if (!(await page.locator('[data-ai-field="promise_note"]').isVisible().catch(() => false))) {
@@ -595,6 +601,8 @@ test.describe("6.6 client-sync 写 effect 撤销浏览器 e2e（真实 API + DB 
     await expect(page.locator('[data-ai-field="promise_note"]')).toBeVisible({
       timeout: 20000,
     });
+    await settingsReloaded;
+    await page.waitForTimeout(200);
     expect(await page.locator('[data-ai-field="promise_note"]').inputValue()).toBe(
       originalValue,
     );
@@ -610,7 +618,32 @@ test.describe("6.6 client-sync 写 effect 撤销浏览器 e2e（真实 API + DB 
       body: await page.screenshot({ fullPage: false }),
       contentType: "image/png",
     });
+
+    // 6.6 撤销前保留本地草稿：reload 后再把设定字段改脏；点 undo 应先快照当前
+    // dirty 字段（label=卷纲 · summary），undo 成功后再出现“载入我的未保存草稿”。
+    const fieldAfterReload = page.locator('[data-ai-field="promise_note"]');
+    await fieldAfterReload.fill("撤销前的本地未保存草稿：仍要留着");
+    await fieldAfterReload.blur();
+    await expect(page.locator('[data-od-id="field-restore"]')).toBeVisible({
+      timeout: 10000,
+    });
+    await page.waitForTimeout(150);
     await page.getByTestId(`write-effect-undo-${effectId}`).click();
+
+    const undoDraft = page.getByTestId("draft-coverage-prompt");
+    await expect(undoDraft).toBeVisible({ timeout: 20000 });
+    await expect(undoDraft).toContainText(
+      "助手已更新「卷纲 · summary」。你没保存的草稿已在本页保留。",
+    );
+    await undoDraft.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(100);
+    await testInfo.attach("draft-preserved-before-undo", {
+      body: await page.screenshot({ fullPage: false }),
+      contentType: "image/png",
+    });
+    await page.locator('[data-testid^="draft-load-"]').first().click();
+    await expect(fieldAfterReload).toHaveValue("撤销前的本地未保存草稿：仍要留着");
+
     // 回执事件带 undoReceiptMessageId 时短文案为“已撤销”，否则是长文案
     // “已撤销助手这次更新”；两者都是已撤销终态，定时序不同不钉死长文案。
     await expect(page.getByTestId(`write-effect-undone-${effectId}`)).toContainText(
