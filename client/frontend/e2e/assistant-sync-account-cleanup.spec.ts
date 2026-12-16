@@ -6,12 +6,20 @@
  * 不用真实账号状态，不写任何真实 client 数据目录。
  */
 import { test, expect, type Page, type Route } from "@playwright/test";
+import fs from "node:fs";
+import path from "node:path";
 
 const ORIGIN = process.env.E2E_BASE_URL || "";
 const USER_ID = "e2e-deleted-user";
 const FIXED_PENDING = "正在清理本机助手数据……";
 const FIXED_FAILED = "清理还没有完成，助手数据可能仍有残留。请重试清理。";
 const FIXED_DONE = "账号已删除。助手对话、记忆、决策与画像已清理；作品仍保留在本机。";
+const CAPTURE_DIR = path.resolve(process.cwd(), "../../docs/arc/captures/agent-harness-v2");
+
+async function realShot(page: Page, name: string) {
+  fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(CAPTURE_DIR, `${name}.png`), fullPage: false });
+}
 
 type Phase = "pending" | "failed" | "done";
 
@@ -95,7 +103,7 @@ test.describe("6.5 账号清理浏览器 e2e（隔离 route 桩）", () => {
 
   test("pending 自动清理期间显示固定 pending 文案、未显示已清理；服务端 done 后才显示成功页", async ({
     page,
-  }) => {
+  }, testInfo) => {
     const phaseRef: { phase: Phase } = { phase: "pending" };
     const calls: string[] = [];
     // 慢 600ms 的 cleanup，让浏览器能真实观察 pending 阶段。
@@ -106,6 +114,11 @@ test.describe("6.5 账号清理浏览器 e2e（隔离 route 桩）", () => {
 
     await page.goto(`${ORIGIN}/#/novels`, { waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("account-cleanup-pending")).toBeVisible({ timeout: 10000 });
+    await realShot(page, "real-1.2-account-cleanup-pending");
+    await testInfo.attach("real-account-cleanup-pending", {
+      body: fs.readFileSync(path.join(CAPTURE_DIR, "real-1.2-account-cleanup-pending.png")),
+      contentType: "image/png",
+    });
     expect(await page.getByTestId("account-cleanup-pending").innerText()).toBe(FIXED_PENDING);
     expect(await page.getByTestId("account-cleanup-page").innerText()).not.toContain("已清理");
 

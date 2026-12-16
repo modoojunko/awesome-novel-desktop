@@ -182,3 +182,15 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
 - 已勾：client-sync **1.2**、kb-memory **4.1**。任务总数更新为 runtime 40/40、client-sync 35/37、context 16/16、policy 21/21、kb-memory 22/22 → **134/136**。
 - 已知残留（非阻塞）：原型非 `design:check` parity 基线；部分状态（队列满、按 run 停止、审批 expired/cancelled、`/new` `/compact` 回执等）在对照 §1.3/§9 列为未纳入本轮原型；原型数据为本地模拟、dock 宽 426/286 与实现约 350 有偏差（ADJUSTMENTS 已登记）。
 - 仅剩 client-sync **4.1 / 5.3**（`useAssistantFieldFill.applyPatchVisible→saveFields` 仍被三个面板 AI 动作使用）。
+
+## 14. 原型以真实实现为准（替代自包含 HTML 原型）
+
+- 用户评审指出：上一轮两份自包含 HTML 原型（`docs/design-c/prototypes/ai-novel-c端-写作助手对话-原型.html`、`ai-novel-c端-知识库记忆-原型.html`）是另画壳的设计稿，且不能以 docs HTML 原型为准——**以实际代码设计和布局为准**。
+- 已撤回：上述两份 HTML、`docs/design-c/drafts/ai-novel-c端-助手与知识库-v2原型对照.md`、18 张 `proto-*.png` 删除；`design-vocab.mjs` strictGlobs 恢复为原 30 文件；`ADJUSTMENTS.md` 追加撤回说明（保留历史条目）。
+- 新证据（真实运行界面，真实 vite + 真实组件 + 真实 `design/*.css`，由 e2e 驱动种子状态并截图）：
+  - `docs/design-c/drafts/ai-novel-c端-助手与知识库-v2真实状态图集.md`：1.2 / kb 4.1 每状态 → 真实截图 → 组件/源码/样式 → e2e 用例；含未采集（仅单测）状态说明。
+  - `docs/arc/captures/agent-harness-v2/real-1.2-*.png`（36 张）与 `real-kb-*.png`（10 张）；既有 13 张 `4.*` 真实截图保留。
+  - 覆盖：队列四态+暂停/继续一条/全部继续/队列满/编辑/移除/暂停期新提交/并发排队；审批 superseded 旧卡只读+新卡追加；记忆确认六态（pending/approved/denied/expired/superseded/withdrawn）与修改后确认、敏感画像提案与只读历史卡；计划卡终态「已中断」+重新发起只预填并聚焦；历史分页/当前标记/只读/线程忙拒绝/清空确认；覆盖提示两动作分离+刷新后回执+撤销冲突+undo 成功；账号清理 pending 与普通登录过期；KB 书级同步差异/冲突三选一/应用回执、写作记忆停用/恢复/清空、画像暂停/恢复/清空/水位。
+  - e2e：8 个既有 spec 仅加截图调用/夹具与少量状态用例，新增 `e2e/login-expiry-notice.spec.ts`；隔离栈：`55 passed`（assistant-sync 系列 + account-cleanup + ui-evidence + login-expiry）。
+  - 未采集（图集 §4 明确列出）：计划卡其它终态（仅单测）、审批 expired/cancelled、source_removed 有真实条目、画像弹窗敏感提案终态在 modal 内单采、写作记忆删除确认/画像保存成功。
+- 验证：`node scripts/design-lint.mjs` exit 0（严格扫描 30 文件）。产品源码未改（仅 e2e 截图调用）。

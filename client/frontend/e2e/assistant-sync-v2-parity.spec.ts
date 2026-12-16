@@ -27,6 +27,8 @@ const CONTAINER = process.env.E2E_CLIENT_CONTAINER || "vcs-e2e-client-backend";
 const PASSWORD = "TestPass789!";
 const THREAD = "vol";
 
+const CAPTURE_DIR = path.resolve(process.cwd(), "../../docs/arc/captures/agent-harness-v2");
+
 let token = "";
 let username = "";
 let originalConfig = "";
@@ -373,6 +375,110 @@ test.describe("5.2 parity 补缺（隔离栈浏览器 e2e）", () => {
     await expect(page.getByTestId("chat-plan")).toContainText("起草正文");
   });
 
+  test("计划卡终态「已中断」+ 重新发起只预填并聚焦输入框、不自动发送", async ({ page }) => {
+    const { bookId } = await makeBookWithMessage("plan-terminal", "计划终态前置消息");
+    await serveMutatedSnapshot(page, bookId, (snapshot) => {
+      const template = snapshot.messages[0] ?? {
+        created_at: "2026-12-16T00:00:00",
+        updated_at: "2026-12-16T00:00:00",
+      };
+      const base = {
+        ...template,
+        run_id: "run-plan-term",
+        attempt_id: "att-plan-term",
+        tool_call_id: null,
+        created_at: "2026-12-16T02:00:00",
+        updated_at: "2026-12-16T02:00:00",
+      };
+      snapshot.messages = [
+        ...snapshot.messages,
+        {
+          ...base,
+          id: "m-plan-terminal",
+          seq: 10,
+          role: "assistant",
+          kind: "text",
+          content: "这一轮没有完成。",
+          status: "interrupted",
+          payload: {},
+        },
+      ];
+      snapshot.artifacts = [
+        ...(snapshot.artifacts ?? []),
+        {
+          id: "plan-terminal-1",
+          session_id: snapshot.current_session_id,
+          run_id: "run-plan-term",
+          message_id: null,
+          kind: "plan_snapshot",
+          payload: {
+            plan: {
+              id: "plan-terminal-1",
+              note: "按顺序做",
+              items: [
+                { id: "p1", title: "核对设定", status: "done" },
+                { id: "p2", title: "起草正文", status: "active" },
+                { id: "p3", title: "复核口吻", status: "pending" },
+              ],
+            },
+          },
+          target_key: "plan-terminal-1",
+          target_version: null,
+          status: "read_only",
+          adopted_at: null,
+          created_at: "2026-12-16T02:00:00",
+          origin: "runtime",
+        },
+      ];
+    });
+    await openWorkbench(page, bookId);
+    const plan = page.getByTestId("chat-plan");
+    await expect(plan).toBeVisible({ timeout: 25000 });
+    await expect(plan.getByTestId("chat-plan-badge")).toHaveText("已中断");
+    await expect(plan).toContainText("还有 2 件没做");
+    await expect(plan.getByTestId("chat-plan-terminal-note")).toHaveText(
+      "应用重新打开，这一轮没有完成。未完成项不会自动继续。",
+    );
+    await expect(plan.getByTestId("chat-plan-restart-btn")).toHaveText("重新发起");
+    await expect(plan.getByTestId("chat-plan-restart-hint")).toHaveText(
+      "会新建一轮，不会从断点继续，也不会自动执行。发送前可以修改计划。",
+    );
+    const composer = page.locator('textarea[data-sender-input="true"]').first();
+    await expect(composer).toHaveValue("");
+    const commandsBefore: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() !== "GET" && req.url().includes("/api/assistant/v2/commands")) {
+        commandsBefore.push(req.url());
+      }
+    });
+    fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await plan.evaluate((el) =>
+      el.scrollIntoView({ block: "center", behavior: "instant" as ScrollBehavior }),
+    );
+    await page.waitForTimeout(300);
+    await page.screenshot({
+      path: path.join(CAPTURE_DIR, "real-1.2-plan-terminal.png"),
+      fullPage: false,
+    });
+
+    await plan.getByTestId("chat-plan-restart-btn").click();
+    const expectedPrefill =
+      "请重新发起这个计划。\n先检查当前进度，不要重复已完成内容。\n还有 2 件没做：起草正文、复核口吻";
+    await expect(composer).toHaveValue(expectedPrefill);
+    await expect(composer).toBeFocused();
+    await expect(composer).toBeEditable();
+    // 只是可编辑预填：没有发任何命令，仍可改写。
+    expect(commandsBefore).toEqual([]);
+    await composer.fill(`${expectedPrefill}\n先只写前两章。`);
+    await expect(composer).toHaveValue(/先只写前两章。/);
+    await page.waitForTimeout(250);
+    await page.screenshot({
+      path: path.join(CAPTURE_DIR, "real-1.2-plan-restart-prefill.png"),
+      fullPage: false,
+    });
+  });
+
   test("chip 一次性 tool_hint：点设定页 chip 的 submit_input 带 tool/args，下一条普通提交不带", async ({
     page,
   }) => {
@@ -633,6 +739,15 @@ test.describe("5.2 parity 补缺（隔离栈浏览器 e2e）", () => {
     const more = page.getByTestId("aui2-history-load-more");
     await expect(more).toBeVisible({ timeout: 15000 });
     await expect.poll(() => items.count(), { timeout: 15000 }).toBe(20);
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await more.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+    await page.screenshot({
+      path: path.join(CAPTURE_DIR, "real-1.2-history-pagination.png"),
+      fullPage: false,
+    });
+    await page.setViewportSize({ width: 1280, height: 720 });
     await more.click();
     await expect.poll(() => items.count(), { timeout: 15000 }).toBe(
       history.sessions.length,

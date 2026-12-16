@@ -5,7 +5,7 @@
  * - 写入后又被后续编辑（版本变化）时，撤销给出固定冲突文案、不覆盖当前内容
  * - 已撤销 effect 不可再撤销（卡片终态）
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -20,6 +20,22 @@ const CONFIG_PATH = CLIENT_DATA ? path.join(CLIENT_DATA, "config.json") : "";
 const CONTAINER = process.env.E2E_CLIENT_CONTAINER || "vcs-e2e-client-backend";
 const PASSWORD = "TestPass789!";
 const THREAD = "vol";
+const CAPTURE_DIR = path.resolve(process.cwd(), "../../docs/arc/captures/agent-harness-v2");
+
+async function realShot(page: Page, name: string, scrollTo?: Locator) {
+  // 评审截图用高视口：让中间提示区与右栏回执同时入镜，截完恢复。
+  const previous = page.viewportSize();
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  if (scrollTo) {
+    await scrollTo.evaluate((el) =>
+      el.scrollIntoView({ block: "center", behavior: "instant" as ScrollBehavior }),
+    );
+  }
+  await page.waitForTimeout(300);
+  fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(CAPTURE_DIR, `${name}.png`), fullPage: false });
+  if (previous) await page.setViewportSize(previous);
+}
 
 let token = "";
 let username = "";
@@ -375,6 +391,11 @@ test.describe("6.6 client-sync 写 effect 撤销浏览器 e2e（真实 API + DB 
       { timeout: 20000 },
     );
     await expect(page.getByTestId(`write-effect-undo-${effectId}`)).toHaveCount(0);
+    await realShot(
+      page,
+      "real-1.2-write-effect-undone",
+      page.getByTestId(`write-effect-undone-${effectId}`),
+    );
 
     const after = (await (
       await fetch(`${ORIGIN}/api/novels/${bookId}/volumes`, { headers: authHeaders(token) })
@@ -435,6 +456,11 @@ test.describe("6.6 client-sync 写 effect 撤销浏览器 e2e（真实 API + DB 
     );
     await expect(page.getByTestId(`write-effect-reload-${effectId}`)).toBeVisible();
     await expect(page.getByTestId(`write-effect-undone-${effectId}`)).toHaveCount(0);
+    await realShot(
+      page,
+      "real-1.2-write-effect-conflict",
+      page.getByTestId(`write-effect-error-${effectId}`),
+    );
 
     const after = (await (
       await fetch(`${ORIGIN}/api/novels/${bookId}/volumes`, { headers: authHeaders(token) })
@@ -545,6 +571,13 @@ test.describe("6.6 client-sync 写 effect 撤销浏览器 e2e（真实 API + DB 
       prompt.getByRole("button", { name: "撤销助手这次更新" }),
     ).toHaveCount(0);
     await expect(effectCard.getByTestId(`write-effect-undo-${effectId}`)).toBeVisible();
+    // 两动作分离取证：先截当前 720 视口下中间表单的覆盖提示（含载入草稿入口），
+    // 再拉高视口把右栏滚动到写入回执卡，截独立入口「撤销助手这次更新」。
+    await page.screenshot({
+      path: path.join(CAPTURE_DIR, "real-1.2-draft-coverage.png"),
+      fullPage: false,
+    });
+    await realShot(page, "real-1.2-draft-receipt", effectCard);
     await testInfo.attach("draft-coverage-two-actions", {
       body: await page.screenshot({ fullPage: false }),
       contentType: "image/png",
@@ -612,8 +645,11 @@ test.describe("6.6 client-sync 写 effect 撤销浏览器 e2e（真实 API + DB 
     await expect(page.getByTestId(`write-effect-${effectId}`)).toBeVisible({
       timeout: 20000,
     });
-    await page.getByTestId(`write-effect-undo-${effectId}`).scrollIntoViewIfNeeded();
-    await page.waitForTimeout(150);
+    await realShot(
+      page,
+      "real-1.2-receipt-after-reload",
+      page.getByTestId(`write-effect-undo-${effectId}`),
+    );
     await testInfo.attach("after-reload-draft-lost-receipt-still-undoable", {
       body: await page.screenshot({ fullPage: false }),
       contentType: "image/png",
@@ -635,8 +671,7 @@ test.describe("6.6 client-sync 写 effect 撤销浏览器 e2e（真实 API + DB 
     await expect(undoDraft).toContainText(
       "助手已更新「卷纲 · summary」。你没保存的草稿已在本页保留。",
     );
-    await undoDraft.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(100);
+    await realShot(page, "real-1.2-draft-preserved-before-undo", undoDraft);
     await testInfo.attach("draft-preserved-before-undo", {
       body: await page.screenshot({ fullPage: false }),
       contentType: "image/png",

@@ -4,7 +4,7 @@
  * - 全部继续：所有 paused 项转 queued 并自动开始排空（不再有 paused/held 项）
  * - 按钮可用性来自服务端快照（有活跃 run 时禁用）
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -19,6 +19,20 @@ const CONFIG_PATH = CLIENT_DATA ? path.join(CLIENT_DATA, "config.json") : "";
 const CONTAINER = process.env.E2E_CLIENT_CONTAINER || "vcs-e2e-client-backend";
 const PASSWORD = "TestPass789!";
 const THREAD = "vol";
+const CAPTURE_DIR = path.resolve(process.cwd(), "../../docs/arc/captures/agent-harness-v2");
+
+async function realShot(page: Page, name: string, scrollTo?: Locator) {
+  // 评审截图用高视口：让右栏队列/回执的完整卡面入镜，截完恢复，不影响后续交互。
+  const previous = page.viewportSize();
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  if (scrollTo) {
+    await scrollTo.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  }
+  await page.waitForTimeout(200);
+  fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(CAPTURE_DIR, `${name}.png`), fullPage: false });
+  if (previous) await page.setViewportSize(previous);
+}
 
 let token = "";
 let username = "";
@@ -255,6 +269,7 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
     await expect(queue).toHaveAttribute("data-queue-state", "paused", { timeout: 20000 });
     await expect(page.getByTestId("aui2-queue-continue-one")).toHaveText("继续这一条");
     await expect(page.getByTestId("aui2-queue-continue-all")).toHaveText("全部继续（2 条）");
+    await realShot(page, "real-1.2-queue-paused", page.getByTestId("aui2-queue"));
     // 键盘可达：focus 继续按钮，Enter 激活（native button）。
     const continueOne = page.getByTestId("aui2-queue-continue-one");
     expect(await continueOne.evaluate((el) => el.tagName)).toBe("BUTTON");
@@ -281,6 +296,7 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
     // 有活跃 run：两个继续按钮都禁用（只看服务端快照）。
     await expect(page.getByTestId("aui2-queue-continue-one")).toBeDisabled({ timeout: 20000 });
     await expect(page.getByTestId("aui2-queue-continue-all")).toBeDisabled();
+    await realShot(page, "real-1.2-queue-continue-one", page.getByTestId("aui2-queue"));
   });
 
   test("全部继续：paused 全部释放为 queued 并开启排空，不再有 paused/held 项", async ({
@@ -317,6 +333,7 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
     await expect(page.getByTestId("aui2-queue-continue-all")).toHaveCount(0, {
       timeout: 20000,
     });
+    await realShot(page, "real-1.2-queue-continue-all", page.getByTestId("aui2-queue"));
   });
 
   test("held_after_restart / held_after_logout：刷新后仍在、固定文案、不自动继续", async ({
@@ -361,6 +378,8 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
       const snap = await getSnapshot(bookId);
       expect(snap.snapshot.queue.pending_count).toBe(2);
       expect(snap.snapshot.active_run).toBeNull();
+      await page.getByTestId("aui2-queue").scrollIntoViewIfNeeded();
+      await realShot(page, `real-1.2-queue-${item.state.replace(/_/g, "-")}`);
     }
   });
 
@@ -400,6 +419,7 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
     );
     expect(after.snapshot.active_run).toBeNull();
     expect(added).toBeTruthy();
+    await realShot(page, "real-1.2-queue-paused-new-submit", page.getByTestId("aui2-queue"));
   });
 
   test("队列满 10 条：主输入框发送失败固定文案、保留原文、无幽灵消息", async ({ page }) => {
@@ -440,6 +460,7 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
     const after = await getSnapshot(bookId);
     expect(after.snapshot.queue.pending_count).toBe(10);
     expect(after.snapshot.queue.items.some((item) => item.id)).toBe(true);
+    await realShot(page, "real-1.2-queue-full", page.getByTestId("aui2-queue"));
   });
 
   test("同一 continue_one command id 重复提交：第二次是幂等重放，不会重复放行/重复起 run", async ({
@@ -585,6 +606,11 @@ test.describe("6.1 client-sync 队列暂停/继续浏览器 e2e（真实 API + D
     await openWorkbench(page, bookId);
     await follow;
     await expect(page.getByTestId("aui2-queue")).toBeVisible({ timeout: 20000 });
+    await expect(page.getByTestId("aui2-queue-summary")).toHaveText(
+      "当前并发名额已满，已排队，有空位后自动开始。",
+      { timeout: 20000 },
+    );
+    await realShot(page, "real-1.2-queue-queued-concurrency", page.getByTestId("aui2-queue"));
 
     // 以 worker 的收口入口完成占用 run：completed 应自动调度 vol 的排队项。
     completeRunViaQueueService(occupyingRunId);

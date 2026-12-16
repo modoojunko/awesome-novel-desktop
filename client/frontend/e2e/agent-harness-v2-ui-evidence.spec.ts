@@ -649,9 +649,116 @@ test.describe("写作助手 Harness v2 · UI 取证截图（隔离栈）", () =>
         pending_proposal_count: 1,
       },
     };
-    await page.route("**/api/novels/*/assistant/memory", (route) =>
-      route.fulfill({ json: memoryFixture }),
-    );
+    // 可交互的写作记忆夹具：ACTION 请求会就地改夹具并返回，随后面板重拉 GET 读到新状态。
+    const mf: any = memoryFixture;
+    const forBodyGroup: any = mf.groups[0];
+    const chatGroup: any = mf.groups[1];
+    const notesSub: any = chatGroup.subgroups[0];
+    const decisionsSub: any = chatGroup.subgroups[1];
+    const inactiveGroup: any = mf.inactive;
+    forBodyGroup.items = forBodyGroup.items as any[];
+    inactiveGroup.items = inactiveGroup.items as any[];
+    const recountMemory = () => {
+      forBodyGroup.count = forBodyGroup.items.length;
+      chatGroup.count = notesSub.items.length + decisionsSub.items.length;
+      notesSub.count = notesSub.items.length;
+      decisionsSub.count = decisionsSub.items.length;
+      inactiveGroup.count = inactiveGroup.items.length;
+      mf.counts = {
+        for_body: forBodyGroup.items.length,
+        notes: notesSub.items.length,
+        decisions: decisionsSub.items.length,
+        inactive: inactiveGroup.items.length,
+      };
+    };
+    const findMemoryItem = (id: string) => {
+      const lists: any[][] = [
+        forBodyGroup.items,
+        notesSub.items,
+        decisionsSub.items,
+        inactiveGroup.items,
+      ];
+      for (const list of lists) {
+        const idx = list.findIndex((it: any) => it.id === id);
+        if (idx >= 0) return { list, idx, item: list[idx] };
+      }
+      return null;
+    };
+    await page.route(/\/api\/novels\/[^/]+\/assistant\/memory(?:\/.*)?(?:\?.*)?$/, async (route) => {
+      const req = route.request();
+      const method = req.method();
+      const tail = new URL(req.url()).pathname.split("/assistant/memory")[1] ?? "";
+      if (method === "GET") return route.fulfill({ json: memoryFixture });
+      if (method === "POST" && tail.endsWith("/disable")) {
+        const id = decodeURIComponent(tail.split("/")[1] ?? "");
+        const found = findMemoryItem(id);
+        if (found) {
+          const [item] = found.list.splice(found.idx, 1);
+          Object.assign(item, {
+            status: "disabled",
+            status_label: "停用",
+            effective: false,
+            disabled: true,
+            cleared: false,
+            disabled_at: "2026-12-16T00:00:00",
+            actions: ["enable", "delete"],
+          });
+          inactiveGroup.items.push(item);
+          recountMemory();
+        }
+        return route.fulfill({ json: { ok: true, id, disabled: true } });
+      }
+      if (method === "POST" && tail.endsWith("/enable")) {
+        const id = decodeURIComponent(tail.split("/")[1] ?? "");
+        const found = findMemoryItem(id);
+        if (found) {
+          const [item] = found.list.splice(found.idx, 1);
+          Object.assign(item, {
+            status: "active",
+            status_label: "有效",
+            effective: true,
+            disabled: false,
+            cleared: false,
+            disabled_at: null,
+            actions: ["disable", "delete"],
+          });
+          (item.kind === "writing_rule" ? forBodyGroup.items : notesSub.items).push(item);
+          recountMemory();
+        }
+        return route.fulfill({ json: { ok: true, id, disabled: false } });
+      }
+      if (method === "DELETE" && tail.length > 1) {
+        const id = decodeURIComponent(tail.split("/")[1] ?? "");
+        const found = findMemoryItem(id);
+        if (found) {
+          found.list.splice(found.idx, 1);
+          recountMemory();
+        }
+        return route.fulfill({ json: { ok: true, id, deleted: true } });
+      }
+      if (method === "POST" && tail === "/clear") {
+        const group = String(JSON.parse(req.postData() ?? "{}").group ?? "");
+        const target = group === "clear_notes" ? notesSub : forBodyGroup;
+        for (;;) {
+          const item = target.items.shift();
+          if (!item) break;
+          Object.assign(item, {
+            status: "cleared",
+            status_label: "已清除",
+            effective: false,
+            disabled: false,
+            cleared: true,
+            disabled_at: null,
+            cleared_at: "2026-12-16T00:00:00",
+            actions: ["delete"],
+          });
+          inactiveGroup.items.push(item);
+        }
+        recountMemory();
+        return route.fulfill({ json: { ok: true, group } });
+      }
+      return route.fulfill({ status: 404, json: { detail: "unexpected memory mock path" } });
+    });
     const syncPreview = {
       novel_id: bookId,
       include_baseline: false,
@@ -766,6 +873,32 @@ test.describe("写作助手 Harness v2 · UI 取证截图（隔离栈）", () =>
     await page.route("**/api/kb/book-scope/sync-preview*", (route) =>
       route.fulfill({ json: { data: syncPreview } }),
     );
+    // 书级同步「应用所选」回执：按真实 decisions 计数返回一条固定回执（不改库）。
+    await page.route("**/api/kb/book-scope/sync-apply*", async (route) => {
+      const body = JSON.parse(route.request().postData() ?? "{}") as {
+        decisions?: Array<{ action?: string }>;
+      };
+      const decisions = body.decisions ?? [];
+      const kept = decisions.filter((d) => d.action === "keep_local").length;
+      const saved = decisions.filter((d) => d.action === "save_as_new").length;
+      const synced = decisions.filter(
+        (d) => d.action !== "keep_local" && d.action !== "save_as_new",
+      ).length;
+      return route.fulfill({
+        json: {
+          data: {
+            novel_id: bookId,
+            synced,
+            kept_local: kept,
+            saved_as_new: saved,
+            skipped: 0,
+            message: `已同步 ${synced} 条；保留本地 ${kept} 条；另存 ${saved} 条`,
+            saved_as_new_names: saved ? ["条目：本地已改（另存）"] : [],
+            results: [],
+          },
+        },
+      });
+    });
 
     await page.goto(`${ORIGIN}/#/novel/${bookId}`, { waitUntil: "domcontentloaded" });
     await page.keyboard.press("Escape");
@@ -781,6 +914,42 @@ test.describe("写作助手 Harness v2 · UI 取证截图（隔离栈）", () =>
     await page.waitForTimeout(500);
     await capture(page, testInfo, "4.1-writing-memory-panel");
 
+    // ── 写作记忆管理：停用 → 恢复 → 按组清空（内联确认 → 终态） ──
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await page.getByTestId("writing-memory-disable-w1").click();
+    await expect(page.getByTestId("writing-memory-notice")).toHaveText(
+      "已停用这条记忆；后续生成不再使用。",
+      { timeout: 10000 },
+    );
+    await expect(page.getByTestId("writing-memory-item-status-w1")).toHaveText("当前：停用");
+    await capture(page, testInfo, "real-kb-memory-disabled");
+
+    await page.getByTestId("writing-memory-enable-w1").click();
+    await expect(page.getByTestId("writing-memory-notice")).toHaveText(
+      "已恢复这条记忆。",
+      { timeout: 10000 },
+    );
+    await expect(page.getByTestId("writing-memory-item-status-w1")).toHaveText("当前：有效");
+    await capture(page, testInfo, "real-kb-memory-restored");
+
+    await page.getByTestId("writing-memory-clear-clear_writing_rules").click();
+    await expect(page.getByTestId("writing-memory-confirm-clear-clear_writing_rules")).toBeVisible();
+    await expect(
+      page.getByTestId("writing-memory-confirm-clear-clear_writing_rules"),
+    ).toContainText("只清空「用于正文」的写作规矩");
+    await capture(page, testInfo, "real-kb-memory-clear-confirm");
+
+    await page
+      .getByTestId("writing-memory-confirm-clear-yes-clear_writing_rules")
+      .click();
+    await expect(page.getByTestId("writing-memory-notice")).toHaveText(
+      "已清空用于正文的写作规矩。",
+      { timeout: 10000 },
+    );
+    await expect(page.getByTestId("writing-memory-item-status-w1")).toHaveText("当前：已清除");
+    await capture(page, testInfo, "real-kb-memory-cleared");
+    await page.setViewportSize({ width: 1280, height: 720 });
+
     await page.getByTestId("settings-nav-book-scope").click();
     await expect(page.getByTestId("book-scope-sync-panel")).toBeVisible({
       timeout: 10000,
@@ -790,6 +959,32 @@ test.describe("写作助手 Harness v2 · UI 取证截图（隔离栈）", () =>
     );
     await page.waitForTimeout(500);
     await capture(page, testInfo, "4.1-book-scope-sync-panel");
+
+    // ── 书级知识：展开冲突组/隐藏组 → 逐条选择冲突处理 + 非冲突勾选 → 应用所选回执 ──
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await page.getByTestId("book-sync-group-conflict").click();
+    await page.getByTestId("book-sync-group-hidden").click();
+    await page.getByTestId("book-sync-group-updated").click();
+    await expect(page.getByTestId("book-sync-group-body-conflict")).toBeVisible();
+    await expect(page.getByTestId("book-sync-group-body-hidden")).toBeVisible();
+    await page.getByTestId("book-sync-conflict-c1-keep_local").check();
+    await page.getByTestId("book-sync-select-u1").check();
+    await page.getByTestId("book-sync-select-h1").check();
+    await expect(page.getByTestId("book-scope-selected-count")).toContainText("已选 3 条");
+    await capture(page, testInfo, "real-kb-sync-conflict-select");
+    await page.getByTestId("book-sync-group-body-conflict").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    await capture(page, testInfo, "real-kb-sync-conflict-choice");
+
+    await page.getByTestId("book-scope-sync-apply").click();
+    await expect(page.getByTestId("book-scope-sync-result")).toContainText(
+      "已同步 2 条；保留本地 1 条；另存 0 条",
+      { timeout: 10000 },
+    );
+    await page.getByTestId("book-scope-sync-result").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(400);
+    await capture(page, testInfo, "real-kb-sync-apply-receipt");
+    await page.setViewportSize({ width: 1280, height: 720 });
   });
 
   test("4.1 作家画像弹窗：状态/暂停/清空/pending 敏感提案", async ({
@@ -833,6 +1028,22 @@ test.describe("写作助手 Harness v2 · UI 取证截图（隔离栈）", () =>
       }
       return route.fulfill({ json: { ok: true } });
     });
+    // 画像暂停/清空：就地改夹具并让随后重拉的 management 读到新状态（不改库）。
+    await page.route("**/api/novels/*/assistant/profile/pause", (route) => {
+      const body = JSON.parse(route.request().postData() ?? "{}") as { paused?: boolean };
+      management.paused = Boolean(body.paused);
+      if (!management.cleared) management.status = management.paused ? "paused" : "active";
+      return route.fulfill({ json: { ok: true } });
+    });
+    await page.route("**/api/novels/*/assistant/profile/clear", (route) => {
+      management.sections = {};
+      management.cleared = true;
+      management.has_content = false;
+      management.paused = false;
+      management.status = "cleared";
+      management.cleared_at = "2026-12-16 18:00:00";
+      return route.fulfill({ json: { ok: true } });
+    });
 
     await page.goto(`${ORIGIN}/#/novel/${bookId}`, { waitUntil: "domcontentloaded" });
     await page.keyboard.press("Escape");
@@ -852,5 +1063,38 @@ test.describe("写作助手 Harness v2 · UI 取证截图（隔离栈）", () =>
     });
     await page.waitForTimeout(250);
     await capture(page, testInfo, "4.1-writer-profile-proposal");
+
+    // ── 真实画像交互：暂停学习 → 恢复 → 一键清空（状态/水位/提示） ──
+    await page.getByRole("button", { name: "暂停画像学习" }).click();
+    await expect(page.getByTestId("profile-paused-state")).toHaveText("学习已暂停", {
+      timeout: 10000,
+    });
+    await expect(page.getByTestId("profile-notice")).toHaveText(
+      "画像学习已暂停（已有内容保留）。",
+    );
+    await page.locator(".modal .mcard").evaluate((el) => { el.scrollTop = 0; });
+    await page.waitForTimeout(200);
+    await capture(page, testInfo, "real-kb-profile-paused");
+
+    await page.getByRole("button", { name: "恢复画像学习" }).click();
+    await expect(page.getByTestId("profile-paused-state")).toHaveText("学习开启", {
+      timeout: 10000,
+    });
+    await expect(page.getByTestId("profile-notice")).toHaveText("画像学习已恢复。");
+    await page.locator(".modal .mcard").evaluate((el) => { el.scrollTop = 0; });
+    await page.waitForTimeout(200);
+    await capture(page, testInfo, "real-kb-profile-resumed");
+
+    await page.getByRole("button", { name: "一键清空" }).click();
+    await expect(page.getByTestId("profile-status")).toHaveText("画像状态：已清空", {
+      timeout: 10000,
+    });
+    await expect(page.getByTestId("profile-cleared-at")).toContainText(
+      "清除水位：2026-12-16 18:00:00",
+    );
+    await expect(page.getByTestId("profile-notice")).toHaveText("画像已清空。");
+    await page.locator(".modal .mcard").evaluate((el) => { el.scrollTop = 0; });
+    await page.waitForTimeout(200);
+    await capture(page, testInfo, "real-kb-profile-cleared");
   });
 });

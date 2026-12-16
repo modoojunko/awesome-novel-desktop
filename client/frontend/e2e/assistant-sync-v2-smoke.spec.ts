@@ -11,7 +11,7 @@
  *   2) 打开写作台时浏览器真的请求 /api/assistant/v2（snapshot、follow），不是旧路径；
  *   3) 真实后端的 v2 队列项在 Aui2Dock 可见，输入区存在。
  */
-import { test, expect } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,6 +24,18 @@ const CLIENT_DATA = process.env.E2E_CLIENT_DATA || "";
 const CONFIG_PATH = CLIENT_DATA ? path.join(CLIENT_DATA, "config.json") : "";
 const PASSWORD = "TestPass789!";
 const SMOKE_TEXT = "v2 smoke: 队列里应该能看到这条消息";
+const CAPTURE_DIR = path.resolve(process.cwd(), "../../docs/arc/captures/agent-harness-v2");
+
+async function realShot(page: Page, name: string, scrollTo?: Locator) {
+  // 评审截图用高视口：让右栏队列编辑态/回执完整入镜，截完恢复，不影响后续交互。
+  const previous = page.viewportSize();
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  if (scrollTo) await scrollTo.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.waitForTimeout(200);
+  fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(CAPTURE_DIR, `${name}.png`), fullPage: false });
+  if (previous) await page.setViewportSize(previous);
+}
 
 const authHeaders = (token: string) => ({
   Authorization: `Bearer ${token}`,
@@ -218,6 +230,7 @@ test.describe("assistant sync v2 浏览器 smoke（隔离栈）", () => {
     await expect(textarea).toBeVisible();
     await expect(textarea).toBeFocused();
     await textarea.fill("v2 smoke: 键盘保存后的队列文本");
+    await realShot(page, "real-1.2-queue-edit", textarea);
 
     // 组合输入中的 Ctrl+Enter 是候选确认键，不应触发保存。
     await textarea.evaluate((el) => {
@@ -245,6 +258,7 @@ test.describe("assistant sync v2 浏览器 smoke（隔离栈）", () => {
       "status",
     );
     await expect(queue).toContainText("v2 smoke: 键盘保存后的队列文本");
+    await realShot(page, "real-1.2-queue-edited", page.getByTestId("aui2-queue-notice"));
 
     // 服务端 durable 快照同样已经是编辑后的文本。
     const snap = await (
@@ -283,6 +297,7 @@ test.describe("assistant sync v2 浏览器 smoke（隔离栈）", () => {
         return items.some((item) => item.id === inboxId);
       })
       .toBe(false);
+    await realShot(page, "real-1.2-queue-removed");
   });
 
   test("6.2 多窗口：另一窗口提交的新队列项经 v2 follow/scope 自动出现在两个已打开的写作台", async ({

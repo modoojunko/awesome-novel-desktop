@@ -6,7 +6,7 @@
  * DB seed 只在 E2E_CLIENT_CONTAINER（隔离 vcs-e2e-client-backend）内执行，
  * 用唯一 id、唯一 book/session，不触碰真实数据。
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -21,6 +21,22 @@ const CONFIG_PATH = CLIENT_DATA ? path.join(CLIENT_DATA, "config.json") : "";
 const CONTAINER = process.env.E2E_CLIENT_CONTAINER || "vcs-e2e-client-backend";
 const PASSWORD = "TestPass789!";
 const THREAD = "vol";
+const CAPTURE_DIR = path.resolve(process.cwd(), "../../docs/arc/captures/agent-harness-v2");
+
+async function realShot(page: Page, name: string, scrollTo?: Locator) {
+  // 评审截图用高视口：让右栏的完整状态卡入镜（默认 720 高时卡面在滚动区外），截完恢复。
+  const previous = page.viewportSize();
+  await page.setViewportSize({ width: 1280, height: 1400 });
+  if (scrollTo) {
+    await scrollTo.evaluate((el) =>
+      el.scrollIntoView({ block: "start", behavior: "instant" as ScrollBehavior }),
+    );
+  }
+  await page.waitForTimeout(350);
+  fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(CAPTURE_DIR, `${name}.png`), fullPage: false });
+  if (previous) await page.setViewportSize(previous);
+}
 
 let token = "";
 let username = "";
@@ -312,6 +328,7 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
     await oldCard.getByTestId("aui2-gate-new-link").click();
     await expect(newCard).toBeFocused();
     expect(commandsBefore).toEqual([]);
+    await realShot(page, "real-1.2-approval-superseded", newCard);
     await testInfo.attach("approval-superseded", {
       body: await page.screenshot({ fullPage: false }),
       contentType: "image/png",
@@ -428,6 +445,7 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
     // （避免并发 snapshot 与下一张卡的 receipt 竞态导致测试页回到 pending）。
     await refreshAfterConfirm;
     await page.waitForTimeout(200);
+    await realShot(page, "real-1.2-memory-approved", c1);
 
     // 2) 不记住
     const c2 = card(ids.deny);
@@ -441,6 +459,7 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
         return s.snapshot.session_interactions.find((i) => i.id === ids.deny)?.status;
       })
       .toBe("denied");
+    await realShot(page, "real-1.2-memory-denied", c2);
 
     // 3) 修改后确认：把原文改掉再确认
     const c3 = card(ids.edit);
@@ -461,6 +480,7 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
         return row?.status === "approved" && row?.payload?.final_text === "作者改过的写作规矩：对话留白";
       })
       .toBe(true);
+    await realShot(page, "real-1.2-memory-approved-edited", c3);
 
     // 4) 撤下
     const c4 = card(ids.withdraw);
@@ -474,6 +494,7 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
         return s.snapshot.session_interactions.find((i) => i.id === ids.withdraw)?.status;
       })
       .toBe("withdrawn");
+    await realShot(page, "real-1.2-memory-withdrawn", c4);
 
     // 5) 敏感画像提案：画像专用按钮文案 + 画像终态
     const c5 = card(ids.profile);
@@ -492,6 +513,64 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
         return s.snapshot.session_interactions.find((i) => i.id === ids.profile)?.status;
       })
       .toBe("approved");
+    await realShot(page, "real-1.2-memory-profile-approved", c5);
+  });
+
+  test("记忆确认终态投影：expired「已失效」/ superseded「已由新的确认卡替代」只读（DB seed）", async ({
+    page,
+  }) => {
+    const { bookId, sessionId } = await createBookWithSession("ix-terminal");
+    const sfx = randomUUID().slice(0, 8);
+    const mk = (key: string, status: string) => ({
+      id: `ix-${key}-${sfx}`,
+      user_id: username,
+      novel_id: bookId,
+      session_id: sessionId,
+      kind: status === "superseded" ? "profile_proposal" : "writing_rule_confirm",
+      payload_json: JSON.stringify({
+        original_text: `终态卡片文案：${status}`,
+        final_text: `终态卡片文案：${status}`,
+        target: null,
+        validation: null,
+        edited_by: null,
+        edited_at: null,
+      }),
+      source_message_id: null,
+      source_run_id: null,
+      consent_kind: null,
+      consent_message_id: null,
+      target_key: `rule:${sfx}:${key}`,
+      status,
+      created_at: "2026-12-16 00:00:03",
+      updated_at: "2026-12-16 00:00:03",
+      decided_at: "2026-12-16 00:00:04",
+      decided_by: username,
+      superseded_by_id: null,
+      revision: 2,
+    });
+    const expiredId = `ix-expired-${sfx}`;
+    const supersededId = `ix-superseded-${sfx}`;
+    seedRows({
+      interactions: [
+        { ...mk("expired", "expired"), id: expiredId },
+        { ...mk("superseded", "superseded"), id: supersededId },
+      ],
+    });
+    await openWorkbench(page, bookId);
+    const expired = page.locator(`[data-interaction-id="${expiredId}"]`);
+    const superseded = page.locator(`[data-interaction-id="${supersededId}"]`);
+    await expect(expired).toBeVisible({ timeout: 20000 });
+    await expect(expired.getByTestId("chat-interaction-status")).toHaveText(
+      "已失效 · 依据已变化",
+    );
+    await expect(expired.getByTestId("chat-interaction-confirm")).toHaveCount(0);
+    await expect(expired.getByTestId("chat-interaction-deny")).toHaveCount(0);
+    await expect(superseded.getByTestId("chat-interaction-status")).toHaveText(
+      "已由新的确认卡替代",
+    );
+    await expect(superseded.getByTestId("chat-interaction-confirm")).toHaveCount(0);
+    await expect(superseded.getByTestId("chat-interaction-deny")).toHaveCount(0);
+    await realShot(page, "real-1.2-memory-expired-superseded", expired);
   });
 
   test("旧卡迟到点击 approve 收到 409：显示固定失效文案并触发 refreshThread snapshot 重取", async ({
@@ -848,12 +927,14 @@ test.describe("6.1 client-sync 授权/记忆卡片浏览器 e2e（真实 API + D
     }
     await approvalCard.scrollIntoViewIfNeeded();
     await page.waitForTimeout(100);
+    await realShot(page, "real-1.2-readonly-history-approval", approvalCard);
     await testInfo.attach("readonly-history-approval", {
       body: await page.screenshot({ fullPage: false }),
       contentType: "image/png",
     });
     await interactionCard.scrollIntoViewIfNeeded();
     await page.waitForTimeout(100);
+    await realShot(page, "real-1.2-readonly-history-cards", interactionCard);
     await testInfo.attach("readonly-history-cards", {
       body: await page.screenshot({ fullPage: false }),
       contentType: "image/png",

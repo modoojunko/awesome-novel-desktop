@@ -20,6 +20,12 @@ const CLIENT_DATA = process.env.E2E_CLIENT_DATA || "";
 const CONFIG_PATH = CLIENT_DATA ? path.join(CLIENT_DATA, "config.json") : "";
 const PASSWORD = "TestPass789!";
 const THREAD = "vol";
+const CAPTURE_DIR = path.resolve(process.cwd(), "../../docs/arc/captures/agent-harness-v2");
+
+async function realShot(page: Page, name: string) {
+  fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(CAPTURE_DIR, `${name}.png`), fullPage: false });
+}
 
 let token = "";
 let username = "";
@@ -209,6 +215,7 @@ test.describe("6.1 client-sync 历史会话浏览器 e2e（真实 API）", () =>
     const { bookId, oldSession, newSession } = await makeHistoryScenario("ro");
     await openWorkbench(page, bookId);
     await openHistory(page, oldSession);
+    await realShot(page, "real-1.2-history-list-current");
 
     await expect(page.getByTestId(`aui2-history-state-${oldSession}`)).toHaveText(
       "已归档",
@@ -221,6 +228,7 @@ test.describe("6.1 client-sync 历史会话浏览器 e2e（真实 API）", () =>
     const input = page.locator('textarea[data-sender-input="true"]').first();
     await expect(input).toBeVisible();
     await expect(input).toBeDisabled();
+    await realShot(page, "real-1.2-history-readonly");
     await testInfo.attach("history-readonly", {
       body: await page.screenshot({ fullPage: false }),
       contentType: "image/png",
@@ -272,6 +280,8 @@ test.describe("6.1 client-sync 历史会话浏览器 e2e（真实 API）", () =>
     expect(await page.getByTestId("aui2-sync-notice").getAttribute("data-status")).toBe(
       "blocked",
     );
+    await page.getByTestId("aui2-sync-notice").scrollIntoViewIfNeeded();
+    await realShot(page, "real-1.2-history-busy-blocked");
     await expect(page.getByTestId("aui2-current-view")).toBeVisible();
     await expect(page.getByTestId("aui2-queue-view")).toBeVisible();
     expect((await getSnapshot(bookId)).snapshot.current_session_id).toBe(newSession);
@@ -292,6 +302,7 @@ test.describe("6.1 client-sync 历史会话浏览器 e2e（真实 API）", () =>
     expect(await dialog.innerText()).toContain(
       "将永久删除这段对话中的消息、过程、卡片和待确认内容，无法恢复。",
     );
+    await realShot(page, "real-1.2-history-clear-dialog");
     await page.getByTestId("aui2-history-clear-cancel").click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByTestId(`aui2-history-item-${oldSession}`)).toBeVisible();
@@ -305,6 +316,8 @@ test.describe("6.1 client-sync 历史会话浏览器 e2e（真实 API）", () =>
     await expect(page.getByTestId(`aui2-history-item-${oldSession}`)).toHaveCount(0, {
       timeout: 15000,
     });
+    await page.getByTestId("aui2-sync-submit-notice").scrollIntoViewIfNeeded();
+    await realShot(page, "real-1.2-history-cleared");
     expect((await getSnapshot(bookId)).snapshot.current_session_id).toBe(newSession);
 
     // 迟到操作：旧会话已清空后 continue_session 被后端拒绝。
