@@ -99,7 +99,7 @@ MSG
 down() {
   if [ -f "$VITE_PIDFILE" ]; then kill "$(cat "$VITE_PIDFILE")" 2>/dev/null || true; rm -f "$VITE_PIDFILE"; fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-  echo "已停止隔离容器 $CONTAINER 与 vite（数据目录保留: $DATA_ROOT）"
+  echo "已停止隔离容器 ${CONTAINER} 与 vite（数据目录保留: ${DATA_ROOT}）"
 }
 
 status() {
