@@ -152,3 +152,14 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
   2. 前端 `useAssistantFieldFill.applyPatchVisible→runApply→saveFields` 仍被三个面板动作使用（文风 KB 采纳、章纲「补缺失」、简介 AI 卡采纳）→ client-sync 4.1/5.3 不整项勾。
   3. client-sync 1.2、kb-memory 4.1 的可交互 HTML 原型未做（仅有状态文档与设计评审/截图）。
 - CI（`adb7e048`）：前端 `check` 通过（4m30s），后端 `test` 见 `gh pr checks 1214`（pending→pass 以 CI 为准）。
+
+## 12. adopt_artifact 已实现（`b2169c46`）之后的最终任务状态
+
+- 新增 `assistant/agent_artifact_service.py`：工具产物 `tool.artifact` 落 `agent_artifacts`（id=uuid5(run+cardId)），世界草案 text → `draft`（可采纳），report/pick 等 → `read_only`；snapshot 读时服务端计算 `stale`/`adoptable`；`target_key=world.<field>`、`target_version` 记录生成时版本、`origin=runtime`。
+- `agent_command_service._handle_adopt_artifact` 替换 deferred：payload `{artifact_id, expected_target_version?}`；命令 id 由前端稳定派生（同 id 幂等重放，不同 id 再采纳已 adopted → 409 `artifact_already_adopted`）；404/409/维护 fence 语义齐备。
+- 采纳同事务/SAVEPOINT：`write_settings_field_with_effect`（世界字段 + `agent_write_effects` + `write.effect` 事件 + 版本推进）→ artifact 条件 UPDATE draft→adopted → 追加 `tool.artifact` 事件；回执含 `outcome:"adopted"`、`version_changed/stale`、`before/after`、`effect_id(s)`；版本变化**允许 + 提示 + 保留撤销**（不拒绝）。撤销走既有 `undo_effect`，撤销后 artifact 仍 adopted。
+- 前端 `assistantSyncArtifact.ts` 稳定命令 id；`chatAdapter`/`Aui2Dock` 按服务端 status 渲染采纳按钮/版本提示/409 文案，`allowArtifactActions` 仅开放 draft 可采纳产物；plan_snapshot/旧导入卡仍只读。不调用任何旧端点、不二次写。
+- 测试：后端全量 `4295 passed / 322 skipped / 2 deselected`（新增 `tests/test_agent_adopt_artifact.py` 等）；前端 `218 files / 2585 passed / 1 skipped`，`tsc` 通过，`design:lint` 通过；重建镜像后 e2e `46 passed`；`ruff` 通过。
+- 已勾：runtime **1.4**（runtime 现 40/40）、client-sync **2.3**、**4.3**（client-sync 34/37）。
+- 边界/残余风险：仅世界草案 text（非空结构化条目）可采纳，report/pick/畸形 draft 为 read_only；撤销不把 artifact 翻回 draft；snapshot 逐 artifact 读当前设定版本（有界 N+1，上限 100）；未新增 adopt 专属浏览器 e2e（后端 command/HTTP、executor、前端单测/组件测试覆盖，既有 46 e2e 全绿）。
+- 剩余 4 项：client-sync 1.2、4.1、5.3；kb-memory 4.1。共 132/136。
