@@ -7,14 +7,11 @@ import {
   clearWriterProfile,
   clearBookMemoryGroup,
   deleteBookMemory,
-  formatWan,
   loadAssistantPersona,
   loadAssistantSession,
   loadBookMemoryManagement,
   loadProfileManagement,
-  loadWriterProfile,
   pauseWriterProfile,
-  resetAssistantSession,
   setBookMemoryDisabled,
   setPermissionTier,
   stopAssistantRun,
@@ -135,18 +132,6 @@ describe("chatApi streamAssistantChat", () => {
   });
 });
 
-describe("formatWan（上下文容量口语刻度）", () => {
-  it("≥1万 → 万刻度一位小数（整数位不带 .0）；<1万 → 原数", () => {
-    expect(formatWan(128000)).toBe("12.8万");
-    expect(formatWan(588000)).toBe("58.8万");
-    expect(formatWan(1000000)).toBe("100万");
-    expect(formatWan(9999)).toBe("9999");
-    expect(formatWan(0)).toBe("0");
-  });
-});
-
-
-
 // ── 会话元数据／回执／批复／停止／人格／画像（c-agent-nav / c-agent-session-files / 决策档案回归面）──
 
 const jsonOk = (body: unknown, status = 200) =>
@@ -178,17 +163,6 @@ describe("loadAssistantSession", () => {
     // 响应体非 JSON → detail 兜底（r.json().catch(() => null) 箭头）
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("not-json", { status: 502 }))));
     await expect(loadAssistantSession("b1", "")).rejects.toThrow("会话读取失败");
-  });
-});
-
-describe("resetAssistantSession", () => {
-  it("200 通过；!ok 抛错", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonOk({ ok: true }))));
-    await expect(resetAssistantSession("b1", "ch:og")).resolves.toBeUndefined();
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}", { status: 401 }))));
-    await expect(resetAssistantSession("b1", "")).rejects.toThrow("登录状态已失效");
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("not-json", { status: 500 }))));
-    await expect(resetAssistantSession("b1", "")).rejects.toThrow("重置失败");
   });
 });
 
@@ -269,16 +243,7 @@ describe("persona 三件", () => {
   });
 });
 
-describe("writer profile 四件", () => {
-  it("load：200 返回 sections＋paused；401/!ok 抛错", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonOk({ sections: { naming: {} }, paused: false }))));
-    const out = await loadWriterProfile("b1");
-    expect(out.paused).toBe(false);
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}", { status: 401 }))));
-    await expect(loadWriterProfile("b1")).rejects.toThrow("登录状态已失效");
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("not-json", { status: 500 }))));
-    await expect(loadWriterProfile("b1")).rejects.toThrow("画像读取失败");
-  });
+describe("writer profile 三件", () => {
   it("update/clear/pause：apiJsonWithAuth 三态", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonOk({ ok: true }))));
     await expect(updateWriterProfile("b1", { naming: {} })).resolves.toBeUndefined();

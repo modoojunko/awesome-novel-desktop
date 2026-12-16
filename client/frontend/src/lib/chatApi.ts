@@ -147,19 +147,6 @@ export async function loadAssistantSession(
   return await r.json();
 }
 
-export async function resetAssistantSession(projectId: string, thread = ""): Promise<void> {
-  const r = await fetch(`${API_BASE}/novels/${projectId}/assistant/session/reset`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken()}` },
-    body: JSON.stringify({ thread }),
-  });
-  if (r.status === 401) {
-    handleAuthExpiry();
-    throw new Error("登录状态已失效，请重新登录");
-  }
-  if (!r.ok) throw new Error(detailMessage((await r.json().catch(() => null))?.detail, "重置失败"));
-}
-
 /** 产物卡采纳回执落库（重开书后「已采纳」徽标与 stale 防护不丢）。 */
 export async function adoptAssistantMessage(projectId: string, cardId: string): Promise<void> {
   await apiJsonWithAuth(
@@ -567,20 +554,6 @@ export async function loadProfileManagement(
   );
 }
 
-export async function loadWriterProfile(
-  projectId: string,
-): Promise<{ sections: Record<string, unknown>; paused: boolean }> {
-  const r = await fetch(`${API_BASE}/novels/${projectId}/assistant/profile`, {
-    headers: { Authorization: `Bearer ${getToken()}` },
-  });
-  if (r.status === 401) {
-    handleAuthExpiry();
-    throw new Error("登录状态已失效，请重新登录");
-  }
-  if (!r.ok) throw new Error(detailMessage((await r.json().catch(() => null))?.detail, "画像读取失败"));
-  return await r.json();
-}
-
 export async function updateWriterProfile(
   projectId: string,
   updates: Record<string, unknown>,
@@ -617,10 +590,3 @@ async function apiJsonWithAuth(url: string, data: unknown): Promise<void> {
 }
 
 /** 上下文容量：tokens → 「万」口语刻度（128000 → 「12.8万」；9999 → 「9999」）。 */
-export function formatWan(n: number): string {
-  if (n >= 10000) {
-    const v = (n / 10000).toFixed(1).replace(/\.0$/, "");
-    return `${v}万`;
-  }
-  return String(Math.max(0, Math.round(n)));
-}
