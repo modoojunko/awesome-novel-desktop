@@ -13,8 +13,8 @@
   version == expected_version 且当前值 == after；恢复走 build_chapter_patch +
   apply_chapter_data 校验链并返回新 version。
 
-旧 router 无 runtime 注入时仍走 ``assistant.caps.chapter.write_chapter_fields_cap``
-（原 save_chapter 独立 session + write_log），本模块不改变旧路径行为。
+无 runtime 注入时仍走 ``assistant.caps.chapter.write_chapter_fields_cap``
+（独立 session 完成业务写）；旧 write_log 撤销元数据已随 v1 router 退役。
 """
 
 from __future__ import annotations

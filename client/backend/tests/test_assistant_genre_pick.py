@@ -103,20 +103,6 @@ def test_both_tools_declared_in_genre_scope():
     assert {"read_genre_catalog", "settings_genre_pick"} <= names
 
 
-def test_genre_prime_hint_reads_catalog_on_narrow_intent():
-    from assistant.router import genre_prime_hint
-
-    want = {"tool": "read_genre_catalog", "args": {}}
-    assert genre_prime_hint("set:genre", "根据标题，帮我选定题材") == want
-    assert genre_prime_hint("set:genre", "帮我选个题材") == want
-    assert genre_prime_hint("set:genre", "这本书算什么题材") == want
-    # 显式 tool_hint 优先；域外/非选题材不 prime
-    explicit = {"tool": "settings_intro", "args": {"action": "draft"}}
-    assert genre_prime_hint("set:genre", "根据标题帮我选题材", explicit) == explicit
-    assert genre_prime_hint("ch:og", "根据标题帮我选题材") is None
-    assert genre_prime_hint("set:genre", "给我几个爽点") is None
-
-
 def test_clean_battlefield_normalizes_dicts_to_ids():
     """battlefield 写回契约是 list[str]；生成核的 {tagId}/{text} 要归一。"""
     from assistant.caps.settings import _clean_battlefield

@@ -8,8 +8,8 @@
   作者设置。两者都启用时先到者触发。
 - 计量来源与落库：
   * AgentLoop 主调用（native/text 分支）：``AgentLoop.on_usage`` → executor
-    ``_on_usage`` → :class:`RunBudgetTracker`；自动 compact 也经同一 on_usage
-    （见 ``assistant.loop._maybe_compact``）。
+    ``_on_usage`` → :class:`RunBudgetTracker`；自动压缩由 executor 的
+    ``agent_compaction_service`` 走同一 usage sink 计入。
   * 工具内部/摘要/记忆等经 ``ai_client`` 发的模型调用：executor 在 run 执行期间
     把 tracker 绑定为 ContextVar sink（``bind_run_usage_sink``），``ai_client.
     AIClient._log_call`` 成功行调用 :func:`note_model_usage`；主循环自己的

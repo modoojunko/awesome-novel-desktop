@@ -3,7 +3,8 @@
 假 AI client（native/text 双 harness）+ 临时 SQLite，全程通过 AgentWorker 驱动：
 新 user message → assistant 回复/只读工具步、events/messages/attempt 持久化、
 取消/上游失败 prefixes、checkpoint 失败 fail-closed、事务前缀 flush、lease/fence
-失效拒绝、写工具不绕过 gate、不读写旧 session_store JSONL。
+失效拒绝、写工具不绕过 gate；旧 v1 session_store JSONL 已退役，新 runtime
+只读写 agent_* SQLite 事实源。
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from assistant import agent_loop_executor as exec_mod
 from assistant import agent_repository as repo
 from assistant import agent_scope_service as scope_service
 from assistant import loop as loop_mod
-from assistant import session_store
 from assistant.agent_loop_executor import AgentLoopExecutor
 from assistant.agent_worker import (
     AgentWorker,
@@ -380,7 +380,7 @@ async def _all_attempts(factory) -> list[AgentAttempt]:
         )
 
 
-# ── 1) 纯最终回复（text harness）＋ 事件/消息/attempt ＋ 不碰旧 session_store ──
+# ── 1) 纯最终回复（text harness）＋ 事件/消息/attempt ＋ 只落新 SQLite 事实源 ──
 
 
 async def _final_reply_scenario(factory, tmp_path, monkeypatch):
@@ -388,19 +388,6 @@ async def _final_reply_scenario(factory, tmp_path, monkeypatch):
     await _submit(factory, "你好，帮我看看", command_id="final-1")
     client = _TextClient([_final("你好，我在。")])
     _patch_client(monkeypatch, client)
-
-    async def _forbidden(*_a, **_k):
-        raise AssertionError("新 runtime 不得触碰旧 session_store")
-
-    for name in (
-        "append_message",
-        "update_message_status",
-        "load_messages",
-        "load_compaction_state",
-        "save_compaction_state",
-        "touch_session",
-    ):
-        monkeypatch.setattr(session_store, name, _forbidden, raising=False)
 
     w = _worker(factory, AgentLoopExecutor())
     records = await w.run_until_idle()

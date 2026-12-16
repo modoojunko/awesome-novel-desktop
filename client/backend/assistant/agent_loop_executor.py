@@ -47,8 +47,8 @@
   放行后经 ToolContext 注入的 ``RunContext.write_transaction`` 在同一个
   lease/fence 校验过的事务里写业务值 + ``agent_write_effects`` + preallocated-id
   的 ``tool_result`` 回执消息 + ``write.effect`` 事件；工具通过 step_end 回传
-  receipt_message_id，executor 不再重复追加回执。其余写工具与旧 router 路径
-  （ToolContext 无 runtime 注入）仍走原 write_log 链。
+  receipt_message_id，executor 不再重复追加回执。无 runtime 注入的离线
+  ToolContext 路径仅完成业务写（旧 write_log 链已随 v1 router 退役）。
 - 2.7 单 run 资源预算（``agent_budget_service``）：主循环/自动 compact 经
   ``on_usage``、工具内部等经 ``ai_client`` ContextVar sink 计入同一 tracker；
   用量以 ``run.usage`` 增量事件（按 run_id）持久化并可跨恢复累计。在
@@ -1200,15 +1200,12 @@ class _RunLoopExecution:
                 fallback_system=prepared.fallback_system,
                 transcript=prepared.transcript,
                 tool_ctx=prepared.tool_ctx,
-                compaction_state=None,
                 config=prepared.config,
                 on_usage=self._on_usage,
                 gate_fn=self._gate_fn,
                 cancel_event=self.ctx.cancel_event,
                 harness=prepared.harness,
                 hooks=self._hooks,
-                context_window=prepared.request_context_window,
-                auto_compact=False,
             )
             self._loop = loop
             gen = loop.run(prepared.user_input, prime=prepared.prime)
@@ -1296,7 +1293,6 @@ class _RunLoopExecution:
             return []
         messages, _ = build_outbound_window(
             loop.transcript,
-            compaction_state=None,
             native=(harness == "native"),
             reminder=prepared.config.latest_reminder,
         )

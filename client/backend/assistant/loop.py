@@ -10,9 +10,10 @@ story/character_agent.py:261）。不进 job_runner——全局单飞槽会被 8
   degraded：纠错重试一次，仍败则降级纯 chat 收口（degraded 记入结果）。
 
 护栏：回合墙钟（默认 1800s，env 可覆盖）＋作家停止钮——SHALL NOT 设步数/工具次数上限（boss 拍板 2026-11-15，coding agent 口径）；单步 first_content_timeout=90s
-（env fail-soft，判例 write/router.py:43-53）。compact：每步前按估算 tokens 判定
-（compaction.should_compact），build 失败降级 trim_state，状态经 on_compaction 持久化。
-转写即状态：step/tool_result 由调用方逐步落 assistant_messages，崩溃留下完整轨迹。
+（env fail-soft，判例 write/router.py:43-53）。压缩由 executor（v2 runtime）在
+pre_model/context-overflow hook 走 agent_compaction_service；loop 只保留
+context-overflow 错误识别与 hook 转发。转写即状态：step/tool_result 由调用方逐步
+落库，崩溃留下完整轨迹。
 """
 
 from __future__ import annotations
@@ -272,7 +273,6 @@ class AgentLoop:
         fallback_system: str = "",
         transcript: list[dict[str, str]],
         tool_ctx: ToolContext,
-        compaction_state: Any = None,
         config: LoopConfig | None = None,
         # 批A 传 None；批B 接 write_gate——两种契约（向后兼容）：
         #   1) 协程返回 None=放行；返回事件列表（末项含 approved 布尔）＝先逐个
@@ -284,23 +284,17 @@ class AgentLoop:
             | Callable[[str, dict], AsyncIterator[dict[str, Any]]]
             | None
         ) = None,
-        # compact 状态持久化回调（session_store.save_compaction_state 适配）
-        on_compaction: Callable[[Any], Awaitable[None]] | None = None,
         # 每步用量回调（router 注入 record_usage 适配，短事务）
         on_usage: Callable[[int, int], Awaitable[None]] | None = None,
         # 协同取消（停止/打断/断连）：置位后循环在最近检查点收口（步界＋模型流
         # chunk 级＋gate 停车等待）——不硬杀任务，工具与落库链照常收尾
         cancel_event: asyncio.Event | None = None,
-        context_window: int | None = None,
         # c-agent-harness tasks 4.1："" = 自动路由（client.supports_native_tools，
         # env ASSISTANT_HARNESS 可强制）；"native"/"text" 显式钉死。文本协议分支
         # 为降级路径（能力矩阵外供应商），native 为主路径（spike 全过）
         harness: str = "",
         # c-agent-runtime-sqlite 2.2/2.2a：可选持久检查点回调；None＝旧行为
         hooks: LoopHooks | None = None,
-        # c-agent-context-compaction 3.2：False＝旧 loop 内自动 compact 停用，
-        # 由 executor 在 pre_model/overflow hook 走 agent_compaction_service。
-        auto_compact: bool = True,
     ) -> None:
         self.client = client
         # provider 能力描述（c-agent-native-tools）：harness 只读能力位，不认 vendor。
@@ -320,15 +314,11 @@ class AgentLoop:
         self.fallback_system = fallback_system
         self.transcript = transcript
         self.tool_ctx = tool_ctx
-        self.compaction_state = compaction_state
         self.cancel_event = cancel_event
         self.cfg = config or LoopConfig()
         self.gate_fn = gate_fn
-        self.on_compaction = on_compaction
         self.on_usage = on_usage
-        self.context_window = context_window
         self.hooks = hooks
-        self.auto_compact = auto_compact
         self._overflow_retried = False
         # executor 压缩后原地替换 transcript 时递增；text 协议重试临时追加的
         # retry nudge 只在 transcript 没被压缩时保留。
@@ -754,9 +744,6 @@ class AgentLoop:
             step_end["domain"] = domain
         if api_calls:
             step_end["apiCalls"] = api_calls
-        write_log = result.meta.get("write_log")
-        if write_log:
-            step_end["writeLog"] = write_log
         # 2.5：runtime 写工具在同一事务里已把 tool_result 回执落库（含 effect
         # receipt_message_id）；把该回执 id 交给 executor 的 step_end 消费者，
         # 避免它再追加一条重复的 tool_result 消息。
@@ -794,11 +781,6 @@ class AgentLoop:
                     {"runId": run_id, "step": step_no, "harness": "text"},
                 )
 
-            # ── compact 判定（估算 tokens ≥ 触发线才做；失败重试一次降 trim）──
-            notice = await self._maybe_compact()
-            if notice:
-                yield {"type": "narration", "text": notice}
-
             # ── 一步：流式调用（thinking 实时透传；正文增量攒全量）─────────
             action, retry_left, stream_error = None, 1, ""
             full_text = ""
@@ -806,7 +788,6 @@ class AgentLoop:
             transcript_revision = self.transcript_revision
             messages, _ = build_outbound_window(
                 self.transcript,
-                compaction_state=self.compaction_state,
                 reminder=self.cfg.latest_reminder,
             )
             for attempt in range(1 + retry_left):
@@ -829,7 +810,6 @@ class AgentLoop:
                     transcript_revision = self.transcript_revision
                     messages, _ = build_outbound_window(
                         self.transcript,
-                        compaction_state=self.compaction_state,
                         reminder=self.cfg.latest_reminder,
                     )
                 try:
@@ -1165,90 +1145,6 @@ class AgentLoop:
         )
         return bool(handled)
 
-    async def _maybe_compact(self) -> str:
-        if not self.auto_compact:
-            return ""
-        """自动压缩（openworker engine._compact_now 同口径）：keep 只留触发线的
-        KEEP_RECENT_FRACTION 份；summarizer 失败重试一次再降级裁剪。返回作家可见
-        回执（视图没变＝空串，不空发）。native harness 下按原生形态装配（带
-        tool_calls/tool 行）——compact 的抽取/渲染本就认识这些形态。"""
-        messages, tokens_est = build_outbound_window(
-            self.transcript, compaction_state=self.compaction_state,
-            native=(self.harness == "native"),
-        )
-        if not compact_mod.should_compact(tokens_est, self.context_window):
-            return ""
-        prior = self.compaction_state
-        keep = int(
-            compact_mod.KEEP_RECENT_FRACTION
-            * compact_mod.trigger_tokens(self.context_window)
-        )
-
-        async def _complete(system: str, user_text: str) -> str:
-            if self.hooks is not None:
-                await self._hook(
-                    "pre_model",
-                    {
-                        "runId": self._active_run_id,
-                        "step": self.result.steps,
-                        "attempt": 1,
-                        "harness": self.harness,
-                        "compact": True,
-                    },
-                )
-            # c-agent-runtime-sqlite 2.7：自动压缩也是本 run 的模型调用，同样
-            # 计入 token 预算（usage 由 client 回填；假客户端不回填则计 0）。
-            usage: dict[str, int] = {}
-            text = await self.client.chat(
-                model=self.cfg.model_alias,
-                system=system,
-                messages=[{"role": "user", "content": user_text}],
-                max_tokens=compact_mod.SUMMARY_MAX_TOKENS,
-                usage=usage,
-                operation="assistant_compact",
-            )
-            compact_in = int(usage.get("tokens_in") or 0)
-            compact_out = int(usage.get("tokens_out") or 0)
-            if compact_in or compact_out:
-                self.result.tokens_in += compact_in
-                self.result.tokens_out += compact_out
-                if self.on_usage is not None:
-                    await self.on_usage(compact_in, compact_out)
-            return text
-
-        async def _build():
-            return await compact_mod.build_state(
-                messages,
-                complete_fn=_complete,
-                keep_tokens=keep,
-                prior=prior,
-                model_used=self.cfg.model_alias,
-            )
-
-        state = None
-        failed = False
-        for _attempt in range(2):  # 首试＋无条件单次重试（openworker 同款）
-            try:
-                state = await _build()
-                failed = False
-                break
-            except Exception:  # 含上下文溢出 400；BLE001 豁免
-                failed = True
-        if state is not None:
-            self.compaction_state = state
-            if self.on_compaction is not None:
-                await self.on_compaction(state)
-            return "上下文快满了，我把更早的对话收进了摘要——细节需要时会自动重读。"
-        if failed:
-            state = compact_mod.trim_state(messages, prior=prior)
-            if state is None:
-                return ""
-            self.compaction_state = state
-            if self.on_compaction is not None:
-                await self.on_compaction(state)
-            return "摘要没压成，我把最旧的轮次裁掉了——需要更早的细节会自动重读。"
-        return ""
-
     # -- native 分支（c-agent-harness tasks 4.2：结构化 tool_calls → 授权 →
     #    执行 → tool 结果回填 → 循环至模型自然收口）──────────────────────────
 
@@ -1277,12 +1173,6 @@ class AgentLoop:
                     {"runId": run_id, "step": step_no, "harness": "native"},
                 )
 
-            # compact 判定（native 口径估算：外发窗口带 tool 形态，build_state
-            # 的 _render_span/_iter_tool_calls 原生认识 tool_calls/tool 行）
-            notice = await self._maybe_compact()
-            if notice:
-                yield {"type": "narration", "text": notice}
-
             full_text = ""
             step_reasoning = ""
             native_calls: list[dict] = []
@@ -1305,7 +1195,6 @@ class AgentLoop:
             # 同 text：pre_model hook 可能触发压缩并替换 transcript，hook 后重建。
             messages, _ = build_outbound_window(
                 self.transcript,
-                compaction_state=self.compaction_state,
                 native=True,
                 reminder=self.cfg.latest_reminder,
             )

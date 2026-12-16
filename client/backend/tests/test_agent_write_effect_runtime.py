@@ -2,8 +2,8 @@
 
 覆盖：approved 后同一事务写业务值 + agent_write_effects + tool_result 回执 +
 write.effect 事件；版本/after 正确；撤销命令可恢复；失败整事务回滚无半写；
-未批准/拒绝不写 effect；旧 router ToolContext（无 runtime 注入）继续走 write_log
-旧链且不产生 agent_write_effects。
+未批准/拒绝不写 effect；无 runtime 注入的离线 ToolContext 只完成业务写、不产生
+agent_write_effects（旧 write_log 撤销数据源已随 v1 router 移除）。
 """
 
 from __future__ import annotations
@@ -577,7 +577,7 @@ def test_failed_volume_write_transaction_rolls_back_without_half_write(
     )
 
 
-# ── 4. 旧 router 路径：无 runtime 注入，保持 write_log 旧链 ─────────────
+# ── 4. 离线 ToolContext：无 runtime 注入，仅业务写、无 effect ────────────
 
 
 async def _legacy_volume_tool_path_scenario(factory, tmp_path, monkeypatch):
@@ -593,11 +593,7 @@ async def _legacy_volume_tool_path_scenario(factory, tmp_path, monkeypatch):
         {"ref": "vol-1", "fields": {"title": "旧路由改的标题"}},
     )
     assert result.ok is True, result.summary
-    write_log = result.meta.get("write_log")
-    assert write_log
-    assert write_log["entity"] == "volume:vol-1"
-    assert write_log["fields"] == {"title": "旧路由改的标题"}
-    assert write_log["previous"] == {"title": "旧卷名"}
+    assert "write_log" not in result.meta
     assert "runtime_receipt_message_id" not in result.meta
     async with factory() as db:
         volume = await db.get(Volume, volume_id)
@@ -612,7 +608,7 @@ async def _legacy_volume_tool_path_scenario(factory, tmp_path, monkeypatch):
         assert await _count(db, AgentMessage) == 0
 
 
-def test_legacy_volume_tool_path_keeps_write_log_without_effects(
+def test_offline_volume_tool_path_writes_without_effects_or_write_log(
     tmp_path, monkeypatch
 ):
     _run(
@@ -639,7 +635,7 @@ async def _runtime_context_absent_scenario(factory, tmp_path, monkeypatch):
         "write_volume_fields",
         {"ref": "vol-1", "fields": {"summary": "旧链主旨"}},
     )
-    assert result.ok is True and result.meta.get("write_log")
+    assert result.ok is True and "write_log" not in result.meta
     async with factory() as db:
         volume = await db.get(Volume, volume_id)
         assert volume is not None and volume.summary == "旧链主旨"

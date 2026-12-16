@@ -18,7 +18,6 @@ from assistant.tools import (
     ToolContext,
     ToolResult,
     _clip,
-    _jsonable,
 )
 
 _KB_ITEM_BUDGET = 500
@@ -327,11 +326,6 @@ async def _kb_create_entry(
             f"（id: {entry.id}，rev: {entry.rev}）"
         ),
         meta={
-            "write_log": {
-                "entity": f"kb:{entry.id}",
-                "fields": {"genre": genre, "concept": concept, "payload": payload},
-                "previous": None,
-            },
             "entry_id": entry.id,
             "rev": int(entry.rev or 0),
         },
@@ -368,13 +362,9 @@ async def _kb_update_entry(
     from kb.service import get_entry, update_entry
 
     async with async_session() as session:
-        from kb.router import _entry_dict
-
         entry = await get_entry(session, user_id=ctx.user_id, entry_id=entry_id)
         if entry is None:
             return ToolResult(ok=False, summary=f"条目不存在：{entry_id}")
-        prev = _entry_dict(entry)
-        previous = {k: prev.get(k) for k in fields}
         expected_rev = rev_value if rev_value is not None else int(entry.rev or 0)
         entry2, gate, detail = await update_entry(
             session, user_id=ctx.user_id, entry_id=entry_id,
@@ -389,11 +379,6 @@ async def _kb_update_entry(
             f"{'、'.join(fields)}"
         ),
         meta={
-            "write_log": {
-                "entity": f"kb:{entry_id}",
-                "fields": fields,
-                "previous": {k: _jsonable(v) for k, v in previous.items()},
-            },
             "entry_id": entry2.id,
             "rev": int(entry2.rev or 0),
         },

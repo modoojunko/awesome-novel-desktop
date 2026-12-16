@@ -12,8 +12,8 @@
   before（要求当前 rev 仍为 effect.version_after 且当前值仍等于 after），恢复前
   走同一 kb.update_entry 校验链；创建 effect 的撤销把该条目标记为 archived
   并推进 rev（before={exists:false}）。
-- 旧 router 工具路径（无 runtime 注入）仍走原来的 write_log / commit 语义，不
-  产生 agent_write_effects。
+- 无 runtime 注入的离线工具路径只做业务写（旧 write_log 链已随 v1 router
+  退役），不产生 agent_write_effects。
 """
 
 from __future__ import annotations

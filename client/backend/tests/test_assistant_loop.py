@@ -339,31 +339,6 @@ def kinds_last(events):
 
 
 @pytest.mark.asyncio
-async def test_compaction_triggered_and_persisted(monkeypatch):
-    # 强制触发 compact；complete_fn 走 FakeClient.chat
-    monkeypatch.setattr(loop_mod.compact_mod, "should_compact", lambda *a, **k: True)
-    saved: dict = {}
-
-    async def on_compaction(state):
-        saved["state"] = state
-
-    client = FakeClient([_final("好。")], summary="这是压缩后的摘要。")
-    loop = AgentLoop(
-        client=client,
-        system="sys",
-        transcript=[{"role": "user", "content": "历史一"}, {"role": "assistant", "content": "历史一答"}],
-        tool_ctx=None,
-        config=LoopConfig(),
-        on_compaction=on_compaction,
-        context_window=10,  # 窗口极小→触发线极低→边界落在首轮之后
-    )
-    events = [e async for e in loop.run("继续")]
-    assert "state" in saved
-    assert saved["state"].summary_text == "这是压缩后的摘要。"
-    assert events[0]["type"] == "run_start"
-
-
-@pytest.mark.asyncio
 async def test_generator_close_is_clean():
     """消费端中途断开（aclose，review 判例 2026-11-14）：finally 不得在
     GeneratorExit 期间再 yield（否则 RuntimeError ignored-GeneratorExit）。"""

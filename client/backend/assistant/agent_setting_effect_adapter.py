@@ -11,7 +11,8 @@
 三类字段统一为实体 ``setting``（entity_id=novel_id，field_path=``<stype>.<field>``）。
 版本来源：story/world 的 ``ProjectSetting.version`` 与 genre 的 ``NovelGenre.version``
 （各自写路径推进），撤销要求当前实体版本 == version_after 且当前值 == after。
-旧 router ``write_settings_field_cap`` 不改：仍自开 session + 原 write_log。
+离线 ``write_settings_field_cap`` 仍自开 session 完成业务写；旧 write_log
+撤销元数据已随 v1 router 退役。
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 ## 1. 契约与数据模型
 
 - [x] 1.1 新增/更新 `agent_*` ORM 模型与表：threads（current_session、queue_state/queue_reason）、sessions（cleared_at 墓碑）、messages、attempts、events、inbox（thread/session 归属、status/status_reason、position、maintenance_generation）、commands（含 novel/thread/session scope）、runs（thread 级活跃唯一部分索引、status_reason、maintenance_generation、策略/模型快照）、requests、context_sources（content_ref_json/rendered_text 加密快照）、approvals（user_id/novel_id/thread_key/session_id/message_id、run_id 对 legacy 可空且 runtime 非空、origin/legacy_status、target_versions_json/tool_policy_hash/binding_hash/supersedes/superseded_by）、artifacts、write_effects、compactions、book_grants、maintenance_fences（id/kind/generation/status/active 部分唯一）、migration_pending（user_id）、migration_records（user_id/attempt_seq/status/计数/unfinished_json/error_message/retry_of_record_id/legacy_version/target_version/source_retained）、interactions、scope_events、account_states、backup_bindings；确认迁移链为新版本库建表并生成唯一/索引与 `CHECK (origin='legacy_import' OR run_id IS NOT NULL)` 等约束（验证：迁移 schema 测试 + `Base.metadata` 清单检查 + 审批归属约束测试）
-- [ ] 1.2 将旧 `assistant_sessions/assistant_messages` 与 JSONL 存储从运行路径摘除；旧模型仅作为迁移读取源，禁止生产代码再读写文件（验证：grep 路径 + 单测断言无 sessions/decisions 运行时访问）
+- [x] 1.2 将旧 `assistant_sessions/assistant_messages` 与 JSONL 存储从运行路径摘除；旧模型仅作为迁移读取源，禁止生产代码再读写文件（验证：grep 路径 + 单测断言无 sessions/decisions 运行时访问）
 - [x] 1.3 实现 repository：线程 `current_session_id` 解析、会话/消息 seq、稠密事件 seq、**thread 级** run 唯一/队列摘要、分页查询、事务内 CAS、thread 级 state/effort、attempt/request 记录、scope 事件追加（验证：repository 单测 + 同线程不同 session 并发唯一断言）
 - [ ] 1.4 实现命令分发与幂等键：`submit_input`、`cancel_run`、`approve/deny`、`adopt_artifact`、`undo_effect`、`queue_edit/remove`、`continue_one/continue_all`、`/new`、`/compact`、`continue_session`、`clear_archived_session`、`/auth`、interaction 编辑/确认/拒绝/撤下、account.logout/switch/deleted cleanup；`agent_commands` 保存结果，同 id 不同载荷拒绝（验证：同 id 重放不重复；冲突 id 拒绝；线程有活跃 run/非空队列时 `/new`、`/compact`、`continue_session` 被拒）
 - [x] 1.5 实现队列持久状态与线程摘要：四态+原因、合法迁移（停止/成功失败/预算/重启/登出换号/删除/401/断线），暂停/held 新提交继承、队列深度含四态不含活跃 run；`prose_text` 仅存待处理 inbox 快照，消费/移除/清空会话/删书/删号清除，不进 prompt/消息/事件/摘要/日志/完整备份/单书交付；仅 owner 可读（验证：状态机矩阵 + prose 生命周期/权限/备份断言）
@@ -38,11 +38,11 @@
 
 ## 4. 退役与迁移配套
 
-- [ ] 4.1 移除旧 session-files/decisions 文件读写与自动迁移代码；保留只读迁移测试夹具（验证：旧测试按新契约改写后全绿）
+- [x] 4.1 移除旧 session-files/decisions 文件读写与自动迁移代码；保留只读迁移测试夹具（验证：旧测试按新契约改写后全绿）
 - [x] 4.2 更新 `assistant-session-files`、`assistant-decision-archive`、`db-generation`、`backup-restore`、`novel-delete`、`frontend-auth-heal`、`assistant-runtime`、`assistant-storage` 规格与实现（验证：`openspec validate` + 相关测试）
 - [x] 4.3 迁移/删除/备份 UI/文案：对话记录计数、失败出口、无旧版回滚声明、删书助手数据清单、备份是否含助手记录、旧备份缺段两种文案、头像/记忆/账号清理状态；前端同步 scope 事件字段与队列状态名（验证：design:lint + 截图对照 + 契约测试）
 - [x] 4.4 `writing-assistant` 旧“每页签独立对话/同会话并发拒绝/线程并行”条款按线程模型与并发上限修订：替换「跨线程并行互不阻塞」中“立即开始执行”，明确同书跨页签按书级上限排队、仅跨书且用户并发名额允许才并行，并保留原 scenario 名称（若由 policy change 处理则在此记录交叉引用）（验证：validate + 对拍）
-- [ ] 4.5 后端工具契约/代码中旧 `write_log` 撤销数据源引用改到 `agent_write_effects`（before/after/version）与版本保护撤销，并 grep 旧保存路径补回归（验证：grep 无旧引用 + 写 effect/撤销测试）
+- [x] 4.5 后端工具契约/代码中旧 `write_log` 撤销数据源引用改到 `agent_write_effects`（before/after/version）与版本保护撤销，并 grep 旧保存路径补回归（验证：grep 无旧引用 + 写 effect/撤销测试）
 
 ## 5. 测试与验收
 

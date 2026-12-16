@@ -660,44 +660,6 @@ async def test_native_generator_exit_clean(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_native_compact_trigger_keeps_native_shapes(monkeypatch):
-    """native 压缩触发：_maybe_compact 按 native 形态装配——tool_calls/tool 行
-    进摘要 span（compact 的 _iter_tool_calls 原生认识），状态经 on_compaction
-    持久化，收口不受影响。"""
-    _fake_tool(monkeypatch)
-    client = FakeNativeClient(
-        [
-            ("", [_tc(0, "read_progress", {})]),
-            ("看完了，主线还稳。", []),
-        ]
-    )
-    saved: list = []
-
-    async def _save(st):
-        saved.append(st)
-
-    loop = AgentLoop(
-        client=client, system="sys",
-        transcript=[
-            {"role": "user", "content": "之前的讨论：" + "背景" * 3000},
-        ],
-        tool_ctx=None, config=LoopConfig(),
-        on_compaction=_save,
-        context_window=2000,  # 极小窗口逼出压缩判定
-    )
-    events = [e async for e in loop.run("继续看进度")]
-    assert saved, "压缩状态必须持久化"
-    assert loop.compaction_state is saved[0]
-    # 压缩后 native 循环照常走完：工具步＋自然收口（外发形态经 apply_to_outbound
-    # 边界切割后仍合法——remap/边界护栏在 compact 模块自测）
-    assert loop.result.tool_calls == 1
-    kinds = [e["type"] for e in events]
-    assert kinds.count("step_end") == 1
-    assert kinds[-1] == "run_end"
-    assert loop.result.final_reply == "看完了，主线还稳。"
-
-
-@pytest.mark.asyncio
 async def test_native_cancel_no_orphan_tool_calls(monkeypatch):
     """停止打断多工具步：未执行的剩余 tool_calls 必须补 tool-error 结果行——
     回喂形态不含孤儿（openai 校验链拒孤儿；openworker _interrupted_tool 同款语义）。"""

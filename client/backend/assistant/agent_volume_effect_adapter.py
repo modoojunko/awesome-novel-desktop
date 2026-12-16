@@ -16,8 +16,8 @@
   内做业务写 + effect + 预分配 id 的 ``tool_result`` 回执消息 + ``write.effect``
   事件（工具结果消息不再由 executor 二次追加）。
 
-明确边界：不改旧 router 的 ``write_volume_fields`` 工具执行路径——ToolContext
-没有 runtime 注入时仍走原 write_log 行为；不改 executor 的写 gate/审批。
+明确边界：ToolContext 没有 runtime 注入时仍走 ``write_volume_fields`` 的离线
+业务写路径；不产生 write effect（旧 write_log 链已随 v1 router 退役）。
 """
 
 from __future__ import annotations

@@ -866,9 +866,9 @@ def test_new_router_registered_old_route_kept_and_real_auth_required(env):
     for path in expected:
         assert path in paths, path
         assert "get" in paths[path]
-    # 旧对话路由原样保留（未改旧 router）
-    assert "/api/novels/{project_id}/assistant/chat" in paths
-    assert "/api/novels/{project_id}/assistant/session" in paths
+    # v1 对话路由已退役；v2 sync router 是唯一对话实现
+    assert "/api/novels/{project_id}/assistant/chat" not in paths
+    assert "/api/novels/{project_id}/assistant/session" not in paths
     assert main_module.assistant_sync_router.prefix == SYNC_PREFIX
 
     # 真实依赖（不 override get_current_user）：无 Bearer -> 401

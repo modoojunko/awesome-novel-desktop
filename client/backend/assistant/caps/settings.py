@@ -612,7 +612,7 @@ async def read_settings_field(
 async def write_settings_field_cap(
     novel_id: str, stype: str, field: str, value, user_id: str
 ) -> dict:
-    """设定字段写核：读现值→合并→走既有服务链；返回前后对比供 preview/write_log。
+    """设定字段写核：读现值→合并→走既有服务链；返回前后对比供 preview。
 
     - genre：现卡整体合并后整卡校验落库（NovelGenreIn），不覆盖未提及字段；
     - story.synopsis：story.yaml 单键写（同面板端点语义）；

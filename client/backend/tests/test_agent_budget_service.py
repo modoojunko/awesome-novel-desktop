@@ -3,7 +3,7 @@
 覆盖：
 - RuntimeLimits 默认值/产品配置覆盖；成本上限默认关闭，启用后与 token 先到者触发；
 - 预算 tracker 增量、持久累计/attempt 对账（不重复计数）；
-- AgentLoop 主循环/工具内部/自动 compact 的用量全部计入本 run；
+- AgentLoop 主循环/工具内部的用量全部计入本 run；
 - 触顶在下一步模型/工具调用前生效（不再调用模型/工具）、保留已交付前缀；
 - 触顶后队列 paused/budget_exhausted、文案用当前配置值、不自动重试；
 - 继续后新 run 新预算；等待审批恢复后从持久用量恢复；
@@ -18,7 +18,6 @@ import logging
 import time
 from datetime import datetime, timedelta
 
-import pytest
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -44,7 +43,6 @@ from assistant.agent_worker import (
     mark_run_waiting_approval,
     request_run_cancel,
 )
-from assistant.loop import AgentLoop, LoopConfig
 from assistant.tools import Tool, ToolResult
 from db import Base
 from models.agent_runtime import (
@@ -520,58 +518,6 @@ def test_budget_exhausted_message_uses_configured_values_and_no_upgrade_language
     assert "单次用量上限" not in cost_text
     for text in (token_text, cost_text):
         assert "升级" not in text and "档位" not in text
-
-
-# ── 2) AgentLoop：自动 compact 用量通过 on_usage 计入本 run ───────────────
-
-
-class _CompactUsageClient:
-    async def chat_stream(self, **kwargs):
-        from ai_client import StreamEvent
-
-        yield StreamEvent(text=_final("好。"), is_done=True, tokens=5, tokens_in=7)
-
-    async def chat(self, **kwargs):
-        usage = kwargs.get("usage")
-        if isinstance(usage, dict):
-            usage["tokens_in"] = 300
-            usage["tokens_out"] = 40
-        return "这是压缩后的摘要。"
-
-
-@pytest.mark.asyncio
-async def test_auto_compact_usage_is_reported_through_on_usage(monkeypatch):
-    monkeypatch.setattr(loop_mod.compact_mod, "should_compact", lambda *a, **k: True)
-    usages: list[tuple[int, int]] = []
-
-    async def on_usage(ti, to):
-        usages.append((int(ti), int(to)))
-
-    saved: dict = {}
-
-    async def on_compaction(state):
-        saved["state"] = state
-
-    loop = AgentLoop(
-        client=_CompactUsageClient(),
-        system="sys",
-        transcript=[
-            {"role": "user", "content": "历史一"},
-            {"role": "assistant", "content": "历史一答"},
-        ],
-        tool_ctx=None,
-        config=LoopConfig(),
-        on_usage=on_usage,
-        on_compaction=on_compaction,
-        context_window=10,
-    )
-    events = [e async for e in loop.run("继续")]
-    assert events[0]["type"] == "run_start"
-    assert "state" in saved
-    assert (300, 40) in usages  # compact 调用的用量经 on_usage 上报
-    assert (7, 5) in usages
-    assert loop.result.tokens_in == 307
-    assert loop.result.tokens_out == 45
 
 
 # ── 3) executor 集成：触顶下一步前停止、保留前缀、文案/事件 ────────────────

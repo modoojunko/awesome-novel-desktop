@@ -5,14 +5,14 @@
 - 工具真身：白名单校验（坏值失败列可选项）＋非章节线程拒绝（诚实话术）；
 - loop 链：真工具走 _emit_step → step_end 携带 args（effect target 来源）。
 
-route 层（SSE effect 事件下发/不入库）在 test_assistant_chat_stream_http.py。
+route 层（SSE effect 事件下发/不入库）由 v2 sync/executor 测试覆盖；旧 v1
+router 的导航 prime hint 及其钉子已随对话路由移除。
 """
 
 import json
 
 import pytest
 
-from assistant.router import nav_prime_hint
 from assistant.scopes import discipline_of_thread, tools_for_thread
 from assistant.tools import ToolContext, get_tool, run_tool
 
@@ -113,25 +113,6 @@ async def test_loop_step_end_carries_args_for_effect_target(monkeypatch):
     assert step_end["tool"] == "switch_tab"
     assert step_end["ok"] is True
     assert step_end["args"] == {"tab": "prose"}
-
-
-def test_nav_prime_hint_hits_switch_intents():
-    """走查实锤补刀钉：窄意图 prime——flash 长历史服从 0/3 的结构兜底。"""
-    assert nav_prime_hint("ch:og", "把页面切到正文") == {"tool": "switch_tab", "args": {"tab": "prose"}}
-    assert nav_prime_hint("ch:prose", "切换到章纲") == {"tool": "switch_tab", "args": {"tab": "og"}}
-    assert nav_prime_hint("ch:og", "看看伏笔") == {"tool": "switch_tab", "args": {"tab": "hooks"}}
-    assert nav_prime_hint("ch:og", "切到文风") == {"tool": "switch_tab", "args": {"tab": "style"}}
-
-
-def test_nav_prime_hint_guards():
-    """守卫面：同页签不 prime／显式 tool_hint 优先／域外不 prime／意图外不 prime。"""
-    assert nav_prime_hint("ch:prose", "把页面切到正文") is None  # 已在正文
-    assert nav_prime_hint("ch:og", "把页面切到正文", {"tool": "read_chapter", "args": {}}) == {
-        "tool": "read_chapter", "args": {}
-    }
-    assert nav_prime_hint("vol", "把页面切到正文") is None  # 域外工具不可见
-    assert nav_prime_hint("ch:og", "续写正文") is None  # 意图外不命中
-    assert nav_prime_hint("ch:og", "帮我看看第七章") is None
 
 
 def test_ch_discipline_carries_switch_tab_rule():

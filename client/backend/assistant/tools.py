@@ -78,7 +78,7 @@ class ToolContext:
     # 本 run 私有暂存（抽卡排除上次卡名等跨调用协作；随请求生灭）
     scratch: dict = field(default_factory=dict)
     # c-agent-runtime-sqlite 2.5：executor 为当前顶层工具调用注入的 runtime 上下文。
-    # 旧 router 路径全为空/None（工具保持原 write_log 行为）。runtime_write_transaction
+    # 离线调用全为空/None（仅业务写，旧 write_log 链已退役）。runtime_write_transaction
     # 是 RunContext 经 lease+fence 校验的短事务入口：callable(writer(db, now)) -> result。
     runtime_run_id: str = ""
     runtime_tool_call_id: str = ""
@@ -631,11 +631,10 @@ async def _preview_write_volume_fields(args: dict, project):
 
 async def _write_volume_fields(ctx: ToolContext, ref: str, fields: dict[str, Any]) -> ToolResult:
     """改一卷的字段（白名单内）。走 volumes.service.update_volume 既有校验链；
-    写前抓 previous 值进 write_log（撤销=按 previous 回写）。
 
     新 runtime executor 注入 runtime_* 上下文时改走同事务写链（业务写 +
-    agent_write_effects + tool_result 回执 + write.effect 事件），旧 router
-    路径不注入这些字段，行为保持原样。
+    agent_write_effects + tool_result 回执 + write.effect 事件）；无 runtime 注入
+    的离线调用路径仅完成业务写（撤销数据源仅 v2 write effect）。
     """
     if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
         ctx, "runtime_run_id", ""
@@ -671,19 +670,11 @@ async def _write_volume_fields(ctx: ToolContext, ref: str, fields: dict[str, Any
         vol = await volume_repo.get_by_volume_no(session, project.id, vol_no)
         if vol is None:
             return ToolResult(ok=False, summary=f"卷不存在：{clean_ref}")
-        previous = {k: getattr(vol, k, None) for k in fields}
         body = VolumeUpdate(**fields)
         await update_volume(session, project, clean_ref, body)
     return ToolResult(
         ok=True,
         summary=f"已写入 {clean_ref}：{'、'.join(labels.get(k, k) for k in fields)}",
-        meta={
-            "write_log": {
-                "entity": f"volume:{clean_ref}",
-                "fields": fields,
-                "previous": _jsonable(previous),
-            }
-        },
     )
 
 
@@ -729,15 +720,6 @@ async def _write_volume_fields_runtime(
             )
         },
     )
-
-
-def _jsonable(value: Any) -> Any:
-    """SQL 标量→JSON 安全（Decimal/datetime 等 str 化）。"""
-    try:
-        json.dumps(value, ensure_ascii=False)
-        return value
-    except (TypeError, ValueError):
-        return str(value)
 
 
 # ── 正文方案读侧（c-agent-dialog-prose）：服务端组装稿＝结论卡提示词基底 ──────
@@ -2508,7 +2490,7 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> ToolResult:
 
 # ── 字段级页面写（c-agent-page-ops）：作家字段级写改，全过 write_gate 授权策略 ──
 # 形态：读现值→构造字段前后对比 preview（确认档弹卡逐字段可见）→caps 落库
-# （patch-gates/merge，未提及字段零触碰）→write_log 进撤销数据源。均无 feature_key
+# （patch-gates/merge，未提及字段零触碰）；撤销数据源为 v2 write effect。均无 feature_key
 # （作家改自己的字段不吃付费闸，同结构工具惯例）。effect：写后域刷新（dirty 守卫
 # 在前端）。
 
@@ -2672,7 +2654,6 @@ async def _write_chapter_fields(ctx, chapter_ref: str = "", fields: dict | None 
     return ToolResult(
         ok=True,
         summary=f"已写入：{labels}（{ref}）。",
-        meta={"write_log": {"entity": res["entity"], "changes": res["changes"]}},
     )
 
 
@@ -2732,14 +2713,13 @@ async def _write_settings_field(ctx, stype: str = "", field: str = "", value=Non
     fd = str(field or "").strip()
     if not st or not fd:
         return ToolResult(ok=False, summary="没说要写哪个面板的哪个字段。")
-    res = await write_settings_field_cap(ctx.novel_id, st, fd, value, ctx.user_id)
+    await write_settings_field_cap(ctx.novel_id, st, fd, value, ctx.user_id)
     panel = SETTINGS_PANEL_ZH.get(st, st)
     shown = SETTINGS_FIELD_WRITE.get(st, {}).get(fd, fd)
     where = shown if shown == panel else f"{panel} · {shown}"
     return ToolResult(
         ok=True,
         summary=f"已写入：{where}。",
-        meta={"write_log": {"entity": res["entity"], "changes": [{"field": fd, "before": res["before"], "after": res["after"]}]}},
     )
 
 

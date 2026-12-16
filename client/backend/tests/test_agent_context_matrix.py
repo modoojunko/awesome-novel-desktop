@@ -251,23 +251,18 @@ def test_matrix_context_source_schema_defaults_are_declared():
 
 
 def test_matrix_new_context_uses_covered_seq_not_legacy_boundary_index():
-    from assistant import compact as legacy_compact
+    from assistant import compact as compact_mod
 
     # The new projector/composer renders summaries from plain text parts (no legacy
-    # boundary), byte-identical to the legacy block format.
-    state = legacy_compact.CompactionState(
-        boundary_index=99,
+    # boundary).
+    block = compact_mod.compacted_block_from_parts(
         summary_text="摘要",
         working_state="状态",
         user_messages=["用户问题"],
         user_messages_dropped=2,
     )
-    assert legacy_compact.compacted_block_from_parts(
-        summary_text="摘要",
-        working_state="状态",
-        user_messages=["用户问题"],
-        user_messages_dropped=2,
-    ) == legacy_compact.compacted_block(state)
+    assert "<compacted-history>" in block
+    assert "摘要" in block and "用户问题" in block
 
     # 3.1 production modules for the new runtime must not mention/use boundary_index.
     from pathlib import Path

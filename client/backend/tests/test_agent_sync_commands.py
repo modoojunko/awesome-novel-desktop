@@ -882,13 +882,13 @@ def test_command_http_validation_error_mapping_auth_and_cross_user(env):
     finally:
         app.dependency_overrides[get_current_user] = saved
 
-    # 新路由注册；旧对话路由保留
+    # 新路由注册；v1 对话路由已退役
     paths = app.openapi()["paths"]
     assert f"{SYNC_PREFIX}/commands" in paths
     assert f"{SYNC_PREFIX}/commands/{{command_id}}" in paths
     assert f"{SYNC_PREFIX}/requests/{{request_id}}" in paths
-    assert "/api/novels/{project_id}/assistant/chat" in paths
-    assert "/api/novels/{project_id}/assistant/session" in paths
+    assert "/api/novels/{project_id}/assistant/chat" not in paths
+    assert "/api/novels/{project_id}/assistant/session" not in paths
     assert main_module.assistant_sync_router.prefix == SYNC_PREFIX
 
 
