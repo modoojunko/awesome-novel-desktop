@@ -1661,3 +1661,62 @@ describe("产物卡时序归属", () => {
     ).toBe(false);
   });
 });
+
+describe("运行中实时过程卡", () => {
+  it("暂态 thinking/tool.step 帧渲染为独立可更新卡片（不再只显示一个思考中）", () => {
+    const thinking = transientFrame("assistant.thinking", 5, 0, "先看一眼题材");
+    const start = {
+      ...transientFrame("tool.step_started", 6, 0, ""),
+      phase: "tool",
+      payload: {
+        stepId: "step-1",
+        tool: "read_page_fields",
+        label: "读题材",
+        tool_call_id: "call-1",
+      },
+    } as TransientFrame;
+    const finish = {
+      ...transientFrame("tool.step_finished", 7, 0, ""),
+      phase: "tool",
+      payload: {
+        stepId: "step-1",
+        tool: "read_page_fields",
+        resultNote: "读到了",
+        ok: true,
+        args: { area: "genre" },
+        tool_call_id: "call-1",
+      },
+    } as TransientFrame;
+    let state = snapshotState();
+    for (const frame of [thinking, start]) {
+      state = syncReducer(state, { type: "transient", frame }).state;
+    }
+    let view = buildChatSessionView(state, "s-current", { projectId: "n1" });
+    const liveMessage = view.messages.find((m) => m.meta.source === "transient")!;
+    expect((liveMessage.cards ?? []).map((c) => c.code)).toEqual([
+      "trace_thinking",
+      "trace_tool",
+    ]);
+    expect((liveMessage.cards ?? [])[0]!.data).toMatchObject({
+      text: "先看一眼题材",
+      live: false,
+    });
+    expect((liveMessage.cards ?? [])[1]!.data).toMatchObject({
+      tool: "read_page_fields",
+      label: "读题材",
+      running: true,
+    });
+
+    state = syncReducer(state, { type: "transient", frame: finish }).state;
+    view = buildChatSessionView(state, "s-current", { projectId: "n1" });
+    const doneMessage = view.messages.find((m) => m.meta.source === "transient")!;
+    expect((doneMessage.cards ?? [])[1]!.data).toMatchObject({
+      tool: "read_page_fields",
+      label: "读题材",
+      note: "读到了",
+      ok: true,
+      running: false,
+    });
+    expect(JSON.stringify((doneMessage.cards ?? [])[1]!.data)).toContain("genre");
+  });
+});

@@ -1910,3 +1910,74 @@ describe("assistant.message 事件即时合并 durable payload", () => {
     });
   });
 });
+
+describe("liveProcess：运行中累积 thinking/tool 暂态过程卡", () => {
+  function toolFrame(type: string, seq: number, payload: Record<string, unknown>): TransientFrame {
+    return {
+      ...transientFrame(type, seq, 0, ""),
+      phase: "tool",
+      payload: payload as TransientFrame["payload"],
+    };
+  }
+
+  it("thinking/tool.step 帧按序累积，attempt 切换不清，终态清空", () => {
+    let state = freshSnapshotState();
+    for (const frame of [
+      transientFrame("assistant.thinking", 1, 0, "先想"),
+      transientFrame("assistant.thinking", 2, 2, "一下"),
+      toolFrame("tool.step_started", 3, {
+        stepId: "step-1",
+        tool: "read_page_fields",
+        label: "读题材",
+        tool_call_id: "call-1",
+      }),
+      toolFrame("tool.step_finished", 4, {
+        stepId: "step-1",
+        tool: "read_page_fields",
+        resultNote: "读到了",
+        ok: true,
+        args: { area: "genre" },
+        tool_call_id: "call-1",
+      }),
+      transientFrame("assistant.thinking", 5, 0, "再想"),
+    ]) {
+      state = syncReducer(state, { type: "transient", frame }).state;
+    }
+    const live = state.sessions["s-current"]!.liveProcess!;
+    expect(live.runId).toBe("run-1");
+    expect(live.items.map((it) => it.kind)).toEqual(["thinking", "tool", "thinking"]);
+    expect(live.items[0]).toMatchObject({ text: "先想一下", running: false });
+    expect(live.items[1]).toMatchObject({
+      tool: "read_page_fields",
+      label: "读题材",
+      note: "读到了",
+      ok: true,
+      running: false,
+    });
+    expect((live.items[1] as { args?: string }).args).toContain('"genre"');
+    expect(live.items[2]).toMatchObject({ text: "再想", running: true });
+
+    const base = clone(fixture.session_events[0]!);
+    const attemptStarted = {
+      ...base,
+      session_seq: 8,
+      type: "assistant.attempt_started",
+      payload: { attempt_id: "att-2", status: "streaming" },
+      cursor: { session_id: "s-current", session_seq: 8 },
+      run_id: "run-1",
+    } as SessionEventEnvelope;
+    state = syncReducer(state, { type: "session_event", event: attemptStarted }).state;
+    expect(state.sessions["s-current"]!.liveProcess?.items).toHaveLength(3);
+
+    const terminal = {
+      ...base,
+      session_seq: 9,
+      type: "run.terminal",
+      payload: { run_id: "run-1", status: "completed" },
+      cursor: { session_id: "s-current", session_seq: 9 },
+      run_id: "run-1",
+    } as SessionEventEnvelope;
+    state = syncReducer(state, { type: "session_event", event: terminal }).state;
+    expect(state.sessions["s-current"]!.liveProcess).toBeNull();
+  });
+});

@@ -44,6 +44,7 @@ import {
   selectSessionInteractions,
   selectTransientThinking,
   type AssistantSyncState,
+  type LiveProcessItem,
   type SessionPlanState,
   type SessionSyncState,
   type SessionTransientSlot,
@@ -906,6 +907,7 @@ interface TransientCandidate {
   id: string;
   content: string;
   thinking: string;
+  processItems: LiveProcessItem[];
   streaming: boolean;
   status: string | null;
   attemptId: string | null;
@@ -931,6 +933,10 @@ function addCandidate(
       candidate.thinking.length > previous.thinking.length
         ? candidate.thinking
         : previous.thinking,
+    processItems:
+      candidate.processItems.length >= previous.processItems.length
+        ? candidate.processItems
+        : previous.processItems,
     streaming: previous.streaming || candidate.streaming,
     status: candidate.status ?? previous.status,
     attemptId: previous.attemptId ?? candidate.attemptId,
@@ -959,7 +965,11 @@ function candidatesForSession(
       runId,
       attempt.id,
     );
-    if (content || thinking) {
+    const liveItems =
+      session.liveProcess && session.liveProcess.runId === runId
+        ? session.liveProcess.items
+        : [];
+    if (content || thinking || liveItems.length > 0) {
       const serverMessageId = attempt.message_id ?? null;
       const id =
         serverMessageId ??
@@ -968,6 +978,7 @@ function candidatesForSession(
         id,
         content,
         thinking,
+        processItems: liveItems,
         streaming: Boolean(
           session.run && isActiveRunStatus(session.run.status),
         ),
@@ -975,7 +986,7 @@ function candidatesForSession(
         attemptId: attempt.id,
         runId,
         messageId: serverMessageId,
-        sourceRefs: [attempt, slotRef],
+        sourceRefs: [attempt, slotRef, session.liveProcess],
         sortKey: `${runId}:${attempt.id}`,
       });
     }
@@ -1000,6 +1011,7 @@ function candidatesForSession(
       id,
       content,
       thinking,
+      processItems: [],
       streaming: Boolean(
         session.run && isActiveRunStatus(session.run.status),
       ),
@@ -1018,6 +1030,7 @@ function candidatesForSession(
       id: `transient:durable:${session.id}:${runId || "none"}`,
       content: session.durableText,
       thinking: "",
+      processItems: [],
       streaming: Boolean(
         session.run && isActiveRunStatus(session.run.status),
       ),
@@ -1612,7 +1625,35 @@ function buildViewWithCache(
           } satisfies ChatTerminalNoticeData,
         });
       }
-      if (candidate.thinking) {
+      if (candidate.processItems.length > 0) {
+        for (const item of candidate.processItems) {
+          if (item.kind === "thinking") {
+            if (!item.text.trim()) continue;
+            cards.push({
+              code: "trace_thinking",
+              id: `live-thinking-${item.id}`,
+              data: {
+                text: item.text,
+                live: streaming && item.running,
+              } satisfies ChatTraceThinkingCardData,
+            });
+          } else {
+            cards.push({
+              code: "trace_tool",
+              id: `live-tool-${item.id}`,
+              data: {
+                tool: item.tool,
+                label: item.label,
+                note: item.note,
+                args: item.args,
+                ok: item.ok,
+                running: streaming && item.running,
+                apiCalls: item.apiCalls,
+              } satisfies ChatTraceToolCardData,
+            });
+          }
+        }
+      } else if (candidate.thinking) {
         cards.push({
           code: "trace_thinking",
           id: "live-thinking",

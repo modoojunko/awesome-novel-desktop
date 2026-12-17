@@ -291,6 +291,8 @@ export interface SessionSyncState {
   durableText: string;
   /** 3.2 policy gate 事件（升级/硬地板/策略拒绝卡；approval 卡仍以 approvals 为准）。 */
   policyGates: SessionPolicyGateState[];
+  /** 当前 run 的实时过程卡（thinking/tool 暂态帧累积，不落库、不占游标）。 */
+  liveProcess?: SessionLiveProcess | null;
 }
 
 export interface TransientTextSegment {
@@ -298,6 +300,35 @@ export interface TransientTextSegment {
   text: string;
   seq: number;
   updatedAt: string;
+}
+
+/** 一次 run 内实时累积的过程卡（跨 attempt 保留到终态/最终消息）。 */
+export interface LiveProcessThinkingItem {
+  kind: "thinking";
+  id: string;
+  seq: number;
+  text: string;
+  running: boolean;
+}
+export interface LiveProcessToolItem {
+  kind: "tool";
+  id: string;
+  seq: number;
+  stepId: string;
+  tool: string;
+  toolCallId?: string | null;
+  label?: string;
+  note?: string;
+  args?: string;
+  ok?: boolean;
+  running: boolean;
+  apiCalls?: unknown[];
+}
+export type LiveProcessItem = LiveProcessThinkingItem | LiveProcessToolItem;
+export interface SessionLiveProcess {
+  runId: string;
+  startedAt: string | null;
+  items: LiveProcessItem[];
 }
 
 /** 一个 run/attempt 的暂态覆盖层：只对应当前流，不是历史事实。 */
@@ -1013,6 +1044,12 @@ function applyThreadSnapshot(
       lastTerminal: null,
       durableText: existing?.durableText ?? "",
       policyGates: existing?.policyGates ?? [],
+      liveProcess:
+        snapshot.active_run &&
+        existing?.liveProcess &&
+        existing.liveProcess.runId === snapshot.active_run.id
+          ? existing.liveProcess
+          : null,
     };
     state = withSession(state, session);
 
@@ -1503,6 +1540,7 @@ function applySessionEventPayload(
         ...session,
         run,
         lastTerminal: null,
+        liveProcess: null,
       };
       return withSession(prev, next);
     }
@@ -1544,6 +1582,7 @@ function applySessionEventPayload(
         run: null,
         attempt: null,
         lastTerminal,
+        liveProcess: null,
         plan: finalizePlanForTerminal(session.plan, runKey),
         artifacts: settlePlanArtifactsForRun(session.artifacts, runKey),
       };
@@ -1732,6 +1771,7 @@ function applySessionEventPayload(
         ...session,
         messages,
         durableText: "",
+        liveProcess: null,
       };
       let state = withSession(prev, next);
       state = clearTransientForAttempt(
@@ -2279,6 +2319,142 @@ function transientOverlayKey(runId: string, attemptId: string | null): string {
   return `${runId}:${attemptId ?? ""}`;
 }
 
+function applyLiveProcessFrame(
+  state: AssistantSyncState,
+  frame: TransientFrame,
+  previousOverlay: TransientAttemptOverlay | undefined,
+): AssistantSyncState {
+  const type = frame.type;
+  if (
+    type !== "assistant.thinking" &&
+    type !== "assistant.text_delta" &&
+    type !== "tool.step_started" &&
+    type !== "tool.step_finished"
+  ) {
+    return state;
+  }
+  const session = state.sessions[frame.session_id];
+  if (!session || !session.run || session.run.id !== frame.run_id) return state;
+  if (type === "assistant.text_delta" && !session.liveProcess) return state;
+  const payload = asRecord(frame.payload);
+  const previous =
+    session.liveProcess && session.liveProcess.runId === frame.run_id
+      ? session.liveProcess
+      : null;
+  if (type === "assistant.thinking" && !String(payload.text ?? "")) return state;
+  if (type === "assistant.text_delta" && previous) {
+    if (!previous.items.some((it) => it.kind === "thinking" && it.running)) {
+      return state;
+    }
+  }
+  const startedAt = previous?.startedAt ?? frame.created_at ?? null;
+  let items = previous ? [...previous.items] : [];
+  const clearThinkingRunning = (skip?: string) => {
+    let changed = false;
+    items = items.map((it) => {
+      if (it.kind !== "thinking" || !it.running || it.id === skip) return it;
+      changed = true;
+      return { ...it, running: false };
+    });
+    return changed;
+  };
+
+  if (type === "assistant.thinking") {
+    const text = String(payload.text ?? "");
+    const last = items[items.length - 1];
+    const continues =
+      last?.kind === "thinking" &&
+      previousOverlay?.lastType === "assistant.thinking";
+    items = items.map((it) =>
+      it.kind === "thinking" && it.running && it !== last
+        ? { ...it, running: false }
+        : it,
+    );
+    if (continues) {
+      items[items.length - 1] = {
+        ...last,
+        text: last.text + text,
+        seq: frame.seq,
+        running: true,
+      };
+    } else {
+      items.push({
+        kind: "thinking",
+        id: `thinking:${frame.run_id}:${frame.attempt_id ?? ""}:${frame.seq}`,
+        seq: frame.seq,
+        text,
+        running: true,
+      });
+    }
+  } else if (type === "assistant.text_delta") {
+    clearThinkingRunning();
+  } else if (type === "tool.step_started" || type === "tool.step_finished") {
+    const stepId = String(payload.stepId ?? `step-${frame.seq}`);
+    const toolCallId =
+      typeof payload.tool_call_id === "string" ? payload.tool_call_id : null;
+    let index = items.findIndex(
+      (it) =>
+        it.kind === "tool" &&
+        (it.stepId === stepId ||
+          (toolCallId !== null && it.toolCallId === toolCallId)),
+    );
+    const finished = type === "tool.step_finished";
+    const tool = String(payload.tool ?? "");
+    if (index < 0) {
+      items.push({
+        kind: "tool",
+        id: `tool:${frame.run_id}:${stepId}`,
+        seq: frame.seq,
+        stepId,
+        tool,
+        ...(toolCallId ? { toolCallId } : {}),
+        running: !finished,
+      });
+      index = items.length - 1;
+    }
+    const current = items[index] as LiveProcessToolItem;
+    if (!current || current.kind !== "tool") return state;
+    const rawArgs = payload.args;
+    const args =
+      typeof rawArgs === "string"
+        ? rawArgs.slice(0, 600)
+        : rawArgs && typeof rawArgs === "object"
+          ? JSON.stringify(rawArgs).slice(0, 600)
+          : undefined;
+    const noteRaw = payload.resultNote ?? payload.note;
+    const nextTool: LiveProcessToolItem = {
+      ...current,
+      ...(tool ? { tool } : {}),
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(typeof payload.label === "string" && payload.label
+        ? { label: payload.label }
+        : {}),
+      ...(typeof noteRaw === "string" ? { note: noteRaw.slice(0, 2000) } : {}),
+      ...(args ? { args } : {}),
+      ...(typeof payload.ok === "boolean" ? { ok: payload.ok } : {}),
+      ...(Array.isArray(payload.apiCalls)
+        ? { apiCalls: payload.apiCalls }
+        : {}),
+      running: finished ? false : true,
+      seq: frame.seq,
+    };
+    items[index] = nextTool;
+    clearThinkingRunning();
+  }
+  const liveProcess: SessionLiveProcess = {
+    runId: frame.run_id,
+    startedAt,
+    items,
+  };
+  return {
+    ...state,
+    sessions: {
+      ...state.sessions,
+      [session.id]: { ...session, liveProcess },
+    },
+  };
+}
+
 function applyTransientFrame(
   prev: AssistantSyncState,
   frame: TransientFrame,
@@ -2336,10 +2512,11 @@ function applyTransientFrame(
     ...prev,
     transient: { ...prev.transient, [frame.session_id]: nextSlot },
   };
-  if (frame.type !== "assistant.effect" || !uiEffectId) return nextState;
+  const withLive = applyLiveProcessFrame(nextState, frame, existing);
+  if (frame.type !== "assistant.effect" || !uiEffectId) return withLive;
 
   const action = typeof payload.action === "string" ? payload.action : "";
-  if (!action) return nextState;
+  if (!action) return withLive;
   const entry: AssistantUiEffect = {
     id: uiEffectId,
     sessionId: frame.session_id,
@@ -2360,7 +2537,7 @@ function applyTransientFrame(
       a.id.localeCompare(b.id),
   );
   return {
-    ...nextState,
+    ...withLive,
     uiEffects: nextEffects.slice(-UI_EFFECT_HISTORY_LIMIT),
   };
 }
