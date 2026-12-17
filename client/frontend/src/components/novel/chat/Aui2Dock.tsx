@@ -2171,8 +2171,8 @@ export function Aui2Dock({
     const runId = syncView.run?.id ?? syncRuntime.thread?.activeRun?.id ?? null;
     if (runId) void syncRuntime.cancelRun(runId).catch(() => {});
   }, [syncRuntime, syncView.run?.id]);
-  // v2：发送键始终可用（run 中仍可入队）；停止是独立控件，不把发送键翻成停止键。
-  // ChatAnywhere 的 loading 明确保持 false；ref 未就绪（挂载竞速）按帧重试有上限。
+  // ChatAnywhere 的 loading 保持 false（发送键始终可用，run 中仍可入队）。
+  // 运行中在底栏既有控件排里出现明确「停止」按钮（主链路能力同 main）。
   useEffect(() => {
     let raf = 0;
     let tries = 120;
@@ -3141,6 +3141,18 @@ export function Aui2Dock({
                     <span className="cd-think-dot" aria-hidden />
                     深度思考
                   </button>
+                  {syncView.streaming && (
+                    <button
+                      type="button"
+                      className="cd-auth-pill cd-stop-pill"
+                      data-testid="aui2-stop"
+                      aria-label="停止当前回复"
+                      title="停止当前回复（将取消当前 run）"
+                      onClick={() => stopRun()}
+                    >
+                      停止
+                    </button>
+                  )}
                   <div
                     className="cd-authwrap"
                     ref={authWrapRef}

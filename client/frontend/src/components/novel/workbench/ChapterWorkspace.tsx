@@ -64,6 +64,7 @@ import {
   FieldNotVisibleError,
   useAssistantFieldFill,
 } from "@/hooks/useAssistantFieldFill";
+import { captureLocalDraftSnapshotsForRefresh } from "@/lib/localDraftSnapshots";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 import { revealAndFlashField } from "@/lib/fieldFocus";
 import PlotDrawModal from "./PlotDrawModal";
@@ -373,10 +374,11 @@ export default function ChapterWorkspace({
       toast.info("助手刚更新了这一章的字段——这页有你的未保存修改，刷新已被拦下。");
       return;
     }
-    void store.reload();
-    // 章纲不在场（别的页签/查看态）时写回走后台 PUT：表单干净就同步回读，
-    // 切回章纲页签直接看到新值（脏表单保持作家版本不覆盖）。
-    if (!ogLoadingRef.current && JSON.stringify(ogFormRef.current) === ogSnapRef.current) {
+    // 4.2/2026-12-17：章纲 dirty 不能只留在旧表单里（否则保存会盖掉助手写入）。
+    // 先快照进本地草稿栈，再读服务端新值；「载入我的未保存草稿」再写回。
+    const ogDirty = JSON.stringify(ogFormRef.current) !== ogSnapRef.current;
+    const reloadOg = () => {
+      if (ogLoadingRef.current) return;
       void outline
         .loadChapterData(chapterRef)
         .then((d) => {
@@ -388,7 +390,22 @@ export default function ChapterWorkspace({
         .catch(() => {
           /* 回读失败保持现表单，下次进入再取 */
         });
+    };
+    if (ogDirty) {
+      const captured = captureLocalDraftSnapshotsForRefresh(
+        "章纲",
+        `${projectId}:${chapterRef}`,
+      );
+      if (captured === 0) {
+        toast.info("助手刚更新了这一章——这页有你的未保存修改，刷新已被拦下。");
+        return;
+      }
+      void store.reload();
+      reloadOg();
+      return;
     }
+    void store.reload();
+    reloadOg();
   }, [chatRefreshSeq]);
 
   // 续写恢复信号（顶栏 CTA）：落正文页签 + 进编辑态（续写＝写作意图），

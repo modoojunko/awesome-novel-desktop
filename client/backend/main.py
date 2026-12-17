@@ -553,7 +553,66 @@ async def lifespan(app: FastAPI):
     except Exception as _e:  # noqa: BLE001 — 索引重建失败不挡启动
         _log.warning("fts derived index startup failed: %s", _e)
 
-    yield
+    # 生产/桌面应用默认启用；测试（conftest）置 0 以免共享测试库被 daemon 抢跑。
+    if os.environ.get("AGENT_RUNTIME_BOOTSTRAP", "1") != "0":
+        # ── v2 agent 启动清理 + 常驻 worker（c-agent-runtime-sqlite 2.1/2.3）──────
+        # 必须成对且先清理后启动：上次进程遗留的 active run/审批/queued inbox 若不先
+        # 收口，worker 会被线程唯一活跃 run/并发名额阻塞或分派旧状态。cleanup 全量、
+        # 幂等；worker 是 daemon run_forever，由本 lifespan 显式拉起、关停时取消。
+        _agent_stop = None
+        _agent_task = None
+        try:
+            import asyncio as _asyncio
+
+            from assistant import agent_startup_service as _agent_startup
+            from assistant.agent_loop_executor import (
+                AgentLoopExecutor as _AgentLoopExecutor,
+            )
+            from assistant.agent_worker import AgentWorker as _AgentWorker
+
+            async with async_session() as _cleanup_session:
+                _cleanup = await _agent_startup.startup_cleanup(_cleanup_session)
+                await _cleanup_session.commit()
+            if _cleanup.changed:
+                _log.info(
+                    "agent startup cleanup: runs=%d approvals=%d held=%d messages=%d attempts=%d synthetic=%d recovered=%d",
+                    len(_cleanup.run_ids),
+                    len(_cleanup.approval_ids),
+                    len(_cleanup.held_item_ids),
+                    len(_cleanup.closed_message_ids),
+                    len(_cleanup.closed_attempt_ids),
+                    len(_cleanup.synthetic_message_ids),
+                    len(_cleanup.recovered_message_ids),
+                )
+            _agent_worker = _AgentWorker(
+                session_factory=async_session,
+                executor=_AgentLoopExecutor(),
+            )
+            _agent_stop = _asyncio.Event()
+            _agent_task = _asyncio.create_task(
+                _agent_worker.run_forever(stop_event=_agent_stop, poll_interval=1.0),
+                name="agent-worker",
+            )
+            _log.info("agent worker started id=%s", _agent_worker.worker_id)
+        except Exception as _e:  # noqa: BLE001 — 启动失败留诊断，不让整个 C端 起不来
+            _log.exception("agent worker startup failed: %s", _e)
+
+    try:
+        yield
+    finally:
+        if _agent_stop is not None and _agent_task is not None:
+            try:
+                _agent_stop.set()
+                await _asyncio.wait_for(_agent_task, timeout=5.0)
+            except TimeoutError:
+                _agent_task.cancel()
+                try:
+                    await _agent_task
+                except BaseException:  # noqa: BLE001
+                    pass
+            except BaseException:  # noqa: BLE001
+                pass
+            _log.info("agent worker stopped")
 
 
 # ── 代内 additive 补列机制已退役（c-db-per-version）────────────────────────

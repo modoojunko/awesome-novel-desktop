@@ -108,6 +108,8 @@ export default function NovelWorkspace() {
   const navigate = useNavigate();
   // agent 写后的章树/章数据刷新信号（c-agent-page-ops：chapters 域 effect 消费）
   const [chatRefreshSeq, setChatRefreshSeq] = useState(0);
+  // 卷页/卷纲详情刷新信号（4.2：卷写入后重载详情，不是只刷树）
+  const [volumeWriteRefreshSeq, setVolumeWriteRefreshSeq] = useState(0);
   const settingsDirtyRef = useRef(false);
   // dirty 镜像 state（ref 供守卫读，state 供页面态上行 pageUnsaved）
   const [settingsDirty, setSettingsDirty] = useState(false);
@@ -125,8 +127,14 @@ export default function NovelWorkspace() {
         refreshCharStale();
         void outline.refetchTree();
       }
-      if (d === "volumes") void refresh();
-      if (d === "chapters") setChatRefreshSeq((n) => n + 1);
+      if (d === "volumes") {
+        void refresh();
+        setVolumeWriteRefreshSeq((n) => n + 1);
+      }
+      if (d === "chapters") {
+        setChatRefreshSeq((n) => n + 1);
+        setVolumeWriteRefreshSeq((n) => n + 1);
+      }
       if (d === "settings" && view === "advanced-settings") {
         if (settingsDirtyRef.current) {
           // 4.2：effect 驱动的刷新不再一刀切地挡 dirty 表单。刷新前按字段
@@ -1376,6 +1384,7 @@ export default function NovelWorkspace() {
               pacingJumpSeq={goPacingSeq}
               backfill={backfill}
               onSaved={handleVolumeSaved}
+              writeRefreshSeq={volumeWriteRefreshSeq}
             />
           ) : (
             <div className="col-panel">

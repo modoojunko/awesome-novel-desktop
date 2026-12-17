@@ -21,6 +21,7 @@ import {
   type VolumeDetail,
 } from "../volume/types";
 import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { captureLocalDraftSnapshotsForRefresh } from "@/lib/localDraftSnapshots";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 import { revealAndFlashField } from "@/lib/fieldFocus";
 import { ResplitConfirmModal } from "./modals";
@@ -68,6 +69,8 @@ interface VolumeWorkspaceProps {
   pacingRefreshSeq?: number;
   /** 回改这一章（5.6）：派生视图行／左树共用同一张本章卡 */
   onEditChapter: (ref: string) => void;
+  /** 4.2：助手写入 domain 刷新信号（卷详情/卷纲）；dirty 先快照再重载。 */
+  writeRefreshSeq?: number;
 }
 
 const TABS: Array<[VolumeTab, string]> = [
@@ -94,6 +97,7 @@ export default function VolumeWorkspace({
   outlineSeq,
   pacingJumpSeq,
   pacingRefreshSeq,
+  writeRefreshSeq,
 }: VolumeWorkspaceProps) {
   const [detail, setDetail] = useState<VolumeDetail | null>(null);
   const [form, setForm] = useState<VolumeFormData | null>(null);
@@ -164,6 +168,35 @@ export default function VolumeWorkspace({
     setTab("outline");
     void load();
   }, [load]);
+
+  // 4.2/2026-12-17：助手 write_volume_fields 后 volumes/chapters 域刷新要重载当前
+  // 卷详情（只刷树＝头部/卷纲还是旧值）。dirty 字段先深拷贝进本地草稿栈再 load，
+  // 由既有的「载入我的未保存草稿」写回；没有可快照字段则保留旧表单并提示。
+  const writeRefreshSeenRef = useRef(writeRefreshSeq ?? 0);
+  useEffect(() => {
+    const seq = writeRefreshSeq ?? 0;
+    if (seq === writeRefreshSeenRef.current) return;
+    writeRefreshSeenRef.current = seq;
+    const base = detail ? toVolumeFormData(detail) : null;
+    const cur = formLiveRef.current ?? base;
+    const dirty = Boolean(
+      base && cur && JSON.stringify(cur) !== JSON.stringify(base),
+    );
+    if (dirty) {
+      const captured = captureLocalDraftSnapshotsForRefresh(
+        "卷纲",
+        `${projectId}:${volumeRef}`,
+      );
+      if (captured > 0) {
+        void load();
+      } else {
+        toast.info("助手刚更新了这一卷——这页有你的未保存修改，刷新已被拦下。");
+      }
+      return;
+    }
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [writeRefreshSeq]);
 
   // 右栏「去补卷纲」出口：seq 递增即切回卷纲页签（c-split-to-chapters-tab）
   useEffect(() => {
