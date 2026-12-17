@@ -924,10 +924,8 @@ function candidatesForSession(
       runId,
       attempt.id,
     );
-    const liveItems =
-      session.liveProcess && session.liveProcess.runId === runId
-        ? session.liveProcess.items
-        : [];
+    const liveProcess = state.liveProcesses?.[session.id]?.[runId] ?? null;
+    const liveItems = liveProcess ? liveProcess.items : [];
     if (content || thinking || liveItems.length > 0) {
       const serverMessageId = attempt.message_id ?? null;
       const id =
@@ -945,7 +943,7 @@ function candidatesForSession(
         attemptId: attempt.id,
         runId,
         messageId: serverMessageId,
-        sourceRefs: [attempt, slotRef, session.liveProcess],
+        sourceRefs: [attempt, slotRef, liveProcess],
         sortKey: `${runId}:${attempt.id}`,
       });
     }

@@ -1943,7 +1943,7 @@ describe("liveProcess：运行中累积 thinking/tool 暂态过程卡", () => {
     ]) {
       state = syncReducer(state, { type: "transient", frame }).state;
     }
-    const live = state.sessions["s-current"]!.liveProcess!;
+    const live = state.liveProcesses?.["s-current"]?.["run-1"]!;
     expect(live.runId).toBe("run-1");
     expect(live.items.map((it) => it.kind)).toEqual(["thinking", "tool", "thinking"]);
     expect(live.items[0]).toMatchObject({ text: "先想一下", running: false });
@@ -1967,7 +1967,7 @@ describe("liveProcess：运行中累积 thinking/tool 暂态过程卡", () => {
       run_id: "run-1",
     } as SessionEventEnvelope;
     state = syncReducer(state, { type: "session_event", event: attemptStarted }).state;
-    expect(state.sessions["s-current"]!.liveProcess?.items).toHaveLength(3);
+    expect(state.liveProcesses?.["s-current"]?.["run-1"]?.items).toHaveLength(3);
 
     const terminal = {
       ...base,
@@ -1978,6 +1978,6 @@ describe("liveProcess：运行中累积 thinking/tool 暂态过程卡", () => {
       run_id: "run-1",
     } as SessionEventEnvelope;
     state = syncReducer(state, { type: "session_event", event: terminal }).state;
-    expect(state.sessions["s-current"]!.liveProcess).toBeNull();
+    expect(state.liveProcesses?.["s-current"]?.["run-1"]).toBeUndefined();
   });
 });

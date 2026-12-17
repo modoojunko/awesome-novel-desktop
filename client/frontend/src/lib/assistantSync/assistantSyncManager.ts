@@ -32,6 +32,7 @@ import type {
   QueueState,
   RequestMappingDocument,
   ScopeType,
+  TransientFrame,
 } from "./protocol";
 // type-only imports above keep this module safe for SSR/tests without DOM.
 import type {
@@ -371,6 +372,10 @@ export class AssistantSyncManager {
   private readonly reportError: NonNullable<AssistantSyncManagerOptions["onError"]>;
   private readonly interactionResyncInFlight = new Set<string>();
   private disposed = false;
+  /** 高频思考/正文/工具 transient 帧按动画帧合批；durable 到达前同步 flush。 */
+  private pendingTransients: TransientFrame[] = [];
+  private transientFlushKind: "raf" | "timer" | null = null;
+  private transientFlushHandle: number | ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: AssistantSyncManagerOptions = {}) {
     this.store = options.store ?? createAssistantSyncStore();
@@ -718,6 +723,7 @@ export class AssistantSyncManager {
         stopped = true;
         state!.refs = Math.max(0, state!.refs - 1);
         if (state!.refs === 0) {
+          this.flushPendingTransients();
           state!.stopped = true;
           state!.controller.abort();
           state!.wait.wake();
@@ -771,6 +777,7 @@ export class AssistantSyncManager {
             state.controller.signal,
           );
           let needsResync = false;
+          try {
           for await (const frame of stream) {
             if (state.stopped) return;
             this.applyFrame(frame);
@@ -806,6 +813,10 @@ export class AssistantSyncManager {
               this.wakeBook(state.novelId);
             }
           }
+          } finally {
+            // 断流/停止/异常结束也要交付已收到的流帧，不能让最后几个 chunk 丢在队列里。
+            this.flushPendingTransients();
+          }
           snapshotNeeded = true;
           if (state.stopped) break;
           if (!needsResync) {
@@ -840,7 +851,68 @@ export class AssistantSyncManager {
     });
   }
 
+  private scheduleTransient(frame: TransientFrame): void {
+    this.pendingTransients.push(frame);
+    if (this.transientFlushKind !== null) return;
+    const raf =
+      typeof globalThis.requestAnimationFrame === "function"
+        ? globalThis.requestAnimationFrame.bind(globalThis)
+        : null;
+    if (raf) {
+      this.transientFlushKind = "raf";
+      this.transientFlushHandle = raf(() => {
+        this.transientFlushKind = null;
+        this.transientFlushHandle = null;
+        this.flushPendingTransients();
+      });
+      return;
+    }
+    this.transientFlushKind = "timer";
+    this.transientFlushHandle = globalThis.setTimeout(() => {
+      this.transientFlushKind = null;
+      this.transientFlushHandle = null;
+      this.flushPendingTransients();
+    }, 16);
+  }
+
+  private cancelTransientFlush(): void {
+    if (this.transientFlushKind === "raf" && this.transientFlushHandle !== null) {
+      globalThis.cancelAnimationFrame?.(this.transientFlushHandle as number);
+    } else if (this.transientFlushKind === "timer" && this.transientFlushHandle !== null) {
+      globalThis.clearTimeout(this.transientFlushHandle as ReturnType<typeof setTimeout>);
+    }
+    this.transientFlushKind = null;
+    this.transientFlushHandle = null;
+  }
+
+  /** 立即提交排队中的 transient（durable/settlement/run.terminal 之前必须调用）。 */
+  private flushPendingTransients(): void {
+    if (this.pendingTransients.length === 0) {
+      this.cancelTransientFlush();
+      return;
+    }
+    this.cancelTransientFlush();
+    const frames = this.pendingTransients;
+    this.pendingTransients = [];
+    const actions: SyncAction[] = frames.map((frame) => ({
+      type: "transient",
+      frame,
+    }));
+    if (this.store.dispatchBatch) {
+      this.store.dispatchBatch(actions);
+    } else {
+      for (const action of actions) this.store.dispatch(action);
+    }
+  }
+
   private applyFrame(frame: AssistantSyncFollowFrame): void {
+    if (frame.kind === "transient") {
+      this.scheduleTransient(frame);
+      return;
+    }
+    // 任何 durable/scope/heartbeat/snapshot_required 之前先把流帧提交，保证
+    // settlement 看到完整的已交付前缀，且不让终态排在动画帧之后。
+    this.flushPendingTransients();
     switch (frame.kind) {
       case "session_event":
         this.dispatch({ type: "session_event", event: frame });
@@ -848,9 +920,6 @@ export class AssistantSyncManager {
       case "scope_event":
         this.dispatch({ type: "scope_event", event: frame });
         if (frame.type === "account.state_changed") this.notifyAccountCleanup();
-        break;
-      case "transient":
-        this.dispatch({ type: "transient", frame });
         break;
       case "heartbeat":
         this.dispatch({ type: "heartbeat", frame });
@@ -1015,6 +1084,8 @@ export class AssistantSyncManager {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pendingTransients = [];
+    this.cancelTransientFlush();
     for (const state of this.threads.values()) {
       state.stopped = true;
       state.controller.abort();

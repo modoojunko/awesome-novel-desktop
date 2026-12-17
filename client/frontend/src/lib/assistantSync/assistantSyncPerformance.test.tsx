@@ -438,3 +438,87 @@ describe("run terminal 不整表重建历史消息", () => {
     }
   });
 });
+
+describe("流式 transient 不改变 durable session 身份", () => {
+  it("思考/工具帧只更新 liveProcesses 与 transient overlay，session 与历史 view 引用保持", () => {
+    const initial = createSyncStateFromThreadSnapshot(longSnapshot(200));
+    const selector = createChatSessionViewSelector();
+    const options = { projectId: "n1" };
+    const before = selector.select(initial, "s-current", options);
+    const sessionBefore = initial.sessions["s-current"]!;
+    let state = syncReducer(initial, {
+      type: "transient",
+      frame: {
+        kind: "transient",
+        type: "assistant.thinking",
+        phase: "thinking",
+        session_id: "s-current",
+        run_id: "run-stream-ping",
+        attempt_id: "att-ping",
+        message_id: null,
+        seq: 1,
+        offset: 0,
+        payload: { text: "想", nodeId: "run-stream-ping:process:0", orderKey: "000000" },
+        durable: false,
+        cursor: null,
+        created_at: "2026-12-16T00:00:02",
+        user_id: "u1",
+        novel_id: "n1",
+        thread_key: "tab",
+      },
+    }).state;
+    // run 不匹配时不建立 live process；session 身份也不能变化。
+    expect(state.sessions["s-current"]).toBe(sessionBefore);
+    expect(state.liveProcesses?.["s-current"]?.["run-stream-ping"]).toBeUndefined();
+
+    // 强制给会话一个活跃 run（真实流式时 snapshot 已带 active_run）。
+    state = {
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "s-current": {
+          ...sessionBefore,
+          run: {
+            id: "run-stream-ping",
+            status: "running",
+            session_id: "s-current",
+            novel_id: "n1",
+            thread_key: "tab",
+            user_id: "u1",
+          },
+        },
+      },
+    };
+    const sessionWithRun = state.sessions["s-current"]!;
+    const liveBase = selector.select(state, "s-current", options);
+    for (let i = 0; i < 15; i += 1) {
+      state = syncReducer(state, {
+        type: "transient",
+        frame: {
+          kind: "transient",
+          type: "assistant.thinking",
+          phase: "thinking",
+          session_id: "s-current",
+          run_id: "run-stream-ping",
+          attempt_id: "att-ping",
+          message_id: null,
+          seq: i + 1,
+          offset: i,
+          payload: { text: "想", nodeId: "run-stream-ping:process:0", orderKey: "000000" },
+          durable: false,
+          cursor: null,
+          created_at: "2026-12-16T00:00:03",
+          user_id: "u1",
+          novel_id: "n1",
+          thread_key: "tab",
+        },
+      }).state;
+      expect(state.sessions["s-current"]).toBe(sessionWithRun);
+    }
+    const after = selector.select(state, "s-current", options);
+    for (const message of liveBase.messages.filter((m) => m.meta.source === "durable")) {
+      expect(after.messages.find((m) => m.id === message.id), message.id).toBe(message);
+    }
+    expect(after.messages.some((m) => m.meta.source === "transient")).toBe(true);
+  });
+});

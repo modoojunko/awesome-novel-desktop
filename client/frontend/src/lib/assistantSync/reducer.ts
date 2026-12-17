@@ -295,8 +295,6 @@ export interface SessionSyncState {
   durableText: string;
   /** 3.2 policy gate 事件（升级/硬地板/策略拒绝卡；approval 卡仍以 approvals 为准）。 */
   policyGates: SessionPolicyGateState[];
-  /** 当前 run 的实时过程卡（thinking/tool 暂态帧累积，不落库、不占游标）。 */
-  liveProcess?: SessionLiveProcess | null;
 }
 
 export interface TransientTextSegment {
@@ -385,6 +383,9 @@ export interface AssistantSyncState {
   required: RequiredSyncAction | null;
   /** 暂态单独槽位：key=session_id → `${runId}:${attemptId ?? ""}` → overlay。 */
   transient: Record<string, SessionTransientSlot>;
+  /** 当前 run 实时过程节点：session_id → run_id → live process。
+   * 不挂在 SessionSyncState 上，避免每个思考/工具帧让 durable session 引用变化。 */
+  liveProcesses?: Record<string, Record<string, SessionLiveProcess>>;
   /** assistant.effect 的 UI 宿主动作（仅内存，按 seq 排序，有界）。 */
   uiEffects: AssistantUiEffect[];
   /** request_id（缺省 command_id）→ 最近一次命令收据（3.6 完整语义后续做）。 */
@@ -539,6 +540,7 @@ export function createEmptySyncState(): AssistantSyncState {
     interactions: {},
     required: null,
     transient: {},
+    liveProcesses: {},
     uiEffects: [],
     receipts: {},
     writeEffects: {},
@@ -1027,14 +1029,19 @@ function applyThreadSnapshot(
       lastTerminal: null,
       durableText: existing?.durableText ?? "",
       policyGates: existing?.policyGates ?? [],
-      liveProcess:
-        snapshot.active_run &&
-        existing?.liveProcess &&
-        existing.liveProcess.runId === snapshot.active_run.id
-          ? existing.liveProcess
-          : null,
     };
     state = withSession(state, session);
+    const previousLive =
+      snapshot.active_run && state.liveProcesses?.[sessionId]?.[snapshot.active_run.id]
+        ? state.liveProcesses[sessionId]![snapshot.active_run.id]!
+        : null;
+    state = {
+      ...state,
+      liveProcesses: {
+        ...(state.liveProcesses ?? {}),
+        [sessionId]: previousLive ? { [snapshot.active_run!.id]: previousLive } : {},
+      },
+    };
 
     // 同线程其它已加载 session 的 current/readOnly 标记跟随服务端指针。
     state = updateThreadSessionFlags(state, scopeId, snapshot.current_session_id);
@@ -1532,9 +1539,8 @@ function applySessionEventPayload(
         ...session,
         run,
         lastTerminal: null,
-        liveProcess: null,
       };
-      return withSession(prev, next);
+      return clearLiveProcessForRun(withSession(prev, next), session.id, runId);
     }
 
     case "run.terminal": {
@@ -1574,7 +1580,6 @@ function applySessionEventPayload(
         run: null,
         attempt: null,
         lastTerminal,
-        liveProcess: null,
         plan: finalizePlanForTerminal(session.plan, runKey),
         artifacts: settlePlanArtifactsForRun(session.artifacts, runKey),
       };
@@ -1586,6 +1591,7 @@ function applySessionEventPayload(
         state = withThread(state, { ...thread, activeRun: null });
       }
       state = clearTransientForRun(state, session.id, runKey);
+      state = clearLiveProcessForRun(state, session.id, runKey);
       return state;
     }
 
@@ -1763,7 +1769,6 @@ function applySessionEventPayload(
         ...session,
         messages,
         durableText: "",
-        liveProcess: null,
       };
       let state = withSession(prev, next);
       state = clearTransientForAttempt(
@@ -1772,6 +1777,7 @@ function applySessionEventPayload(
         runId,
         attempt?.id ?? null,
       );
+      state = clearLiveProcessForRun(state, session.id, runId);
       return state;
     }
 
@@ -2311,6 +2317,22 @@ function transientOverlayKey(runId: string, attemptId: string | null): string {
   return `${runId}:${attemptId ?? ""}`;
 }
 
+function clearLiveProcessForRun(
+  state: AssistantSyncState,
+  sessionId: string,
+  runId: string | null,
+): AssistantSyncState {
+  if (!runId) return state;
+  const byRun = state.liveProcesses?.[sessionId];
+  if (!byRun || !byRun[runId]) return state;
+  const nextByRun = { ...byRun };
+  delete nextByRun[runId];
+  const nextAll = { ...(state.liveProcesses ?? {}) };
+  if (Object.keys(nextByRun).length > 0) nextAll[sessionId] = nextByRun;
+  else delete nextAll[sessionId];
+  return { ...state, liveProcesses: nextAll };
+}
+
 function applyLiveProcessFrame(
   state: AssistantSyncState,
   frame: TransientFrame,
@@ -2327,12 +2349,10 @@ function applyLiveProcessFrame(
   }
   const session = state.sessions[frame.session_id];
   if (!session || !session.run || session.run.id !== frame.run_id) return state;
-  if (type === "assistant.text_delta" && !session.liveProcess) return state;
-  const payload = asRecord(frame.payload);
   const previous =
-    session.liveProcess && session.liveProcess.runId === frame.run_id
-      ? session.liveProcess
-      : null;
+    state.liveProcesses?.[session.id]?.[frame.run_id] ?? null;
+  if (type === "assistant.text_delta" && !previous) return state;
+  const payload = asRecord(frame.payload);
   if (type === "assistant.thinking" && !String(payload.text ?? "")) return state;
   if (type === "assistant.text_delta" && previous) {
     if (!previous.items.some((it) => it.kind === "thinking" && it.running)) {
@@ -2471,9 +2491,9 @@ function applyLiveProcessFrame(
   };
   return {
     ...state,
-    sessions: {
-      ...state.sessions,
-      [session.id]: { ...session, liveProcess },
+    liveProcesses: {
+      ...(state.liveProcesses ?? {}),
+      [session.id]: { [frame.run_id]: liveProcess },
     },
   };
 }
@@ -3524,6 +3544,8 @@ function applyHeartbeat(
 export interface AssistantSyncStore {
   getState(): AssistantSyncState;
   dispatch(action: SyncAction): SyncTransition;
+  /** 可选批量入口：同一帧的 transient 合并为一次状态提交/一次通知。 */
+  dispatchBatch?(actions: SyncAction[]): SyncTransition;
   subscribe(listener: (transition: SyncTransition) => void): () => void;
 }
 
@@ -3543,6 +3565,24 @@ export function createAssistantSyncStore(
       const transition = syncReducer(state, action);
       if (transition.changed) {
         state = transition.state;
+        for (const listener of [...listeners]) listener(transition);
+      }
+      return transition;
+    },
+    dispatchBatch(actions: SyncAction[]): SyncTransition {
+      let next = state;
+      for (const action of actions) {
+        const step = syncReducer(next, action);
+        next = step.state;
+      }
+      const changed = next !== state;
+      const transition: SyncTransition = {
+        state: next,
+        required: next.required ?? null,
+        changed,
+      };
+      if (changed) {
+        state = next;
         for (const listener of [...listeners]) listener(transition);
       }
       return transition;

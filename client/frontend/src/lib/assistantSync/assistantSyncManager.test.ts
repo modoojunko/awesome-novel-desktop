@@ -42,6 +42,7 @@ import type {
   SessionEventEnvelope,
   ThreadHistoryResponse,
   ThreadSnapshotResponse,
+  TransientFrame,
 } from "./protocol";
 
 // ── fixture ───────────────────────────────────────────────────────────
@@ -1521,5 +1522,80 @@ describe("3.7 thread history 独立分页", () => {
     expect(
       manager.getState().threads["n1:tab"]!.history.sessions.map((session) => session.id),
     ).toEqual(["s-archived", "s-current", "s-older"]);
+  });
+});
+
+
+function liveThinkingFrame(seq: number, offset: number, text: string): TransientFrame {
+  return {
+    kind: "transient",
+    type: "assistant.thinking",
+    phase: "thinking",
+    session_id: "s-current",
+    run_id: "run-1",
+    attempt_id: "att-1",
+    message_id: null,
+    seq,
+    offset,
+    payload: {
+      text,
+      nodeId: "run-1:process:0",
+      orderKey: "000000",
+    },
+    durable: false,
+    cursor: null,
+    created_at: "2026-12-15T09:00:01",
+    user_id: "u1",
+    novel_id: "n1",
+    thread_key: "tab",
+  };
+}
+
+describe("流式 transient 帧按动画帧合批", () => {
+  it("同一帧内 10 个 thinking chunk 只提交通知一次；每 tick 的 live process 节点状态完整", async () => {
+    const transport = new FakeTransport();
+    const manager = newManager(transport);
+    const subscription = manager.subscribeThread("n1", "tab");
+    await waitUntil(() => expect(transport.followCalls.length).toBe(1));
+    let notifications = 0;
+    const off = manager.store.subscribe(() => {
+      notifications += 1;
+    });
+    const stream = transport.followFor("tab").stream;
+    stream.push(
+      ...Array.from({ length: 10 }, (_, i) =>
+        liveThinkingFrame(i + 1, i, String(i)),
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(notifications).toBe(1);
+    const live = manager.getState().liveProcesses?.["s-current"]?.["run-1"];
+    expect(live?.items[0]).toMatchObject({
+      kind: "thinking",
+      nodeId: "run-1:process:0",
+      text: "0123456789",
+    });
+    off();
+    subscription.stop();
+  });
+
+  it("durable session_event 到达前强制 flush 排队 transient，不把流前缀排到结算后", async () => {
+    const transport = new FakeTransport();
+    const manager = newManager(transport);
+    const subscription = manager.subscribeThread("n1", "tab");
+    await waitUntil(() => expect(transport.followCalls.length).toBe(1));
+    const stream = transport.followFor("tab").stream;
+    stream.push(
+      liveThinkingFrame(1, 0, "先"),
+      liveThinkingFrame(2, 1, "想"),
+      ...eventsFor().slice(0, 1),
+    );
+    await waitUntil(() =>
+      expect(manager.getState().sessions["s-current"]?.cursor.session_seq).toBe(8),
+    );
+    expect(
+      manager.getState().liveProcesses?.["s-current"]?.["run-1"]?.items[0]?.text,
+    ).toBe("先想");
+    subscription.stop();
   });
 });
