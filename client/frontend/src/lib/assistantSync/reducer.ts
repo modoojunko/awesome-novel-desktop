@@ -255,6 +255,9 @@ export interface WriteEffectState {
   versionAfter: number | null;
   undoable: boolean;
   receiptMessageId: string | null;
+  /** 服务端 timeline_anchor（普通写=回执消息，adopt=产物所属消息）。 */
+  anchorMessageId?: string | null;
+  anchorOrderKey?: string | null;
   createdAt: string | null;
   undoneAt: string | null;
   undoReceiptMessageId: string | null;
@@ -1415,6 +1418,7 @@ function writeEffectFromEvent(
   const id = asNullableString(raw.effect_id);
   if (!id) return null;
   const existing = prev.writeEffects[id];
+  const anchor = asRecord(raw.timeline_anchor);
   return {
     id,
     novelId,
@@ -1430,6 +1434,14 @@ function writeEffectFromEvent(
     versionAfter: asNullableNumber(raw.version_after),
     undoable: raw.undoable === true,
     receiptMessageId: asNullableString(raw.receipt_message_id),
+    anchorMessageId:
+      asNullableString(anchor.message_id) ??
+      existing?.anchorMessageId ??
+      null,
+    anchorOrderKey:
+      asNullableString(anchor.order_key) ??
+      existing?.anchorOrderKey ??
+      null,
     createdAt: existing?.createdAt ?? event.created_at ?? null,
     undoneAt: existing?.undoneAt ?? null,
     undoReceiptMessageId: existing?.undoReceiptMessageId ?? null,

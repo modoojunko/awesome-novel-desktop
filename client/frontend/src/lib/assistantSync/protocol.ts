@@ -912,6 +912,14 @@ export interface WriteEffectEventPayload {
   effect_id?: string;
   run_id?: string | null;
   tool_call_id?: string | null;
+  /** 服务端签发的唯一归属；新事件必须有 message_id（可空仅表示非法/无归属）。 */
+  timeline_anchor?: {
+    run_id?: string | null;
+    message_id?: string | null;
+    step_id?: string | null;
+    tool_call_id?: string | null;
+    order_key?: string | null;
+  } | null;
   entity_type?: string;
   entity_id?: string;
   field_path?: string;

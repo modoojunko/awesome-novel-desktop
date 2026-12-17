@@ -1829,3 +1829,70 @@ describe("ConversationTimeline 稳定过程节点", () => {
     expect((cards[0]!.data as { text: string }).text).toBe("旧思考");
   });
 });
+
+describe("write effect 服务端 timeline_anchor", () => {
+  it("显式 anchor.message_id 直接归位；不靠 adopt 前缀在消息里猜", () => {
+    const response = clone(fixture.thread_snapshot);
+    const snap = response.snapshot!;
+    snap.messages.push({
+      id: "m-write-anchor",
+      seq: 2,
+      role: "tool",
+      kind: "tool_result",
+      content: "已写入",
+      payload: { tool: "write_volume_fields", ok: true },
+      status: "done",
+      run_id: "run-1",
+      attempt_id: null,
+      tool_call_id: "call-x",
+      created_at: "2026-12-17T09:00:00",
+      updated_at: "2026-12-17T09:00:00",
+    });
+    const state = applyEvent(createSyncStateFromThreadSnapshot(response), {
+      kind: "session_event",
+      session_id: "s-current",
+      session_seq: 8,
+      scope_type: null,
+      scope_id: null,
+      scope_seq: null,
+      thread_key: null,
+      global_id: 1200,
+      run_id: "run-1",
+      type: "write.effect",
+      payload: {
+        effect_id: "eff-anchor",
+        run_id: "run-1",
+        tool_call_id: "adopt:not-in-artifacts",
+        entity_type: "volume",
+        entity_id: "vol-1",
+        field_path: "title",
+        before: "旧",
+        after: "新",
+        undoable: true,
+        receipt_message_id: null,
+        timeline_anchor: {
+          run_id: "run-1",
+          message_id: "m-write-anchor",
+          tool_call_id: "adopt:not-in-artifacts",
+          order_key: "write_effect:eff-anchor",
+        },
+      },
+      created_at: "2026-12-17T09:00:01",
+      durable: true,
+      cursor: { session_id: "s-current", session_seq: 8 },
+    } as SessionEventEnvelope);
+    const view = buildChatSessionView(state, "s-current", {
+      projectId: "n1",
+      cardsReadOnly: true,
+      allowEffectActions: true,
+    });
+    expect(
+      (view.messages.find((m) => m.id === "m-write-anchor")?.cards ?? []).some(
+        (c) => c.code === "write_effect" && c.id === "effect-eff-anchor",
+      ),
+    ).toBe(true);
+    expect(
+      view.messages.some((m) => m.id.startsWith("adapter:write-effect:eff-anchor")),
+    ).toBe(false);
+  });
+});

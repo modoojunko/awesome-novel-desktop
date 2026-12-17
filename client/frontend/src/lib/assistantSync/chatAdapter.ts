@@ -39,7 +39,9 @@ import {
 } from "./protocol";
 import { interactionTexts } from "./assistantSyncInteraction";
 import {
+  artifactAnchorMessageId,
   buildProcessCards,
+  effectAnchorMessageId,
   processNodeForItem,
   processTimelineNodesFromMessage,
   type ChatTraceThinkingCardData,
@@ -1137,53 +1139,6 @@ function buildViewWithCache(
   const messageById = new Map<string, AgentMessage>();
   for (const m of session?.messages ?? []) messageById.set(m.id, m);
 
-  /** 卡片没有显式 message_id 时：归到同 run 内该时刻前最近一条 assistant 消息。 */
-  const messageForRunMoment = (
-    runId: string | null | undefined,
-    createdAt: string | null | undefined,
-  ): string | undefined => {
-    if (!runId || !session) return undefined;
-    const ts = createdAt ?? "";
-    let best: AgentMessage | undefined;
-    for (const m of session.messages) {
-      if (m.role !== "assistant" || m.run_id !== runId) continue;
-      const mTs = m.created_at ?? m.updated_at ?? "";
-      if (ts && mTs && mTs > ts) continue;
-      if (
-        !best ||
-        mTs > (best.created_at ?? best.updated_at ?? "") ||
-        (mTs === (best.created_at ?? best.updated_at ?? "") && m.seq > best.seq)
-      ) {
-        best = m;
-      }
-    }
-    return best?.id;
-  };
-
-  /** 写工具正常带 receipt_message_id；极端缺回执时按 tool_call_id 找意图消息。 */
-  const messageForToolCall = (toolCallId: string): string | undefined => {
-    if (!session) return undefined;
-    for (const m of session.messages) {
-      if (m.kind !== "tool_call") continue;
-      const raw = asRecord(m.payload).tool_calls;
-      if (
-        Array.isArray(raw) &&
-        raw.some(
-          (call) =>
-            typeof call === "object" &&
-            call !== null &&
-            String((call as Record<string, unknown>).id ?? "") === toolCallId,
-        )
-      ) {
-        return m.id;
-      }
-    }
-    return undefined;
-  };
-  const artifactById = new Map(
-    (session?.artifacts ?? []).map((artifact) => [artifact.id, artifact]),
-  );
-
   // 4.4：effect 以 receipt_message_id 回到对应 tool_result 回执；adopt_artifact
   // 等命令型 effect 没有回执消息：按 artifact/tool_call_id/run 时刻归位，
   // 避免写入/撤销卡永远追加在对话末尾。仍找不到才留独立卡。
@@ -1191,23 +1146,10 @@ function buildViewWithCache(
   const standaloneEffects: WriteEffectState[] = [];
   for (const effect of Object.values(state.writeEffects ?? {})) {
     if (session && effect.sessionId !== session.id) continue;
-    let target = effect.receiptMessageId
-      ? messageById.get(effect.receiptMessageId)?.id
-      : undefined;
-    if (!target && effect.toolCallId) {
-      if (effect.toolCallId.startsWith("adopt:")) {
-        const artifact = artifactById.get(effect.toolCallId.slice(6));
-        if (artifact) {
-          target = artifact.message_id
-            ? messageById.get(artifact.message_id)?.id
-            : undefined;
-          target ??= messageForRunMoment(artifact.run_id, artifact.created_at);
-        }
-      } else {
-        target = messageForToolCall(effect.toolCallId);
-      }
-    }
-    if (!target) target = messageForRunMoment(effect.runId, effect.createdAt);
+    const target =
+      session !== undefined
+        ? effectAnchorMessageId(effect, session.messages, session.artifacts)
+        : null;
     if (target) {
       const list = effectByMessage.get(target) ?? [];
       list.push(effect);
@@ -1329,14 +1271,9 @@ function buildViewWithCache(
     // 产物卡：其内容已由 message.payload.process/tool 的折叠轨迹卡呈现；若再
     // 映射为 artifact 卡，会把 kind/process/thinking 等内部 JSON 原样倒进对话流。
     if (artifact.kind === TRACE_SNAPSHOT_ARTIFACT_KIND) continue;
-    let target = artifact.message_id
-      ? messageById.get(artifact.message_id)?.id
-      : undefined;
-    if (!target) {
-      // 旧 runtime 的 tool.artifact 行 message_id 为空：按同一 run 里
-      // 产出卡之前最近的一条 assistant 消息归位。
-      target = messageForRunMoment(artifact.run_id, artifact.created_at);
-    }
+    const target = session
+      ? artifactAnchorMessageId(artifact, session.messages)
+      : null;
     if (target) {
       const list = artifactByMessage.get(target) ?? [];
       list.push(artifact);

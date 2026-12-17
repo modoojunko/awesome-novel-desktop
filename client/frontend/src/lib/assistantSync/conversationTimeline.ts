@@ -6,6 +6,17 @@
  * 层不再按卡种猜归属。
  */
 
+
+import type { AgentArtifact, AgentMessage } from "./protocol";
+
+type EffectAnchorSource = {
+  runId: string | null;
+  receiptMessageId: string | null;
+  anchorMessageId?: string | null;
+  toolCallId: string | null;
+  createdAt: string | null;
+};
+
 export type ProcessItemKind = "thinking" | "tool";
 
 /** durable payload.process 与 live tool/thinking overlay 共用的过程项。 */
@@ -278,4 +289,93 @@ export function sortProcessItems(items: readonly ProcessItem[]): ProcessItem[] {
       a.orderKey.localeCompare(b.orderKey) ||
       a.nodeId.localeCompare(b.nodeId),
   );
+}
+
+
+// ── 卡片锚点单一解析：新数据只认服务端字段；旧数据仅在下方 legacy helpers ──
+
+function loadedMessageId(messages: readonly AgentMessage[], id: string | null | undefined): string | null {
+  return id && messages.some((message) => message.id === id) ? id : null;
+}
+
+/** 旧 runtime 缺 message_id 的 artifact/effect：按同 run 产出前最近的 assistant 消息归位。 */
+export function legacyMessageForRunMoment(
+  messages: readonly AgentMessage[],
+  runId: string | null | undefined,
+  createdAt: string | null | undefined,
+): string | null {
+  if (!runId) return null;
+  const ts = createdAt ?? "";
+  let best: AgentMessage | undefined;
+  for (const message of messages) {
+    if (message.role !== "assistant" || message.run_id !== runId) continue;
+    const messageTs = message.created_at ?? message.updated_at ?? "";
+    if (ts && messageTs && messageTs > ts) continue;
+    if (
+      !best ||
+      messageTs > (best.created_at ?? best.updated_at ?? "") ||
+      (messageTs === (best.created_at ?? best.updated_at ?? "") &&
+        message.seq > best.seq)
+    ) {
+      best = message;
+    }
+  }
+  return best?.id ?? null;
+}
+
+/** 旧 runtime 缺回执的 write effect：按 tool_call_id 找意图消息。 */
+export function legacyMessageForToolCall(
+  messages: readonly AgentMessage[],
+  toolCallId: string,
+): string | null {
+  for (const message of messages) {
+    if (message.kind !== "tool_call") continue;
+    const raw = asRecord(message.payload).tool_calls;
+    if (
+      Array.isArray(raw) &&
+      raw.some(
+        (call) =>
+          typeof call === "object" &&
+          call !== null &&
+          String((call as Record<string, unknown>).id ?? "") === toolCallId,
+      )
+    ) {
+      return message.id;
+    }
+  }
+  return null;
+}
+
+/** artifact 卡归属：显式 message_id 优先；缺失才走 legacy normalizer。 */
+export function artifactAnchorMessageId(
+  artifact: AgentArtifact,
+  messages: readonly AgentMessage[],
+): string | null {
+  if (artifact.message_id) return loadedMessageId(messages, artifact.message_id);
+  return legacyMessageForRunMoment(messages, artifact.run_id, artifact.created_at);
+}
+
+/** effect 卡归属：服务端 timeline_anchor/receipt 优先；legacy 猜测只在这里。 */
+export function effectAnchorMessageId(
+  effect: EffectAnchorSource,
+  messages: readonly AgentMessage[],
+  artifacts: readonly AgentArtifact[],
+): string | null {
+  if (effect.anchorMessageId) {
+    return loadedMessageId(messages, effect.anchorMessageId);
+  }
+  if (effect.receiptMessageId) {
+    return loadedMessageId(messages, effect.receiptMessageId);
+  }
+  if (effect.toolCallId) {
+    if (effect.toolCallId.startsWith("adopt:")) {
+      const artifact = artifacts.find(
+        (item) => item.id === effect.toolCallId!.slice("adopt:".length),
+      );
+      if (artifact) return artifactAnchorMessageId(artifact, messages);
+    } else {
+      return legacyMessageForToolCall(messages, effect.toolCallId);
+    }
+  }
+  return legacyMessageForRunMoment(messages, effect.runId, effect.createdAt);
 }

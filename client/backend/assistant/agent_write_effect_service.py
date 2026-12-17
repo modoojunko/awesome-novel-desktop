@@ -46,7 +46,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_repository as repo
-from models.agent_runtime import AgentMessage, AgentRun, AgentWriteEffect
+from models.agent_runtime import AgentArtifact, AgentMessage, AgentRun, AgentWriteEffect
 
 EVENT_WRITE_EFFECT = "write.effect"
 EVENT_WRITE_EFFECT_UNDONE = "write.effect.undone"
@@ -532,10 +532,35 @@ async def emit_effect_event(
             code="run_not_found",
             details={"run_id": effect.run_id},
         )
+    # 时间线锚点由服务端给出：普通写工具的回执 message 或 adopt 产物所属
+    # message；前端不再按 tool_call_id 前缀/运行时刻猜这张 effect 卡挂在哪。
+    anchor_message_id = effect.receipt_message_id
+    if not anchor_message_id and effect.tool_call_id:
+        if effect.tool_call_id.startswith("adopt:"):
+            artifact = await db.get(
+                AgentArtifact, effect.tool_call_id.split(":", 1)[1]
+            )
+            anchor_message_id = artifact.message_id if artifact is not None else None
+        else:
+            anchor_message_id = await db.scalar(
+                select(AgentMessage.id)
+                .where(
+                    AgentMessage.run_id == effect.run_id,
+                    AgentMessage.tool_call_id == effect.tool_call_id,
+                    AgentMessage.kind == "tool_call",
+                )
+                .limit(1)
+            )
     payload = {
         "effect_id": effect.id,
         "run_id": effect.run_id,
         "tool_call_id": effect.tool_call_id,
+        "timeline_anchor": {
+            "run_id": effect.run_id,
+            "message_id": anchor_message_id,
+            "tool_call_id": effect.tool_call_id,
+            "order_key": f"write_effect:{effect.id}",
+        },
         "entity_type": effect.entity_type,
         "entity_id": effect.entity_id,
         "field_path": effect.field_path,

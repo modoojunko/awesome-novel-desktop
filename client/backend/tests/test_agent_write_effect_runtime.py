@@ -355,6 +355,12 @@ async def _approved_volume_write_scenario(factory, tmp_path, monkeypatch):
         write_payload = json.loads(write_events[0].payload_json)
         assert write_payload["effect_id"] == effect.id
         assert write_payload["receipt_message_id"] == message.id
+        assert write_payload["timeline_anchor"] == {
+            "run_id": claimed[0].run_id,
+            "message_id": message.id,
+            "tool_call_id": effect.tool_call_id,
+            "order_key": f"write_effect:{effect.id}",
+        }
         assert write_payload["entity_type"] == "volume"
         assert write_payload["field_path"] == "title"
         assert write_payload["before"] == "旧卷名"
