@@ -2772,6 +2772,10 @@ class _RunLoopExecution:
                     "kind": "text",
                     "status": "done" if outcome == "completed" else outcome,
                     "complete": outcome == "completed",
+                    # durable 正文的完整 payload（process/reasoning_content 等）随
+                    # message 事件下发：前端即时合并后，思考/工具过程卡与刷新后的
+                    # snapshot 一致，不用等下一次重载才出现。
+                    "payload": payload,
                 }
                 # 2.3：带稳定 requestId/inboxId，客户端可在不依赖 snapshot 的情况下
                 # 把暂态 echo 与 durable assistant message 关联起来（仅新增字段）。

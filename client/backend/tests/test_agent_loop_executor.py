@@ -442,6 +442,14 @@ async def _final_reply_scenario(factory, tmp_path, monkeypatch):
     # （不占 session_seq，也不进 events(after)/snapshot 历史）。
     assert "assistant.thinking" not in types
     assert "assistant.text_delta" not in types
+    # durable message 事件要带完整 payload（process/思考等），客户端不用等重载快照
+    # 才能把思考/工具过程卡渲染进当前对话。
+    assistant_message_event = next(
+        e for e in await _all_events(factory) if e.type == "assistant.message"
+    )
+    event_payload = json.loads(assistant_message_event.payload_json)
+    assert isinstance(event_payload.get("payload"), dict)
+    assert "steps" in event_payload["payload"]
 
 
 def test_final_reply_persists_message_attempt_events_without_session_store(

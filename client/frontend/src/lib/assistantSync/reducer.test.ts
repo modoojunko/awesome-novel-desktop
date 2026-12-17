@@ -1888,3 +1888,25 @@ describe("assistant.effect 瞬态 UI 效果（client-sync）", () => {
     expect(state.uiEffects.at(-1)!.seq).toBe(UI_EFFECT_HISTORY_LIMIT + 5);
   });
 });
+
+
+describe("assistant.message 事件即时合并 durable payload", () => {
+  it("事件带 process/思考时，消息立即拥有过程卡数据（不用等重载快照）", () => {
+    const events = clone(fixture.session_events);
+    const idx = events.findIndex((event) => event.type === "assistant.message");
+    expect(idx).toBeGreaterThanOrEqual(0);
+    const event = events[idx]!;
+    const payload = event.payload as { message_id: string } & JsonObject;
+    payload.payload = {
+      process: [{ kind: "thinking", text: "先想清楚再回答" }],
+    };
+    const state = applySessionEvents(freshSnapshotState(), events);
+    const message = state.sessions["s-current"]!.messages.find(
+      (m) => m.id === payload.message_id,
+    );
+    expect(message).toBeTruthy();
+    expect(message!.payload).toMatchObject({
+      process: [{ kind: "thinking", text: "先想清楚再回答" }],
+    });
+  });
+});

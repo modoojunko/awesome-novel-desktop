@@ -860,6 +860,8 @@ export interface AssistantMessageEventPayload {
   complete?: boolean;
   request_id?: string;
   inbox_id?: string;
+  /** durable 消息完整 payload（process/reasoning_content 等；快照同形）。 */
+  payload?: JsonValue;
   [key: string]: unknown;
 }
 

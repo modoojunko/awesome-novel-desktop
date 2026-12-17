@@ -1711,7 +1711,11 @@ function applySessionEventPayload(
         role: messagePayload.role ?? existing?.role ?? "assistant",
         kind: messagePayload.kind ?? existing?.kind ?? "text",
         content,
-        payload: existing?.payload ?? {},
+        // assistant.message 事件可带完整 durable payload（process/思考轨迹等），
+        // 即时合并后过程卡无需等 snapshot 重载才出现；旧服务端不带该字段时保旧值。
+        payload: isRecord(messagePayload.payload)
+          ? messagePayload.payload
+          : existing?.payload ?? {},
         status,
         run_id: event.run_id ?? existing?.run_id ?? null,
         attempt_id: attempt?.id ?? existing?.attempt_id ?? null,
