@@ -233,7 +233,7 @@ async def create_character(
     session: AsyncSession, novel_id: str, name: str, role: str = "配角",
     persona: str = "", prefill: dict | None = None,
     aliases: list | None = None, dossier: dict | None = None,
-    cog: dict | None = None,
+    cog: dict | None = None, *, commit: bool = True,
 ) -> Character:
     """建卡（c-character-intro 决策 6 向后兼容扩参）：可选 persona（clamp 300）＋
     prefill（白名单硬校验只收 dossier.plot/background——非法键 400，不静默丢）。
@@ -282,7 +282,12 @@ async def create_character(
     await session.flush()
     if role == "主角":
         await _demote_other_protagonists(session, novel_id, keep_id=ch.id)
-    await session.commit()
+    # adopt_artifact 命令在自己的 SAVEPOINT 里调用：commit=False 时由调用方统一
+    # 提交/回滚，避免中途 commit 后后续产物状态失败留下半建角色。
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     await session.refresh(ch)
     return ch
 

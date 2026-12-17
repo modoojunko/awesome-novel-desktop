@@ -32,7 +32,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant.agent_setting_effect_adapter import setting_target_version
-from assistant.caps.settings import SETTINGS_FIELD_WRITE
+from assistant.caps.settings import SETTINGS_FIELD_AGENT_WRITE, SETTINGS_FIELD_WRITE
 from models.agent_runtime import AgentArtifact
 
 ARTIFACT_KIND_TEXT = "text"
@@ -113,6 +113,152 @@ def classify_world_draft(kind: str, payload: Any) -> WorldDraftTarget | None:
     return None
 
 
+@dataclass(frozen=True)
+class ArtifactAdoptTarget:
+    """非世界产物卡的采纳目标（按旧 dock 的卡种判定收口）。
+
+    ``flavor`` 决定采纳服务走哪条写链；``target_key`` 用于服务端版本/stale。
+    """
+
+    flavor: str
+    target_key: str
+    stype: str = ""
+    field: str = ""
+    ref: str = ""
+
+
+def _nonempty_text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def classify_adopt_target(kind: str, payload: Any) -> ArtifactAdoptTarget | None:
+    """旧 dock 支持的产物卡 → 服务端采纳目标；不支持/形状不完整返回 None。
+
+    覆盖：世界观草案、设定字段卡（含题材目录/主线/简介候选）、章纲补全、
+    卷纲草案、角色草案、文风起草。只做形状判定，值校验在采纳写链里做。
+    """
+    if not isinstance(payload, Mapping):
+        return None
+    kind_text = _nonempty_text(kind)
+    stype = _nonempty_text(payload.get("stype"))
+    field = _nonempty_text(payload.get("field"))
+
+    # 卷纲展开草案（旧 isVolumeDraft：text + 对象 draft + vol_no）。
+    draft = payload.get("draft")
+    if kind_text == "text" and isinstance(draft, Mapping) and payload.get("vol_no") is not None:
+        try:
+            vol_no = int(payload.get("vol_no"))
+        except (TypeError, ValueError):
+            vol_no = 0
+        if vol_no > 0:
+            return ArtifactAdoptTarget(
+                flavor="volume", target_key=f"volume:vol-{vol_no}", ref=f"vol-{vol_no}"
+            )
+
+    # 简介三候选（stype story / field synopsis / candidates，value 不预置）。
+    candidates = payload.get("candidates")
+    if (
+        kind_text == "text"
+        and stype == "story"
+        and field == "synopsis"
+        and isinstance(candidates, list)
+        and any(
+            isinstance(c, Mapping) and _nonempty_text(c.get("synopsis"))
+            for c in candidates
+        )
+    ):
+        return ArtifactAdoptTarget(
+            flavor="intro",
+            target_key="story.synopsis",
+            stype="story",
+            field="synopsis",
+        )
+
+    # 设定字段卡（旧 isSettingsField：stype/field/value 都存在；含题材目录、主线）。
+    if kind_text == "text" and stype in SETTINGS_FIELD_WRITE and field and payload.get("value") is not None:
+        value = payload.get("value")
+        if field == "catalog":
+            if stype == "genre" and isinstance(value, Mapping) and _nonempty_text(value.get("theme")):
+                return ArtifactAdoptTarget(
+                    flavor="setting", target_key="genre.catalog", stype="genre", field="catalog"
+                )
+        elif field == "arc":
+            if stype == "story" and isinstance(value, Mapping):
+                action = _nonempty_text(payload.get("arc_action")) or "draft"
+                if action == "draft":
+                    ok = bool(_nonempty_text(value.get("fullstory")))
+                else:
+                    ending = value.get("ending") if isinstance(value.get("ending"), Mapping) else value
+                    ok = any(
+                        isinstance(ending, Mapping) and _nonempty_text(ending.get(k))
+                        for k in ("scene", "hero", "tone")
+                    )
+                if ok:
+                    return ArtifactAdoptTarget(
+                        flavor="setting", target_key="story.arc", stype="story", field="arc"
+                    )
+        elif field in SETTINGS_FIELD_AGENT_WRITE.get(stype, {}):
+            # 空候选不写（旧前端同口径），避免把已有禁区/战场清空。
+            if field in ("forbidden_list", "battlefield"):
+                usable = isinstance(value, list) and len(value) > 0
+            else:
+                usable = value is not None and not (
+                    isinstance(value, str) and not value.strip()
+                )
+            if usable:
+                return ArtifactAdoptTarget(
+                    flavor="setting",
+                    target_key=f"{stype}.{field}",
+                    stype=stype,
+                    field=field,
+                )
+
+    # 世界观文本/条目草案（原有实现）。
+    world = classify_world_draft(kind_text, payload)
+    if world is not None:
+        return ArtifactAdoptTarget(
+            flavor="world",
+            target_key=world.target_key,
+            stype="world",
+            field=world.field,
+        )
+
+    # 章纲补全卡（stype=text，chapter_ref + fills）。
+    chapter_ref = _nonempty_text(payload.get("chapter_ref"))
+    fills = payload.get("fills")
+    if (
+        kind_text == "text"
+        and chapter_ref
+        and isinstance(fills, Mapping)
+        and any(
+            k in {"summary", "characters", "changes", "prohibitions", "mood"}
+            and (not isinstance(v, str) or v.strip())
+            and v is not None
+            for k, v in fills.items()
+        )
+    ):
+        return ArtifactAdoptTarget(
+            flavor="chapter",
+            target_key=f"chapter:{chapter_ref}",
+            ref=chapter_ref,
+        )
+
+    # 角色草案（text，character_draft 对象带名字）。
+    character = payload.get("character_draft")
+    if (
+        kind_text == "text"
+        and isinstance(character, Mapping)
+        and _nonempty_text(character.get("name"))
+    ):
+        return ArtifactAdoptTarget(flavor="character", target_key="character:draft")
+
+    # 文风起草卡。
+    if kind_text == "style_draft":
+        return ArtifactAdoptTarget(flavor="style", target_key="style")
+
+    return None
+
+
 def decode_payload(payload_json: str | None) -> Any:
     if not payload_json:
         return {}
@@ -145,8 +291,40 @@ def _parse_target(target_key: str | None) -> tuple[str, str] | None:
 async def current_target_version(
     db: AsyncSession, *, novel_id: str, target_key: str | None
 ) -> int | None:
-    """target_key（``<stype>.<field>``）的当前设定实体版本；不支持返回 None。"""
-    parsed = _parse_target(target_key)
+    """target_key 的当前实体版本（设定 / 卷 / 章 / 文风 / 角色）；不支持返回 None。"""
+    key = str(target_key or "")
+    try:
+        if key.startswith("volume:"):
+            from repositories import volume_repo
+
+            ref = key.split(":", 1)[1]
+            try:
+                vol_no = int(ref.replace("vol-", ""))
+            except ValueError:
+                return None
+            row = await volume_repo.get_by_volume_no(db, novel_id, vol_no)
+            return int(row.version or 0) if row is not None else None
+        if key.startswith("chapter:"):
+            from repositories import chapter_repo
+            from workflow.engine import strip_suffix
+
+            ref = strip_suffix(key.split(":", 1)[1])
+            row = await chapter_repo.get_by_ref(db, novel_id, ref)
+            return int(row.version or 0) if row is not None else None
+        if key == "character:draft":
+            return 0
+        if key == "style":
+            from models.project import Novel
+            from models.project_setting import ProjectSetting
+
+            project = await db.get(Novel, novel_id)
+            if project is None:
+                return None
+            row = await db.get(ProjectSetting, (project.root_path, "style"))
+            return int(row.version or 0) if row is not None else 0
+    except Exception:  # noqa: BLE001 - 视图计算不因坏数据打断整张 snapshot
+        return None
+    parsed = _parse_target(key)
     if parsed is None:
         return None
     stype, field = parsed
@@ -154,7 +332,7 @@ async def current_target_version(
         return await setting_target_version(
             db, novel_id=novel_id, stype=stype, field=field
         )
-    except Exception:  # noqa: BLE001 - 视图计算不因坏数据打断整张 snapshot
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -181,7 +359,7 @@ async def artifact_view_state(
     )
     adoptable = (
         artifact.status == ARTIFACT_STATUS_DRAFT
-        and classify_world_draft(artifact.kind, decode_payload(artifact.payload_json))
+        and classify_adopt_target(artifact.kind, decode_payload(artifact.payload_json))
         is not None
     )
     return stale, adoptable
@@ -213,7 +391,7 @@ async def upsert_tool_artifact(
         return existing
 
     safe_payload = payload if isinstance(payload, Mapping) else {}
-    target = classify_world_draft(kind, safe_payload)
+    target = classify_adopt_target(kind, safe_payload)
     status = ARTIFACT_STATUS_READ_ONLY
     target_key: str | None = None
     target_version: str | None = None
@@ -248,7 +426,7 @@ async def upsert_tool_artifact(
 def artifact_is_adoptable(artifact: AgentArtifact) -> bool:
     return (
         artifact.status == ARTIFACT_STATUS_DRAFT
-        and classify_world_draft(artifact.kind, decode_payload(artifact.payload_json))
+        and classify_adopt_target(artifact.kind, decode_payload(artifact.payload_json))
         is not None
     )
 
@@ -299,10 +477,12 @@ __all__ = [
     "ARTIFACT_STATUS_DRAFT",
     "ARTIFACT_STATUS_READ_ONLY",
     "ARTIFACT_STATUS_STALE",
+    "ArtifactAdoptTarget",
     "WorldDraftTarget",
     "artifact_event_payload",
     "artifact_is_adoptable",
     "artifact_view_state",
+    "classify_adopt_target",
     "classify_world_draft",
     "current_target_version",
     "decode_payload",

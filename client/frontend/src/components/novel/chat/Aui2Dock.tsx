@@ -402,6 +402,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
         buildAdoptArtifactCommand({
           artifactId,
           targetVersion: data.targetVersion,
+          choiceIndex: isIntroDraft ? introPick : undefined,
         }),
       );
       if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");

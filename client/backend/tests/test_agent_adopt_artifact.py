@@ -507,3 +507,311 @@ async def _reject_scenario(factory, tmp_path):
 
 def test_adopt_rejects_non_draft_cross_user_and_broken_run_without_writes(tmp_path):
     _run(tmp_path, _reject_scenario)
+
+
+# ── 5. 旧 dock 卡种恢复：分类 + 直接采纳（简介选候选 / 题材目录）──────────
+
+
+def test_classification_covers_old_dock_artifact_kinds():
+    text = "text"
+    cases = {
+        "world": (text, {"topic": "世界舞台", "draft": "新舞台"}),
+        "volume": (text, {"draft": {"name": "第一卷", "summary": "卷纲"}, "vol_no": 1}),
+        "chapter": (text, {"chapter_ref": "ch-1", "fills": {"summary": "梗概"}}),
+        "character": (text, {"character_draft": {"name": "林舟", "personality": "冷静"}}),
+        "style": ("style_draft", {"role": "第三人称", "rules": ["少用形容词"]}),
+        "genre_catalog": (text, {"stype": "genre", "field": "catalog", "value": {"theme": "都市", "sub_genre": "都市职场"}}),
+        "arc": (text, {"stype": "story", "field": "arc", "arc_action": "draft", "value": {"fullstory": "新主线", "ending": {}}}),
+        "intro": (text, {"stype": "story", "field": "synopsis", "candidates": [{"synopsis": "候选"}]}),
+    }
+    for name, (kind, payload) in cases.items():
+        target = artifacts.classify_adopt_target(kind, payload)
+        assert target is not None, name
+    assert artifacts.classify_adopt_target(text, {"stype": "story", "field": "synopsis"}) is None
+    assert artifacts.classify_adopt_target("report", {"title": "报告"}) is None
+    assert artifacts.classify_adopt_target(text, {"chapter_ref": "ch-1", "fills": {"bogus": "x"}}) is None
+
+
+async def _seed_story_setting(factory, root, content, *, version=1):
+    async with factory() as db:
+        db.add(
+            ProjectSetting(
+                root_path=root,
+                key="story",
+                content=json.dumps(content, ensure_ascii=False),
+                version=version,
+            )
+        )
+        await db.commit()
+
+
+async def _adopt_intro_scenario(factory, tmp_path):
+    root = await _seed_book(factory, tmp_path)
+    await _seed_story_setting(factory, root, {"synopsis": "旧简介"})
+    run_id, session_id = await _seed_session_run(factory)
+    payload = {
+        "stype": "story",
+        "field": "synopsis",
+        "action": "draft",
+        "candidates": [
+            {"label": "第一条", "synopsis": "候选一"},
+            {"label": "第二条", "synopsis": "候选二"},
+        ],
+    }
+    async with factory() as db:
+        artifact = await artifacts.upsert_tool_artifact(
+            db, session_id=session_id, novel_id="n1", run_id=run_id,
+            card_id="intro-1", kind="text", payload=payload, now=_t(1),
+        )
+        await db.commit()
+        assert artifact.status == "draft"
+        assert artifact.target_key == "story.synopsis"
+        assert artifact.target_version == "1"
+        artifact_id = artifact.id
+    receipt = await _dispatch(
+        factory,
+        "cmd-adopt-intro",
+        {"artifact_id": artifact_id, "expected_target_version": "1", "choice_index": 1},
+    )
+    result = receipt.result
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["effect_id"]
+    async with factory() as db:
+        row = await db.get(ProjectSetting, (root, "story"))
+        assert json.loads(row.content)["synopsis"] == "候选二"
+        assert (await db.get(AgentArtifact, artifact_id)).status == "adopted"
+        effect = await db.get(AgentWriteEffect, result["effect_id"])
+        assert effect.field_path == "story.synopsis"
+        assert json.loads(effect.after_json) == "候选二"
+
+
+def test_adopt_intro_candidate_uses_selected_choice_with_effect(tmp_path):
+    _run(tmp_path, _adopt_intro_scenario)
+
+
+async def _adopt_catalog_scenario(factory, tmp_path):
+    root = await _seed_book(factory, tmp_path)
+    await _seed_story_setting(factory, root, {"genre": "玄幻", "sub_genre": "", "synopsis": "保留"})
+    run_id, session_id = await _seed_session_run(factory)
+    payload = {"stype": "genre", "field": "catalog", "value": {"theme": "都市", "sub_genre": "都市职场"}}
+    async with factory() as db:
+        artifact = await artifacts.upsert_tool_artifact(
+            db, session_id=session_id, novel_id="n1", run_id=run_id,
+            card_id="catalog-1", kind="text", payload=payload, now=_t(1),
+        )
+        await db.commit()
+        assert artifact.status == "draft"
+        assert artifact.target_key == "genre.catalog"
+        artifact_id = artifact.id
+    receipt = await _dispatch(
+        factory, "cmd-adopt-catalog", {"artifact_id": artifact_id, "expected_target_version": "1"}
+    )
+    result = receipt.result
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["effect_id"]
+    async with factory() as db:
+        row = await db.get(ProjectSetting, (root, "story"))
+        data = json.loads(row.content)
+        assert data["genre"] == "都市" and data["sub_genre"] == "都市职场"
+        assert data["synopsis"] == "保留"
+        effect = await db.get(AgentWriteEffect, result["effect_id"])
+        assert effect.field_path == "genre.catalog"
+        assert json.loads(effect.before_json) == {"theme": "玄幻", "sub_genre": ""}
+        assert json.loads(effect.after_json) == {"theme": "都市", "sub_genre": "都市职场"}
+        assert (await db.get(AgentArtifact, artifact_id)).status == "adopted"
+
+    # 写入可撤销：undo_effect 按同一 adapter 恢复旧题材，版本继续推进。
+    async with factory() as db:
+        undo = await cmd.dispatch_command(
+            db, command_id="cmd-undo-catalog", user_id="u1",
+            command_type="undo_effect", payload={"effect_id": result["effect_id"]}, now=_t(8),
+        )
+        await db.commit()
+        assert undo.result["outcome"] in ("undone", "already_undone")
+    async with factory() as db:
+        row = await db.get(ProjectSetting, (root, "story"))
+        data = json.loads(row.content)
+        assert data["genre"] == "玄幻" and data.get("sub_genre", "") == ""
+        assert data["synopsis"] == "保留"
+
+
+def test_adopt_genre_catalog_writes_theme_with_effect_and_undo(tmp_path):
+    _run(tmp_path, _adopt_catalog_scenario)
+
+
+async def _seed_volume_chapter(factory):
+    from models.chapter import Chapter
+    from models.volume import Volume
+
+    async with factory() as db:
+        vol = Volume(project_id="n1", volume_no=1, title="旧卷名", summary="旧卷纲")
+        db.add(vol)
+        await db.flush()
+        db.add(
+            Chapter(
+                project_id="n1", volume_id=vol.id, chapter_no=1,
+                ref="vol-1-ch-1", title="第1章", summary="旧概要", word_target=2000,
+            )
+        )
+        await db.commit()
+
+
+async def _make_and_adopt(
+    factory, *, run_id, session_id, card_id, kind, payload, command_id, extra=None
+):
+    async with factory() as db:
+        artifact = await artifacts.upsert_tool_artifact(
+            db, session_id=session_id, novel_id="n1", run_id=run_id,
+            card_id=card_id, kind=kind, payload=payload, now=_t(1),
+        )
+        await db.commit()
+        aid, status, key, version = artifact.id, artifact.status, artifact.target_key, artifact.target_version
+    assert status == "draft", (card_id, status, key)
+    body = {"artifact_id": aid, "expected_target_version": version}
+    body.update(extra or {})
+    receipt = await _dispatch(factory, command_id, body)
+    return aid, receipt.result
+
+
+async def _adopt_chapter_scenario(factory, tmp_path):
+    from models.chapter import Chapter
+
+    await _seed_book(factory, tmp_path)
+    await _seed_volume_chapter(factory)
+    run_id, session_id = await _seed_session_run(factory)
+    aid, result = await _make_and_adopt(
+        factory, run_id=run_id, session_id=session_id, card_id="og-fill-1", kind="text",
+        payload={"chapter_ref": "vol-1-ch-1", "fills": {
+            "summary": "新概要", "changes": ["主角决定离城"], "mood": "紧张",
+        }},
+        command_id="cmd-adopt-og",
+    )
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert len(result["effect_ids"]) >= 1
+    async with factory() as db:
+        row = await db.get(Chapter, (await db.scalar(select(Chapter.id).where(Chapter.ref == "vol-1-ch-1"))))
+        assert row.summary == "新概要" and row.primary_mood == "紧张"
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+
+
+def test_adopt_chapter_fill_writes_fields_with_effects(tmp_path):
+    _run(tmp_path, _adopt_chapter_scenario)
+
+
+async def _adopt_volume_scenario(factory, tmp_path):
+    from models.volume import Volume
+
+    await _seed_book(factory, tmp_path)
+    await _seed_volume_chapter(factory)
+    run_id, session_id = await _seed_session_run(factory)
+    aid, result = await _make_and_adopt(
+        factory, run_id=run_id, session_id=session_id, card_id="volume-draft-1", kind="text",
+        payload={"draft": {
+            "name": "新卷名", "summary": "新卷纲", "conflict": "新冲突",
+            "ending": "新结局", "chapter_target": 12,
+            "antagonist_type": "人物", "antagonist_line": "对手线",
+        }, "vol_no": 1},
+        command_id="cmd-adopt-volume",
+    )
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert len(result["effect_ids"]) >= 1
+    async with factory() as db:
+        row = (await db.scalars(select(Volume).where(Volume.volume_no == 1))).first()
+        assert row.title == "新卷名" and row.summary == "新卷纲"
+        assert row.core_conflict == "新冲突" and row.ending == "新结局"
+        assert row.chapter_target == 12
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+
+
+def test_adopt_volume_draft_writes_volume_fields_with_effects(tmp_path):
+    _run(tmp_path, _adopt_volume_scenario)
+
+
+async def _adopt_character_scenario(factory, tmp_path):
+    from models.character import Character
+
+    await _seed_book(factory, tmp_path)
+    run_id, session_id = await _seed_session_run(factory)
+    aid, result = await _make_and_adopt(
+        factory, run_id=run_id, session_id=session_id, card_id="character-draft-1", kind="text",
+        payload={"character_draft": {"name": "林舟", "personality": "冷静克制"}},
+        command_id="cmd-adopt-character",
+    )
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    async with factory() as db:
+        row = (await db.scalars(select(Character).where(Character.name == "林舟"))).first()
+        assert row is not None and row.role == "主角" and row.persona == "冷静克制"
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+
+
+def test_adopt_character_draft_creates_character(tmp_path):
+    _run(tmp_path, _adopt_character_scenario)
+
+
+async def _adopt_style_scenario(factory, tmp_path):
+    root = await _seed_book(factory, tmp_path)
+    await _seed_story_setting(factory, root, {"synopsis": "x"})
+    async with factory() as db:
+        db.add(ProjectSetting(
+            root_path=root, key="style", version=1,
+            content=json.dumps({
+                "role": "旧身份", "rules": ["旧红线"], "craft": [],
+                "banned_words": ["旧词"], "tic_patterns": [], "style_samples": [],
+            }, ensure_ascii=False),
+        ))
+        await db.commit()
+    run_id, session_id = await _seed_session_run(factory)
+    aid, result = await _make_and_adopt(
+        factory, run_id=run_id, session_id=session_id, card_id="style-draft-1", kind="style_draft",
+        payload={
+            "role": "新身份", "rules": ["少形容"], "craft": ["短句"],
+            "banned": ["其实"], "tics": [{"pattern": "不是.{0,5}而是"}],
+            "samples": ["一段文风"], "keep": {"role": True},
+        },
+        command_id="cmd-adopt-style",
+    )
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    async with factory() as db:
+        row = await db.get(ProjectSetting, (root, "style"))
+        data = json.loads(row.content)
+        assert data["role"] == "旧身份"  # keep 标记不覆盖作者已有身份
+        assert data["rules"] == ["少形容"] and data["craft"] == ["短句"]
+        assert "旧词" in data["banned_words"] and "其实" in data["banned_words"]
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+
+
+def test_adopt_style_draft_merges_keep_and_increments(tmp_path):
+    _run(tmp_path, _adopt_style_scenario)
+
+
+async def _adopt_arc_scenario(factory, tmp_path):
+    root = await _seed_book(factory, tmp_path)
+    await _seed_story_setting(factory, root, {
+        "synopsis": "保留简介",
+        "story_arc": {
+            "fullstory": "旧主线", "premise": "旧主线",
+            "ending": {"scene": "旧幕", "hero": "旧走法", "tone": "旧调"},
+            "volumes": [],
+        },
+    })
+    run_id, session_id = await _seed_session_run(factory)
+    aid, result = await _make_and_adopt(
+        factory, run_id=run_id, session_id=session_id, card_id="arc-draft-1", kind="text",
+        payload={"stype": "story", "field": "arc", "arc_action": "draft",
+                 "value": {"fullstory": "新主线", "ending": {
+                     "scene": "新幕", "hero": "新走法", "tone": "新调"}}},
+        command_id="cmd-adopt-arc",
+    )
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["effect_id"]
+    async with factory() as db:
+        row = await db.get(ProjectSetting, (root, "story"))
+        data = json.loads(row.content)
+        assert data["synopsis"] == "保留简介"
+        assert data["story_arc"]["fullstory"] == "新主线"
+        assert data["story_arc"]["ending"] == {"scene": "新幕", "hero": "新走法", "tone": "新调"}
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+
+
+def test_adopt_story_arc_draft_writes_arc_and_preserves_synopsis(tmp_path):
+    _run(tmp_path, _adopt_arc_scenario)

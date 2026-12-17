@@ -148,7 +148,6 @@ from assistant import agent_interaction_service as interaction_service
 from assistant import agent_queue_service as queue_service
 from assistant import agent_repository as repo
 from assistant import agent_scope_service as scope_service
-from assistant import agent_setting_effect_adapter as setting_effect_adapter
 from assistant import agent_write_effect_service as effect_service
 from assistant.agent_policy_snapshot import is_max_member
 from assistant.agent_repository import (
@@ -736,13 +735,16 @@ def _norm_auth(payload: Any, command_id: str) -> dict[str, Any]:
 
 def _norm_adopt_artifact(payload: Any, command_id: str) -> dict[str, Any]:
     obj = _as_object(payload)
-    _only(obj, ("artifact_id", "expected_target_version"), COMMAND_ADOPT_ARTIFACT)
+    _only(obj, ("artifact_id", "expected_target_version", "choice_index"), COMMAND_ADOPT_ARTIFACT)
     out: dict[str, Any] = {"artifact_id": _id_field(obj, "artifact_id", max_len=36)}
     expected = _id_field(
         obj, "expected_target_version", max_len=64, required=False
     )
     if expected is not None:
         out["expected_target_version"] = expected
+    choice = _int_field(obj, "choice_index", minimum=0)
+    if choice is not None:
+        out["choice_index"] = choice
     return out
 
 
@@ -1733,10 +1735,10 @@ async def _handle_adopt_artifact(ctx: CommandContext) -> dict[str, Any]:
                 "adopted_at": _iso(artifact.adopted_at),
             },
         )
-    target = artifact_service.classify_world_draft(artifact.kind, payload)
+    target = artifact_service.classify_adopt_target(artifact.kind, payload)
     if artifact.status != artifact_service.ARTIFACT_STATUS_DRAFT or target is None:
         raise CommandRejectedError(
-            "这张产物不能采纳：只有可写入的世界观草案支持采纳。",
+            "这张产物不能采纳：内容形状不可写或卡片已不是草案状态。",
             code="artifact_not_adoptable",
             details={
                 "artifact_id": artifact.id,
@@ -1744,8 +1746,8 @@ async def _handle_adopt_artifact(ctx: CommandContext) -> dict[str, Any]:
                 "kind": artifact.kind,
             },
         )
-    current_version = await setting_effect_adapter.setting_target_version(
-        ctx.db, novel_id=ctx.novel_id, stype="world", field=target.field
+    current_version = await artifact_service.current_target_version(
+        ctx.db, novel_id=ctx.novel_id, target_key=target.target_key
     )
     if current_version is None:
         raise CommandRejectedError(
@@ -1782,17 +1784,22 @@ async def _handle_adopt_artifact(ctx: CommandContext) -> dict[str, Any]:
     await _raise_if_fence_blocked(
         ctx.db, user_id=ctx.user_id, novel_id=ctx.novel_id
     )
+    from assistant import agent_artifact_adopt_service as adopt_service
+
     try:
-        write_result = await setting_effect_adapter.write_settings_field_with_effect(
+        write_result = await adopt_service.apply_artifact_adoption(
             ctx.db,
+            artifact_id=artifact.id,
             run_id=artifact.run_id,
             user_id=ctx.user_id,
-            stype="world",
-            field=target.field,
-            value=target.value,
-            tool_call_id=f"adopt:{artifact.id}",
-            emit_events=True,
+            target=target,
+            payload=payload if isinstance(payload, Mapping) else {},
+            args=ctx.args,
         )
+    except adopt_service.ArtifactAdoptError as exc:
+        raise CommandRejectedError(
+            exc.message, code=exc.code, details=exc.details
+        ) from exc
     except effect_service.WriteEffectError as exc:
         raise CommandRejectedError(
             str(exc), code=exc.code, details=exc.details
@@ -1848,7 +1855,7 @@ async def _handle_adopt_artifact(ctx: CommandContext) -> dict[str, Any]:
     message = (
         "这张产物生成后目标内容已有更新，已按当前版本写入；可在写回执中撤销。"
         if version_changed
-        else "已写入设定并保存。"
+        else str(write_result.get("message") or "已写入并保存。")
     )
     document = dict(write_result)
     document.update(

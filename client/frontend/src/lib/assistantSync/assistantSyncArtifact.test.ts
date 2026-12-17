@@ -69,4 +69,27 @@ describe("adopt_artifact 命令构造（2.3/4.3）", () => {
     expect(ARTIFACT_ADOPT_ALREADY_COPY).toContain("已经采纳过了");
     expect(ARTIFACT_ADOPT_CONFLICT_COPY).toContain("刷新");
   });
+
+  it("简介候选下标随命令发送，并参与 command id 的幂等键", () => {
+    const picked = buildAdoptArtifactCommand({
+      artifactId: "art-intro",
+      targetVersion: "1",
+      choiceIndex: 1,
+    });
+    expect(picked.payload).toEqual({
+      artifact_id: "art-intro",
+      expected_target_version: "1",
+      choice_index: 1,
+    });
+    expect(picked.command_id).not.toBe(
+      buildAdoptArtifactCommand({
+        artifactId: "art-intro",
+        targetVersion: "1",
+        choiceIndex: 0,
+      }).command_id,
+    );
+    expect(picked.command_id).toBe(
+      artifactAdoptCommandId("art-intro", "1", 1),
+    );
+  });
 });

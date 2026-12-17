@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +37,7 @@ from assistant.caps.settings import (
 from filesystem.db_storage import read_yaml_in_session, write_yaml_in_session
 from filesystem.paths import KEY_TO_PATH
 from genres.novel_genre_service import get_novel_genre, put_novel_genre
+from genres.theme_catalog import sub_type_or_none, theme_or_none
 from models.novel_genre import NovelGenre
 from models.project import Novel
 from models.project_setting import ProjectSetting
@@ -46,6 +48,12 @@ SETTING_EFFECT_FIELDS: dict[str, frozenset[str]] = {
     stype: frozenset(fields)
     for stype, fields in SETTINGS_FIELD_AGENT_WRITE.items()
 }
+# 可选采纳卡（不是 agent 字段写工具的白名单）：题材目录（theme/sub_genre 成对）
+# 与主线（story_arc 整卡）。它们仍走同一 effect/版本保护，供产物采纳与撤销。
+SETTING_EFFECT_FIELDS["genre"] = SETTING_EFFECT_FIELDS["genre"] | {"catalog"}
+SETTING_EFFECT_FIELDS["story"] = SETTING_EFFECT_FIELDS["story"] | {"arc"}
+_EXTRA_EFFECT_FIELDS = frozenset({("genre", "catalog"), ("story", "arc")})
+_ARC_ENDING_FIELDS = ("scene", "hero", "tone")
 _STORY_PATH = KEY_TO_PATH["story"]
 _WORLD_PATH = KEY_TO_PATH["world"]
 _STORY_KEY = "story"
@@ -89,6 +97,39 @@ def _genre_canonical(field: str, value: Any) -> Any:
     return value
 
 
+def _arc_normalized(value: Any) -> dict[str, Any]:
+    """story_arc 的 effect 读写形状（双写 premise 镜像，保留 volumes 原值）。"""
+    if not isinstance(value, Mapping):
+        raise effects.WriteEffectValidationError("主线卡内容形状不对，不能写入。")
+    fullstory = str(value.get("fullstory") or value.get("premise") or "").strip()
+    ending_in = value.get("ending") if isinstance(value.get("ending"), Mapping) else {}
+    ending = {
+        key: str(ending_in.get(key) or "").strip() for key in _ARC_ENDING_FIELDS
+    }
+    volumes_in = value.get("volumes")
+    volumes = list(volumes_in) if isinstance(volumes_in, list) else []
+    return {
+        "fullstory": fullstory,
+        "premise": fullstory,
+        "ending": ending,
+        "volumes": volumes,
+    }
+
+
+def _catalog_normalized(value: Any, *, allow_empty: bool = False) -> dict[str, str]:
+    """题材目录值：theme/sub_genre 按目录封闭校验后成对返回。"""
+    if not isinstance(value, Mapping):
+        raise effects.WriteEffectValidationError("题材卡没带 01 题材内容。")
+    try:
+        theme = theme_or_none(value.get("theme")) or ""
+        sub = sub_type_or_none(theme, value.get("sub_genre")) or ""
+    except ValueError as exc:
+        raise effects.WriteEffectValidationError(str(exc)) from exc
+    if not theme and not allow_empty:
+        raise effects.WriteEffectValidationError("题材卡没带 01 题材——回题材面板手动选一下。")
+    return {"theme": theme, "sub_genre": sub}
+
+
 async def _load_project(
     db: AsyncSession, *, novel_id: str, entity_id: str
 ) -> Novel:
@@ -110,6 +151,14 @@ async def _read_state(
     db: AsyncSession, project: Novel, stype: str, field: str
 ) -> tuple[Any, int]:
     if stype == "genre":
+        if field == "catalog":
+            raw = await read_yaml_in_session(db, project.root_path, _STORY_PATH)
+            row = await db.get(ProjectSetting, (project.root_path, _STORY_KEY))
+            version = int(row.version or 0) if row is not None else 0
+            return {
+                "theme": str(raw.get("genre") or "").strip(),
+                "sub_genre": str(raw.get("sub_genre") or "").strip(),
+            }, version
         row = await db.get(NovelGenre, project.id)
         version = int(row.version or 0) if row is not None else 0
         card = await get_novel_genre(db, project.id)
@@ -118,6 +167,8 @@ async def _read_state(
         raw = await read_yaml_in_session(db, project.root_path, _STORY_PATH)
         row = await db.get(ProjectSetting, (project.root_path, _STORY_KEY))
         version = int(row.version or 0) if row is not None else 0
+        if field == "arc":
+            return _arc_normalized(raw.get("story_arc")), version
         return str(raw.get("synopsis") or ""), version
     if stype == "world":
         raw = await read_yaml_in_session(db, project.root_path, _WORLD_PATH)
@@ -136,6 +187,57 @@ async def _apply_setting_write(
 ) -> dict[str, Any]:
     """按三面板既有校验/合并语义写入同一 session；只 flush 不 commit。"""
     before, version_before = await _read_state(db, project, stype, field)
+    if stype == "genre" and field == "catalog":
+        after_value = _catalog_normalized(value)
+        if _same_value(before, after_value):
+            return {
+                "before": before,
+                "after": before,
+                "version_before": version_before,
+                "version_after": version_before,
+                "changed": False,
+            }
+        raw = await read_yaml_in_session(db, project.root_path, _STORY_PATH)
+        if after_value["theme"]:
+            raw["genre"] = after_value["theme"]
+        else:
+            raw.pop("genre", None)
+        if after_value["sub_genre"]:
+            raw["sub_genre"] = after_value["sub_genre"]
+        else:
+            raw.pop("sub_genre", None)
+        row = await write_yaml_in_session(db, project.root_path, _STORY_PATH, raw)
+        version_after = int(row.version or 0) if row is not None else 0
+        return {
+            "before": before,
+            "after": after_value,
+            "version_before": version_before,
+            "version_after": version_after,
+            "changed": True,
+        }
+    if stype == "story" and field == "arc":
+        after_value = _arc_normalized(value)
+        if not after_value["volumes"] and isinstance(before, Mapping):
+            after_value["volumes"] = list(before.get("volumes") or [])
+        if _same_value(before, after_value):
+            return {
+                "before": before,
+                "after": before,
+                "version_before": version_before,
+                "version_after": version_before,
+                "changed": False,
+            }
+        raw = await read_yaml_in_session(db, project.root_path, _STORY_PATH)
+        raw["story_arc"] = after_value
+        row = await write_yaml_in_session(db, project.root_path, _STORY_PATH, raw)
+        version_after = int(row.version or 0) if row is not None else 0
+        return {
+            "before": before,
+            "after": after_value,
+            "version_before": version_before,
+            "version_after": version_after,
+            "changed": True,
+        }
     if stype == "genre":
         over = settings_field_overlong(stype, field, value)
         if over is not None:
@@ -250,7 +352,7 @@ async def setting_target_version(
     db: AsyncSession, *, novel_id: str, stype: str, field: str
 ) -> int | None:
     """approval target_versions 用：当前设定字段实体版本（不支持/无书返回 None）。"""
-    if agent_write_error(stype, field) is not None:
+    if (stype, field) not in _EXTRA_EFFECT_FIELDS and agent_write_error(stype, field) is not None:
         return None
     project = await db.get(Novel, novel_id)
     if project is None:
@@ -290,7 +392,7 @@ async def write_settings_field_with_effect(
     fd = str(field or "").strip()
     if not st or not fd:
         raise effects.WriteEffectValidationError("没说要写哪个面板的哪个字段。")
-    err = agent_write_error(st, fd)
+    err = None if (st, fd) in _EXTRA_EFFECT_FIELDS else agent_write_error(st, fd)
     if err is not None:
         raise effects.WriteEffectValidationError(str(err.message))
     field_path = f"{st}.{fd}"
@@ -508,7 +610,24 @@ class SettingEffectAdapter(effects.WriteEffectAdapter):
                     "current_version": current_version,
                 },
             )
-        if stype == "genre":
+        if stype == "genre" and field == "catalog":
+            raw = await read_yaml_in_session(
+                db, project.root_path, _STORY_PATH
+            )
+            old_catalog = _catalog_normalized(before, allow_empty=True)
+            if old_catalog["theme"]:
+                raw["genre"] = old_catalog["theme"]
+            else:
+                raw.pop("genre", None)
+            if old_catalog["sub_genre"]:
+                raw["sub_genre"] = old_catalog["sub_genre"]
+            else:
+                raw.pop("sub_genre", None)
+            row = await write_yaml_in_session(
+                db, project.root_path, _STORY_PATH, raw
+            )
+            new_version = int(row.version or 0) if row is not None else 0
+        elif stype == "genre":
             card = await get_novel_genre(db, project.id)
             try:
                 payload = validate_genre_card_patch(card, field, before)
@@ -520,6 +639,15 @@ class SettingEffectAdapter(effects.WriteEffectAdapter):
             await put_novel_genre(db, project.id, payload, commit=False)
             await db.flush()
             row = await db.get(NovelGenre, project.id)
+            new_version = int(row.version or 0) if row is not None else 0
+        elif stype == "story" and field == "arc":
+            raw = await read_yaml_in_session(
+                db, project.root_path, _STORY_PATH
+            )
+            raw["story_arc"] = _arc_normalized(before)
+            row = await write_yaml_in_session(
+                db, project.root_path, _STORY_PATH, raw
+            )
             new_version = int(row.version or 0) if row is not None else 0
         elif stype == "story":
             raw = await read_yaml_in_session(

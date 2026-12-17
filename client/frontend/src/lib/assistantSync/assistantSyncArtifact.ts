@@ -37,6 +37,8 @@ function fnvHash(input: string): string {
 export interface ArtifactAdoptSource {
   artifactId: string;
   targetVersion?: number | string | null;
+  /** 简介候选等多选一卡：把作家选中的候选下标随采纳命令送服务端。 */
+  choiceIndex?: number;
 }
 
 function expectedVersion(source: ArtifactAdoptSource): string | null {
@@ -51,9 +53,11 @@ function expectedVersion(source: ArtifactAdoptSource): string | null {
 export function artifactAdoptCommandId(
   artifactId: string,
   targetVersion?: number | string | null,
+  choiceIndex?: number,
 ): string {
+  const choice = Number.isInteger(choiceIndex) ? `\u0000${choiceIndex}` : "";
   const digest = fnvHash(
-    `adopt_artifact\u0000${artifactId}\u0000${targetVersion ?? ""}`,
+    `adopt_artifact\u0000${artifactId}\u0000${targetVersion ?? ""}${choice}`,
   );
   return `art_adopt_${digest}`;
 }
@@ -66,9 +70,16 @@ export function buildAdoptArtifactCommand(
   };
   const expected = expectedVersion(source);
   if (expected !== null) payload.expected_target_version = expected;
+  if (Number.isInteger(source.choiceIndex)) {
+    payload.choice_index = source.choiceIndex as number;
+  }
   return {
     command_type: "adopt_artifact",
-    command_id: artifactAdoptCommandId(source.artifactId, source.targetVersion),
+    command_id: artifactAdoptCommandId(
+      source.artifactId,
+      source.targetVersion,
+      source.choiceIndex,
+    ),
     payload,
   };
 }
