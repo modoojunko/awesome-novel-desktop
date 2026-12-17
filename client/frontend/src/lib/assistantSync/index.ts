@@ -9,6 +9,7 @@ export * from "./protocol";
 export * from "./reducer";
 
 // 3.1 渲染适配层 + React 入口
+export * from "./conversationAssembler";
 export * from "./chatAdapter";
 export * from "./useAssistantSync";
 

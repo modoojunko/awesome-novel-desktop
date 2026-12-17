@@ -40,14 +40,16 @@ import {
 } from "./reducer";
 import {
   applyChatMessageDiff,
-  createChatSessionViewSelector,
   diffChatSessionViews,
   type ChatMessageDiff,
   type ChatMessageSink,
+} from "./chatAdapter";
+import {
+  createChatSessionViewSelector,
   type ChatSessionView,
   type ChatSessionViewSelector,
   type ChatViewOptions,
-} from "./chatAdapter";
+} from "./conversationAssembler";
 
 // ── store 容器 hook ─────────────────────────────────────────────────────
 

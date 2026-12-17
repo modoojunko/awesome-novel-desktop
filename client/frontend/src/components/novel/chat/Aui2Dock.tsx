@@ -65,7 +65,7 @@ import type {
   ChatPolicyGateCardData,
   ChatTerminalNoticeData,
   ChatWriteEffectCardData,
-} from "@/lib/assistantSync/chatAdapter";
+} from "@/lib/assistantSync/conversationAssembler";
 import {
   APPROVAL_RESOLVED_ALREADY_COPY,
   APPROVAL_SUPERSEDED_BODY,
