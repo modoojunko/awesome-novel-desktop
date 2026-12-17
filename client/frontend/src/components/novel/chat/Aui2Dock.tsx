@@ -2378,6 +2378,17 @@ export function Aui2Dock({
   // 停止钮回 main：就在发送键里，run 中发送箭头翻成方框（ChatAnywhere 的
   // loading 语义），点击方框走 onStop -> cancel_run 取消当前 run；收口翻回箭头。
   // ref 未就绪（挂载竞速）按帧重试有上限。
+  // 运行终态到达后，follow 事件里没有 sync snapshot 的 durable tool_call/result
+  // 消息（它们只由 tool.step 事件驱动暂态，不会批量落消息 store）；不回取快照
+  // 会让本轮每一个思考/工具过程卡缺席，直到重进页面。终态 → snapshot 对齐。
+  const wasStreamingRef = useRef(syncView.streaming);
+  useEffect(() => {
+    const was = wasStreamingRef.current;
+    wasStreamingRef.current = syncView.streaming;
+    if (!was || syncView.streaming) return;
+    void Promise.resolve(syncRuntime.refreshThread?.()).catch(() => {});
+  }, [syncView.streaming, syncRuntime.refreshThread]);
+
   useEffect(() => {
     let raf = 0;
     let tries = 120;

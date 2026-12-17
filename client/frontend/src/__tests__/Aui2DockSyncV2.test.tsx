@@ -2395,3 +2395,14 @@ describe("产物采纳后按可见页面播放填入动画", () => {
     );
   });
 });
+
+
+describe("运行终态自动重取 snapshot 补齐过程卡", () => {
+  it("streaming true → false 时 refreshThread 一次，durable tool_call/tool_result 卡才有机会落 store", async () => {
+    const store = seedStore();
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    await waitFor(() => expect(screen.getByTestId("chat-plan")).toBeTruthy());
+    applyTerminalEventsToStore(store, "completed");
+    await waitFor(() => expect(syncRuntimeMock.refreshThread).toHaveBeenCalledTimes(1));
+  });
+});
