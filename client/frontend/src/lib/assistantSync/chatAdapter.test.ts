@@ -1612,5 +1612,52 @@ describe("产物卡时序归属", () => {
     const final = view.messages.find((m) => m.id === "m-art-final")!;
     expect((final.cards ?? []).some((c) => c.code === "artifact")).toBe(false);
     expect(view.messages.some((m) => m.id.startsWith("adapter:artifact:art-old"))).toBe(false);
+
+    // 采纳命令产生的 write.effect 没有 receipt 消息：也必须归到同一消息，不能挂在末尾。
+    const withEffect = applyEvent(createSyncStateFromThreadSnapshot(response), {
+      kind: "session_event",
+      session_id: "s-current",
+      session_seq: 3,
+      scope_type: null,
+      scope_id: null,
+      scope_seq: null,
+      thread_key: null,
+      global_id: 1010,
+      run_id: "run-art",
+      type: "write.effect",
+      payload: {
+        effect_id: "eff-art",
+        run_id: "run-art",
+        tool_call_id: "adopt:art-old",
+        entity_type: "setting",
+        entity_id: "n1",
+        field_path: "genre.catalog",
+        before: { theme: "", sub_genre: "" },
+        after: { theme: "科幻", sub_genre: "星际" },
+        version_before: 1,
+        version_after: 2,
+        undoable: true,
+        receipt_message_id: null,
+      },
+      created_at: "2026-12-15T09:00:03",
+      durable: true,
+      cursor: { session_id: "s-current", session_seq: 3 },
+    });
+    const withEffectView = buildChatSessionView(withEffect, "s-current", {
+      projectId: "n1",
+      cardsReadOnly: true,
+      allowEffectActions: true,
+    });
+    const callWithEffect = withEffectView.messages.find((m) => m.id === "m-art-call")!;
+    expect(
+      (callWithEffect.cards ?? []).some(
+        (c) => c.code === "write_effect" && c.id === "effect-eff-art",
+      ),
+    ).toBe(true);
+    expect(
+      withEffectView.messages.some((m) =>
+        m.id.startsWith("adapter:write-effect:eff-art"),
+      ),
+    ).toBe(false);
   });
 });

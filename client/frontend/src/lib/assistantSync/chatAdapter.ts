@@ -1166,15 +1166,77 @@ function buildViewWithCache(
   const messageById = new Map<string, AgentMessage>();
   for (const m of session?.messages ?? []) messageById.set(m.id, m);
 
-  // 4.4：effect 以 receipt_message_id 回到对应 tool_result 回执；找不到回执
-  // 的 effect 作为独立卡保留（事件先到/receipt 尚未回读时仍可撤销）。
+  /** 卡片没有显式 message_id 时：归到同 run 内该时刻前最近一条 assistant 消息。 */
+  const messageForRunMoment = (
+    runId: string | null | undefined,
+    createdAt: string | null | undefined,
+  ): string | undefined => {
+    if (!runId || !session) return undefined;
+    const ts = createdAt ?? "";
+    let best: AgentMessage | undefined;
+    for (const m of session.messages) {
+      if (m.role !== "assistant" || m.run_id !== runId) continue;
+      const mTs = m.created_at ?? m.updated_at ?? "";
+      if (ts && mTs && mTs > ts) continue;
+      if (
+        !best ||
+        mTs > (best.created_at ?? best.updated_at ?? "") ||
+        (mTs === (best.created_at ?? best.updated_at ?? "") && m.seq > best.seq)
+      ) {
+        best = m;
+      }
+    }
+    return best?.id;
+  };
+
+  /** 写工具正常带 receipt_message_id；极端缺回执时按 tool_call_id 找意图消息。 */
+  const messageForToolCall = (toolCallId: string): string | undefined => {
+    if (!session) return undefined;
+    for (const m of session.messages) {
+      if (m.kind !== "tool_call") continue;
+      const raw = asRecord(m.payload).tool_calls;
+      if (
+        Array.isArray(raw) &&
+        raw.some(
+          (call) =>
+            typeof call === "object" &&
+            call !== null &&
+            String((call as Record<string, unknown>).id ?? "") === toolCallId,
+        )
+      ) {
+        return m.id;
+      }
+    }
+    return undefined;
+  };
+  const artifactById = new Map(
+    (session?.artifacts ?? []).map((artifact) => [artifact.id, artifact]),
+  );
+
+  // 4.4：effect 以 receipt_message_id 回到对应 tool_result 回执；adopt_artifact
+  // 等命令型 effect 没有回执消息：按 artifact/tool_call_id/run 时刻归位，
+  // 避免写入/撤销卡永远追加在对话末尾。仍找不到才留独立卡。
   const effectByMessage = new Map<string, WriteEffectState[]>();
   const standaloneEffects: WriteEffectState[] = [];
   for (const effect of Object.values(state.writeEffects ?? {})) {
     if (session && effect.sessionId !== session.id) continue;
-    const target = effect.receiptMessageId
+    let target = effect.receiptMessageId
       ? messageById.get(effect.receiptMessageId)?.id
       : undefined;
+    if (!target && effect.toolCallId) {
+      if (effect.toolCallId.startsWith("adopt:")) {
+        const artifact = artifactById.get(effect.toolCallId.slice(6));
+        if (artifact) {
+          target = artifact.message_id
+            ? messageById.get(artifact.message_id)?.id
+            : undefined;
+          target ??= messageForRunMoment(artifact.run_id, artifact.created_at);
+        }
+      } else {
+        target = messageForToolCall(effect.toolCallId);
+      }
+    }
+    if (!target) target = messageForRunMoment(effect.runId, effect.createdAt);
     if (target) {
       const list = effectByMessage.get(target) ?? [];
       list.push(effect);
@@ -1299,24 +1361,10 @@ function buildViewWithCache(
     let target = artifact.message_id
       ? messageById.get(artifact.message_id)?.id
       : undefined;
-    if (!target && artifact.run_id && session) {
+    if (!target) {
       // 旧 runtime 的 tool.artifact 行 message_id 为空：按同一 run 里
-      // 产出卡之前最近的一条 assistant 消息归位，别把旧卡永远钉在对话流末尾。
-      const artifactTs = artifact.created_at ?? "";
-      let best: AgentMessage | undefined;
-      for (const m of session.messages) {
-        if (m.role !== "assistant" || m.run_id !== artifact.run_id) continue;
-        const mTs = m.created_at ?? m.updated_at ?? "";
-        if (artifactTs && mTs && mTs > artifactTs) continue;
-        if (
-          !best ||
-          mTs > (best.created_at ?? best.updated_at ?? "") ||
-          (mTs === (best.created_at ?? best.updated_at ?? "") && m.seq > best.seq)
-        ) {
-          best = m;
-        }
-      }
-      target = best?.id;
+      // 产出卡之前最近的一条 assistant 消息归位。
+      target = messageForRunMoment(artifact.run_id, artifact.created_at);
     }
     if (target) {
       const list = artifactByMessage.get(target) ?? [];
