@@ -592,6 +592,11 @@ async def _tool_artifact_persists_scenario(factory, tmp_path, monkeypatch):
         assert len(rows) == 1
         artifact = rows[0]
         assert artifact.run_id == records[0].run_id
+        messages = list((await db.scalars(select(AgentMessage))).all())
+        call_message = next(
+            m for m in messages if m.role == "assistant" and m.kind == "tool_call"
+        )
+        assert artifact.message_id == call_message.id
         assert artifact.kind == "text"
         assert artifact.status == "draft"
         assert artifact.target_key == "world.stage"
@@ -609,6 +614,7 @@ async def _tool_artifact_persists_scenario(factory, tmp_path, monkeypatch):
         )
         assert payload["status"] == "draft"
         assert payload["adoptable"] is True
+        assert payload["message_id"] == artifact.message_id
         assert payload["target_key"] == "world.stage"
         assert payload["target_version"] == "2"
 

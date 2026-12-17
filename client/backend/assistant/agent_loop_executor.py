@@ -1852,10 +1852,14 @@ class _RunLoopExecution:
                 and isinstance(kind, str)
                 and kind
             ):
+                artifact_call_id = str(
+                    event.get("tool_call_id") or event.get("stepId") or ""
+                )
                 artifact = await self.ctx.record_tool_artifact(
                     card_id=card_id,
                     kind=kind,
                     payload=card_payload if isinstance(card_payload, Mapping) else {},
+                    message_id=self._tool_call_message_ids.get(artifact_call_id),
                 )
                 if artifact is not None:
                     body.update(

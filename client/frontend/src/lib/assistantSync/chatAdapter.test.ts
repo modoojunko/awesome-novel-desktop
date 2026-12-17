@@ -1554,3 +1554,63 @@ describe("4.4 写 effect 回执卡（receipt_message_id 绑定 + undoable 门）
     expect(undoneCard.data.undoReceiptMessageId).toBe("undo-1");
   });
 });
+
+
+describe("产物卡时序归属", () => {
+  it("message_id 为空的旧 artifact 按 run_id + created_at 归位到产出它的 assistant 消息，不挂在末尾", () => {
+    const response = clone(fixture.thread_snapshot);
+    const snap = response.snapshot!;
+    const callMsg: AgentMessage = {
+      ...assistantMessage("m-art-call", 1, "我来出卡。", "done"),
+      kind: "tool_call",
+      run_id: "run-art",
+      created_at: "2026-12-15T09:00:00",
+      updated_at: "2026-12-15T09:00:00",
+    };
+    const finalMsg: AgentMessage = {
+      ...assistantMessage("m-art-final", 2, "卡已经出了。", "done"),
+      run_id: "run-art",
+      created_at: "2026-12-15T09:00:05",
+      updated_at: "2026-12-15T09:00:05",
+    };
+    snap.messages = [callMsg, finalMsg];
+    snap.messages_page = {
+      ...snap.messages_page,
+      latest_seq: 2,
+      next_after_seq: 2,
+    };
+    snap.last_event_cursor = { session_id: "s-current", session_seq: 2 };
+    snap.active_run = null;
+    snap.active_attempt = null;
+    snap.plan = null;
+    snap.artifacts = [
+      {
+        id: "art-old",
+        session_id: "s-current",
+        run_id: "run-art",
+        message_id: null,
+        kind: "text",
+        payload: { stype: "genre", field: "catalog", value: { theme: "科幻", sub_genre: "星际" } },
+        target_key: "genre.catalog",
+        target_version: "1",
+        status: "adopted",
+        adopted_at: "2026-12-15T09:00:02",
+        created_at: "2026-12-15T09:00:02",
+        origin: "runtime",
+        adoptable: false,
+        stale: false,
+      },
+    ];
+    const state = createSyncStateFromThreadSnapshot(response);
+    const view = buildChatSessionView(state, "s-current", { projectId: "n1" });
+    expect(view.messages.slice(0, 2).map((m) => m.id)).toEqual([
+      "m-art-call",
+      "m-art-final",
+    ]);
+    const call = view.messages.find((m) => m.id === "m-art-call")!;
+    expect((call.cards ?? []).some((c) => c.code === "artifact" && c.id === "art-old")).toBe(true);
+    const final = view.messages.find((m) => m.id === "m-art-final")!;
+    expect((final.cards ?? []).some((c) => c.code === "artifact")).toBe(false);
+    expect(view.messages.some((m) => m.id.startsWith("adapter:artifact:art-old"))).toBe(false);
+  });
+});

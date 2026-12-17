@@ -1296,9 +1296,28 @@ function buildViewWithCache(
     // 产物卡：其内容已由 message.payload.process/tool 的折叠轨迹卡呈现；若再
     // 映射为 artifact 卡，会把 kind/process/thinking 等内部 JSON 原样倒进对话流。
     if (artifact.kind === TRACE_SNAPSHOT_ARTIFACT_KIND) continue;
-    const target = artifact.message_id
+    let target = artifact.message_id
       ? messageById.get(artifact.message_id)?.id
       : undefined;
+    if (!target && artifact.run_id && session) {
+      // 旧 runtime 的 tool.artifact 行 message_id 为空：按同一 run 里
+      // 产出卡之前最近的一条 assistant 消息归位，别把旧卡永远钉在对话流末尾。
+      const artifactTs = artifact.created_at ?? "";
+      let best: AgentMessage | undefined;
+      for (const m of session.messages) {
+        if (m.role !== "assistant" || m.run_id !== artifact.run_id) continue;
+        const mTs = m.created_at ?? m.updated_at ?? "";
+        if (artifactTs && mTs && mTs > artifactTs) continue;
+        if (
+          !best ||
+          mTs > (best.created_at ?? best.updated_at ?? "") ||
+          (mTs === (best.created_at ?? best.updated_at ?? "") && m.seq > best.seq)
+        ) {
+          best = m;
+        }
+      }
+      target = best?.id;
+    }
     if (target) {
       const list = artifactByMessage.get(target) ?? [];
       list.push(artifact);

@@ -755,6 +755,10 @@ class AgentLoop:
             yield ("event", {
                 "type": "artifact",
                 "runId": run_id,
+                "stepId": f"{run_id}-{step_no}",
+                # 产物归属：落 agent_artifacts.message_id 后，前端才能把卡放回
+                # 产生它的 assistant 消息所在时序，而不是永远追加到对话流末尾。
+                "tool_call_id": tool_call_id or f"{run_id}-{step_no}",
                 "cardId": f"{run_id}-{step_no}",
                 "kind": str(result.card.get("kind", "text")),
                 "payload": result.card.get("payload"),

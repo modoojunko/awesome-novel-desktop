@@ -374,6 +374,7 @@ async def upsert_tool_artifact(
     card_id: str,
     kind: str,
     payload: Any,
+    message_id: str | None = None,
     now: datetime | None = None,
 ) -> AgentArtifact:
     """幂等写入一次工具产物事件对应的 artifact 行（只 flush）。
@@ -388,6 +389,10 @@ async def upsert_tool_artifact(
             raise ValueError(
                 f"artifact id 与已有产物冲突: {artifact_id}"
             )
+        # 旧运行/旧版本可能先落了一行 message_id=NULL；这次带归属时补上。
+        if existing.message_id is None and message_id:
+            existing.message_id = message_id
+            await db.flush()
         return existing
 
     safe_payload = payload if isinstance(payload, Mapping) else {}
@@ -408,7 +413,7 @@ async def upsert_tool_artifact(
         id=artifact_id,
         session_id=session_id,
         run_id=run_id,
-        message_id=None,
+        message_id=message_id,
         kind=str(kind or ""),
         payload_json=json.dumps(dict(safe_payload), ensure_ascii=False),
         target_key=target_key,

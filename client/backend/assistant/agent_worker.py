@@ -754,6 +754,7 @@ class RunContext:
         card_id: str,
         kind: str,
         payload: Mapping[str, Any] | None = None,
+        message_id: str | None = None,
     ) -> Any:
         """经 lease/fence 校验后幂等持久化本 run 的工具产物卡。
 
@@ -770,6 +771,7 @@ class RunContext:
                 card_id=card_id,
                 kind=kind,
                 payload=payload,
+                message_id=message_id,
                 now=now,
             )
 
