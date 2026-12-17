@@ -3103,7 +3103,11 @@ export function Aui2Dock({
               onSubmit,
               // 3.7：历史只读会话的输入区不可用（服务端 read_only 或本窗口已选非
               // 当前历史会话的即时态都禁用，不等 snapshot 到达才生效）。
-              disabled: syncView.readOnly || syncViewingHistory,
+              // 但新书/新页面还没有 agent_threads 行，snapshot 404；adapter 把
+              // “无 session”也归为 readOnly（用于消息卡），这里不能据此禁输入，
+              // 否则新书每一页的助手都打不了字。无 session 的提交会由后端建线程。
+              disabled:
+                (syncView.hasSession && syncView.readOnly) || syncViewingHistory,
               // 授权模式选择器进输入框底栏左端（c-agent-page-ops review 整改：ZCode
               // 位置——pill 与发送按钮同一行；footer 插槽会渲染在 actions 行之下另起
               // 一行（实测 pill y=907 vs 发送 y=875），morePrefixActions 才是底栏左端）

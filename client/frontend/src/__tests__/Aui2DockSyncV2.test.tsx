@@ -2315,3 +2315,33 @@ describe("发送键方框停止（同 main）", () => {
     );
   });
 });
+
+
+describe("新书无线程/无 session 的空白助手", () => {
+  it("snapshot 404 空 store 下输入框不禁用，发送仍走 submit_input 建线程", async () => {
+    syncRuntimeMock.store = createAssistantSyncStore();
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />,
+    );
+    const input = await waitFor(() => {
+      const el = document.querySelector<HTMLTextAreaElement>(
+        '[data-sender-input="true"]',
+      );
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(input.disabled).toBe(false);
+    fireEvent.change(input, { target: { value: "评价这个题材设定" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", charCode: 13 });
+    await waitFor(() =>
+      expect(syncRuntimeMock.submitInput).toHaveBeenCalledTimes(1),
+    );
+    const payload = syncRuntimeMock.submitInput.mock.calls[0]![0] as {
+      text: string;
+      snapshot: Record<string, unknown>;
+    };
+    expect(payload.text).toBe("评价这个题材设定");
+    expect(payload.snapshot.text).toBe("评价这个题材设定");
+    expect(payload.snapshot.sessionId).toBeUndefined();
+  });
+});
