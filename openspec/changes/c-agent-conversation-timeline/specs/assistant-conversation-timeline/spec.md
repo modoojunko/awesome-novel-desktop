@@ -134,7 +134,7 @@ durable 的 `assistant.attempt_settled` / `assistant.message` SHALL 作为一个
 
 ### Requirement: 设定页与写作页的 AssistantPageBridge 接入
 
-设定页各 `set:<panel>` 面板与写作页 `ch:<tab>` 章节工作台 SHALL 继续共用同一个助手 dialogue host，并通过挂载生命周期的唯一 `AssistantPageBridge` 注册当前页面身份/scope、threadKey、未保存标记与页面专属能力（仅写作章视图可用的发送时 `prose_text` getter、面板/芯片/autoAsk 的 ask 入口、action 分派、字段呈现 targets 与 host notice）。`Aui2Dock` SHALL 只消费当前 active bridge，SHALL NOT 为每个页面接收/保存 `autoAsk`、`hostNotice`、`getPageProse`、`pageUnsaved`、`onEffect(s)`、`onOpenAction`、`stream*Fields` 等回调 props；`NovelWorkspace` 与各页面/面板 SHALL NOT 将 `visibleRegistry` 逐层 prop 穿透。bridge 卸载后 SHALL 立即撤销，晚到呈现/事件不得落到其它面板或章节。所有页面动作仍走既有命令/提交链路与页面守卫，不因 bridge 获得旁路；对话内容仍只经统一时间线，页面专属 ephemeral notice 不落库。
+设定页各 `set:<panel>` 面板、写作页 `ch:<tab>` 章节工作台及无章选中时的 `vol` 卷纲工作台 SHALL 继续共用同一个助手 dialogue host，并通过挂载生命周期的唯一 `AssistantPageBridge` 注册当前页面身份/scope、threadKey、未保存标记与页面专属能力（仅写作章视图可用的发送时 `prose_text` getter、面板/芯片/autoAsk 的 ask 入口、action 分派、字段呈现 targets 与 host notice）。`Aui2Dock` SHALL 只消费当前 active bridge，SHALL NOT 为每个页面接收/保存 `autoAsk`、`hostNotice`、`getPageProse`、`pageUnsaved`、`onEffect(s)`、`onOpenAction`、`stream*Fields` 等回调 props；`NovelWorkspace` 与各页面/面板 SHALL NOT 将 `visibleRegistry` 逐层 prop 穿透。bridge 卸载后 SHALL 立即撤销，晚到呈现/事件不得落到其它面板或章节。所有页面动作仍走既有命令/提交链路与页面守卫，不因 bridge 获得旁路；对话内容仍只经统一时间线，页面专属 ephemeral notice 不落库。
 
 #### Scenario: 设定面板与文风入口
 
@@ -143,7 +143,7 @@ durable 的 `assistant.attempt_settled` / `assistant.message` SHALL 作为一个
 
 #### Scenario: 写作章节页签与正文上下文
 
-- **WHEN** 作家在 `ch:og`、`ch:prose` 等章内页签对助手说话，或切换章节、生成失败、触发正文/卷纲/设定可见填入、agent switch_tab/navigate
+- **WHEN** 作家在 `ch:og`、`ch:prose` 等章内页签对助手说话，或在无章选中的卷纲工作台（`vol` 线程）对话，或切换章节、生成失败、触发正文/卷纲/设定可见填入、agent switch_tab/navigate
 - **THEN** `ch:<tab>` 的跨章线程语义与 scope 中的 `chapterRef` 保持；仅章视图发送时取当前编辑器正文作为 `prose_text`（空则不携带），非章视图不带该键；生成失败以临时 host notice 出现在当前对话且不写入历史；字段呈现由当前 bridge 的 target 解析并在不可见时按既有回退；页面 action 仍经原权限/脏页守卫；在途 run 不被新注册的 bridge 改归属
 
 #### Scenario: 页面桥不成为第二份状态

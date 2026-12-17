@@ -149,7 +149,7 @@ interface ProcessItem {
 ```ts
 interface AssistantPageBridge {
   page: { view: "advanced-settings" | "workbench"; scope: ChatPageScope };
-  threadKey: string;                   // 既有口径：set:<panel> / ch:<tab>
+  threadKey: string;                   // 既有口径：set:<panel> / ch:<tab> / 无章选中 vol
   readInputContext(): { pageUnsaved: string[]; proseText?: string };
   // proseText getter 只在章视图注册，发送时取；不进入提示词
   ask(message: string): void;           // 面板“让助手办”/autoAsk -> 同一 submit 链
@@ -159,7 +159,7 @@ interface AssistantPageBridge {
 ```
 
 - **设定页**：每个 `set:<panel>` 只注册自己的 bridge（`settingPanel` 是哪一面板，页面身份/未保存标记/字段目标就是哪一面板）。面板按钮“让助手办”、文风 AI chips、`styleAi` 都走 `ask()`，与手输同一个 submit/校验/域守卫；成功/撤销的字段呈现由 `PresentationOp` 在该 panel 的字段目标播放。切面板卸载旧 bridge，旧 panel 的晚到呈现 op 找不到 target 就按既有“不可见回退”处理，不能写到另一个面板。离开设定页的 dirty 守卫仍由页面 navigation 逻辑处理，agent navigate 和手点同一出口。
-- **写作页**：`ch:<tab>`（默认 `og`，含 `prose` 等章内页签）与章节工作台共享既有线程语义；bridge 的 scope 带当前 `chapterRef`，跨章切页签仍用既有线程和章节定位。只有章视图且 editor 存在时注册 `proseText` getter，发送时从当前编辑器取全文，非章视图不提供该键。生成失败等 `hostNotice` 以带 nodeId 的 ephemeral system notice 节点出现（不落库、不留第二份 message 镜像）；页面 action（`ai_write`、`zhuque`、`plot_draw`、`cast_review`、`simulate`、`fill_gaps`、`conflict_check`、hooks、renwei/seam/style_kb 等）仍经原页面 handler 与权限守卫，只由 bridge 转发 action 字符串。正文/卷纲/设定字段流式填入、导航 switch_tab/navigate、dirty 守卫与卸载后不抢焦点由 present op 目标与页面守卫决定。
+- **写作页/工作台**：`ch:<tab>`（默认 `og`，含 `prose` 等章内页签）与章节工作台共享既有线程语义；bridge 的 scope 带当前 `chapterRef`，跨章切页签仍用既有线程和章节定位。工作台无选中章时为 `vol` 线程、由卷纲工作台注册 bridge，不提供章正文 getter。只有章视图且 editor 存在时注册 `proseText` getter，发送时从当前编辑器取全文，非章视图不提供该键。生成失败等 `hostNotice` 以带 nodeId 的 ephemeral system notice 节点出现（不落库、不留第二份 message 镜像）；页面 action（`ai_write`、`zhuque`、`plot_draw`、`cast_review`、`simulate`、`fill_gaps`、`conflict_check`、hooks、renwei/seam/style_kb 等）仍经原页面 handler 与权限守卫，只由 bridge 转发 action 字符串。正文/卷纲/设定字段流式填入、导航 switch_tab/navigate、dirty 守卫与卸载后不抢焦点由 present op 目标与页面守卫决定。
 - **host 规则**：`Aui2Dock` 只向 `AssistantPageBridge` 读取当前页面身份/scope/input context 和处理动作；不得持有 `SettingsView`/`ProsePane` 的 state setter 或复制“哪个面板有可见 registry”。页面也不得直接修改 timeline：ask/autoAsk 走既有 submit 命令，页面字段回执走服务端 artifact/effect 的 `PresentationOp`。每次提交/呈现按 `snapshot.submitScope` 归到当前 bridge 的 thread/page；页面切走时在途 run 仍归发起会话，不因另一个 bridge 活跃而写错线程。
 
 新增页面/面板只需注册自己的 `AssistantPageBridge` 与 target-resolver，不再给 `Aui2Dock` 加回调 props，也不再把 `visibleRegistry` 从 `NovelWorkspace` 穿到 `SettingsView` 和字段表单。`main` 的设定页/写作页既有能力通过 bridge 继续存在，回归场景单独覆盖。
