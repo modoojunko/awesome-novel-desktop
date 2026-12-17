@@ -2393,11 +2393,8 @@ export function Aui2Dock({
     if (!runId) return;
     // 取消回执一到就用服务端真相重取线程（已终态/取消收口中都立刻翻回发送
     // 箭头，不靠等下一次事件轮询）；失败也刷新一次，避免本地旧 streaming。
-    void syncRuntime
-      .cancelRun(runId)
-      .catch(() => {})
-      .then(() => syncRuntime.refreshThread?.())
-      .catch(() => {});
+    // 停止显示由 run.terminal / run 状态事件收口；不再额外 refreshThread 补偿。
+    void syncRuntime.cancelRun(runId).catch(() => {});
   }, [syncRuntime, syncView.run?.id]);
   // 停止钮回 main：就在发送键里，run 中发送箭头翻成方框（ChatAnywhere 的
   // loading 语义），点击方框走 onStop -> cancel_run 取消当前 run；收口翻回箭头。
