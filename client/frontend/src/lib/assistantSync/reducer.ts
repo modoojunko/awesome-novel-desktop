@@ -94,6 +94,7 @@ import type {
   WriteEffectEventPayload,
   WriteEffectUndoneEventPayload,
 } from "./protocol";
+import type { ProcessItem } from "./conversationTimeline";
 import {
   ACCOUNT_CLEANUP_STATUSES,
   ACTIVE_RUN_STATUSES,
@@ -302,33 +303,12 @@ export interface TransientTextSegment {
   updatedAt: string;
 }
 
-/** 一次 run 内实时累积的过程卡（跨 attempt 保留到终态/最终消息）。 */
-export interface LiveProcessThinkingItem {
-  kind: "thinking";
-  id: string;
-  seq: number;
-  text: string;
-  running: boolean;
-}
-export interface LiveProcessToolItem {
-  kind: "tool";
-  id: string;
-  seq: number;
-  stepId: string;
-  tool: string;
-  toolCallId?: string | null;
-  label?: string;
-  note?: string;
-  args?: string;
-  ok?: boolean;
-  running: boolean;
-  apiCalls?: unknown[];
-}
-export type LiveProcessItem = LiveProcessThinkingItem | LiveProcessToolItem;
+/** 一次 run 内实时累积的暂态过程节点（跨 attempt 保留到终态/最终消息）。
+ * 与 durable payload.process 共用 conversationTimeline.ProcessItem 同一形状。 */
 export interface SessionLiveProcess {
   runId: string;
   startedAt: string | null;
-  items: LiveProcessItem[];
+  items: ProcessItem[];
 }
 
 /** 一个 run/attempt 的暂态覆盖层：只对应当前流，不是历史事实。 */
@@ -2352,7 +2332,9 @@ function applyLiveProcessFrame(
   const clearThinkingRunning = (skip?: string) => {
     let changed = false;
     items = items.map((it) => {
-      if (it.kind !== "thinking" || !it.running || it.id === skip) return it;
+      if (it.kind !== "thinking" || !it.running || it.nodeId === skip) {
+        return it;
+      }
       changed = true;
       return { ...it, running: false };
     });
@@ -2362,9 +2344,18 @@ function applyLiveProcessFrame(
   if (type === "assistant.thinking") {
     const text = String(payload.text ?? "");
     const last = items[items.length - 1];
+    const payloadNodeId =
+      typeof payload.nodeId === "string" && payload.nodeId
+        ? payload.nodeId
+        : undefined;
+    const payloadOrderKey =
+      typeof payload.orderKey === "string" && payload.orderKey
+        ? payload.orderKey
+        : undefined;
     const continues =
       last?.kind === "thinking" &&
-      previousOverlay?.lastType === "assistant.thinking";
+      previousOverlay?.lastType === "assistant.thinking" &&
+      (!payloadNodeId || payloadNodeId === last.nodeId);
     items = items.map((it) =>
       it.kind === "thinking" && it.running && it !== last
         ? { ...it, running: false }
@@ -2373,15 +2364,18 @@ function applyLiveProcessFrame(
     if (continues) {
       items[items.length - 1] = {
         ...last,
-        text: last.text + text,
-        seq: frame.seq,
+        text: (last.text ?? "") + text,
+        ...(payloadOrderKey ? { orderKey: payloadOrderKey } : {}),
         running: true,
       };
     } else {
       items.push({
         kind: "thinking",
-        id: `thinking:${frame.run_id}:${frame.attempt_id ?? ""}:${frame.seq}`,
-        seq: frame.seq,
+        nodeId:
+          payloadNodeId ??
+          `thinking:${frame.run_id}:${frame.attempt_id ?? ""}:${frame.seq}`,
+        orderKey:
+          payloadOrderKey ?? String(items.length).padStart(8, "0"),
         text,
         running: true,
       });
@@ -2400,11 +2394,27 @@ function applyLiveProcessFrame(
     );
     const finished = type === "tool.step_finished";
     const tool = String(payload.tool ?? "");
+    const payloadNodeId =
+      typeof payload.nodeId === "string" && payload.nodeId
+        ? payload.nodeId
+        : undefined;
+    const payloadOrderKey =
+      typeof payload.orderKey === "string" && payload.orderKey
+        ? payload.orderKey
+        : undefined;
+    if (index < 0 && payloadNodeId) {
+      index = items.findIndex(
+        (it) => it.kind === "tool" && it.nodeId === payloadNodeId,
+      );
+    }
     if (index < 0) {
       items.push({
         kind: "tool",
-        id: `tool:${frame.run_id}:${stepId}`,
-        seq: frame.seq,
+        nodeId:
+          payloadNodeId ??
+          `tool:${frame.run_id}:${stepId || toolCallId || String(frame.seq)}`,
+        orderKey:
+          payloadOrderKey ?? String(items.length).padStart(8, "0"),
         stepId,
         tool,
         ...(toolCallId ? { toolCallId } : {}),
@@ -2412,7 +2422,7 @@ function applyLiveProcessFrame(
       });
       index = items.length - 1;
     }
-    const current = items[index] as LiveProcessToolItem;
+    const current = items[index] as ProcessItem;
     if (!current || current.kind !== "tool") return state;
     const rawArgs = payload.args;
     const args =
@@ -2422,8 +2432,10 @@ function applyLiveProcessFrame(
           ? JSON.stringify(rawArgs).slice(0, 600)
           : undefined;
     const noteRaw = payload.resultNote ?? payload.note;
-    const nextTool: LiveProcessToolItem = {
+    const nextTool: ProcessItem = {
       ...current,
+      ...(payloadNodeId ? { nodeId: payloadNodeId } : {}),
+      ...(payloadOrderKey ? { orderKey: payloadOrderKey } : {}),
       ...(tool ? { tool } : {}),
       ...(toolCallId ? { toolCallId } : {}),
       ...(typeof payload.label === "string" && payload.label
@@ -2436,7 +2448,6 @@ function applyLiveProcessFrame(
         ? { apiCalls: payload.apiCalls }
         : {}),
       running: finished ? false : true,
-      seq: frame.seq,
     };
     items[index] = nextTool;
     clearThinkingRunning();

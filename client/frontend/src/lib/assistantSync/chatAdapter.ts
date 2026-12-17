@@ -39,12 +39,23 @@ import {
 } from "./protocol";
 import { interactionTexts } from "./assistantSyncInteraction";
 import {
+  buildProcessCards,
+  processNodeForItem,
+  processTimelineNodesFromMessage,
+  type ChatTraceThinkingCardData,
+  type ChatTraceToolCardData,
+  type ProcessItem,
+} from "./conversationTimeline";
+export type {
+  ChatTraceThinkingCardData,
+  ChatTraceToolCardData,
+} from "./conversationTimeline";
+import {
   selectAttemptText,
   selectSessionApprovals,
   selectSessionInteractions,
   selectTransientThinking,
   type AssistantSyncState,
-  type LiveProcessItem,
   type SessionPlanState,
   type SessionSyncState,
   type SessionTransientSlot,
@@ -263,22 +274,6 @@ export interface ChatPlanCardData {
   runId: string | null;
   messageId: string | null;
   status: string | null;
-}
-
-export interface ChatTraceThinkingCardData {
-  text: string;
-  live?: boolean;
-}
-
-export interface ChatTraceToolCardData {
-  tool: string;
-  label?: string;
-  note?: string;
-  args?: string;
-  ok?: boolean;
-  running?: boolean;
-  interrupted?: boolean;
-  apiCalls?: unknown;
 }
 
 /** 4.4：写 effect 的回执卡（绑定 receipt_message_id 上的 tool_result 消息）。 */
@@ -750,45 +745,8 @@ function planCardData(
 // ── durable message payload（process / tool）→ 旧卡面数据 ────────────────
 
 function processCardsForMessage(message: AgentMessage): ChatCard[] {
-  if (message.role !== "assistant") return [];
-  const payload = asRecord(message.payload);
-  const raw = payload.process;
-  if (!Array.isArray(raw) || raw.length === 0) return [];
-  const cards: ChatCard[] = [];
-  raw.forEach((entry, index) => {
-    const item = asRecord(entry);
-    if (
-      item.kind === "thinking" &&
-      typeof item.text === "string" &&
-      item.text.trim()
-    ) {
-      cards.push({
-        code: "trace_thinking",
-        id: `process-think-${index}`,
-        data: { text: item.text, live: false } satisfies ChatTraceThinkingCardData,
-      });
-    } else if (
-      item.kind === "tool" &&
-      typeof item.tool === "string" &&
-      item.tool
-    ) {
-      cards.push({
-        code: "trace_tool",
-        id: `process-tool-${String(item.stepId ?? index)}`,
-        data: {
-          tool: item.tool,
-          label: typeof item.label === "string" ? item.label : undefined,
-          note: typeof item.note === "string" ? item.note : undefined,
-          args: typeof item.args === "string" ? item.args : undefined,
-          ok: typeof item.ok === "boolean" ? item.ok : undefined,
-          running: false,
-          interrupted: Boolean(item.interrupted || item.running),
-          apiCalls: item.apiCalls,
-        } satisfies ChatTraceToolCardData,
-      });
-    }
-  });
-  return cards;
+  const nodes = processTimelineNodesFromMessage(message);
+  return buildProcessCards(nodes) as ChatCard[];
 }
 
 function toolMessageCards(message: AgentMessage): ChatCard[] {
@@ -907,7 +865,7 @@ interface TransientCandidate {
   id: string;
   content: string;
   thinking: string;
-  processItems: LiveProcessItem[];
+  processItems: ProcessItem[];
   streaming: boolean;
   status: string | null;
   attemptId: string | null;
@@ -1626,33 +1584,16 @@ function buildViewWithCache(
         });
       }
       if (candidate.processItems.length > 0) {
-        for (const item of candidate.processItems) {
-          if (item.kind === "thinking") {
-            if (!item.text.trim()) continue;
-            cards.push({
-              code: "trace_thinking",
-              id: `live-thinking-${item.id}`,
-              data: {
-                text: item.text,
-                live: streaming && item.running,
-              } satisfies ChatTraceThinkingCardData,
-            });
-          } else {
-            cards.push({
-              code: "trace_tool",
-              id: `live-tool-${item.id}`,
-              data: {
-                tool: item.tool,
-                label: item.label,
-                note: item.note,
-                args: item.args,
-                ok: item.ok,
-                running: streaming && item.running,
-                apiCalls: item.apiCalls,
-              } satisfies ChatTraceToolCardData,
-            });
-          }
-        }
+        const nodes = candidate.processItems.map((item) =>
+          processNodeForItem(item, {
+            runId: candidate.runId,
+            messageId: candidate.id,
+            sessionSeq: null,
+          }),
+        );
+        cards.push(
+          ...(buildProcessCards(nodes, { streaming }) as ChatCard[]),
+        );
       } else if (candidate.thinking) {
         cards.push({
           code: "trace_thinking",

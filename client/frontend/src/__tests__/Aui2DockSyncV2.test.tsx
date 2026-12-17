@@ -2397,12 +2397,47 @@ describe("产物采纳后按可见页面播放填入动画", () => {
 });
 
 
-describe("运行终态自动重取 snapshot 补齐过程卡", () => {
-  it("streaming true → false 时 refreshThread 一次，durable tool_call/tool_result 卡才有机会落 store", async () => {
+describe("运行终态不靠刷新补齐过程卡", () => {
+  it("assistant.message 自带同 nodeId 的 durable process，终态后直接渲染且不 refreshThread", async () => {
     const store = seedStore();
     render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
     await waitFor(() => expect(screen.getByTestId("chat-plan")).toBeTruthy());
-    applyTerminalEventsToStore(store, "completed");
-    await waitFor(() => expect(syncRuntimeMock.refreshThread).toHaveBeenCalledTimes(1));
+    const events = clone(fixture.session_events).map((event) => ({
+      ...event,
+      session_id: "s-current",
+      cursor: event.cursor ? { ...event.cursor, session_id: "s-current" } : event.cursor,
+    }));
+    const messageEvent = events.find((event) => event.type === "assistant.message")!;
+    messageEvent.payload = {
+      ...(messageEvent.payload as Record<string, unknown>),
+      payload: {
+        process: [
+          {
+            nodeId: "run-1:process:0",
+            orderKey: "000000",
+            kind: "thinking",
+            text: "不用刷新就出现的思考",
+          },
+          {
+            nodeId: "run-1:process:1",
+            orderKey: "000001",
+            kind: "tool",
+            tool: "read_page_fields",
+            stepId: "step-1",
+            label: "读题材",
+            note: "已读取",
+            ok: true,
+          },
+        ],
+      },
+    };
+    act(() => {
+      for (const event of events) store.dispatch({ type: "session_event", event });
+    });
+    await waitFor(() =>
+      expect(screen.getAllByTestId("chat-proc-thinking").length).toBeGreaterThan(0),
+    );
+    expect(screen.getAllByTestId("chat-proc-tool").length).toBeGreaterThan(0);
+    expect(syncRuntimeMock.refreshThread).not.toHaveBeenCalled();
   });
 });

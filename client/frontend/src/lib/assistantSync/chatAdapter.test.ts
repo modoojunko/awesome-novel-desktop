@@ -1720,3 +1720,112 @@ describe("运行中实时过程卡", () => {
     expect(JSON.stringify((doneMessage.cards ?? [])[1]!.data)).toContain("genre");
   });
 });
+
+describe("ConversationTimeline 稳定过程节点", () => {
+  it("durable 与 live 共用 nodeId/orderKey，同一过程项只产生同一 card id", () => {
+    const durable = assistantMessage("m-proc-node", 1, "完成。", "done");
+    durable.run_id = "run-1";
+    durable.payload = {
+      process: [
+        {
+          nodeId: "run-1:process:0",
+          orderKey: "000000",
+          kind: "thinking",
+          text: "同一份思考",
+        },
+        {
+          nodeId: "run-1:process:1",
+          orderKey: "000001",
+          kind: "tool",
+          tool: "read_page_fields",
+          stepId: "step-1",
+          label: "读题材",
+          note: "已读取",
+          ok: true,
+        },
+      ],
+    };
+    const durableView = buildChatSessionView(
+      stateWithMessages([durable]),
+      "s-current",
+      { projectId: "p1" },
+    );
+    const durableCards = durableView.messages.find((m) => m.id === "m-proc-node")!.cards ?? [];
+    expect(durableCards.map((c) => c.id)).toEqual([
+      "process:run-1:process:0",
+      "process:run-1:process:1",
+    ]);
+
+    let state = snapshotState();
+    const thinkingFrame = {
+      ...transientFrame("assistant.thinking", 1, 0, "同一份思考"),
+      payload: {
+        text: "同一份思考",
+        nodeId: "run-1:process:0",
+        orderKey: "000000",
+      },
+    } as TransientFrame;
+    const startedFrame = {
+      ...transientFrame("tool.step_started", 2, 0, ""),
+      phase: "tool",
+      payload: {
+        nodeId: "run-1:process:1",
+        orderKey: "000001",
+        stepId: "step-1",
+        tool: "read_page_fields",
+        tool_call_id: "call-1",
+        label: "读题材",
+      },
+    } as TransientFrame;
+    for (const frame of [thinkingFrame, startedFrame]) {
+      state = syncReducer(state, { type: "transient", frame }).state;
+    }
+    state = syncReducer(state, {
+      type: "transient",
+      frame: {
+        ...transientFrame("tool.step_finished", 3, 0, ""),
+        phase: "tool",
+        payload: {
+          nodeId: "run-1:process:1",
+          orderKey: "000001",
+          stepId: "step-1",
+          tool: "read_page_fields",
+          tool_call_id: "call-1",
+          resultNote: "已读取",
+          ok: true,
+          args: { area: "genre" },
+        },
+      } as TransientFrame,
+    }).state;
+    const liveView = buildChatSessionView(state, "s-current", { projectId: "p1" });
+    const liveCards = liveView.messages.find((m) => m.meta.source === "transient")!.cards ?? [];
+    expect(liveCards.map((c) => c.id)).toEqual([
+      "process:run-1:process:0",
+      "process:run-1:process:1",
+    ]);
+    expect(liveCards[1]!.data).toMatchObject({
+      tool: "read_page_fields",
+      label: "读题材",
+      note: "已读取",
+      ok: true,
+      running: false,
+    });
+  });
+
+  it("旧 payload.process 缺 nodeId 只由 legacy normalizer 生成确定性 id", () => {
+    const legacy = assistantMessage("m-proc-legacy", 2, "完成。", "done");
+    legacy.payload = {
+      process: [{ kind: "thinking", text: "旧思考" }],
+    };
+    const view = buildChatSessionView(
+      stateWithMessages([legacy]),
+      "s-current",
+      { projectId: "p1" },
+    );
+    const cards = view.messages.find((m) => m.id === "m-proc-legacy")!.cards ?? [];
+    expect(cards.map((c) => c.id)).toEqual([
+      "process:legacy:m-proc-legacy:0000",
+    ]);
+    expect((cards[0]!.data as { text: string }).text).toBe("旧思考");
+  });
+});

@@ -1892,7 +1892,23 @@ class _RunLoopExecution:
             return
         attempt_id = self._attempt_id
         offset = len(self._attempt_reasoning) if attempt_id is not None else 0
-        attempts_payload: dict[str, Any] = {"text": text}
+        last = self._process_items[-1] if self._process_items else None
+        if last is not None and last.get("kind") == "thinking":
+            last["text"] = str(last.get("text") or "") + text
+        else:
+            ordinal = len(self._process_items)
+            last = {
+                "nodeId": f"{self.ctx.run_id}:process:{ordinal}",
+                "orderKey": f"{ordinal:06d}",
+                "kind": "thinking",
+                "text": text,
+            }
+            self._process_items.append(last)
+        attempts_payload: dict[str, Any] = {
+            "text": text,
+            "nodeId": last["nodeId"],
+            "orderKey": last["orderKey"],
+        }
         if attempt_id is not None:
             attempts_payload["attempt_id"] = attempt_id
         # 暂态流：只走进程内 bus，不写 durable events、不占 session_seq。
@@ -1903,11 +1919,6 @@ class _RunLoopExecution:
             attempt_id=attempt_id,
             offset=offset,
         )
-        last = self._process_items[-1] if self._process_items else None
-        if last is not None and last.get("kind") == "thinking":
-            last["text"] = str(last.get("text") or "") + text
-        else:
-            self._process_items.append({"kind": "thinking", "text": text})
         if self._attempt_id is not None:
             self._attempt_reasoning += text
 
@@ -1970,7 +1981,10 @@ class _RunLoopExecution:
             await self._emit_tool_call_event(
                 tool=tool, args=args, call_id=call_id
             )
+        ordinal = len(self._process_items)
         item: dict[str, Any] = {
+            "nodeId": f"{self.ctx.run_id}:process:{ordinal}",
+            "orderKey": f"{ordinal:06d}",
             "kind": "tool",
             "stepId": step_id,
             "tool": tool,
@@ -1983,6 +1997,8 @@ class _RunLoopExecution:
         await self._emit(
             EVENT_TOOL_STEP_STARTED,
             {
+                "nodeId": item["nodeId"],
+                "orderKey": item["orderKey"],
                 "stepId": step_id,
                 "tool": tool,
                 "label": label,
@@ -1994,6 +2010,8 @@ class _RunLoopExecution:
             EVENT_TOOL_STEP_STARTED,
             phase="tool",
             payload={
+                "nodeId": item["nodeId"],
+                "orderKey": item["orderKey"],
                 "stepId": step_id,
                 "tool": tool,
                 "label": label,
@@ -2047,7 +2065,10 @@ class _RunLoopExecution:
             None,
         )
         if item is None:
+            ordinal = len(self._process_items)
             item = {
+                "nodeId": f"{self.ctx.run_id}:process:{ordinal}",
+                "orderKey": f"{ordinal:06d}",
                 "kind": "tool",
                 "stepId": step_id,
                 "tool": tool,
@@ -2070,6 +2091,8 @@ class _RunLoopExecution:
         await self._emit(
             EVENT_TOOL_STEP_FINISHED,
             {
+                "nodeId": item.get("nodeId"),
+                "orderKey": item.get("orderKey"),
                 "stepId": step_id,
                 "tool": tool,
                 "resultNote": note,
@@ -2087,6 +2110,8 @@ class _RunLoopExecution:
             EVENT_TOOL_STEP_FINISHED,
             phase="tool",
             payload={
+                "nodeId": item.get("nodeId"),
+                "orderKey": item.get("orderKey"),
                 "stepId": step_id,
                 "tool": tool,
                 "resultNote": clipped_note,

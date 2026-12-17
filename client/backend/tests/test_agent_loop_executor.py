@@ -519,6 +519,22 @@ async def _tool_step_text_scenario(factory, tmp_path, monkeypatch):
     ):
         assert expected in types, expected
 
+    final_payload = json.loads(messages[3].payload_json)
+    process_items = final_payload["process"]
+    assert any(item["kind"] == "thinking" for item in process_items)
+    assert all(
+        item["nodeId"].startswith(f"{messages[3].run_id}:process:")
+        and item["orderKey"]
+        for item in process_items
+    )
+    assert len({item["nodeId"] for item in process_items}) == len(process_items)
+    process_tool = next(item for item in process_items if item["kind"] == "tool")
+    for event_type in ("tool.step_started", "tool.step_finished"):
+        event = next(e for e in events if e.type == event_type)
+        event_payload = json.loads(event.payload_json)
+        assert event_payload["nodeId"] == process_tool["nodeId"]
+        assert event_payload["orderKey"] == process_tool["orderKey"]
+
     # prose_text 只在内存 ToolContext；不进入 prompt、消息、事件或 inbox 残留。
     assert secret not in json.dumps(client.calls, ensure_ascii=False)
     for row in messages:
