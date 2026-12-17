@@ -434,7 +434,7 @@ export default function KnowledgeBasePage() {
         <div>
           <h1>知识库</h1>
           <p className="sub" data-testid="kb-account-scope">
-            账号知识库（账号级 · 跨书共用）——存的是拆书拆出的好写法和自己踩过的经验。书内副本的同步在每本书的「设定 › 书级知识」，不在这里。
+            账号知识库（账号级 · 跨书共用）——存的是拆书拆出的好写法和自己踩过的经验。
           </p>
         </div>
         <div className="flex flex-none items-center gap-2">

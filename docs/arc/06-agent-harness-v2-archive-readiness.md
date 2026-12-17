@@ -214,3 +214,10 @@ openspec validate --specs                      → Totals: 90 passed, 0 failed (
 
 - slice 3 把 `migrate_anti_ai_into_style(root_path)` 的独立路径改成自开 `db.async_session()` 的 in-session 版本。测试环境/全局库下，这条路会在每次 `read_style_migrated`（snapshot 的 context_capacity → readiness 的 style check）时多开真实 DB 会话并等待 ~5s；整库测试里每个 snapshot 请求 +5.4s、同一测试挂到 6min+，CI Test 步骤 40min+ 不出结果（本地 `test_agent_sync_api.py::test_snapshot_http_current_pagination_alias_and_snapshot_required` 由 0.95s 变 54.9s 可复现）。
 - 修复：恢复独立的 `migrate_anti_ai_into_style` 为原 `get_storage()` 读写实现（测试猴补丁可替换、无额外 DB session）；保留 `migrate_anti_ai_into_style_in_session` 给 `/style/kb-adopt` 端点同事务使用。修复后该测试 0.95s、`test_style_kb_draft.py` 17 passed。
+
+## 17. 作家界面回归（2026-12-17 用户口径）
+
+- AI 助手作家界面结构以 **main** 为准：恢复 `head → chips → 上下文条 → ChatAnywhere（含输入框）→ 授权菜单 portal`。v2 的同步摘要、历史会话、队列面板、host/终态/重连/失败/回执/只读提示等块不再插入对话流之前；上下文条回原位。对应 `Aui2DockSyncV2` 中仅断言这些新增块的 39 个用例删除。
+- 失败/回执等必要反馈改走全站既有 toast（`lib/toast`），不新增布局块。
+- 队列：仍只在后台；作家可见位置改为对话流末尾的「待发送」对话卡（`queue_pending`，复用 `AssistantSyncQueue`）；无队列项时不渲染，有项时才出现在消息流尾部。历史会话不提供 UI。
+- 设定栏回到 main 的内容范围：移除「写作记忆」「书级知识」两个入口与 `WritingMemoryPanel` / `BookScopeSyncPanel` 及其专属测试；书级记忆/知识从本 PR 的作家界面拿掉，待单独 PR。`kbApi`/后端实现未在本批改动。
