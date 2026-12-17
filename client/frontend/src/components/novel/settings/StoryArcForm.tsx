@@ -27,6 +27,7 @@ import {
 import { useStoryArc, type ArcCtl, type ArcData } from "./useStoryArc";
 import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 
 export type { ArcData } from "./useStoryArc";
 
@@ -61,9 +62,11 @@ interface Props {
 }
 
 const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
-  { projectId, onDirtyChange, onReceiptChange, ctl: external, onAskAssistant, visibleRegistry },
+  { projectId, onDirtyChange, onReceiptChange, ctl: external, onAskAssistant, visibleRegistry: visibleRegistryProp },
   ref,
 ) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const own = useStoryArc(projectId, !external, onDirtyChange);
   const c = external ?? own;
   const { arc, saving } = c;

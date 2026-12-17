@@ -40,6 +40,7 @@ import type { BatchRow } from "@/lib/characterImport";
 import { effectiveRole } from "@/lib/characterImport";
 import { isNameTaken } from "@/lib/charactersApi";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 import type { AiState } from "@/types/api-config";
 
 interface Props {
@@ -139,8 +140,10 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
   const {
     projectId, onDirtyChange, onCtxChange, onEmptyChange, onHasCardsChange, introReady,
     aiState, onBlocked, onGateHintChange, onRefreshConfirmState, onAskAssistant,
-    visibleRegistry,
+    visibleRegistry: visibleRegistryProp,
   } = props;
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [list, setList] = useState<CharacterCard[]>([]);
   const [gate, setGate] = useState<{ ok: boolean; no_protagonist: boolean; confirmed: boolean }>({
     ok: false, no_protagonist: true, confirmed: false,

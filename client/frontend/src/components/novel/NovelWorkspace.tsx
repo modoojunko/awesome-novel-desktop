@@ -17,6 +17,12 @@ import PreviewView from "@/components/novel/workbench/PreviewView";
 import ManuscriptDownloadModal from "@/components/novel/workbench/ManuscriptDownloadModal";
 import type { RailChapterData } from "@/components/novel/workbench/railData";
 import { Aui2Dock } from "@/components/novel/chat/Aui2Dock";
+import type { ChatPageScope } from "@/lib/chatRegistry";
+import {
+  AssistantPageBridgeProvider,
+  type AssistantPageBridge,
+  type AssistantPageEffect,
+} from "@/lib/assistantSync/assistantPageBridge";
 import { WorkbenchBootProvider } from "@/components/novel/workbench/DataEnter";
 import { AuiErrorBoundary } from "@/components/novel/chat/AuiErrorBoundary";
 import { Component, type ReactNode, type PropsWithChildren } from "react";
@@ -1190,7 +1196,130 @@ export default function NovelWorkspace() {
     </>
   ) : null;
 
+  // assistant-conversation-timeline：当前页面 -> 助手 host 的唯一页面桥。
+  // 设定 set:<panel>、写作 ch:<tab>、卷纲 vol 共用；页面回调/输入上下文/
+  // 呈现端口只在这里汇合，Aui2Dock 不再接收逐页 props。
+  const assistantScope: ChatPageScope = {
+    view,
+    chapterRef,
+    volumeSelId,
+    emptyBook: volumes.length === 0,
+    settingPanel: settingsPanel,
+    chapterTab: railData?.tab,
+  };
+  const handleAssistantOpenAction = (action: string) => {
+    // 富交互入口走既有链（spec：对话不吞弹窗）——与 ChatDock 同款分派
+    if (action === "ai_write") requestAi({ kind: "write" });
+    if (action === "zhuque" && chapterRef) void runZhuqueCheck(projectId, chapterRef);
+    const rd = railData;
+    if (action === "plot_draw") rd?.onPlotDraw?.();
+    if (action === "cast_review") rd?.onCastReview?.();
+    if (action === "simulate") rd?.onSimulate?.();
+    if (action === "fill_gaps") rd?.onFillGaps?.();
+    if (action === "conflict_check") rd?.onAiCheck?.("volume_conflict");
+    // c-hooks-out-of-settings：伏笔 AI 四行在 dock chips——h2/h4 直开维护区弹窗
+    if (action === "hooks_payoff") rd?.onHooksAi?.("h2");
+    if (action === "hooks_check") rd?.onHooksAi?.("h4");
+    if (action === "renwei") proseRef.current?.openRenweiCheck?.();
+    if (action === "seam") proseRef.current?.openSeamWizard?.();
+    if (action === "style_kb_fill") {
+      // 文风面板富交互入口（c-style-dock-chips）：知识库勾选卡是面板内
+      // 既有 UI——seq 信号下发 SettingsView，句柄 runAi 分发
+      setStyleAi((n) => ({ seq: n.seq + 1, key: "kb" }));
+    }
+  };
+  const handleAssistantEffects = (effects: AssistantPageEffect[]) => {
+    // agent 写操作后的前端刷新（c-volume-tree-refresh 统一总线）：写侧
+    // 只声明「哪类数据变了」，两套卷章树/章数据/设定面板/角色 stale
+    // 各自订阅自刷（见下方 onDataChanged 订阅）。
+    notifyDataChanged(effects.map((e) => e.domain as DataDomain));
+  };
+  const handleAssistantEffect = (ef: AssistantPageEffect) => {
+    // 圈字段（c-agent-field-point）：只有当前可见页面注册的 target 才闪。
+    if (ef.action === "focus_field" && ef.domain === "ui" && ef.target) {
+      const registry = visibleRegistryRef.current;
+      const field = String(ef.target);
+      const candidates = [
+        chapterRef ? visibleTarget(projectId, "chapter", chapterRef, "focus") : "",
+        volumeSelId ? visibleTarget(projectId, "volume", volumeSelId, "focus") : "",
+        visibleTarget(projectId, "settings", "genre", "focus"),
+        visibleTarget(projectId, "settings", "story", "focus"),
+        visibleTarget(projectId, "settings", "world", "focus"),
+      ];
+      const hit = candidates.find((t) => t && registry.has(t));
+      if (hit) void registry.apply(hit, field, { action: "focus" });
+      return;
+    }
+    if (ef.action !== "navigate" || ef.domain !== "ui" || !ef.target) return;
+    const target = String(ef.target);
+    const TAB_KEYS = new Set(["og", "prose", "settings", "relations", "hooks", "actions"]);
+    if (TAB_KEYS.has(target)) {
+      if (view !== "workbench" || !chapterRef) return;
+      setChatNav((n) => ({ seq: n.seq + 1, tab: target }));
+      return;
+    }
+    const parts = target.split(":").filter(Boolean);
+    const v = parts[0];
+    if (v === "novels") {
+      if (!guardedLeave()) return;
+      if (settingsDirtyRef.current) {
+        const ok = window.confirm(
+          "当前设定有未保存的修改，离开将丢失这些修改。确定继续吗？",
+        );
+        if (!ok) return;
+        settingsDirtyRef.current = false;
+        setSettingsDirty(false);
+      }
+      navigate("/novels");
+      return;
+    }
+    if (v === "settings") {
+      goTab("advanced-settings");
+      return;
+    }
+    if (v === "preview") {
+      goTab("archives");
+      return;
+    }
+    if (v === "workbench") {
+      const ref = parts[1];
+      const tab = parts[2];
+      if (ref) {
+        if (!guardedLeave()) return;
+        focusNode(ref);
+      } else if (view !== "workbench") {
+        goTab("workbench");
+      }
+      if (tab) setChatNav((n) => ({ seq: n.seq + 1, tab }));
+    }
+  };
+  const assistantPageBridge: AssistantPageBridge = {
+    page: dockPage,
+    scope: assistantScope,
+    readInputContext: () => ({
+      pageUnsaved: [
+        ...(settingsDirty && view === "advanced-settings" ? ["设定面板"] : []),
+        ...(volumeDirty ? ["卷纲"] : []),
+        ...(railData?.dirty ?? []),
+      ],
+      ...(view === "workbench" && chapterRef ? { proseText: getPageProse() } : {}),
+    }),
+    ask: askAssistant,
+    openAction: handleAssistantOpenAction,
+    autoAsk,
+    hostNotice: genNotice,
+    onEffects: handleAssistantEffects,
+    onEffect: handleAssistantEffect,
+    presentation: {
+      streamSettingsField,
+      streamStyleFields,
+      streamChapterFields,
+      streamVolumeFields,
+    },
+    visibleRegistry: visibleRegistryRef.current,
+  };
   return (
+    <AssistantPageBridgeProvider value={assistantPageBridge}>
     <div className="wb">
       <WorkbenchBootProvider>
       {/* 应用栏（行头归一，storyline.html 口径）：logo 即返回 · 书名 · 题材 · 当前主线 · 账户 */}
@@ -1419,14 +1548,12 @@ export default function NovelWorkspace() {
               chatNavSeq={chatNav.seq}
               chatNavTab={chatNav.tab}
               onProseError={pushProseError}
-              visibleRegistry={visibleRegistryRef.current}
             />
           ) : volumeSelId ? (
             <VolumeWorkspace
               projectId={projectId}
               volumeRef={volumeSelId}
               wb={wb}
-              visibleRegistry={visibleRegistryRef.current}
               onGoChapter={handleChapterJump}
               onVolumeMutated={() => void refresh()}
               onDirtyChange={handleVolumeDirty}
@@ -1595,7 +1722,6 @@ export default function NovelWorkspace() {
           refreshSeq={settingsRefreshSeq}
           refreshNote={settingsRefreshNote}
           onRefreshNoteSeen={() => setSettingsRefreshNote(false)}
-          visibleRegistry={visibleRegistryRef.current}
           styleAi={styleAi}
           onOpenWriterProfile={() => setShowProfile(true)}
         />
@@ -1621,136 +1747,13 @@ export default function NovelWorkspace() {
           <AuiErrorBoundary>
           <Aui2Dock
             projectId={projectId}
-            page={dockPage}
-            scope={{
-              view,
-              chapterRef,
-              volumeSelId,
-              emptyBook: volumes.length === 0,
-              settingPanel: settingsPanel,
-              chapterTab: railData?.tab,
-            }}
-                        pageUnsaved={[
-              ...(settingsDirty && view === "advanced-settings" ? ["设定面板"] : []),
-              ...(volumeDirty ? ["卷纲"] : []),
-              ...(railData?.dirty ?? []),
-            ]}
-            getPageProse={view === "workbench" && chapterRef ? getPageProse : undefined}
             onUpgrade={onUpgrade}
             onCloseDrawer={assistantNarrow ? () => setAssistantOpen(false) : undefined}
-            onOpenAction={(action) => {
-              // 富交互入口走既有链（spec：对话不吞弹窗）——与 ChatDock 同款分派
-              if (action === "ai_write") requestAi({ kind: "write" });
-              if (action === "zhuque" && chapterRef) void runZhuqueCheck(projectId, chapterRef);
-              const rd = railData;
-              if (action === "plot_draw") rd?.onPlotDraw?.();
-              if (action === "cast_review") rd?.onCastReview?.();
-              if (action === "simulate") rd?.onSimulate?.();
-              if (action === "fill_gaps") rd?.onFillGaps?.();
-              if (action === "conflict_check") rd?.onAiCheck?.("volume_conflict");
-              // c-hooks-out-of-settings：伏笔 AI 四行在 dock chips——h2/h4 直开维护区弹窗
-              if (action === "hooks_payoff") rd?.onHooksAi?.("h2");
-              if (action === "hooks_check") rd?.onHooksAi?.("h4");
-              if (action === "renwei") proseRef.current?.openRenweiCheck?.();
-              if (action === "seam") proseRef.current?.openSeamWizard?.();
-              if (action === "style_kb_fill") {
-                // 文风面板富交互入口（c-style-dock-chips）：知识库勾选卡是面板内
-                // 既有 UI——seq 信号下发 SettingsView，句柄 runAi 分发
-                setStyleAi((n) => ({ seq: n.seq + 1, key: "kb" }));
-              }
-            }}
             onStreamingChange={(v) => {
               // 流式存活上抛（树锁定守卫；Aui2 契约与 ChatDock 同款）
               chatStreamingRef.current = v;
               setChatStreaming(v);
             }}
-            streamSettingsField={streamSettingsField}
-            streamStyleFields={streamStyleFields}
-            streamChapterFields={streamChapterFields}
-            streamVolumeFields={streamVolumeFields}
-            onEffects={(effects) => {
-              // agent 写操作后的前端刷新（c-volume-tree-refresh 统一总线）：写侧
-              // 只声明「哪类数据变了」，两套卷章树/章数据/设定面板/角色 stale
-              // 各自订阅自刷（见下方 onDataChanged 订阅）。
-              notifyDataChanged(effects.map((e) => e.domain as DataDomain));
-            }}
-            onEffect={(ef) => {
-              // 圈字段（c-agent-field-point）：滚动到该格红框闪动。target＝字段键
-              // （后端已按线程页面校过）；哪页开着由注册表裁决——三处 focus 目标
-              // 都只在该页可见时注册，全没注册（agent 指的是屏外页面）就静默不闪，
-              // agent 话术里的位置描述兜底。
-              if (ef.action === "focus_field" && ef.domain === "ui" && ef.target) {
-                const registry = visibleRegistryRef.current;
-                const field = String(ef.target);
-                const candidates = [
-                  chapterRef
-                    ? visibleTarget(projectId, "chapter", chapterRef, "focus")
-                    : "",
-                  volumeSelId
-                    ? visibleTarget(projectId, "volume", volumeSelId, "focus")
-                    : "",
-                  visibleTarget(projectId, "settings", "genre", "focus"),
-                  visibleTarget(projectId, "settings", "story", "focus"),
-                  visibleTarget(projectId, "settings", "world", "focus"),
-                ];
-                const hit = candidates.find((t) => t && registry.has(t));
-                if (hit) void registry.apply(hit, field, { action: "focus" });
-                return;
-              }
-              // agent 导航：switch_tab＝章内页签（c-agent-nav 既有口径，守卫＝
-              // 章节工作台内）；navigate＝跨视图/跨章（c-agent-page-ops）——
-              // target「view[:章ref[:页签]]」，dirty 守卫照手点同语义。
-              if (ef.action !== "navigate" || ef.domain !== "ui" || !ef.target) return;
-              const target = String(ef.target);
-              const TAB_KEYS = new Set([
-                "og", "prose", "settings", "relations", "hooks", "actions",
-              ]);
-              if (TAB_KEYS.has(target)) {
-                if (view !== "workbench" || !chapterRef) return;
-                setChatNav((n) => ({ seq: n.seq + 1, tab: target }));
-                return;
-              }
-              const parts = target.split(":").filter(Boolean);
-              const v = parts[0];
-              if (v === "novels") {
-                if (!guardedLeave()) return;
-                // 设定未保存守卫与手点 goTab 同口径（c-agent-page-ops review P2：
-                // 缺守卫＝agent 一句「回书架」静默丢设定未保存修改）
-                if (settingsDirtyRef.current) {
-                  const ok = window.confirm(
-                    "当前设定有未保存的修改，离开将丢失这些修改。确定继续吗？",
-                  );
-                  if (!ok) return;
-                  settingsDirtyRef.current = false;
-                  setSettingsDirty(false);
-                }
-                navigate("/novels");
-                return;
-              }
-              if (v === "settings") {
-                goTab("advanced-settings");
-                return;
-              }
-              if (v === "preview") {
-                goTab("archives");
-                return;
-              }
-              if (v === "workbench") {
-                const ref = parts[1];
-                const tab = parts[2];
-                if (ref) {
-                  if (!guardedLeave()) return;
-                  focusNode(ref);
-                } else if (view !== "workbench") {
-                  goTab("workbench");
-                }
-                if (tab) {
-                  setChatNav((n) => ({ seq: n.seq + 1, tab }));
-                }
-              }
-            }}
-            autoAsk={autoAsk}
-            hostNotice={genNotice}
           />
           </AuiErrorBoundary>
         </aside>
@@ -1868,6 +1871,7 @@ export default function NovelWorkspace() {
       />
       </WorkbenchBootProvider>
     </div>
+    </AssistantPageBridgeProvider>
   );
 }
 

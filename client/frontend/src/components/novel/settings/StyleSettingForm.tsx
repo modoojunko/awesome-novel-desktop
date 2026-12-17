@@ -31,6 +31,7 @@ import type { StyleKbAdoptPatch, StyleKbDraft, StyleKbStyle } from "@/lib/styleA
 import AiCardModal from "./AiCardModal";
 import { toast } from "@/lib/toast";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 
 interface Props {
   projectId: string;
@@ -253,9 +254,11 @@ function checkResClass(res: string): string {
 }
 
 const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSettingForm(
-  { projectId, settingKey: _settingKey, onDirtyChange, visibleRegistry },
+  { projectId, settingKey: _settingKey, onDirtyChange, visibleRegistry: visibleRegistryProp },
   ref,
 ) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [loading, setLoading] = useState(true);
   const [role, setRole] = useState("");
   const [rules, setRules] = useState<string[]>([""]);

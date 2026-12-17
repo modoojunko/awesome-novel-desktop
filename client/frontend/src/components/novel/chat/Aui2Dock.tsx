@@ -50,6 +50,7 @@ import type { ArtifactCardData, GateCardData, PlanCardData } from "./protocol";
 import { conversationToMarkdown } from "@/lib/chatCopy";
 import { stripToolMarkup } from "@/lib/stripToolMarkup";
 import { useAssistantSyncRuntime } from "@/lib/assistantSync/useAssistantSyncRuntime";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 import { pendingQueueItems } from "@/lib/assistantSync/assistantSyncQueue";
 import { toast } from "@/lib/toast";
 import {
@@ -2007,27 +2008,28 @@ function syncRunStatusLabel(status: string): string {
 
 export function Aui2Dock({
   projectId,
-  page,
-  scope,
+  page: pageProp,
+  scope: scopeProp,
   onUpgrade,
   onCloseDrawer,
-  onOpenAction,
+  onOpenAction: onOpenActionProp,
   onStreamingChange,
-  onEffects,
-  onEffect,
-  pageUnsaved,
-  getPageProse,
-  autoAsk,
-  hostNotice,
+  onEffects: onEffectsProp,
+  onEffect: onEffectProp,
+  pageUnsaved: pageUnsavedProp,
+  getPageProse: getPageProseProp,
+  autoAsk: autoAskProp,
+  hostNotice: hostNoticeProp,
   assistantSyncSessionId,
-  streamSettingsField,
-  streamStyleFields,
-  streamChapterFields,
-  streamVolumeFields,
+  streamSettingsField: streamSettingsFieldProp,
+  streamStyleFields: streamStyleFieldsProp,
+  streamChapterFields: streamChapterFieldsProp,
+  streamVolumeFields: streamVolumeFieldsProp,
 }: {
   projectId: string;
-  page: string;
-  scope: ChatPageScope;
+  /** 缺省由 AssistantPageBridge 提供；直接单测可传 props。 */
+  page?: string;
+  scope?: ChatPageScope;
   /** 权益不足引导（feature 门禁失败时上浮——ChatDock 同款） */
   onUpgrade?: (feature?: FeatureKey) => void;
   /** 窄屏抽屉态关闭（ChatDock 同款） */
@@ -2077,6 +2079,28 @@ export function Aui2Dock({
   ) => Promise<string | null>;
   streamStyleFields?: (fields: Record<string, unknown>) => Promise<string | null>;
 }) {
+  const pageBridge = useAssistantPageBridge();
+  const page = pageBridge?.page ?? pageProp ?? "";
+  const scope = (pageBridge?.scope ?? scopeProp) as ChatPageScope;
+  const pageUnsaved = pageBridge
+    ? pageBridge.readInputContext().pageUnsaved
+    : pageUnsavedProp;
+  const getPageProse = pageBridge
+    ? () => pageBridge.readInputContext().proseText ?? ""
+    : getPageProseProp;
+  const autoAsk = pageBridge ? pageBridge.autoAsk : autoAskProp;
+  const hostNotice = pageBridge ? pageBridge.hostNotice : hostNoticeProp;
+  const onOpenAction = pageBridge ? pageBridge.openAction : onOpenActionProp;
+  const onEffects = pageBridge ? pageBridge.onEffects : onEffectsProp;
+  const onEffect = pageBridge ? pageBridge.onEffect : onEffectProp;
+  const streamSettingsField =
+    pageBridge?.presentation.streamSettingsField ?? streamSettingsFieldProp;
+  const streamStyleFields =
+    pageBridge?.presentation.streamStyleFields ?? streamStyleFieldsProp;
+  const streamChapterFields =
+    pageBridge?.presentation.streamChapterFields ?? streamChapterFieldsProp;
+  const streamVolumeFields =
+    pageBridge?.presentation.streamVolumeFields ?? streamVolumeFieldsProp;
   const threadKey = threadKeyOf(scope);
   // undefined = 沿用外部 assistantSyncSessionId；null = 显式回线程 current。
   const [syncHistoryViewSessionId, setSyncHistoryViewSessionId] = useState<

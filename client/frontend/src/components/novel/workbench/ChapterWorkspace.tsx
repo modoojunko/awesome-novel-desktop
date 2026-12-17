@@ -66,6 +66,7 @@ import {
 } from "@/hooks/useAssistantFieldFill";
 import { captureLocalDraftSnapshotsForRefresh } from "@/lib/localDraftSnapshots";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 import { revealAndFlashField } from "@/lib/fieldFocus";
 import PlotDrawModal from "./PlotDrawModal";
 import AiCheckModal from "./AiCheckModal";
@@ -182,8 +183,10 @@ export default function ChapterWorkspace({
   onWriteProgress,
   onRevert,
   onTreeRefresh,
-  visibleRegistry,
+  visibleRegistry: visibleRegistryProp,
 }: ChapterWorkspaceProps) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const store = useChapterData(projectId, chapterRef);
   const { wordCount, saveState, targetWords, setTargetWords } = store;
   // c-zhuque-ai-detect：检测编排单源（状态仓在模块层；flush 由本章 store 提供——

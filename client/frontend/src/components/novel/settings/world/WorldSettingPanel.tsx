@@ -26,6 +26,7 @@ import { useChangeReceipt, type ChangeReceiptState } from "../ChangeReceipt";
 import AiCardModal from "../AiCardModal";
 import KvListEditor, { type KvRow } from "./KvListEditor";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 
 /** 契约 v2 形状（与后端 settings/world_model.py 逐字对应）。 */
 export interface WorldData {
@@ -215,9 +216,11 @@ export interface WorldPanelHandle extends SettingSaveHandle {
 }
 
 const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function WorldSettingPanel(
-  { projectId, onAskAssistant, onDirtyChange, onReceiptChange, onGotoPanel, onNoPowerChange, visibleRegistry },
+  { projectId, onAskAssistant, onDirtyChange, onReceiptChange, onGotoPanel, onNoPowerChange, visibleRegistry: visibleRegistryProp },
   ref,
 ) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [world, setWorld] = useState<WorldData>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [theme, setTheme] = useState<{ theme: string; sub: string } | null>(null);

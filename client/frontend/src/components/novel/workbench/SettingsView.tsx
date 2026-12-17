@@ -22,6 +22,7 @@ import {
   visibleTarget,
   type VisibleFieldRegistry,
 } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 import { revealAndFlashField } from "@/lib/fieldFocus";
 import { type SettingSaveHandle } from "@/components/novel/settings/FormField";
 import WorldSettingPanel from "@/components/novel/settings/world/WorldSettingPanel";
@@ -152,9 +153,11 @@ function normalizePanel(v: string | undefined): string {
 export default function SettingsView({
   projectId, initialPanel, homeSeq, settingsStatus, confirmedStatus, charStale, confirmSetting,
   onRefreshConfirmState, onDirtyChange, onGoWrite, novelName, onPanelChange,
-  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry, styleAi,
+  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry: visibleRegistryProp, styleAi,
   onOpenWriterProfile,
 }: SettingsViewProps) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [panel, setPanel] = useState(() => normalizePanel(initialPanel));
   useEffect(() => {
     onPanelChange?.(panel);
@@ -661,7 +664,6 @@ export default function SettingsView({
                 <GenreSettingForm
                 ref={genreRef}
                 projectId={projectId}
-                visibleRegistry={visibleRegistry}
                 settingKey="genre"
                 onAskAssistant={onAskAssistant}
                 onDirtyChange={handleDirtyChange}
@@ -680,7 +682,6 @@ export default function SettingsView({
                 ref={introRef}
                 novelName={novelName}
                 projectId={projectId}
-                visibleRegistry={visibleRegistry}
                 onDirtyChange={handleDirtyChange}
               />
             )}
@@ -692,7 +693,6 @@ export default function SettingsView({
                   arcFormRef.current = h;
                 }}
                 projectId={projectId}
-                visibleRegistry={visibleRegistry}
                 ctl={arcCtl}
                 onAskAssistant={onAskAssistant}
                 onReceiptChange={handleReceiptChange}
@@ -705,7 +705,6 @@ export default function SettingsView({
                 <WorldSettingPanel
                   ref={worldRef}
                   projectId={projectId}
-                visibleRegistry={visibleRegistry}
                   onAskAssistant={onAskAssistant}
                   onDirtyChange={handleDirtyChange}
                   onReceiptChange={handleReceiptChange}
@@ -725,7 +724,6 @@ export default function SettingsView({
                     styleFormRef.current = h;
                   }}
                   projectId={projectId}
-                visibleRegistry={visibleRegistry}
                   settingKey="style"
                   onDirtyChange={handleDirtyChange}
                 />
@@ -735,7 +733,6 @@ export default function SettingsView({
               <CharacterManager
                 ref={formRef}
                 projectId={projectId}
-                visibleRegistry={visibleRegistry}
                 onAskAssistant={onAskAssistant}
                 onDirtyChange={handleDirtyChange}
                 onCtxChange={setCharCtx}
@@ -1009,7 +1006,9 @@ export const IntroPanel = forwardRef<
     /** 服务端写成功后，按当前可见面板播放填入动画（不再写库）。 */
     visibleRegistry?: VisibleFieldRegistry;
   }
->(function IntroPanel({ projectId, novelName, onDirtyChange, visibleRegistry }, ref) {
+>(function IntroPanel({ projectId, novelName, onDirtyChange, visibleRegistry: visibleRegistryProp }, ref) {
+    const visibleRegistry =
+      useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
     const [synopsis, setSynopsis] = useState("");
     const [saving, setSaving] = useState(false);
     const taRef = useRef<HTMLTextAreaElement>(null);

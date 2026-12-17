@@ -23,6 +23,7 @@ import {
 import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { captureLocalDraftSnapshotsForRefresh } from "@/lib/localDraftSnapshots";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 import { revealAndFlashField } from "@/lib/fieldFocus";
 import { ResplitConfirmModal } from "./modals";
 import { RelationsGraphPane } from "./RelationsGraphPane";
@@ -93,12 +94,14 @@ export default function VolumeWorkspace({
   backfill,
   onSaved,
   onSplitManual,
-  visibleRegistry,
+  visibleRegistry: visibleRegistryProp,
   outlineSeq,
   pacingJumpSeq,
   pacingRefreshSeq,
   writeRefreshSeq,
 }: VolumeWorkspaceProps) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [detail, setDetail] = useState<VolumeDetail | null>(null);
   const [form, setForm] = useState<VolumeFormData | null>(null);
   const formLiveRef = useRef<VolumeFormData | null>(form);

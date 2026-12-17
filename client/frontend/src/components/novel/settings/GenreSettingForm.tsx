@@ -37,6 +37,7 @@ import { THEMES, subThemeEntry, themeEntry, type SubTheme } from "@/lib/themeCat
 import { volumePacingApi, type PacingPresetsResult } from "@/lib/volumePacingApi";
 import { PACING_PRESET_DEFAULT_KEY } from "@/lib/volumePacingMeta";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 
 // ── Props / Handle ───────────────────────────────────────────────────────
 
@@ -351,9 +352,11 @@ function PointChooser({
 // ── Main ─────────────────────────────────────────────────────────────────
 
 const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function GenreSettingForm(
-  { projectId, settingKey, onDirtyChange, onReceiptChange, novelName, onSaved, onAskAssistant, visibleRegistry },
+  { projectId, settingKey, onDirtyChange, onReceiptChange, novelName, onSaved, onAskAssistant, visibleRegistry: visibleRegistryProp },
   ref,
 ) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
