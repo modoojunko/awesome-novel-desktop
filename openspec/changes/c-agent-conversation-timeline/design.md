@@ -57,6 +57,7 @@ interface TimelineNode {
   kind:
     | "user-message" | "assistant-text" | "process-thinking" | "process-tool"
     | "artifact" | "write-effect" | "plan" | "approval" | "interaction"
+    | "command-receipt" | "session-divider" | "terminal-notice"
     | "system-notice" | "local-echo";
   anchor: TimelineAnchor;
   slot: { surface: "timeline"; turn: number; step: number | null }
@@ -124,6 +125,21 @@ interface ProcessItem {
 3. 将 `Aui2Dock` 切到新 timeline 节点 presenter；删除 `liveProcess`、`chatAdapter` 归属 fallback 和 `Aui2Dock` 的 terminal/采纳刷新调用；`novel` 页面切换到 `PagePresentationRegistry`。
 4. 跑 live/replay parity、无刷新、采纳动画与旧数据回归后，再删除不再使用的旧 helper 和过时 README 章节。legacy normalizer 至少保留一个数据兼容窗口，带删除条件和测试。
 
+### 9. main 所有 AI 助手界面能力的归属层
+
+本 change 不是只画过程卡；它把 `main` 已有界面能力分到四个互不越界的消费层，并保证每一层只改自己的入口：
+
+1. **Conversation projection（本 change 拥有）**：正文增量/终态、思考、工具、计划、产物、授权、记忆交互、写入效果、命令回执、页签/历史分隔、断流/运行提示和本地 echo 都是 `TimelineNode`。现有模型协议流式解析、卡面组件、语气/状态语言不动；它们的输出（文本增量、节点 data、动作可用态）进节点定义。
+2. **Composer / conversation host（不重写行为，只改接线）**：模型选择、深度思考、授权档位、停止/发送态、线程队列/暂停、斜杠命令、能力盘 chips、autoAsk、上下文容量与 `/compact` 入口、历史输入入口和 ChatAnywhere 错误边界仍属于 composer/host。它们只能读取 `syncStore`（grants、run、queue、context capacity、session 指针）与 timeline 的活动节点，把动作变成既有 command/submit/cancel 路径；不得抄一份 message/running 状态，不得在回调里刷新快照来补卡。main 旧独立停止/打断协议已有本分支替代 requirement，按替代契约实现。
+3. **Page presentation / write effects（归呈现端口）**：`PresentationOp` 不只有字段 patch，也支持既有 `navigate`、可见填入/不可见回退、冲突/撤销入口通知等 domain 操作。操作绑定稳定 nodeId/写入效果 id，由应用级 registry 分发；可见写入、版本保护、草稿保护、IME、串行保存和权限守卫仍由既有 `assistant-visible-write`/`assistant-effects`/`assistant-nav`/`assistant-panel-consolidate` 语义拥有。此 change 只去掉逐面板 prop 穿透与由组件决定刷新/顺序的职责，不改变业务规则。
+4. **Input context（不改）**：页面身份、`page_state`、`prose_text`、`read_page_fields`、书情 brief 仍是提交/后端上下文路径，不属于 timeline node；共享 decoder/同步协调器改动不得改变这些输入的字段与取值时机，回归测试必须覆盖。
+
+非界面服务（决策档案、会话文件导出、上下文压缩/检索、正文生成编排）保持原契约。这样“覆盖 main 全部界面能力”= 四个层级各自保留并把所有可见内容接到统一节点/端口，不存在哪个 main 入口漏接或另起一套状态。
+
+### 10. main 能力覆盖矩阵作为交付门
+
+实现前先建一份逐项矩阵：行是 `main` 的 `assistant-chat-ui` requirement 以及上述相关 capability 中每个界面 requirement，列是“归属层、TimelineNode kind/PresentationOp/host、live/replay 测试、无刷新测试、截图/DOM 证据”。任一 main 界面能力无归属、无对应测试，或切换后仅在刷新/重进后可见，均阻断本 change 完成；若发现当前分支已有遗漏，登记为本 change 的缺陷而不是排除在覆盖外。
+
 ## Risks / Trade-offs
 
 - [一次性替换投影层范围较大，可能引入实时流边界回归] → 先保留旧路径并跑逐切点 parity；以 feature 分支/阶段切分，前端完成后端字段仍未齐时由 decoder 显式报错而不是静默 fallback。
@@ -132,6 +148,7 @@ interface ProcessItem {
 - [严格解码可能把已有兼容数据挡在门外] → 统一 normalizer 先把历史形状规范化；边界测试覆盖当前所有 snapshot fixture 与已存旧样本；新增 runtime error 有重试/重取出口。
 - [页面呈现 op 与 ChatAnywhere 更新异步不一致] → op 绑定同一 nodeId 与顺序，ui host 按 timeline 事件批处理；采纳/写入后页面只消费 op，不再依赖 `refreshDomain` 完成显示。
 - [纯投影大列表性能] → durable snapshot/增量事件与少量 active live 帧分层记忆化，按 session/node 引用复用；沿用现有 selector diff，不引入 React 重算循环。
+- [只覆盖对话流，遗漏 main 的输入区/导航/写回/上下文能力] → 按设计 §9/§10 建 main 界面能力覆盖矩阵并逐项回归；全模型逐字流式、斜杠命令、chips、模型/思考/授权控件、崩溃兜底、导航/可见写入/撤销/冲突/IME、page_state/prose_text 都列为验收项，不允许以“不属于时间线”排除。
 
 ## Migration Plan
 

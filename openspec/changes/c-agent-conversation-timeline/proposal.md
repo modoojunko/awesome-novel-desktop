@@ -21,6 +21,22 @@
 - 采纳与可见填入使用同一条呈现边界：节点/写入效果产出带 nodeId/锚点的 `PresentationOp`，页面通过全局注册的字段 bridge 按 target 消费；不再从 `Aui2Dock` 逐层把 `visibleRegistry` prop 穿到各个表单。
 - 旧数据（无锚点 artifact、旧 `payload.process`、旧 transient 帧）只由一个 `legacyConversationNormalizer` 归一成同形状节点；该兼容层有期限、有测试，不再散落在显示适配层。
 
+## main 界面能力覆盖审计
+
+本 change 的“全量”指覆盖 `main` 上 AI 助手对话框及与其联动的全部界面能力，不只修目前几个 process/归位 bug。逐项核对 `main` 的 `assistant-chat-ui`（15 条）及 `assistant-nav`、`assistant-effects`、`assistant-visible-write`、`assistant-panel-consolidate`、`assistant-dialog-prose`、`assistant-memory`、`writing-assistant` 中的界面相关 requirement 后，归属如下：
+
+| 能力族 | main 中的代表要求 | 本 change 的处理 |
+| --- | --- | --- |
+| 对话流渲染与流式 | ChatAnywhere 定版、全模型逐字流式、页签分隔/断流错误卡、渲染崩溃兜底 | `assistant-text` / notice / divider 节点承接消息、增量正文与终态；ChatAnywhere、模型协议流式解析和 React 错误边界仍保留在 renderer host，不重写协议，只改为消费 timeline。 |
+| 输入区与轮次控制 | 模型/深度思考/授权档位选择器、斜杠命令、能力盘 chips、停止/发送、队列/暂停、上下文容量与 `/compact` 入口、历史与只读回看 | 保留在 composer/host 层（现有 requirement 的行为、文案和快捷入口不变），只读 sync runtime/store 与 timeline 的 active run/节点事实，不自建消息镜像；状态变更走命令回执/durable 事件，不在组件里调用 refresh。 |
+| 对话流内卡片 | 产物卡、授权卡、任务计划卡、记忆确认/敏感画像卡、题材推荐采纳卡、工具/思考卡 | 全部成为带 nodeId/锚点的 `TimelineNode`：`artifact` / `approval` / `plan` / `interaction` / `process-*`；继续复用现有真卡面和演示器，live、settle、回放同一装配。 |
+| 页面动作与写回 | navigate effect 即时切页、域封闭、结构动作/世界三件/写效果、可见填入与不可见回退、覆盖冲突与撤销、字段保存并串行、IME/可访问性、面板“让助手办”/autoAsk/chips | 保持原有效果/写入/撤销与草稿保护语义，不把业务写回逻辑搬进时间线。新增单向 `PresentationOp`（字段呈现、导航、通知等）与 `PagePresentationRegistry`，由同一节点/写入效果产出；页面字段 bridge 消费，`Aui2Dock` 不再穿透 `visibleRegistry` 或触发刷新。 |
+| 页面上下文输入 | 页面身份、`page_state` 未保存标记、`prose_text`、`read_page_fields` 读取边界、书情 brief 题材行 | 继续走现有提交/上下文契约，不进入 timeline、不改为消息卡；本 change 不改其注入/读取语义，回归矩阵必须证明未被共享层改动。 |
+| 既已退役/已替代的 main 契约 | 旧两档以外的会话级授权选择器、独立停止按钮/打断旧协议、旧会话文件存储路径 | 以当前分支已有的替代 requirement 为准（书级授权档位选择器、发送区运行态/队列与 run 停止、SQLite runtime/快照）；本 change 不复活旧接口，但保留这些替代能力的现有界面行为。 |
+| 非界面服务 | 决策档案、会话文件导出、上下文压缩/检索服务、生成正文三段式后端编排 | 不改服务契约；界面若有消费统一通过 timeline/host 边界，不新增第二套状态。 |
+
+因此，“覆盖全部”要求每条 main 界面能力至少有一个归属层和一条回归：时间线节点、host/composer、page presentation 或输入上下文。没有任何一项以“不在时间线”为由被丢掉；也没有一项继续在 `chatAdapter`/各面板各自拼一份。实现前的覆盖矩阵和缺口阻断条件见 `tasks.md` 5.6。
+
 ## Capabilities
 
 ### New Capabilities
@@ -45,4 +61,4 @@
 - **前端**：`client/frontend/src/lib/assistantSync/`（同步 store 保留游标/事实，不再承担卡片归属与过程拼接；新增 timeline contract/assembler/process projection/legacy normalizer）、`chatAdapter.ts` 收敛为纯 ChatAnywhere 视图适配与差量、`Aui2Dock.tsx` 只作为 host、`useAssistantSyncRuntime.ts`/`assistantSyncManager.ts` 收敛为唯一同步生命周期、`presentation` 注册与表单桥接移除逐面板 prop 穿透。
 - **数据**：不改既有 durable 事件/消息主表语义；新节点 id/anchor 写入现有 payload 或可回填列，旧记录由单一 normalizer 读兼容。
 - **测试**：前后端契约/fixtures 共用；逐切点 live/replay parity；settlement/重连/缺口/重复乱序；实时思考与工具卡、过程卡归位、产物/写入效果时序、采纳动画、无刷新终态；非法 payload 失败路径；新增节点类型的扩展性测试。
-- **不触**：S 端、支付/权益、正文流式，以及 ChatAnywhere 组件本体。
+- **不触**：S 端、支付/权益、模型协议/正文流式解析算法，以及 ChatAnywhere 组件本体；但这些能力在新时间线/host 边界下的端到端回归属于本 change 的验收范围。

@@ -112,3 +112,22 @@ durable 的 `assistant.attempt_settled` / `assistant.message` SHALL 作为一个
 
 - **WHEN** 新产生一轮含 artifact 采纳、写入效果和多个工具过程
 - **THEN** 所有相关实体在快照与 live 事件中都带稳定 id/锚点，normalizer 不参与，结果与规范化节点逐字段一致
+
+### Requirement: main 全部 AI 助手界面能力的层级归属与覆盖
+
+本 change 的实现 SHALL 保留 `main` 上 AI 助手界面能力的全部既有行为；每项能力 MUST 归属且仅归属以下一层，不得在切换统一时间线时被省略或另复制一份状态：**对话时间线**（ChatAnywhere 正文流式/全模型逐字交付、思考/工具过程与进度行、产物/计划/授权/记忆交互卡、命令回执、页签/历史分隔、断流/终态提示、本地 echo）；**composer/host**（模型/深度思考/授权档位控件、发送区运行态与停止、线程队列/暂停、斜杠命令、能力盘 chips/autoAsk、上下文容量与 `/compact` 入口、历史入口、ChatAnywhere 渲染错误边界）；**页面呈现/写回端口**（navigate/域可见性、采纳/可见填入与不可见回退、写入效果/冲突/撤销入口、字段呈现）；**输入上下文**（页面身份、`page_state` 未保存标记、`prose_text`、`read_page_fields`、书情 brief）。页面字段保存与版本保护、草稿保护、IME/可访问性、效果/撤销/导航的业务语义 SHALL 沿用现有 requirement，不因时间线收敛改变。`main` 中已被当前分支替代的旧契约（旧会话级授权、旧独立停止/打断、旧会话文件存储）以当前替代 requirement 为准，不复活旧接口但 MUST 保持其替代能力。
+
+#### Scenario: main 界面能力覆盖矩阵无遗漏
+
+- **WHEN** 实现评审对照 `main` 的 `assistant-chat-ui` 和 `assistant-nav/effects/visible-write/panel-consolidate/dialog-prose/memory/writing-assistant` 中每个界面 requirement 检查归属
+- **THEN** 每项都标有明确归属层、节点 kind/PresentationOp/host 或输入契约，以及 live/replay、无刷新和界面回归证据；任一能力无归属、无测试或切换后仅刷新/重进可见，change SHALL NOT 视为完成
+
+#### Scenario: 非时间线能力不因收敛丢失
+
+- **WHEN** 时间线替换完成后作家使用模型/深度思考/授权档位控件、流式中停止或发送新消息、能力盘 chips、斜杠命令 `/compact`、页面导航、采纳写入、撤销/覆盖冲突或正文 IME 输入
+- **THEN** 行为、文案、快捷键、状态与 `main`/本分支替代 requirement 一致；仅底层通过统一 host/runtime 与 PresentationOp 接线，未出现第二份状态、额外刷新或缺失入口
+
+#### Scenario: 页面上下文输入保持独立契约
+
+- **WHEN** 作家在章视图、设定页或其它页面发送消息
+- **THEN** `page_state` 的页面身份/未保存标记、章视图 `prose_text` 的取值时机、`read_page_fields` 的读取边界与书情 brief 注入均保持既有契约；时间线 decoder 不解析、不覆盖这些输入字段

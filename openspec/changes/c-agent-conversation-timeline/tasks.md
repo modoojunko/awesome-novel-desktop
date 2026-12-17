@@ -25,6 +25,9 @@
 - [ ] 4.2 `Aui2Dock`/`useAssistantSyncRuntime` 只做 timeline host 与命令入口：删除 terminal、停止、采纳、write.effect 后为了显示而触发的 `refreshThread()`/`refreshDomain()`；初载/重连/`snapshot_required`/gap 只由唯一同步协调器重取（验证：spy fetch/refresh 的无刷新回归；终态后无 snapshot 请求但过程卡完整；fresh thread 建会话仍正常）
 - [ ] 4.3 新增单向页面呈现边界：采纳/写入节点生成 `PresentationOp`（nodeId/domain/target/patch/阶段），应用级 `PagePresentationRegistry` 接收，各页面字段注册 bridge；移除从 `Aui2Dock` 向各面板/`NovelWorkspace` 逐级传递 `visibleRegistry` 的实现并保持现有采纳可见填入动画（验证：采纳动画 DOM/时序测试，异步刷新后不抢/不重复；prop 穿透删除检查）
 - [ ] 4.4 统一负路径：schema 失败、settlement id 不匹配、未知节点 kind 不生成假卡/空卡；触发一次 rebaseline 并保留可见恢复/重试出口，恢复后如实显示或报同步失败（验证：坏帧/缺字段/服务端不一致测试）
+- [ ] 4.5 composer/host 接线回归：模型/深度思考/授权档位控件、发送区运行态与停止、线程队列/暂停、斜杠命令、能力盘 chips/autoAsk、上下文容量与 `/compact` 入口、历史入口和 ChatAnywhere 错误边界仍按现有 main 行为工作；host 只读 sync runtime/timeline，不保存第二份 message/running 镜像、不为补显示刷新（验证：host 交互单测/e2e + 代码检查）
+- [ ] 4.6 页面呈现端口覆盖 main 的页面动作与写回：`PresentationOp` sealed union 覆盖 navigate/域可见性、可见填入与不可见回退通知、冲突/撤销入口、写入效果呈现；既有 `assistant-nav/effects/visible-write/panel-consolidate` 业务语义、草稿/版本保护、串行保存、IME/可访问性回归保持（验证：相关既有前端测试/e2e + 新增 dispatch 顺序/去重测试）
+- [ ] 4.7 页面上下文输入不变：页面身份、`page_state` 未保存标记、`prose_text` 发送时取值、`read_page_fields` 读取边界、书情 brief 题材行没有因 timeline/decoder 改动而改变字段或时机（验证：请求 payload/snapshot 契约测试、相关后端测试）
 
 ## 5. 等价性、回归与清理
 
@@ -33,3 +36,4 @@
 - [ ] 5.3 真机/集成回归：发送一轮含思考+多工具+计划+产物采纳+写入效果的任务，运行中逐帧出现思考/工具过程卡；完成后原地记录完整且顺序正确；采纳后页面可见填入动画仍工作；不手动刷新/重进即可看到全部内容（验证：前端全量 + 后端相关 pytest + e2e/真机记录）
 - [ ] 5.4 清理旧实现与文档：移除旧 `liveProcess`、重复过程拼装、standalone fallback、逐处刷新调用及无用的 `visibleRegistry` prop 链；更新 `assistantSync/README.md` 与相关 spec 说明（若需改既有 requirement 则在归档前同步）；记录 legacy normalizer 的保留窗口（验证：rg 无残留旧 helper、类型/测试绿）
 - [ ] 5.5 门禁：受影响的 C 端 `npm run design:lint`/`design:check`（若视觉无改动说明沿用基线）、`tsc --noEmit`、前端全量 vitest、后端相关 pytest、`openspec` 校验（可用时）；记录实际命令输出结论。
+- [ ] 5.6 main 全界面能力覆盖矩阵：逐条列出 `main` 的 `assistant-chat-ui` 15 条与 `assistant-nav/effects/visible-write/panel-consolidate/dialog-prose/memory/writing-assistant` 的界面相关 requirement，标出归属层（timeline node/presenter、composer host、PresentationOp/page bridge、page_state input）及对应自动化/真机证据；全模型逐字流式、斜杠命令/回执、页签分隔、错误边界、上下文容量/compact、chips、导航、可见写入/撤销/冲突/IME 均需有非空证据。任何 main 界面能力缺归属或缺测试，阻断 change 完成；不能以“不属于时间线”排除（验证：覆盖矩阵评审 + 测试清单无空项）
