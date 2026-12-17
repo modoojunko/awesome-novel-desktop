@@ -570,6 +570,10 @@ export class AssistantSyncManager {
     if (response.snapshot_required || !response.snapshot) {
       throw new SnapshotRequiredRetry();
     }
+    // 新书/新页面首次 snapshot 404：follow 循环按指数退避休眠（最久 30s）。
+    // 提交后 refreshThread 已成功拿到真实线程，必须立刻唤醒它重新对齐并打开
+    // follow，否则第一次回复的流式/终态要等到旧退避计时结束才出现。
+    this.wakeThreads(novelId, threadKey);
     if (this.books.has(novelId)) {
       try {
         await this.refreshBook(novelId);
@@ -654,6 +658,21 @@ export class AssistantSyncManager {
   /** 唤醒书级循环（命令收据/scope 事件后尽快反映 overview/queue）。 */
   wakeBook(novelId: string): void {
     this.books.get(novelId)?.wait.wake();
+  }
+
+  /** 线程 snapshot 已对齐后立即唤醒跟随它的 follow 循环并清失败退避。 */
+  private wakeThreads(novelId: string, threadKey: string): void {
+    for (const state of this.threads.values()) {
+      if (
+        state.novelId !== novelId ||
+        state.threadKey !== threadKey ||
+        state.stopped
+      ) {
+        continue;
+      }
+      state.failures = 0;
+      state.wait.wake();
+    }
   }
 
   // ── 线程 follow 订阅 ────────────────────────────────────────────────

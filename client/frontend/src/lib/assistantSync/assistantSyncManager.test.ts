@@ -964,6 +964,35 @@ describe("书级 overview / 后台 run 恢复", () => {
   });
 });
 
+describe("新书无线程：首次 refreshThread 成功后唤醒 follow", () => {
+  it("初始 snapshot 404 后线程循环在长退避中，refreshThread 成功会立即重连 follow", async () => {
+    const transport = new FakeTransport();
+    const manager = new AssistantSyncManager({
+      transport,
+      bookRefreshIntervalMs: 60_000,
+      retry: { baseDelayMs: 60_000, maxDelayMs: 60_000, factor: 1, jitterRatio: 0 },
+      random: () => 0.5,
+    });
+    const subscription = manager.subscribeThread("n1", "fresh");
+    await waitUntil(() =>
+      expect(transport.snapshotCalls.some((c) => c.threadKey === "fresh")).toBe(true),
+    );
+    // 让第一次 snapshot 失败的 catch 进入 60s 长退避。
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(transport.followCalls).toHaveLength(0);
+
+    const fresh = clone(snapshotBase());
+    fresh.snapshot!.thread_key = "fresh";
+    fresh.snapshot!.thread.thread_key = "fresh";
+    transport.snapshots.set("fresh", [fresh]);
+    await manager.refreshThread("n1", "fresh");
+    expect(transport.snapshotCalls.some((c) => c.threadKey === "fresh")).toBe(true);
+    await waitUntil(() => expect(transport.followCalls).toHaveLength(1), 500);
+    expect(transport.followCalls[0]!.threadKey).toBe("fresh");
+    subscription.stop();
+  });
+});
+
 describe("refreshThread（队列命令后主动校准）", () => {
   it("取 thread snapshot 并刷新 overview/scope，游标与 required 对齐", async () => {
     const transport = new FakeTransport();
