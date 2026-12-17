@@ -1348,8 +1348,9 @@ function buildViewWithCache(
       effectsReadOnly,
       projectId ?? null,
       historyBeforeSeq ?? null,
-      run?.id ?? null,
-      runActive,
+      // run id/active 只影响仍有 transient candidate 的当前消息；历史消息不能
+      // 因为 run 开始/结束全部失效，否则终态会整表重建造成卡顿。
+      ...(transient.length > 0 ? [run?.id ?? null, runActive] : []),
       ...(attachedPlan && plan
         ? [
             plan.terminalStatus,

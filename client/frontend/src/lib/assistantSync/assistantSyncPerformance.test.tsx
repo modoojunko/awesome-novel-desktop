@@ -403,3 +403,38 @@ describe("6.3 长会话 / 分页 / 性能基准", () => {
     cleanup();
   });
 });
+
+describe("run terminal 不整表重建历史消息", () => {
+  it("终态清 run 时，无 transient 的历史消息对象全部复用（不拖慢一次 setMessages）", () => {
+    const base = createSyncStateFromThreadSnapshot(longSnapshot(500));
+    const stateWithRun: AssistantSyncState = {
+      ...base,
+      sessions: {
+        ...base.sessions,
+        "s-current": {
+          ...base.sessions["s-current"]!,
+          run: clone(fixture.thread_snapshot).snapshot!.active_run,
+          attempt: null,
+        },
+      },
+    };
+    const selector = createChatSessionViewSelector();
+    const options = { projectId: "n1" };
+    const before = selector.select(stateWithRun, "s-current", options);
+    const afterState: AssistantSyncState = {
+      ...stateWithRun,
+      sessions: {
+        ...stateWithRun.sessions,
+        "s-current": { ...stateWithRun.sessions["s-current"]!, run: null },
+      },
+    };
+    const after = selector.select(afterState, "s-current", options);
+    const durableBefore = before.messages.filter((m) => m.meta.source === "durable");
+    const durableAfter = after.messages.filter((m) => m.meta.source === "durable");
+    expect(durableAfter.length).toBe(durableBefore.length);
+    for (const oldMessage of durableBefore) {
+      const same = durableAfter.find((m) => m.id === oldMessage.id);
+      expect(same, oldMessage.id).toBe(oldMessage);
+    }
+  });
+});
