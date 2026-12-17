@@ -30,6 +30,7 @@ import { adoptStyleKb, styleKbApi } from "@/lib/styleApi";
 import type { StyleKbAdoptPatch, StyleKbDraft, StyleKbStyle } from "@/lib/styleApi";
 import AiCardModal from "./AiCardModal";
 import { toast } from "@/lib/toast";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 
 interface Props {
   projectId: string;
@@ -37,6 +38,8 @@ interface Props {
   settingKey: string;
   /** P2-1：脏状态回调（未保存修改时 true），父组件切换面板前据此确认 */
   onDirtyChange?: (dirty: boolean) => void;
+  /** 服务端写成功后，按当前可见面板播放字段填入动画（不再写库）。 */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 export interface StylePanelHandle extends SettingSaveHandle {
@@ -250,7 +253,7 @@ function checkResClass(res: string): string {
 }
 
 const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSettingForm(
-  { projectId, settingKey: _settingKey, onDirtyChange },
+  { projectId, settingKey: _settingKey, onDirtyChange, visibleRegistry },
   ref,
 ) {
   const [loading, setLoading] = useState(true);
@@ -438,6 +441,28 @@ const StyleSettingForm = forwardRef<StylePanelHandle, Props>(function StyleSetti
     },
     resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
+
+  useEffect(() => {
+    if (!visibleRegistry) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "style", "fields"),
+      async (value, meta) => {
+        const fields =
+          value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+        if (Object.keys(fields).length === 0) return null;
+        try {
+          return await applyPatchVisible(fields, {
+            label: meta?.label,
+            receipt: "已写进文风并保存。",
+            announce: "已写进文风。",
+          });
+        } catch (e) {
+          if (e instanceof FieldNotVisibleError) return null;
+          throw e;
+        }
+      },
+    );
+  }, [visibleRegistry, projectId, applyPatchVisible]);
 
   // ── 按题材填文风（c-style-kb-fill）：知识库草稿 → 勾选弹窗 → 采纳进表单 ──
   /** 拉草稿并开卡；无题材/库空只给 toast，不弹空窗。 */

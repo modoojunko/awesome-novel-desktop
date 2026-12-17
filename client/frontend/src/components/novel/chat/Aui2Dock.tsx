@@ -211,6 +211,27 @@ const DockCtx = createContext<{
   ) => Promise<CommandReceipt | null>;
   /** 3.5 命令结束（成功/409/失败）统一重取 snapshot，让状态/终稿以服务端为准。 */
   refreshThread?: () => Promise<void>;
+  /** 服务端 adoption 已写入后的可见页面字段动画（不写库；未注册/不可见返回 null）。 */
+  streamSettingsField?: (
+    stype: string,
+    field: string,
+    value: unknown,
+    label?: string,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  streamChapterFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  streamVolumeFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  streamStyleFields?: (
+    fields: Record<string, unknown>,
+  ) => Promise<string | null>;
 } | null>(null);
 
 /** 产物卡（cardConfig 注册：code="artifact"）——复用既有 CardBody，视觉零变化；
@@ -348,6 +369,49 @@ function IntroCandidatesBody({
   );
 }
 
+const WORLD_TOPIC_TO_KEY: Record<string, string> = {
+  世界舞台: "stage",
+  力量体系: "power",
+  力量的代价: "cost",
+  历史与旧账: "history",
+  势力: "factions",
+  世界铁律: "constraints",
+  更多世界细节: "extra",
+  舞台: "stage",
+  力量: "power",
+  代价: "cost",
+  历史: "history",
+  铁律: "constraints",
+  细节: "extra",
+  stage: "stage",
+  power: "power",
+  cost: "cost",
+  history: "history",
+  factions: "factions",
+  constraints: "constraints",
+  extra: "extra",
+};
+const WORLD_ENTRY_KEYS = new Set(["history", "factions", "constraints", "extra"]);
+
+/** style_draft 卡 → 可写字段集（有值不覆盖）；与 main 同口径。 */
+function collectStyleDraftFields(payload: Record<string, unknown>): Record<string, unknown> {
+  const keep = (payload.keep ?? {}) as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const role = String(payload.role ?? "").trim();
+  if (!keep.role && role) out.role = role;
+  const rules = Array.isArray(payload.rules) ? (payload.rules as unknown[]).map(String).filter((x) => x.trim()) : [];
+  if (!keep.rules && rules.length) out.rules = rules;
+  const craft = Array.isArray(payload.craft) ? (payload.craft as unknown[]).map(String).filter((x) => x.trim()) : [];
+  if (!keep.craft && craft.length) out.craft = craft.slice(0, 8);
+  const banned = Array.isArray(payload.banned) ? (payload.banned as unknown[]).map(String).filter((x) => x.trim()) : [];
+  if (banned.length) out.banned = banned;
+  const tics = Array.isArray(payload.tics) ? payload.tics : [];
+  if (tics.length) out.tics = tics;
+  const samples = Array.isArray(payload.samples) ? (payload.samples as unknown[]).map(String).filter((x) => x.trim()) : [];
+  if (samples.length) out.styleSamples = samples;
+  return out;
+}
+
 type ArtifactCardViewData = ArtifactCardData & {
   readOnly?: boolean;
   artifactId?: string;
@@ -385,6 +449,109 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
     introCandidates.length > 0;
   const [introPick, setIntroPick] = useState(0);
   const isProsePlan = data.kind === "prose_plan";
+  const isVolumeDraft =
+    data.kind === "text" &&
+    typeof (payload.draft as Record<string, unknown> | undefined) === "object" &&
+    payload.vol_no != null;
+  const isSettingsField =
+    payload.stype != null && payload.field != null && payload.value != null;
+  const isWorldCard =
+    data.kind === "text" &&
+    payload.topic != null &&
+    payload.draft != null &&
+    payload.vol_no == null;
+  const isStyleDraft = data.kind === "style_draft";
+  const isOgFill =
+    data.kind === "text" && payload.chapter_ref != null && payload.fills != null;
+
+  /** v2 服务端已写：按卡种把权威值播放到当前可见页面（不写库）。 */
+  const animateAdoptedToPage = async (): Promise<void> => {
+    if (!ctx) return;
+    try {
+      if (isVolumeDraft) {
+        const draft = (payload.draft ?? {}) as Record<string, unknown>;
+        const fields: Record<string, unknown> = {
+          ...draft,
+          title: draft.title ?? draft.name,
+          core_conflict: draft.core_conflict ?? draft.conflict,
+        };
+        delete fields.name;
+        delete fields.conflict;
+        if (ctx.streamVolumeFields) {
+          await ctx.streamVolumeFields(`vol-${String(payload.vol_no)}`, fields);
+        }
+      } else if (isSettingsField) {
+        if (ctx.streamSettingsField) {
+          await ctx.streamSettingsField(
+            String(payload.stype ?? ""),
+            String(payload.field ?? ""),
+            payload.value,
+            String(payload.label ?? ""),
+          );
+        }
+      } else if (isWorldCard) {
+        const topic = String(payload.topic ?? "");
+        const key = WORLD_TOPIC_TO_KEY[topic] ?? topic;
+        const value = WORLD_ENTRY_KEYS.has(key) ? payload.value : payload.draft;
+        if (ctx.streamSettingsField) {
+          await ctx.streamSettingsField("world", key, value, topic);
+        }
+      } else if (isCharacterDraft) {
+        if (ctx.streamSettingsField) {
+          await ctx.streamSettingsField(
+            "chars",
+            "draft",
+            payload.character_draft,
+            "",
+          );
+        }
+      } else if (isIntroDraft) {
+        const picked = introCandidates[introPick] ?? introCandidates[0];
+        const synopsis = String(picked?.synopsis ?? "").trim();
+        if (synopsis && ctx.streamSettingsField) {
+          await ctx.streamSettingsField(
+            "story",
+            "synopsis",
+            synopsis,
+            String(picked?.label ?? ""),
+          );
+        }
+      } else if (isStyleDraft) {
+        const fields = collectStyleDraftFields(payload);
+        if (Object.keys(fields).length && ctx.streamStyleFields) {
+          await ctx.streamStyleFields(fields);
+        }
+      } else if (isOgFill) {
+        const ref = String(payload.chapter_ref ?? "");
+        const fields: Record<string, unknown> = { ...((payload.fills ?? {}) as Record<string, unknown>) };
+        if ("changes" in fields) {
+          fields.required_changes = fields.changes;
+          delete fields.changes;
+        }
+        if ("mood" in fields) {
+          fields.primary_mood = fields.mood;
+          delete fields.mood;
+        }
+        if (ref && Object.keys(fields).length && ctx.streamChapterFields) {
+          await ctx.streamChapterFields(ref, fields);
+        }
+      }
+    } catch {
+      /* 动画失败不能把服务端已成功的采纳报成写入失败；随后仍按域刷新 */
+    }
+  };
+
+  const adoptDomain = (): "settings" | "chapters" | "volumes" =>
+    isVolumeDraft
+      ? "volumes"
+      : isSettingsField ||
+          isWorldCard ||
+          isIntroDraft ||
+          isStyleDraft ||
+          isCharacterDraft
+        ? "settings"
+        : "chapters";
+
   const adopt = async () => {
     if (!canAdopt || adoptBusy) return;
     setAdoptBusy(true);
@@ -409,6 +576,9 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
       // 不在本地翻 adopted/写业务：按服务端回执提示，最终状态由 refreshThread
       // snapshot 与 write.effect / tool.artifact 事件共同收敛。
       setAdoptNotice(artifactAdoptNotice(artifactAdoptResult(receipt)));
+      // 服务端已唯一写入；先只播放页面字段填入动画，再刷新该域读模型。
+      await animateAdoptedToPage();
+      ctx.refreshDomain?.(adoptDomain());
     } catch (e) {
       const failure = classifyArtifactAdoptFailure(e);
       if (failure === "already_adopted") {
@@ -1850,6 +2020,10 @@ export function Aui2Dock({
   autoAsk,
   hostNotice,
   assistantSyncSessionId,
+  streamSettingsField,
+  streamStyleFields,
+  streamChapterFields,
+  streamVolumeFields,
 }: {
   projectId: string;
   page: string;
@@ -1883,6 +2057,25 @@ export function Aui2Dock({
    * 历史 UI / 继续此对话仍在 3.7，这里只提供渲染与发送守卫的接点。
    */
   assistantSyncSessionId?: string | null;
+  /** 服务端写入成功后，按当前可见页面播放字段填入动画（不写库）。 */
+  streamSettingsField?: (
+    stype: string,
+    field: string,
+    value: unknown,
+    label?: string,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  streamChapterFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  streamVolumeFields?: (
+    ref: string,
+    fields: Record<string, unknown>,
+    auto?: boolean,
+  ) => Promise<string | null>;
+  streamStyleFields?: (fields: Record<string, unknown>) => Promise<string | null>;
 }) {
   const threadKey = threadKeyOf(scope);
   // undefined = 沿用外部 assistantSyncSessionId；null = 显式回线程 current。
@@ -2053,6 +2246,9 @@ export function Aui2Dock({
       const sig = `${effect.id}:${effect.undoneAt ? "undone" : "written"}`;
       if (refreshedWriteEffectRef.current.has(sig)) continue;
       refreshedWriteEffectRef.current.add(sig);
+      // 产物采纳的 effect 由 ArtifactCard 在播放完页面填入动画后再 refreshDomain，
+      // 这里不抢先刷新（否则服务端新值先落表，动画还没开始就被重载覆盖）。
+      if (effect.toolCallId?.startsWith("adopt:")) continue;
       const domain = writeEffectRefreshDomain(effect.entityType);
       if (domain) domains.add(domain);
     }
@@ -2312,12 +2508,20 @@ export function Aui2Dock({
       prefillPlanRestart,
       postCommand: syncRuntime.postCommand,
       refreshThread: syncRuntime.refreshThread,
+      streamSettingsField,
+      streamStyleFields,
+      streamChapterFields,
+      streamVolumeFields,
     }),
     [
       refreshDomain,
       prefillPlanRestart,
       syncRuntime.postCommand,
       syncRuntime.refreshThread,
+      streamSettingsField,
+      streamStyleFields,
+      streamChapterFields,
+      streamVolumeFields,
     ],
   );
 

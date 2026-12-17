@@ -20,7 +20,7 @@ import {
   PLOT_STAGES,
   type VolumeDetail,
 } from "../volume/types";
-import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { captureLocalDraftSnapshotsForRefresh } from "@/lib/localDraftSnapshots";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 import { revealAndFlashField } from "@/lib/fieldFocus";
@@ -413,7 +413,7 @@ export default function VolumeWorkspace({
     },
     [detail],
   );
-  useAssistantFieldFill({
+  const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       title: { kind: "text" },
       summary: { kind: "text" },
@@ -434,6 +434,46 @@ export default function VolumeWorkspace({
       return JSON.stringify(cur[key]) !== JSON.stringify(base[key]);
     },
   });
+  const applyAssistantVolumeFields = useCallback(
+    async (
+      fields: Record<string, unknown>,
+      meta?: { label?: string },
+    ): Promise<string | null> => {
+      if (!detail) return null;
+      const alias: Record<string, string> = { name: "title", conflict: "core_conflict" };
+      const flat: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(fields)) {
+        const key = alias[k] ?? k;
+        if (key in VOLUME_FIELD_IDS) flat[key] = v;
+      }
+      if (Object.keys(flat).length === 0) return null;
+      if (!formLiveRef.current) {
+        const initial = toVolumeFormData(detail);
+        formLiveRef.current = initial;
+        setForm(initial);
+        await new Promise((r) => window.setTimeout(r, 0));
+      }
+      try {
+        return await applyPatchVisible(flat, {
+          label: meta?.label,
+          receipt: "已写进卷纲并保存。",
+          announce: "已写进卷纲。",
+        });
+      } catch (e) {
+        if (e instanceof FieldNotVisibleError) return null;
+        throw e;
+      }
+    },
+    [applyPatchVisible, detail],
+  );
+  useEffect(() => {
+    if (!visibleRegistry || !detail) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "volume", volumeRef, "fields"),
+      async (value, meta) =>
+        await applyAssistantVolumeFields((value as Record<string, unknown>) ?? {}, meta),
+    );
+  }, [visibleRegistry, projectId, volumeRef, detail, applyAssistantVolumeFields]);
   // 圈字段（c-agent-field-point）：滚动到该格红框闪动；卷面板没开（未注册）不闪，
   // agent 话术兜底位置。
   useEffect(() => {

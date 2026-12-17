@@ -19,7 +19,7 @@ import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { Ico, P } from "@/components/icons";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { genreAi, aiBlockReason, type GenreAiField } from "@/lib/ai";
 import { settingsPanelCommand } from "@/lib/chatRegistry";
 import AiCardModal, { type AiCardState } from "./AiCardModal"; // 休眠：收编后仅「换一个」等旧路径残留，清理挂 c-agent-panel-consolidate 收尾
@@ -36,6 +36,7 @@ import {
 import { THEMES, subThemeEntry, themeEntry, type SubTheme } from "@/lib/themeCatalog";
 import { volumePacingApi, type PacingPresetsResult } from "@/lib/volumePacingApi";
 import { PACING_PRESET_DEFAULT_KEY } from "@/lib/volumePacingMeta";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 
 // ── Props / Handle ───────────────────────────────────────────────────────
 
@@ -51,6 +52,8 @@ interface GenreSettingFormProps {
   novelName?: string;
   /** 保存成功（题材落库后）：父层据此重新征询「从知识库导入 / 我自己设定」。 */
   onSaved?: (theme: string) => void;
+  /** 服务端写成功后，按当前可见面板播放字段填入动画（不再写库）。 */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 /** 题材面板句柄：save 落库；runAi 由右栏 AI 卡片调用（tasks 4.2）。 */
@@ -70,6 +73,16 @@ export const GENRE_AI_FIELDS: GenreAiField[] = [
 ];
 
 /** 五行 AI 的字段 → 结果区标题（原型 ZONE_LABEL 同文案）。 */
+const GENRE_FIELD_LABEL: Record<string, string> = {
+  theme: "题材",
+  sub_genre: "子类",
+  core_promise: "主要看什么",
+  promise_note: "主要看什么",
+  forbidden_list: "绝对禁止",
+  cost_ratio: "吃苦指数",
+  battlefield: "本小说斗什么",
+};
+
 const AI_LABEL: Record<GenreAiField, string> = {
   core_promise: "出爽点",
   forbidden_list: "划红线",
@@ -338,7 +351,7 @@ function PointChooser({
 // ── Main ─────────────────────────────────────────────────────────────────
 
 const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function GenreSettingForm(
-  { projectId, settingKey, onDirtyChange, onReceiptChange, novelName, onSaved, onAskAssistant },
+  { projectId, settingKey, onDirtyChange, onReceiptChange, novelName, onSaved, onAskAssistant, visibleRegistry },
   ref,
 ) {
   const [loading, setLoading] = useState(true);
@@ -425,7 +438,7 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
     setData((prev) => ({ ...prev, ...cast }));
   }, []);
 
-  useAssistantFieldFill({
+  const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       promise_note: { kind: "text", maxLen: GENRE_LIMITS.promiseNote },
       core_promise: { kind: "enum" },
@@ -444,7 +457,48 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
       const key = field as keyof GenrePayload;
       return JSON.stringify(snap[key]) !== JSON.stringify(dataRef.current[key]);
     },
+    resolveElement: (field) => {
+      const key = field === "sub_genre" || field === "core_promise" ? "theme" : field;
+      if (field === "core_promise") {
+        return document.querySelector('[data-ai-field="promise_note"]');
+      }
+      return document.querySelector(`[data-ai-field="${key}"]`);
+    },
   });
+
+  useEffect(() => {
+    if (!visibleRegistry) return;
+    const fields = [
+      "theme",
+      "sub_genre",
+      "core_promise",
+      "promise_note",
+      "forbidden_list",
+      "cost_ratio",
+      "battlefield",
+    ];
+    const offs = fields.map((field) =>
+      visibleRegistry.register(
+        visibleTarget(projectId, "settings", "genre", field),
+        async (value, meta) => {
+          const next = normalizeGenreAssistantValue(field, value);
+          if (!next) return null;
+          const label = GENRE_FIELD_LABEL[field] ?? field;
+          try {
+            return await applyPatchVisible(next as Record<string, unknown>, {
+              label: meta?.label,
+              receipt: `已写进「${label}」并保存。`,
+              announce: `已写进${label}。`,
+            });
+          } catch (e) {
+            if (e instanceof FieldNotVisibleError) return null;
+            throw e;
+          }
+        },
+      ),
+    );
+    return () => offs.forEach((off) => off());
+  }, [visibleRegistry, projectId, applyPatchVisible]);
 
   // ── 01 题材选择器（Cascader 式）：展开态 / 搜索词 / 正在浏览的大类 / 键盘游标 ──
   const [themeOpen, setThemeOpen] = useState(false);

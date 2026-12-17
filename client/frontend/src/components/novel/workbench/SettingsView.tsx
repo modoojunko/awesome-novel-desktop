@@ -661,6 +661,7 @@ export default function SettingsView({
                 <GenreSettingForm
                 ref={genreRef}
                 projectId={projectId}
+                visibleRegistry={visibleRegistry}
                 settingKey="genre"
                 onAskAssistant={onAskAssistant}
                 onDirtyChange={handleDirtyChange}
@@ -679,6 +680,7 @@ export default function SettingsView({
                 ref={introRef}
                 novelName={novelName}
                 projectId={projectId}
+                visibleRegistry={visibleRegistry}
                 onDirtyChange={handleDirtyChange}
               />
             )}
@@ -690,6 +692,7 @@ export default function SettingsView({
                   arcFormRef.current = h;
                 }}
                 projectId={projectId}
+                visibleRegistry={visibleRegistry}
                 ctl={arcCtl}
                 onAskAssistant={onAskAssistant}
                 onReceiptChange={handleReceiptChange}
@@ -702,6 +705,7 @@ export default function SettingsView({
                 <WorldSettingPanel
                   ref={worldRef}
                   projectId={projectId}
+                visibleRegistry={visibleRegistry}
                   onAskAssistant={onAskAssistant}
                   onDirtyChange={handleDirtyChange}
                   onReceiptChange={handleReceiptChange}
@@ -721,6 +725,7 @@ export default function SettingsView({
                     styleFormRef.current = h;
                   }}
                   projectId={projectId}
+                visibleRegistry={visibleRegistry}
                   settingKey="style"
                   onDirtyChange={handleDirtyChange}
                 />
@@ -730,6 +735,7 @@ export default function SettingsView({
               <CharacterManager
                 ref={formRef}
                 projectId={projectId}
+                visibleRegistry={visibleRegistry}
                 onAskAssistant={onAskAssistant}
                 onDirtyChange={handleDirtyChange}
                 onCtxChange={setCharCtx}
@@ -1000,8 +1006,10 @@ export const IntroPanel = forwardRef<
     projectId: string;
     novelName?: string;
     onDirtyChange?: (dirty: boolean) => void;
+    /** 服务端写成功后，按当前可见面板播放填入动画（不再写库）。 */
+    visibleRegistry?: VisibleFieldRegistry;
   }
->(function IntroPanel({ projectId, novelName, onDirtyChange }, ref) {
+>(function IntroPanel({ projectId, novelName, onDirtyChange, visibleRegistry }, ref) {
     const [synopsis, setSynopsis] = useState("");
     const [saving, setSaving] = useState(false);
     const taRef = useRef<HTMLTextAreaElement>(null);
@@ -1491,6 +1499,58 @@ export const IntroPanel = forwardRef<
     useEffect(() => {
       streamSynopsisRef.current = streamSynopsis;
     }, [streamSynopsis]);
+
+    /** v2 adopt 服务端已写：只把权威正文逐字呈现进简介输入框（不重复写库）。 */
+    const presentSynopsis = useCallback(
+      async (text: string, label?: string) => {
+        const full = String(text ?? "").slice(0, INTRO_MAX_LEN);
+        if (!full.trim()) return null;
+        const gen = adoptGenRef.current;
+        setFilling(true);
+        try {
+          let receipt: string;
+          try {
+            receipt = await applyPatchVisible(
+              { synopsis: full },
+              {
+                label,
+                receipt: "已写进简介并保存。",
+                announce: "已写进简介。",
+              },
+            );
+          } catch (e) {
+            if (e instanceof FieldNotVisibleError || e instanceof FillAbortedError) {
+              if (gen === adoptGenRef.current) {
+                editedRef.current = true;
+                setSynopsis(full);
+                setTextHint(false);
+                baseTextRef.current = full;
+                snapshotLoaded(full);
+              }
+              return "已写进简介并保存。";
+            }
+            throw e;
+          }
+          if (gen === adoptGenRef.current) {
+            baseTextRef.current = full;
+            setTextHint(false);
+            snapshotLoaded(full);
+          }
+          return receipt;
+        } finally {
+          setFilling(false);
+        }
+      },
+      [applyPatchVisible, snapshotLoaded],
+    );
+
+    useEffect(() => {
+      if (!visibleRegistry) return;
+      return visibleRegistry.register(
+        visibleTarget(projectId, "settings", "story", "synopsis"),
+        (value, meta) => presentSynopsis(String(value ?? ""), meta?.label),
+      );
+    }, [visibleRegistry, projectId, presentSynopsis]);
 
     useImperativeHandle(
       ref,

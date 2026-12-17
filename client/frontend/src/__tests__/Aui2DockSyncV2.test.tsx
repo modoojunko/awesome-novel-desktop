@@ -2345,3 +2345,53 @@ describe("新书无线程/无 session 的空白助手", () => {
     expect(payload.snapshot.sessionId).toBeUndefined();
   });
 });
+
+describe("产物采纳后按可见页面播放填入动画", () => {
+  it("adopt_artifact 成功后调用 streamSettingsField，再刷新该域（不再抢先刷新）", async () => {
+    seedStore((r) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? ({
+              ...a,
+              kind: "text",
+              status: "draft",
+              adoptable: true,
+              target_key: "genre.catalog",
+              target_version: "1",
+              payload: {
+                stype: "genre",
+                field: "catalog",
+                value: { theme: "科幻", sub_genre: "星际" },
+              },
+            } as typeof a)
+          : a,
+      );
+    });
+    const streamSettingsField = vi.fn(async () => "已写进 01 题材：科幻 / 星际。");
+    const onEffects = vi.fn();
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        streamSettingsField={streamSettingsField}
+        onEffects={onEffects}
+      />,
+    );
+    const button = await waitFor(() => screen.getByTestId("chat-adopt"));
+    fireEvent.click(button);
+    await waitFor(() => expect(streamSettingsField).toHaveBeenCalledTimes(1));
+    expect(streamSettingsField).toHaveBeenCalledWith(
+      "genre",
+      "catalog",
+      { theme: "科幻", sub_genre: "星际" },
+      "",
+    );
+    await waitFor(() =>
+      expect(onEffects).toHaveBeenCalledWith([{ action: "refresh", domain: "settings" }]),
+    );
+    expect(streamSettingsField.mock.invocationCallOrder[0]).toBeLessThan(
+      onEffects.mock.invocationCallOrder[0]!,
+    );
+  });
+});

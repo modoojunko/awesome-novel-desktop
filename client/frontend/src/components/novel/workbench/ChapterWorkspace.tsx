@@ -778,6 +778,19 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
     },
     [applyPatchVisible, chTab, archived],
   );
+  // 服务端写成功后的章纲字段动画（v2 adopt / write effect unified）。
+  useEffect(() => {
+    if (!visibleRegistry || chTab !== "og" || archived) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "chapter", chapterRef, "fields"),
+      async (value, meta) =>
+        await applyAssistantChapterFields(
+          (value as Record<string, unknown>) ?? {},
+          meta,
+        ),
+    );
+  }, [visibleRegistry, chTab, archived, projectId, chapterRef, applyAssistantChapterFields]);
+
   // 圈字段（c-agent-field-point）：作家问「哪个没填/在哪/指给我看」时 agent 调
   // point_page_field，focus_field effect 落到这里——滚动到该格红框闪动。
   // 编辑态闪控件（wf-* id），查看态闪整行（data-ai-field）；页签没开（本目标

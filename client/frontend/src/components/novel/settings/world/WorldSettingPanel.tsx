@@ -20,11 +20,12 @@ import {
 } from "@/lib/ai";
 import { toast } from "@/lib/toast";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { SettingSaveHandle } from "../FormField";
 import { useChangeReceipt, type ChangeReceiptState } from "../ChangeReceipt";
 import AiCardModal from "../AiCardModal";
 import KvListEditor, { type KvRow } from "./KvListEditor";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 
 /** 契约 v2 形状（与后端 settings/world_model.py 逐字对应）。 */
 export interface WorldData {
@@ -181,6 +182,17 @@ const AI_CELL: Record<"stage" | "power" | "cost", string> = {
   cost: "力量的代价",
 };
 
+const WORLD_FIELD_LABEL: Record<string, string> = {
+  stage: "世界舞台",
+  power: "力量体系",
+  cost: "力量的代价",
+  no_power: "现实向",
+  history: "历史与旧账",
+  factions: "势力",
+  constraints: "世界铁律",
+  extra: "更多世界细节",
+};
+
 type WorldSinkKey = "stage" | "power" | "cost" | "factions" | "constraints";
 
 export interface WorldPanelProps {
@@ -193,6 +205,8 @@ export interface WorldPanelProps {
   onGotoPanel?: (panel: "intro" | "genre") => void;
   /** 现实向开关状态上报（右栏力量两行随之退场） */
   onNoPowerChange?: (noPower: boolean) => void;
+  /** 服务端写成功后，按当前可见面板播放字段填入动画（不再写库）。 */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 export interface WorldPanelHandle extends SettingSaveHandle {
@@ -201,7 +215,7 @@ export interface WorldPanelHandle extends SettingSaveHandle {
 }
 
 const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function WorldSettingPanel(
-  { projectId, onAskAssistant, onDirtyChange, onReceiptChange, onGotoPanel, onNoPowerChange },
+  { projectId, onAskAssistant, onDirtyChange, onReceiptChange, onGotoPanel, onNoPowerChange, visibleRegistry },
   ref,
 ) {
   const [world, setWorld] = useState<WorldData>(EMPTY);
@@ -288,7 +302,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     setWorld((prev) => ({ ...prev, ...cast }));
   }, []);
 
-  useAssistantFieldFill({
+  const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       stage: { kind: "text", maxLen: 800 },
       power: { kind: "text", maxLen: 800 },
@@ -308,7 +322,64 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
       const key = field as keyof WorldData;
       return JSON.stringify(snap[key]) !== JSON.stringify(dataRef.current[key]);
     },
+    resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
+
+  const applyAssistantField = useCallback(
+    async (field: string, value: unknown, meta?: { label?: string }) => {
+      let next: Partial<WorldData> | null = null;
+      if (field === "stage" || field === "power" || field === "cost") {
+        const text = String(value ?? "");
+        if (!text.trim()) return null;
+        next = { [field]: text };
+      } else if (field === "no_power") {
+        next = { no_power: coerceWorldBool(value) };
+      } else if (field in WORLD_ROW_CAPS) {
+        if (!Array.isArray(value) || value.length === 0) return null;
+        const key = field as "history" | "factions" | "constraints" | "extra";
+        const merged = mergeWorldRows(
+          key,
+          dataRef.current[key] as Array<Record<string, unknown>>,
+          value,
+        );
+        next = { [key]: merged } as Partial<WorldData>;
+      }
+      if (!next) return null;
+      const label = WORLD_FIELD_LABEL[field] ?? field;
+      try {
+        return await applyPatchVisible(next as Record<string, unknown>, {
+          label: meta?.label,
+          receipt: `已写进「${label}」并保存。`,
+          announce: `已写进${label}。`,
+        });
+      } catch (e) {
+        if (e instanceof FieldNotVisibleError) return null;
+        throw e;
+      }
+    },
+    [applyPatchVisible],
+  );
+
+  useEffect(() => {
+    if (!visibleRegistry) return;
+    const fields = [
+      "stage",
+      "power",
+      "cost",
+      "no_power",
+      "history",
+      "factions",
+      "constraints",
+      "extra",
+    ];
+    const offs = fields.map((field) =>
+      visibleRegistry.register(
+        visibleTarget(projectId, "settings", "world", field),
+        (value, meta) => applyAssistantField(field, value, meta),
+      ),
+    );
+    return () => offs.forEach((off) => off());
+  }, [visibleRegistry, projectId, applyAssistantField]);
 
   // ── 保存（gap3：确认前先落库；存草稿同一入口） ──────────────────────────
   const save = useCallback(async (): Promise<boolean> => {

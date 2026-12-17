@@ -447,6 +447,59 @@ export default function NovelWorkspace() {
   // 可见写回注册表（c-agent-visible-page-fill）：目标键含 projectId；页面加载完成
   // 才注册，离开即注销。未注册＝目标不可见/未加载——返回 null，由 dock 回落后台写回。
   const visibleRegistryRef = useRef<VisibleFieldRegistry>(createVisibleFieldRegistry());
+  const streamChapterFields = useCallback(
+    async (ref: string, fields: Record<string, unknown>) => {
+      const registry = visibleRegistryRef.current;
+      const target = visibleTarget(projectId, "chapter", ref, "fields");
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, fields);
+    },
+    [projectId],
+  );
+  const streamVolumeFields = useCallback(
+    async (ref: string, fields: Record<string, unknown>) => {
+      const registry = visibleRegistryRef.current;
+      const target = visibleTarget(projectId, "volume", ref, "fields");
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, fields);
+    },
+    [projectId],
+  );
+  const streamSettingsField = useCallback(
+    async (stype: string, field: string, value: unknown, label?: string) => {
+      const registry = visibleRegistryRef.current;
+      // 01 题材目录卡＝theme+sub_genre 成对写；两格都可见才整卡播放动画。
+      if (stype === "genre" && field === "catalog") {
+        const one = (value ?? {}) as { theme?: string; sub_genre?: string };
+        const theme = String(one.theme ?? "").trim();
+        const sub = String(one.sub_genre ?? "").trim();
+        const themeTarget = visibleTarget(projectId, "settings", "genre", "theme");
+        if (!theme || !registry.has(themeTarget)) return null;
+        await registry.apply(themeTarget, theme, { label });
+        if (sub) {
+          const subTarget = visibleTarget(projectId, "settings", "genre", "sub_genre");
+          if (registry.has(subTarget)) await registry.apply(subTarget, sub, { label });
+        }
+        return `已写进 01 题材：${theme}${sub ? ` / ${sub}` : ""}。`;
+      }
+      const target = visibleTarget(projectId, "settings", stype, field);
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, value, { label });
+    },
+    [projectId],
+  );
+
+  /** 文风批量可见呈现（draft_style 卡采纳后）：面板开着＝目标已注册。 */
+  const streamStyleFields = useCallback(
+    async (fields: Record<string, unknown>) => {
+      const registry = visibleRegistryRef.current;
+      const target = visibleTarget(projectId, "settings", "style", "fields");
+      if (!registry.has(target)) return null;
+      return await registry.apply(target, fields);
+    },
+    [projectId],
+  );
+
   const doProseStart = useCallback(() => {
     const pending = pendingStartRef.current;
     pendingStartRef.current = null;
@@ -1611,6 +1664,10 @@ export default function NovelWorkspace() {
               chatStreamingRef.current = v;
               setChatStreaming(v);
             }}
+            streamSettingsField={streamSettingsField}
+            streamStyleFields={streamStyleFields}
+            streamChapterFields={streamChapterFields}
+            streamVolumeFields={streamVolumeFields}
             onEffects={(effects) => {
               // agent 写操作后的前端刷新（c-volume-tree-refresh 统一总线）：写侧
               // 只声明「哪类数据变了」，两套卷章树/章数据/设定面板/角色 stale

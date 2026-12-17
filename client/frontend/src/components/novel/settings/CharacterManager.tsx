@@ -39,6 +39,7 @@ import CollectToLibrary from "@/components/library/CollectToLibrary";
 import type { BatchRow } from "@/lib/characterImport";
 import { effectiveRole } from "@/lib/characterImport";
 import { isNameTaken } from "@/lib/charactersApi";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 import type { AiState } from "@/types/api-config";
 
 interface Props {
@@ -65,6 +66,8 @@ interface Props {
   /** 面板数据刷新＝确认存档可能过期（c-chars-stale-reconfirm）：请父层重取确认存档状态。
    *  挂载（进入面板）、单卡保存落库、增删合并后都会走到这里。 */
   onRefreshConfirmState?: () => void;
+  /** 服务端写成功后，按当前可见面板播放字段填入动画（不再写库）。 */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 export interface CharacterSaveHandle {
@@ -136,6 +139,7 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
   const {
     projectId, onDirtyChange, onCtxChange, onEmptyChange, onHasCardsChange, introReady,
     aiState, onBlocked, onGateHintChange, onRefreshConfirmState, onAskAssistant,
+    visibleRegistry,
   } = props;
   const [list, setList] = useState<CharacterCard[]>([]);
   const [gate, setGate] = useState<{ ok: boolean; no_protagonist: boolean; confirmed: boolean }>({
@@ -389,6 +393,41 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
     },
     [projectId, list.length, reloadList, loadCard],
   );
+
+  // 服务端 v2 adopt_artifact 已建卡：只在可见角色页重新选中该卡并逐字呈现人设，
+  // 不再创建/写入（旧 applyCharacterDraft 留给面板内部旧采纳链）。
+  useEffect(() => {
+    if (!visibleRegistry) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "chars", "draft"),
+      async (value) => {
+        const draft = (value ?? {}) as Record<string, unknown>;
+        const name = String(draft.name ?? "").trim();
+        if (!name) return null;
+        let items: CharacterCard[];
+        try {
+          items = await reloadList();
+        } catch {
+          return null;
+        }
+        const target = items.find((c) => displayName(c.name) === name);
+        if (!target) return null;
+        setSelectedId(target.id);
+        await loadCard(target.id);
+        await new Promise((r) => window.setTimeout(r, 0));
+        const personality = String(draft.personality ?? "").trim();
+        if (personality) {
+          await streamText(personality, (partial) => {
+            setCard((c) => (c ? { ...c, persona: partial } : c));
+          });
+          setCard((c) => (c ? { ...c, persona: personality } : c));
+          flashField(document.querySelector('[data-ai-field="persona"]'));
+        }
+        flashField(document.querySelector('[data-ai-field="name"]'));
+        return `已建卡「${name}」并写入人设。`;
+      },
+    );
+  }, [visibleRegistry, projectId, reloadList, loadCard]);
 
   useImperativeHandle(ref, () => ({
     save: async () => {

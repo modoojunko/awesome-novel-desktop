@@ -9,6 +9,7 @@
 import {
   forwardRef,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useRef,
   useState,
@@ -24,7 +25,8 @@ import {
   type ChangeReceiptState,
 } from "@/components/novel/settings/ChangeReceipt";
 import { useStoryArc, type ArcCtl, type ArcData } from "./useStoryArc";
-import { useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 
 export type { ArcData } from "./useStoryArc";
 
@@ -54,10 +56,12 @@ interface Props {
   onReceiptChange?: (r: ChangeReceiptState | null) => void;
   /** 外部共享状态（SettingsView 持有）；缺省时自持（单测/独立使用） */
   ctl?: ArcCtl;
+  /** 服务端写成功后，按当前可见面板播放字段填入动画（不再写库）。 */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
-  { projectId, onDirtyChange, onReceiptChange, ctl: external, onAskAssistant },
+  { projectId, onDirtyChange, onReceiptChange, ctl: external, onAskAssistant, visibleRegistry },
   ref,
 ) {
   const own = useStoryArc(projectId, !external, onDirtyChange);
@@ -96,7 +100,7 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
     [c],
   );
 
-  useAssistantFieldFill({
+  const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       fullstory: { kind: "text" },
       "ending.scene": { kind: "text" },
@@ -112,7 +116,40 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
     write: writeFlatFields,
     resetKey: projectId,
     isFieldDirty: (field) => c.isFieldDirty(field),
+    resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
+
+  useEffect(() => {
+    if (!visibleRegistry) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "story", "arc"),
+      async (value, meta) => {
+        if (c.loading || c.loadError) return null;
+        const v = (value ?? {}) as Record<string, unknown>;
+        const endingRaw =
+          v.ending && typeof v.ending === "object"
+            ? (v.ending as Record<string, unknown>)
+            : v;
+        const flat: Record<string, unknown> = {};
+        if (typeof v.fullstory === "string") flat.fullstory = v.fullstory;
+        for (const key of ["scene", "hero", "tone"] as const) {
+          const text = String(endingRaw[key] ?? "").trim();
+          if (text) flat[`ending.${key}`] = text;
+        }
+        if (Object.keys(flat).length === 0) return null;
+        try {
+          return await applyPatchVisible(flat, {
+            label: meta?.label,
+            receipt: "已写进主线并保存。",
+            announce: "已写进主线。",
+          });
+        } catch (e) {
+          if (e instanceof FieldNotVisibleError) return null;
+          throw e;
+        }
+      },
+    );
+  }, [visibleRegistry, projectId, applyPatchVisible, c.loading, c.loadError]);
 
   useImperativeHandle(
     ref,
