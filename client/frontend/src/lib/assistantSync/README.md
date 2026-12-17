@@ -18,6 +18,11 @@ cancel_run、store/adapter 消息渲染。旧 v1 对话运行时及其灰度回�
 - `reducer.ts`：`syncReducer`、state 形状、selectors、`mergeSyncCursors`、
   可选的无框架 `createAssistantSyncStore`（getState/dispatch/subscribe）。
 - `reducer.test.ts` / `protocol.test.ts`：vitest 契约测试。
+- `conversationTimeline.ts`：assistant-conversation-timeline 的统一过程节点/纯投影。
+  `ProcessItem` 的稳定 `nodeId/orderKey` 由服务端签发，live 与 durable
+  `payload.process` 共用 `buildProcessCards`/`normalizeProcessItems`；旧数据缺锚点
+  只在这里由 legacy normalizer 生成确定性 id。`chatAdapter` 不再维护第二套
+  live/durable 过程卡形状或 `live-process` 旁路类型。
 - `chatAdapter.ts`：3.1 ChatAnywhere 消息渲染适配层（纯函数，无 React）：
   `buildChatSessionView` / `createChatSessionViewSelector`（按会话 memo）、
   `diffChatSessionViews` / `diffChatMessages` / `applyChatMessageDiff`、
@@ -111,6 +116,7 @@ type AssistantSyncState = {
 - snapshot/overview 是事务边界：成功载入后 cursor 取服务端版本；更旧的
   snapshot/overview 不会回退已有游标/状态（cursor merge 语义），快照之后仍
   留在缓冲里、序号更新的乱序事件会立即继续排空。
+- 暂态 thinking/tool 帧按服务端 `payload.nodeId/orderKey` 累积到 `session.liveProcess`（与 durable process 同 shape）；终态前的 live 过程卡与 `assistant.message.payload.process` 共用同一 `nodeId`，settlement 后 UI 原地换 durability，不靠 terminal 后 `refreshThread()`。
 - 暂态帧只写 `transient` 槽位（按 attempt + offset 分段），`session.cursor` 与
   `messages` 不动；重复 offset 幂等、乱序 offset 由 selector 按偏移重组：
   `selectTransientText(state, sessionId, runId, attemptId)` 返回带 overlay
