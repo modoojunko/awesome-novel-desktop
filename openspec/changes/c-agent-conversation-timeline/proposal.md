@@ -19,6 +19,7 @@
 - 对话框所有卡片统一成节点：删除 chatAdapter 里按卡种各自推断归属/顺序的 `messageForRunMoment`、`messageForToolCall`、`artifactById`、`standaloneEffects/Artifacts` 等分叉逻辑，以及 `liveProcess` 旁路缓存。只有本地 echo、线程队列、系统通知允许显式的尾部/系统槽位。
 - 刷新退出渲染链路：初载、重连、`snapshot_required`、缺口/版本跳变为唯一重取原因，由同步协调器负责；terminal/停止/采纳/写入后不再靠 `refreshThread()` 或页面刷新“把卡捞出来”。
 - 采纳与可见填入使用同一条呈现边界：节点/写入效果产出带 nodeId/锚点的 `PresentationOp`，页面通过全局注册的字段 bridge 按 target 消费；不再从 `Aui2Dock` 逐层把 `visibleRegistry` prop 穿到各个表单。
+- 设定页与写作页共用同一个 dialogue host，但页面专属上下文/能力不再散装在 `NovelWorkspace → SettingsView/ChapterWorkspace/ProsePane → Aui2Dock` 的十几个回调 prop 上：新增 `AssistantPageBridge`，当前挂载的 `set:<panel>` 面板或 `ch:<tab>` 章节工作台向 host 注册页面身份/scope、未保存标记、正文 getter、页面 action/autoAsk、host notice 与字段呈现 bridge；`Aui2Dock` 只解析当前 active bridge，不再知道每个页面的具体实现。
 - 旧数据（无锚点 artifact、旧 `payload.process`、旧 transient 帧）只由一个 `legacyConversationNormalizer` 归一成同形状节点；该兼容层有期限、有测试，不再散落在显示适配层。
 
 ## main 界面能力覆盖审计
@@ -31,6 +32,7 @@
 | 输入区与轮次控制 | 模型/深度思考/授权档位选择器、斜杠命令、能力盘 chips、停止/发送、队列/暂停、上下文容量与 `/compact` 入口、历史与只读回看 | 保留在 composer/host 层（现有 requirement 的行为、文案和快捷入口不变），只读 sync runtime/store 与 timeline 的 active run/节点事实，不自建消息镜像；状态变更走命令回执/durable 事件，不在组件里调用 refresh。 |
 | 对话流内卡片 | 产物卡、授权卡、任务计划卡、记忆确认/敏感画像卡、题材推荐采纳卡、工具/思考卡 | 全部成为带 nodeId/锚点的 `TimelineNode`：`artifact` / `approval` / `plan` / `interaction` / `process-*`；继续复用现有真卡面和演示器，live、settle、回放同一装配。 |
 | 页面动作与写回 | navigate effect 即时切页、域封闭、结构动作/世界三件/写效果、可见填入与不可见回退、覆盖冲突与撤销、字段保存并串行、IME/可访问性、面板“让助手办”/autoAsk/chips | 保持原有效果/写入/撤销与草稿保护语义，不把业务写回逻辑搬进时间线。新增单向 `PresentationOp`（字段呈现、导航、通知等）与 `PagePresentationRegistry`，由同一节点/写入效果产出；页面字段 bridge 消费，`Aui2Dock` 不再穿透 `visibleRegistry` 或触发刷新。 |
+| 设定页 / 写作页对话接入 | 设定各面板与写作章节工作台均复用同一 `Aui2Dock`：`set:<panel>`、`ch:<tab>` 线程作用域；面板“让助手办”、文风 AI 芯片、autoAsk、生成失败回灌、章节正文 getter、`pageUnsaved`、页面字段填入/导航/跨页 action、脏页守卫 | 两者都经 `AssistantPageBridge` 接入同一 host：bridge 提供当前页面身份/scope/未保存标记、仅写作章视图可用的 `prose_text` getter、页面 action/chips/autoAsk 和字段呈现目标；对话内容仍只经同一 timeline。卸载的页面自动撤销 bridge，不能抢呈现/继续接收效果；线程和页签语义照旧（`set:<panel>`、`ch:<tab>` 按既有口径）。 |
 | 页面上下文输入 | 页面身份、`page_state` 未保存标记、`prose_text`、`read_page_fields` 读取边界、书情 brief 题材行 | 继续走现有提交/上下文契约，不进入 timeline、不改为消息卡；本 change 不改其注入/读取语义，回归矩阵必须证明未被共享层改动。 |
 | 既已退役/已替代的 main 契约 | 旧两档以外的会话级授权选择器、独立停止按钮/打断旧协议、旧会话文件存储路径 | 以当前分支已有的替代 requirement 为准（书级授权档位选择器、发送区运行态/队列与 run 停止、SQLite runtime/快照）；本 change 不复活旧接口，但保留这些替代能力的现有界面行为。 |
 | 非界面服务 | 决策档案、会话文件导出、上下文压缩/检索服务、生成正文三段式后端编排 | 不改服务契约；界面若有消费统一通过 timeline/host 边界，不新增第二套状态。 |
@@ -58,7 +60,7 @@
 ## Impact
 
 - **协议/后端**：`client/backend/assistant/agent_sync_contract.py`（timeline envelope、节点/锚点/过程项契约与校验）、`agent_loop_executor.py`（稳定 processItem id、暂态帧完整状态、终态过程与暂态同 id）、`agent_artifact_service.py`、`agent_artifact_adopt_service.py`、`agent_write_effect_service.py`、`agent_snapshot_service.py`、`agent_sync_service.py`、交互/授权投影与工具结果锚点。优先复用既有 payload/关联列；如需补列走可回填迁移，不新增独立业务表。
-- **前端**：`client/frontend/src/lib/assistantSync/`（同步 store 保留游标/事实，不再承担卡片归属与过程拼接；新增 timeline contract/assembler/process projection/legacy normalizer）、`chatAdapter.ts` 收敛为纯 ChatAnywhere 视图适配与差量、`Aui2Dock.tsx` 只作为 host、`useAssistantSyncRuntime.ts`/`assistantSyncManager.ts` 收敛为唯一同步生命周期、`presentation` 注册与表单桥接移除逐面板 prop 穿透。
+- **前端**：`client/frontend/src/lib/assistantSync/`（同步 store 保留游标/事实，不再承担卡片归属与过程拼接；新增 timeline contract/assembler/process projection/legacy normalizer）、`chatAdapter.ts` 收敛为纯 ChatAnywhere 视图适配与差量、`Aui2Dock.tsx` 只作为 host、`useAssistantSyncRuntime.ts`/`assistantSyncManager.ts` 收敛为唯一同步生命周期、新增 `AssistantPageBridge` 与 `PresentationOp`/表单 bridge 注册；`NovelWorkspace.tsx`、`SettingsView.tsx` 及各设定/文风面板、`ChapterWorkspace.tsx`/`ProsePane.tsx`/`VolumeWorkspace.tsx` 改为注册/消费 bridge，删除 `Aui2Dock` 的 `autoAsk`/`hostNotice`/`getPageProse`/`pageUnsaved`/`onEffect(s)`/`onOpenAction`/`stream*Fields` 等逐页回调 props 与逐面板 `visibleRegistry` 穿透。
 - **数据**：不改既有 durable 事件/消息主表语义；新节点 id/anchor 写入现有 payload 或可回填列，旧记录由单一 normalizer 读兼容。
 - **测试**：前后端契约/fixtures 共用；逐切点 live/replay parity；settlement/重连/缺口/重复乱序；实时思考与工具卡、过程卡归位、产物/写入效果时序、采纳动画、无刷新终态；非法 payload 失败路径；新增节点类型的扩展性测试。
 - **不触**：S 端、支付/权益、模型协议/正文流式解析算法，以及 ChatAnywhere 组件本体；但这些能力在新时间线/host 边界下的端到端回归属于本 change 的验收范围。

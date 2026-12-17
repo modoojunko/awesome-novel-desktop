@@ -131,3 +131,22 @@ durable 的 `assistant.attempt_settled` / `assistant.message` SHALL 作为一个
 
 - **WHEN** 作家在章视图、设定页或其它页面发送消息
 - **THEN** `page_state` 的页面身份/未保存标记、章视图 `prose_text` 的取值时机、`read_page_fields` 的读取边界与书情 brief 注入均保持既有契约；时间线 decoder 不解析、不覆盖这些输入字段
+
+### Requirement: 设定页与写作页的 AssistantPageBridge 接入
+
+设定页各 `set:<panel>` 面板与写作页 `ch:<tab>` 章节工作台 SHALL 继续共用同一个助手 dialogue host，并通过挂载生命周期的唯一 `AssistantPageBridge` 注册当前页面身份/scope、threadKey、未保存标记与页面专属能力（仅写作章视图可用的发送时 `prose_text` getter、面板/芯片/autoAsk 的 ask 入口、action 分派、字段呈现 targets 与 host notice）。`Aui2Dock` SHALL 只消费当前 active bridge，SHALL NOT 为每个页面接收/保存 `autoAsk`、`hostNotice`、`getPageProse`、`pageUnsaved`、`onEffect(s)`、`onOpenAction`、`stream*Fields` 等回调 props；`NovelWorkspace` 与各页面/面板 SHALL NOT 将 `visibleRegistry` 逐层 prop 穿透。bridge 卸载后 SHALL 立即撤销，晚到呈现/事件不得落到其它面板或章节。所有页面动作仍走既有命令/提交链路与页面守卫，不因 bridge 获得旁路；对话内容仍只经统一时间线，页面专属 ephemeral notice 不落库。
+
+#### Scenario: 设定面板与文风入口
+
+- **WHEN** 作家在题材/世界/角色/主线/文风/伏笔等 `set:<panel>` 面板点击“让助手办”、文风 AI 芯片或 autoAsk，助手完成写回/采纳或存在冲突/不可见目标
+- **THEN** ask 走与原手输相同的 submit/域校验；线程仍按 `set:<panel>` 保持并与其他面板隔离；当前面板的字段呈现/不可见回退/撤销与脏页导航守卫照旧；切换面板并卸载旧 bridge 后，旧呈现 op 不会在新面板播放
+
+#### Scenario: 写作章节页签与正文上下文
+
+- **WHEN** 作家在 `ch:og`、`ch:prose` 等章内页签对助手说话，或切换章节、生成失败、触发正文/卷纲/设定可见填入、agent switch_tab/navigate
+- **THEN** `ch:<tab>` 的跨章线程语义与 scope 中的 `chapterRef` 保持；仅章视图发送时取当前编辑器正文作为 `prose_text`（空则不携带），非章视图不带该键；生成失败以临时 host notice 出现在当前对话且不写入历史；字段呈现由当前 bridge 的 target 解析并在不可见时按既有回退；页面 action 仍经原权限/脏页守卫；在途 run 不被新注册的 bridge 改归属
+
+#### Scenario: 页面桥不成为第二份状态
+
+- **WHEN** 页面注册/切换 bridge、收到用户 ask 或服务端呈现结果
+- **THEN** bridge 只提供上下文与动作转发，不保存消息/run/卡片镜像、不调用快照刷新；所有可见事实仍由统一时间线/写入效果事件驱动

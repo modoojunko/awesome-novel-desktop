@@ -28,6 +28,8 @@
 - [ ] 4.5 composer/host 接线回归：模型/深度思考/授权档位控件、发送区运行态与停止、线程队列/暂停、斜杠命令、能力盘 chips/autoAsk、上下文容量与 `/compact` 入口、历史入口和 ChatAnywhere 错误边界仍按现有 main 行为工作；host 只读 sync runtime/timeline，不保存第二份 message/running 镜像、不为补显示刷新（验证：host 交互单测/e2e + 代码检查）
 - [ ] 4.6 页面呈现端口覆盖 main 的页面动作与写回：`PresentationOp` sealed union 覆盖 navigate/域可见性、可见填入与不可见回退通知、冲突/撤销入口、写入效果呈现；既有 `assistant-nav/effects/visible-write/panel-consolidate` 业务语义、草稿/版本保护、串行保存、IME/可访问性回归保持（验证：相关既有前端测试/e2e + 新增 dispatch 顺序/去重测试）
 - [ ] 4.7 页面上下文输入不变：页面身份、`page_state` 未保存标记、`prose_text` 发送时取值、`read_page_fields` 读取边界、书情 brief 题材行没有因 timeline/decoder 改动而改变字段或时机（验证：请求 payload/snapshot 契约测试、相关后端测试）
+- [ ] 4.8 新增 `AssistantPageBridge` 生命周期与注册：`set:<panel>` 设定面板和 `ch:<tab>` 章节/写作工作台在挂载时注册当前 page/scope、threadKey、pageUnsaved/prose getter、ask/openAction 与字段 presentation targets，卸载时注销；`Aui2Dock` 删除 `autoAsk`/`hostNotice`/`getPageProse`/`pageUnsaved`/`onEffect(s)`/`onOpenAction`/`stream*Fields` 等逐页回调 props，`SettingsView`/各面板/`ChapterWorkspace`/`ProsePane`/`VolumeWorkspace` 删除 `visibleRegistry` prop 穿透（验证：桥注册生命周期单测 + prop 删除/src 检查）
+- [ ] 4.9 设定页与写作页端到端回归：设定 panel 的“让助手办”、文风 AI chips、autoAsk、共享 submit 校验/域守卫、字段呈现/不可见回退、切面板脏页守卫；写作页 `ch:<tab>` 跨章线程语义、章视图 `prose_text` 取值时机、`pageUnsaved`、生成失败 `hostNotice`（ephemeral、不落库）、正文/卷纲/设定字段流式填入、switch_tab/navigate 与页面 action 权限守卫、卸载后晚到 op 不串面板章节、在途 run 不被新 bridge 改归属（验证：既有 Settings/Prose/Chapter/Agent 测试 + 新增 e2e/DOM 场景）
 
 ## 5. 等价性、回归与清理
 
@@ -36,4 +38,4 @@
 - [ ] 5.3 真机/集成回归：发送一轮含思考+多工具+计划+产物采纳+写入效果的任务，运行中逐帧出现思考/工具过程卡；完成后原地记录完整且顺序正确；采纳后页面可见填入动画仍工作；不手动刷新/重进即可看到全部内容（验证：前端全量 + 后端相关 pytest + e2e/真机记录）
 - [ ] 5.4 清理旧实现与文档：移除旧 `liveProcess`、重复过程拼装、standalone fallback、逐处刷新调用及无用的 `visibleRegistry` prop 链；更新 `assistantSync/README.md` 与相关 spec 说明（若需改既有 requirement 则在归档前同步）；记录 legacy normalizer 的保留窗口（验证：rg 无残留旧 helper、类型/测试绿）
 - [ ] 5.5 门禁：受影响的 C 端 `npm run design:lint`/`design:check`（若视觉无改动说明沿用基线）、`tsc --noEmit`、前端全量 vitest、后端相关 pytest、`openspec` 校验（可用时）；记录实际命令输出结论。
-- [ ] 5.6 main 全界面能力覆盖矩阵：逐条列出 `main` 的 `assistant-chat-ui` 15 条与 `assistant-nav/effects/visible-write/panel-consolidate/dialog-prose/memory/writing-assistant` 的界面相关 requirement，标出归属层（timeline node/presenter、composer host、PresentationOp/page bridge、page_state input）及对应自动化/真机证据；全模型逐字流式、斜杠命令/回执、页签分隔、错误边界、上下文容量/compact、chips、导航、可见写入/撤销/冲突/IME 均需有非空证据。任何 main 界面能力缺归属或缺测试，阻断 change 完成；不能以“不属于时间线”排除（验证：覆盖矩阵评审 + 测试清单无空项）
+- [ ] 5.6 main 全界面能力覆盖矩阵：逐条列出 `main` 的 `assistant-chat-ui` 15 条与 `assistant-nav/effects/visible-write/panel-consolidate/dialog-prose/memory/writing-assistant` 的界面相关 requirement，标出归属层（timeline node/presenter、composer host、AssistantPageBridge、PresentationOp/page bridge、page_state input）及对应自动化/真机证据；全模型逐字流式、斜杠命令/回执、页签分隔、错误边界、上下文容量/compact、chips、导航、可见写入/撤销/冲突/IME、设定页/写作页 bridge 场景均需有非空证据。任何 main 界面能力缺归属或缺测试，阻断 change 完成；不能以“不属于时间线”排除（验证：覆盖矩阵评审 + 测试清单无空项）
