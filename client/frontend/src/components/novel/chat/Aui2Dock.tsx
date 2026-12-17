@@ -50,12 +50,15 @@ import type { ArtifactCardData, GateCardData, PlanCardData } from "./protocol";
 import { conversationToMarkdown } from "@/lib/chatCopy";
 import { stripToolMarkup } from "@/lib/stripToolMarkup";
 import { useAssistantSyncRuntime } from "@/lib/assistantSync/useAssistantSyncRuntime";
+import { pendingQueueItems } from "@/lib/assistantSync/assistantSyncQueue";
+import { toast } from "@/lib/toast";
 import {
   useAssistantSyncSession,
   useChatMessageBridge,
 } from "@/lib/assistantSync/useAssistantSync";
 import type {
   AssistantLocalEcho,
+  ChatMessage,
   ChatInteractionCardData,
   ChatPlanCardData,
   ChatPolicyGateCardData,
@@ -1775,7 +1778,31 @@ function InteractionCard(props: { data: ChatInteractionCardData; id?: string }) 
   );
 }
 
+/** 待发送队列（3.3 队列）：以对话流末尾的一张卡呈现；无队列项时不渲染。 */
+function QueuePendingCard({ data }: { data: {
+  state: Parameters<typeof AssistantSyncQueue>[0]["state"];
+  queue: Parameters<typeof AssistantSyncQueue>[0]["queue"];
+  activeRunId: string | null;
+  novelId: string;
+  threadKey: string;
+} }) {
+  const ctx = useContext(DockCtx);
+  if (!ctx) return null;
+  return (
+    <AssistantSyncQueue
+      state={data.state}
+      queue={data.queue}
+      activeRunId={data.activeRunId}
+      novelId={data.novelId}
+      threadKey={data.threadKey}
+      postCommand={ctx.postCommand ?? (async () => null)}
+      refresh={ctx.refreshThread ?? (async () => {})}
+    />
+  );
+}
+
 const CARD_REGISTRY = {
+  queue_pending: QueuePendingCard,
   artifact: ArtifactCard,
   gate: GateCard,
   policy_gate: PolicyGateCard,
@@ -1915,7 +1942,58 @@ export function Aui2Dock({
     },
   );
   const syncView = syncSessionView.view;
-  useChatMessageBridge(apiRef, syncView, syncRuntime.enabled);
+  // 队列只以「待发送」卡片出现在对话流末尾：不新增常驻区域、不看历史入口。
+  // 没有待处理项时完全不渲染这张卡（页面与 main 相同）。
+  const syncQueue = syncRuntime.thread?.queue;
+  const syncQueueActiveRunId =
+    syncView.run?.id ??
+    syncRuntime.thread?.activeRun?.id ??
+    syncQueue?.activeRunId ??
+    null;
+  const queueBubbleMessage = useMemo<ChatMessage | null>(() => {
+    if (!syncQueue || pendingQueueItems(syncQueue).length === 0) return null;
+    return {
+      id: "queue:pending",
+      role: "user",
+      content: "",
+      cards: [
+        {
+          id: "queue:pending",
+          code: "queue_pending",
+          data: {
+            state: syncRuntime.state,
+            queue: syncQueue,
+            activeRunId: syncQueueActiveRunId,
+            novelId: projectId,
+            threadKey,
+          },
+        },
+      ],
+      className: "cd-queue-message",
+      meta: {
+        source: "local",
+        seq: null,
+        kind: "queue_pending",
+        status: "queue_pending",
+        terminalStatus: null,
+        incomplete: false,
+        incompleteLabel: null,
+        streaming: false,
+        readOnly: false,
+        requestId: null,
+        runId: null,
+        attemptId: null,
+      },
+    } as unknown as ChatMessage;
+  }, [syncQueue, syncRuntime.state, syncQueueActiveRunId, projectId, threadKey]);
+  const bridgedSyncView = useMemo(
+    () =>
+      queueBubbleMessage
+        ? { ...syncView, messages: [...syncView.messages, queueBubbleMessage] }
+        : syncView,
+    [syncView, queueBubbleMessage],
+  );
+  useChatMessageBridge(apiRef, bridgedSyncView, syncRuntime.enabled);
   // 4.4：页面卸载/刷新后仍可从回执撤销——本机缓存只保存 undoable effect 的
   // 身份/版本/before/after/receipt；服务端仍校验归属与当前版本，不授予授权。
   useEffect(() => {
@@ -2918,6 +2996,22 @@ export function Aui2Dock({
     syncPinnedSessionId !== null &&
     syncPinnedSessionId !== (syncRuntime.thread?.currentSessionId ?? null);
 
+  // 作家界面结构以 main 为准：v2 历史/队列不暴露入口；原本放在对话区上方的
+  // 常驻提示迁移到全站既有 toast，保留反馈但不新增/移动布局。
+  useEffect(() => {
+    if (syncSubmitError) toast.error(syncSubmitError);
+  }, [syncSubmitError]);
+  useEffect(() => {
+    if (syncSubmitNotice) toast.success(syncSubmitNotice);
+  }, [syncSubmitNotice]);
+  useEffect(() => {
+    if (syncHostNotice) toast.error(syncHostNotice.message);
+  }, [syncHostNotice]);
+  useEffect(() => {
+    if (syncAuthError) toast.error(syncAuthError.message);
+    else if (syncAuthNotice) toast.success(syncAuthNotice);
+  }, [syncAuthError, syncAuthNotice]);
+
   return (
     <div className="chatdock aui2" data-testid="aui2-dock" data-dialog-prose={dialogProseOn ? "on" : "off"}>
       <div className="chatdock-head">
@@ -2982,406 +3076,6 @@ export function Aui2Dock({
             ))}
             <span className="chatdock-tierhint">发散类需 MAX · 起草类需 PRO</span>
           </div>
-          {syncRows.length > 0 && (
-            <div
-              className="chatdock-sync"
-              data-testid="aui2-sync-bg"
-              aria-live="polite"
-            >
-              {syncRows.map((row) => {
-                const run = row.activeRun;
-                return (
-                  <div
-                    key={row.scopeId}
-                    className="chatdock-sync-row"
-                    data-testid={`aui2-sync-thread-${row.threadKey}`}
-                  >
-                    <span className="chatdock-sync-label">
-                      {row.isCurrent ? "当前页签" : "后台线程"} · {row.threadKey}
-                      {run ? ` · ${syncRunStatusLabel(run.status)}` : ""}
-                      {row.pendingCount > 0 ? ` · 队列 ${row.pendingCount} 条` : ""}
-                    </span>
-                    {run && (
-                      <button
-                        type="button"
-                        className="cd-btn"
-                        data-testid={`aui2-sync-stop-${row.threadKey}`}
-                        aria-label={`停止线程 ${row.threadKey} 的这一轮回复`}
-                        title={`停止本轮（runId: ${run.id}）`}
-                        onClick={() => {
-                          // 按 runId 提交 cancel_run；失败不改旧 streaming 状态（等 scope
-                          // 事件/overview 刷新真实状态），避免未处理 rejection 冒泡。
-                          void syncRuntime.cancelRun(run.id).catch(() => {});
-                        }}
-                      >
-                        停止
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {syncRuntime.enabled && (
-            <div className="chatdock-sync chatdock-history" data-testid="aui2-history">
-              <div className="chatdock-history-head">
-                <button
-                  type="button"
-                  className="cd-btn"
-                  data-testid="aui2-history-open"
-                  aria-expanded={syncHistoryOpen}
-                  onClick={toggleSyncHistory}
-                >
-                  历史会话
-                </button>
-                {syncViewingHistory && (
-                  <button
-                    type="button"
-                    className="cd-btn"
-                    data-testid="aui2-history-current"
-                    onClick={returnToCurrentSyncSession}
-                  >
-                    查看当前对话
-                  </button>
-                )}
-              </div>
-              {syncHistoryOpen && (
-                <div
-                  className="chatdock-history-panel"
-                  data-testid="aui2-history-panel"
-                  role="region"
-                  aria-label="历史会话"
-                >
-                  {syncHistoryLoading && (
-                    <div className="chatdock-history-loading" data-testid="aui2-history-loading">
-                      正在加载历史会话…
-                    </div>
-                  )}
-                  {syncHistoryError && (
-                    <div className="chatdock-history-error" data-testid="aui2-history-error">
-                      {syncHistoryError}
-                      <button
-                        type="button"
-                        className="cd-btn"
-                        data-testid="aui2-history-retry"
-                        onClick={() => void loadSyncHistoryPage(0, false)}
-                      >
-                        重试
-                      </button>
-                    </div>
-                  )}
-                  {!syncHistoryLoading &&
-                    !syncHistoryError &&
-                    syncHistorySessions.length === 0 && (
-                      <div className="chatdock-history-empty" data-testid="aui2-history-empty">
-                        还没有历史会话。
-                      </div>
-                    )}
-                  {syncHistorySessions.length > 0 && (
-                    <ul className="chatdock-history-list" data-testid="aui2-history-list">
-                      {syncHistorySessions.map((session) => {
-                        const id = session.id;
-                        const current =
-                          id === (syncRuntime.thread?.currentSessionId ?? null);
-                        const viewing = syncPinnedSessionId === id;
-                        return (
-                          <li
-                            key={id}
-                            className="chatdock-history-item"
-                            data-testid={`aui2-history-item-${id}`}
-                            data-session-id={id}
-                            data-current={current ? "true" : "false"}
-                          >
-                            <div className="chatdock-history-itemHead">
-                              <span
-                                className="chatdock-history-name"
-                                data-testid={`aui2-history-title-${id}`}
-                              >
-                                {historySessionTitle(session)}
-                              </span>
-                              <span
-                                className="chatdock-history-state"
-                                data-testid={`aui2-history-state-${id}`}
-                              >
-                                {historySessionStatusLabel({
-                                  ...session,
-                                  is_current: current,
-                                })}
-                              </span>
-                              {viewing && (
-                                <span
-                                  className="chatdock-history-viewing"
-                                  data-testid={`aui2-history-viewing-${id}`}
-                                >
-                                  {" "}· 查看中
-                                </span>
-                              )}
-                            </div>
-                            <div
-                              className="chatdock-history-time"
-                              data-testid={`aui2-history-time-${id}`}
-                            >
-                              {historySessionTimeLabel(session)}
-                            </div>
-                            <div className="chatdock-history-actions">
-                              {!current && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="cd-btn"
-                                    data-testid={`aui2-history-view-${id}`}
-                                    onClick={() => viewSyncHistorySession(id)}
-                                  >
-                                    查看
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="cd-btn"
-                                    data-testid={`aui2-history-continue-${id}`}
-                                    disabled={syncHistoryBusySessionId === id}
-                                    onClick={() => void continueSyncHistorySession(id)}
-                                  >
-                                    继续此对话
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="cd-btn"
-                                    data-testid={`aui2-history-clear-${id}`}
-                                    onClick={() =>
-                                      requestClearSyncHistorySession({
-                                        id,
-                                        title: historySessionTitle(session),
-                                      })
-                                    }
-                                  >
-                                    清空这段对话
-                                  </button>
-                                </>
-                              )}
-                              {current && (
-                                <span
-                                  className="chatdock-history-current-mark"
-                                  data-testid={`aui2-history-current-mark-${id}`}
-                                >
-                                  当前会话
-                                </span>
-                              )}
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                  {syncHistory?.page?.has_more && !syncHistoryError && (
-                    <button
-                      type="button"
-                      className="cd-btn"
-                      data-testid="aui2-history-load-more"
-                      disabled={syncHistoryLoadingMore}
-                      onClick={() => {
-                        const next =
-                          syncHistory.page.next_offset ??
-                          (syncHistory.page.offset ?? 0) +
-                            syncHistory.sessions.length;
-                        void loadSyncHistoryPage(next, true);
-                      }}
-                    >
-                      {syncHistoryLoadingMore ? "正在加载…" : "加载更多"}
-                    </button>
-                  )}
-                </div>
-              )}
-              {syncHistoryClearTarget && (
-                <div
-                  className="chatdock-history-confirm"
-                  data-testid="aui2-history-clear-dialog"
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label={CLEAR_ARCHIVED_CONFIRM_TITLE}
-                >
-                  <h4>{CLEAR_ARCHIVED_CONFIRM_TITLE}</h4>
-                  <p>{CLEAR_ARCHIVED_CONFIRM_BODY}</p>
-                  <div>
-                    <button
-                      type="button"
-                      className="cd-btn"
-                      data-testid="aui2-history-clear-confirm"
-                      disabled={syncHistoryBusySessionId === syncHistoryClearTarget.id}
-                      onClick={() => void confirmClearSyncHistorySession()}
-                    >
-                      {CLEAR_ARCHIVED_CONFIRM_BUTTON}
-                    </button>
-                    <button
-                      type="button"
-                      className="cd-btn"
-                      data-testid="aui2-history-clear-cancel"
-                      onClick={cancelClearSyncHistorySession}
-                    >
-                      {CLEAR_ARCHIVED_CANCEL_BUTTON}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-          {syncHostNotice && (
-            <div
-              className="chatdock-sync chatdock-sync-notice"
-              data-testid="aui2-host-notice"
-              role="alert"
-            >
-              <span data-testid="aui2-host-notice-message">
-                {syncHostNotice.message}
-              </span>
-              <button
-                type="button"
-                className="cd-btn"
-                data-testid="aui2-host-notice-close"
-                aria-label="关闭提示"
-                onClick={() => setSyncHostNotice(null)}
-              >
-                关闭
-              </button>
-            </div>
-          )}
-          {syncView.terminal && (
-            <div
-              className="chatdock-sync chatdock-sync-notice"
-              data-testid="aui2-terminal"
-              data-status={syncView.terminal.status}
-              role="status"
-            >
-              {syncView.terminal.label}
-              {syncView.terminal.status !== "completed" &&
-                syncView.terminal.runId &&
-                syncView.approvals.some(
-                  (approval) =>
-                    approval.status === "expired" &&
-                    approval.run_id === syncView.terminal?.runId,
-                ) && (
-                  <span data-testid="aui2-approval-expired-note">
-                    {" "}
-                    等待确认的授权已过期，这一步没有执行
-                  </span>
-                )}
-            </div>
-          )}
-          {syncRuntime.enabled &&
-            syncRuntime.connection === "reconnecting" && (
-              <div
-                className="chatdock-sync chatdock-sync-notice"
-                data-testid="aui2-sync-reconnecting"
-                role="status"
-              >
-                连接断开，正在重新连接…
-              </div>
-            )}
-          {syncSubmitError && (
-            <div
-              className="chatdock-sync chatdock-sync-notice"
-              data-testid="aui2-sync-notice"
-              data-status={syncSubmitErrorKind ?? "failed"}
-              data-code={syncSubmitErrorCode ?? ""}
-              role="status"
-            >
-              {syncSubmitError}
-              {(syncSubmitErrorCode === "queue_full" ||
-                syncSubmitErrorCode === "thread_not_idle" ||
-                syncSubmitErrorCode === "queue_not_empty") && (
-                <button
-                  type="button"
-                  className="cd-btn"
-                  data-testid="aui2-queue-view"
-                  onClick={() => {
-                    const el = syncQueueRef.current;
-                    el?.scrollIntoView?.({ block: "nearest" });
-                    el?.focus?.({ preventScroll: true });
-                  }}
-                >
-                  查看队列
-                </button>
-              )}
-              {(syncSubmitErrorCode === "thread_not_idle" ||
-                syncSubmitErrorCode === "active_run" ||
-                syncSubmitErrorCode === "queue_not_empty" ||
-                syncSubmitErrorCode === "current_session_changed" ||
-                syncSubmitErrorCode === "session_unavailable") && (
-                <button
-                  type="button"
-                  className="cd-btn"
-                  data-testid="aui2-current-view"
-                  onClick={returnToCurrentSyncSession}
-                >
-                  查看当前对话
-                </button>
-              )}
-              {(syncSubmitErrorCode === "current_session_changed" ||
-                syncSubmitErrorCode === "session_unavailable") && (
-                <button
-                  type="button"
-                  className="cd-btn"
-                  data-testid="aui2-history-refresh"
-                  onClick={refreshSyncHistoryState}
-                >
-                  刷新
-                </button>
-              )}
-              {syncSubmitErrorRetryable && syncPendingSubmitRef.current && (
-                <button
-                  type="button"
-                  className="cd-btn"
-                  data-testid="aui2-submit-retry"
-                  onClick={retryLastFailedSubmit}
-                >
-                  重试
-                </button>
-              )}
-            </div>
-          )}
-          {syncSubmitNotice && (
-            <div
-              className="chatdock-sync chatdock-sync-notice"
-              data-testid="aui2-sync-submit-notice"
-              data-status={syncSubmitNoticeStatus ?? "accepted"}
-              role="status"
-            >
-              {syncSubmitNotice}
-              {syncSubmitNoticeStatus === "new_session" && (
-                <button
-                  type="button"
-                  className="cd-btn"
-                  data-testid="aui2-new-history-link"
-                  onClick={() => {
-                    setSyncHistoryOpen(true);
-                    void loadSyncHistoryPage(0, false);
-                  }}
-                >
-                  查看历史会话
-                </button>
-              )}
-            </div>
-          )}
-          {syncView.hasSession && syncView.readOnly && (
-            <div
-              className="chatdock-sync chatdock-sync-notice"
-              data-testid="aui2-sync-readonly"
-              role="status"
-            >
-              当前会话是只读历史，不能发送消息。
-            </div>
-          )}
-          {syncRuntime.enabled && syncRuntime.thread && (
-            <AssistantSyncQueue
-              state={syncRuntime.state}
-              queue={syncRuntime.thread.queue}
-              activeRunId={syncActiveRunId}
-              novelId={projectId}
-              threadKey={threadKey}
-              postCommand={syncRuntime.postCommand}
-              refresh={syncRuntime.refreshThread}
-              containerRef={syncQueueRef}
-            />
-          )}
           {shownCtx && shownCtx.estTokens > 0 && (
             <div className={`cd-ctx${ctxHot ? " hot" : ""}`} data-testid="aui2-ctx-meter">
               <div className="cd-ctx-bar">
@@ -3485,41 +3179,6 @@ export function Aui2Dock({
                     </span>
                   </button>
                   </div>
-                  {(syncAuthError || syncAuthNotice) && (
-                    <div
-                      className="cd-auth-feedback"
-                      style={{ fontSize: 12 }}
-                      data-testid="aui2-auth-feedback"
-                    >
-                      {syncAuthError && (
-                        <div
-                          role="alert"
-                          data-testid="aui2-auth-error"
-                          data-code={syncAuthError.code ?? ""}
-                          data-status={syncAuthError.kind}
-                          style={{ color: "var(--err)" }}
-                        >
-                          {syncAuthError.message}
-                          <button
-                            type="button"
-                            className="text-btn"
-                            data-testid="aui2-auth-retry"
-                            onClick={retrySyncAuth}
-                          >
-                            重试
-                          </button>
-                        </div>
-                      )}
-                      {syncAuthNotice && (
-                        <div
-                          role="status"
-                          data-testid="aui2-auth-notice"
-                        >
-                          {syncAuthNotice}
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               ),
             }}
