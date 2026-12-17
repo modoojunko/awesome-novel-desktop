@@ -103,6 +103,10 @@ vi.mock("@/lib/assistantSync/useAssistantSyncRuntime", () => ({
 }));
 
 import { Aui2Dock } from "@/components/novel/chat/Aui2Dock";
+import {
+  AssistantPageBridgeProvider,
+  type AssistantPageBridge,
+} from "@/lib/assistantSync/assistantPageBridge";
 import type { ChatPageScope } from "@/lib/chatRegistry";
 
 const SCOPE: ChatPageScope = {
@@ -2439,5 +2443,44 @@ describe("运行终态不靠刷新补齐过程卡", () => {
     );
     expect(screen.getAllByTestId("chat-proc-tool").length).toBeGreaterThan(0);
     expect(syncRuntimeMock.refreshThread).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("AssistantPageBridge 是 Aui2Dock 的页面输入入口", () => {
+  it("不传 page/scope/autoAsk props 时，从当前 bridge 读取 page、scope、autoAsk 与输入上下文", async () => {
+    const scope: ChatPageScope = {
+      view: "workbench",
+      chapterRef: null,
+      volumeSelId: null,
+      emptyBook: false,
+    };
+    const bridge: AssistantPageBridge = {
+      page: "桥接页面",
+      scope,
+      readInputContext: () => ({
+        pageUnsaved: ["桥接未保存"],
+        proseText: undefined,
+      }),
+      ask: vi.fn(),
+      openAction: vi.fn(),
+      autoAsk: { seq: 1, message: "只由桥触发" },
+      presentation: {},
+    };
+    render(
+      <AssistantPageBridgeProvider value={bridge}>
+        <Aui2Dock projectId="p1" />
+      </AssistantPageBridgeProvider>,
+    );
+    await waitFor(() =>
+      expect(syncRuntimeMock.submitInput).toHaveBeenCalledTimes(1),
+    );
+    const payload = syncRuntimeMock.submitInput.mock.calls[0]![0] as {
+      text: string;
+      snapshot: { page?: string; unsaved?: string[] };
+    };
+    expect(payload.text).toBe("只由桥触发");
+    expect(payload.snapshot.page).toBe("桥接页面");
+    expect(payload.snapshot.unsaved).toEqual(["桥接未保存"]);
   });
 });
