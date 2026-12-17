@@ -456,6 +456,11 @@ def _thinking_from_snapshot(
         value = snapshot.get(key)
         if isinstance(value, Mapping):
             return dict(value)
+        # 前端提交快照的深度思考是开关 boolean（main 同款；LoopConfig.thinking
+        # 需要 {"type":"enabled"|"disabled"} 覆盖对象）。只认 Mapping 会静默丢掉
+        # 作家打开的思考，模型直接只出正文、连 assistant.thinking 事件都没有。
+        if isinstance(value, bool):
+            return {"type": "enabled" if value else "disabled"}
     raw = getattr(thread, "thinking_override", None) if thread is not None else None
     if isinstance(raw, str) and raw:
         try:
