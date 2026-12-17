@@ -54,9 +54,15 @@ import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge"
 import { pendingQueueItems } from "@/lib/assistantSync/assistantSyncQueue";
 import { toast } from "@/lib/toast";
 import {
+  useAssistantSyncControlView,
+  useAssistantSyncSelector,
   useAssistantSyncSession,
   useChatMessageBridge,
 } from "@/lib/assistantSync/useAssistantSync";
+import type {
+  AssistantSyncStore,
+  ThreadQueueState,
+} from "@/lib/assistantSync/reducer";
 import type {
   AssistantLocalEcho,
   ChatMessage,
@@ -2006,6 +2012,107 @@ function syncRunStatusLabel(status: string): string {
   }
 }
 
+const EMPTY_UI_EFFECTS: NonNullable<
+  import("@/lib/assistantSync/reducer").AssistantSyncState["uiEffects"]
+> = [];
+const EMPTY_WRITE_EFFECTS: NonNullable<
+  import("@/lib/assistantSync/reducer").AssistantSyncState["writeEffects"]
+> = {};
+const EMPTY_SESSION_MESSAGES: NonNullable<
+  import("@/lib/assistantSync/reducer").AssistantSyncState["sessions"][string]
+>["messages"] = [];
+
+/**
+ * 会话消息桥独立订阅完整 view：高频思考/工具/正文 transient 只重渲染这个
+ * 无 DOM 的桥组件并更新 ChatAnywhere ref；Aui2Dock 宿主只订阅控制态（是否
+ * 有会话/只读/streaming/run/容量），不再每个流式帧整组件重跑。
+ */
+function AssistantSessionMessageBridge({
+  store,
+  sessionId,
+  enabled,
+  apiRef,
+  projectId,
+  threadKey,
+  localEchoes,
+  queue,
+  threadActiveRunId,
+}: {
+  store: AssistantSyncStore;
+  sessionId: string | null;
+  enabled: boolean;
+  apiRef: React.RefObject<ChatAnywhereRef | null>;
+  projectId: string;
+  threadKey: string;
+  localEchoes: readonly AssistantLocalEcho[];
+  queue: ThreadQueueState | undefined;
+  threadActiveRunId: string | null;
+}) {
+  const viewOptions = useMemo(
+    () => ({
+      projectId,
+      localEchoes,
+      cardsReadOnly: true,
+      allowPlanRestart: true,
+      allowInteractionActions: true,
+      allowApprovalActions: true,
+      allowEffectActions: true,
+      allowArtifactActions: true,
+    }),
+    [projectId, localEchoes],
+  );
+  const syncView = useAssistantSyncSession(store, sessionId, viewOptions).view;
+
+  const queueBubbleMessage = useMemo<ChatMessage | null>(() => {
+    if (!queue || pendingQueueItems(queue).length === 0) return null;
+    const activeRunId =
+      syncView.run?.id ?? threadActiveRunId ?? queue.activeRunId ?? null;
+    return {
+      id: "queue:pending",
+      role: "user",
+      content: "",
+      cards: [
+        {
+          id: "queue:pending",
+          code: "queue_pending",
+          data: {
+            state: store.getState(),
+            queue,
+            activeRunId,
+            novelId: projectId,
+            threadKey,
+          },
+        },
+      ],
+      className: "cd-queue-message",
+      meta: {
+        source: "local",
+        seq: null,
+        kind: "queue_pending",
+        status: "queue_pending",
+        terminalStatus: null,
+        incomplete: false,
+        incompleteLabel: null,
+        streaming: false,
+        readOnly: false,
+        requestId: null,
+        runId: null,
+        attemptId: null,
+      },
+    } as unknown as ChatMessage;
+  }, [queue, syncView.run?.id, threadActiveRunId, store, projectId, threadKey]);
+
+  const bridgedSyncView = useMemo(
+    () =>
+      queueBubbleMessage
+        ? { ...syncView, messages: [...syncView.messages, queueBubbleMessage] }
+        : syncView,
+    [syncView, queueBubbleMessage],
+  );
+  useChatMessageBridge(apiRef, bridgedSyncView, enabled);
+  return null;
+}
+
 export function Aui2Dock({
   projectId,
   page: pageProp,
@@ -2115,6 +2222,7 @@ export function Aui2Dock({
     threadKey,
     sessionId: syncPinnedSessionId,
     enabled: Boolean(projectId),
+    subscribeState: false,
   });
   const apiRef = useRef<ChatAnywhereRef | null>(null);
   const threadKeyRef = useRef(threadKey);
@@ -2145,73 +2253,29 @@ export function Aui2Dock({
     id: string;
     title: string;
   } | null>(null);
-  const syncSessionView = useAssistantSyncSession(
+  const syncView = useAssistantSyncControlView(
     syncRuntime.store,
     syncSessionId,
-    {
-      projectId,
-      localEchoes: syncEchoes,
-      cardsReadOnly: true,
-      allowPlanRestart: true,
-      allowInteractionActions: true,
-      allowApprovalActions: true,
-      allowEffectActions: true,
-      allowArtifactActions: true,
-    },
   );
-  const syncView = syncSessionView.view;
-  // 队列只以「待发送」卡片出现在对话流末尾：不新增常驻区域、不看历史入口。
-  // 没有待处理项时完全不渲染这张卡（页面与 main 相同）。
-  const syncQueue = syncRuntime.thread?.queue;
-  const syncQueueActiveRunId =
-    syncView.run?.id ??
-    syncRuntime.thread?.activeRun?.id ??
-    syncQueue?.activeRunId ??
-    null;
-  const queueBubbleMessage = useMemo<ChatMessage | null>(() => {
-    if (!syncQueue || pendingQueueItems(syncQueue).length === 0) return null;
-    return {
-      id: "queue:pending",
-      role: "user",
-      content: "",
-      cards: [
-        {
-          id: "queue:pending",
-          code: "queue_pending",
-          data: {
-            state: syncRuntime.state,
-            queue: syncQueue,
-            activeRunId: syncQueueActiveRunId,
-            novelId: projectId,
-            threadKey,
-          },
-        },
-      ],
-      className: "cd-queue-message",
-      meta: {
-        source: "local",
-        seq: null,
-        kind: "queue_pending",
-        status: "queue_pending",
-        terminalStatus: null,
-        incomplete: false,
-        incompleteLabel: null,
-        streaming: false,
-        readOnly: false,
-        requestId: null,
-        runId: null,
-        attemptId: null,
-      },
-    } as unknown as ChatMessage;
-  }, [syncQueue, syncRuntime.state, syncQueueActiveRunId, projectId, threadKey]);
-  const bridgedSyncView = useMemo(
-    () =>
-      queueBubbleMessage
-        ? { ...syncView, messages: [...syncView.messages, queueBubbleMessage] }
-        : syncView,
-    [syncView, queueBubbleMessage],
+  const syncUiEffects = useAssistantSyncSelector(
+    syncRuntime.store,
+    (current) => current.uiEffects ?? EMPTY_UI_EFFECTS,
   );
-  useChatMessageBridge(apiRef, bridgedSyncView, syncRuntime.enabled);
+  const syncWriteEffects = useAssistantSyncSelector(
+    syncRuntime.store,
+    (current) => current.writeEffects ?? EMPTY_WRITE_EFFECTS,
+  );
+  const syncBookTier = useAssistantSyncSelector(
+    syncRuntime.store,
+    (current) => current.books[projectId]?.grants.tier ?? null,
+  );
+  const syncSessionMessages = useAssistantSyncSelector(
+    syncRuntime.store,
+    (current) =>
+      (syncSessionId
+        ? current.sessions[syncSessionId]?.messages
+        : undefined) ?? EMPTY_SESSION_MESSAGES,
+  );
   // 4.4：页面卸载/刷新后仍可从回执撤销——本机缓存只保存 undoable effect 的
   // 身份/版本/before/after/receipt；服务端仍校验归属与当前版本，不授予授权。
   useEffect(() => {
@@ -2231,7 +2295,7 @@ export function Aui2Dock({
   useEffect(() => {
     const store = syncRuntime.store;
     if (!store) return;
-    const effects = syncRuntime.state.uiEffects ?? [];
+    const effects = syncUiEffects;
     const seen = uiEffectSeenRef.current;
     if (!seen || seen.store !== store) {
       // 首次挂载 / 换 store：已有条目视为旧帧，只标记不调用 onEffect。
@@ -2257,14 +2321,14 @@ export function Aui2Dock({
     }
   }, [
     syncRuntime.store,
-    syncRuntime.state.uiEffects,
+    syncUiEffects,
     onEffect,
   ]);
 
   // 4.5：write.effect 事件按域刷新读模型；同一 effect 的写入→撤销各只触发一次。
   const refreshedWriteEffectRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    const effects = Object.values(syncRuntime.state.writeEffects ?? {});
+    const effects = Object.values(syncWriteEffects);
     const domains = new Set<string>();
     for (const effect of effects) {
       const sig = `${effect.id}:${effect.undoneAt ? "undone" : "written"}`;
@@ -2281,7 +2345,7 @@ export function Aui2Dock({
         [...domains].map((domain) => ({ action: "refresh", domain })),
       );
     }
-  }, [syncRuntime.state.writeEffects, onEffects]);
+  }, [syncWriteEffects, onEffects]);
 
   // 页面卸载/刷新前的本机 effect 身份缓存（仅当前书，仅 undoable 未撤销项）。
   useEffect(() => {
@@ -2291,7 +2355,7 @@ export function Aui2Dock({
       projectId,
       Object.values(latest.writeEffects ?? {}),
     );
-  }, [projectId, syncRuntime.store, syncRuntime.state.writeEffects]);
+  }, [projectId, syncRuntime.store, syncWriteEffects]);
   const syncQueueRef = useRef<HTMLDivElement | null>(null);
   /** 助手模型候选（底栏模型 pill；默认回落本书模型，不改本书绑定） */
   const modelStatus = useModelStatus(projectId);
@@ -2420,11 +2484,17 @@ export function Aui2Dock({
   useEffect(() => {
     if (syncEchoes.length === 0) return;
     const settled = new Set<string>();
-    for (const message of syncView.messages) {
-      // local echo 自身的 meta.requestId 也是该 id，不能用它判「已 durable」。
-      if (message.meta.source === "durable" && message.meta.requestId) {
-        settled.add(message.meta.requestId);
-      }
+    for (const message of syncSessionMessages) {
+      const payload = message.payload;
+      if (!payload || typeof payload !== "object") continue;
+      const record = payload as Record<string, unknown>;
+      const requestId =
+        typeof record.request_id === "string"
+          ? record.request_id
+          : typeof record.requestId === "string"
+            ? record.requestId
+            : null;
+      if (requestId) settled.add(requestId);
     }
     for (const item of syncRuntime.thread?.queue.items ?? []) {
       if (item.request_id) settled.add(item.request_id);
@@ -2436,7 +2506,7 @@ export function Aui2Dock({
     });
   }, [
     syncEchoes,
-    syncView.messages,
+    syncSessionMessages,
     syncRuntime.thread?.queue.items,
   ]);
 
@@ -2457,13 +2527,13 @@ export function Aui2Dock({
 
   // v2：授权档位只读展示来自新 store（切换命令属后续；UI 在 v2 下禁用旧端点）。
   useEffect(() => {
-    const raw = syncRuntime.state.books[projectId]?.grants.tier;
+    const raw = syncBookTier;
     const next = normalizePolicyTier(raw) as Tier | null;
     if (next && tierRef.current !== next) {
       tierRef.current = next;
       setTierState(next);
     }
-  }, [syncRuntime.state.books, projectId]);
+  }, [syncBookTier, projectId]);
 
   /** 复制对话反馈（c-chat-copy）：「已复制 ✓」驻留 1.6s 后还原；写不进剪贴板
    *  静默还原（AiCardModal 提示词复制同款口径）。倒计时挂 handler 内——卸载后
@@ -3324,6 +3394,17 @@ export function Aui2Dock({
               </span>
             </div>
           )}
+          <AssistantSessionMessageBridge
+            store={syncRuntime.store}
+            sessionId={syncSessionId}
+            enabled={syncRuntime.enabled}
+            apiRef={apiRef}
+            projectId={projectId}
+            threadKey={threadKey}
+            localEchoes={syncEchoes}
+            queue={syncRuntime.thread?.queue}
+            threadActiveRunId={syncRuntime.thread?.activeRun?.id ?? null}
+          />
           <ChatAnywhere
             key={syncView.remountKey}
             ref={apiRef}

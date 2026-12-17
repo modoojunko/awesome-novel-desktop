@@ -23,6 +23,7 @@ import {
   type ChatSessionView,
 } from "./chatAdapter";
 import {
+  useAssistantSyncControlView,
   useAssistantSyncSession,
   useAssistantSyncStore,
   useChatMessageBridge,
@@ -323,5 +324,46 @@ describe("useChatMessageBridge（ChatAnywhere ref 消息桥）", () => {
     rerender({ enabled: true });
     expect(sink.setMessages).toHaveBeenCalledTimes(1);
     expect(sink.setMessages.mock.calls[0][0]).toBe(view.messages);
+  });
+});
+
+
+describe("控制态细粒度订阅（隔离流式消息更新）", () => {
+  it("thinking/tool transient 帧不改变 control view 引用，宿主无需跟随每帧重渲染", () => {
+    const store = createAssistantSyncStore(snapshotState());
+    const { result } = renderHook(() =>
+      useAssistantSyncControlView(store, "s-current"),
+    );
+    const initial = result.current;
+    act(() => {
+      store.dispatch({
+        type: "transient",
+        frame: {
+          kind: "transient",
+          type: "assistant.thinking",
+          phase: "thinking",
+          session_id: "s-current",
+          run_id: "run-1",
+          attempt_id: "att-1",
+          message_id: null,
+          seq: 1,
+          offset: 0,
+          payload: {
+            text: "想",
+            nodeId: "run-1:process:0",
+            orderKey: "000000",
+          },
+          durable: false,
+          cursor: null,
+          created_at: "2026-12-15T09:00:02",
+          user_id: "u1",
+          novel_id: "n1",
+          thread_key: "tab",
+        },
+      });
+    });
+    expect(result.current).toBe(initial);
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.contextCapacity).toBe(initial.contextCapacity);
   });
 });

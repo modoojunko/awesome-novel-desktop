@@ -32,6 +32,7 @@ import {
   type AssistantSyncStore,
   type ThreadSyncState,
 } from "./reducer";
+import { useAssistantSyncSelector } from "./useAssistantSync";
 
 export interface UseAssistantSyncRuntimeOptions {
   novelId: string;
@@ -43,6 +44,8 @@ export interface UseAssistantSyncRuntimeOptions {
   runtime?: AssistantSyncRuntime | null;
   /** registry 首次创建 manager 时使用（测试注入 fake transport）。 */
   managerOptions?: AssistantSyncManagerOptions;
+  /** 高频宿主不需要整份 state 订阅时传 false，用 selector 单独订阅所需切片。 */
+  subscribeState?: boolean;
 }
 
 export interface RuntimeSyncSubmitInput {
@@ -93,7 +96,14 @@ export function useAssistantSyncRuntime(
   const fallbackRef = useRef<AssistantSyncStore | null>(null);
   if (fallbackRef.current === null) fallbackRef.current = createAssistantSyncStore();
   const store = runtime?.store ?? fallbackRef.current;
-  const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  const noopSubscribe = useCallback(() => () => undefined, []);
+  const state = useSyncExternalStore(
+    options.subscribeState === false ? noopSubscribe : store.subscribe,
+    store.getState,
+    store.getState,
+  );
+  // threads 只在队列/overview/snapshot 变更时换引用；transient thinking/tool 帧不触发。
+  const threads = useAssistantSyncSelector(store, (current) => current.threads);
 
   const connectionSubscribe = useCallback(
     (onChange: () => void) =>
@@ -135,17 +145,22 @@ export function useAssistantSyncRuntime(
 
   const thread = useMemo(() => {
     if (!threadKey) return null;
-    for (const candidate of Object.values(state.threads)) {
+    for (const candidate of Object.values(threads)) {
       if (candidate.novelId === novelId && candidate.threadKey === threadKey) {
         return candidate;
       }
     }
     return null;
-  }, [state.threads, novelId, threadKey]);
+  }, [threads, novelId, threadKey]);
 
   const backgroundThreads = useMemo(
-    () => backgroundThreadSummaries(state, novelId, threadKey ?? null),
-    [state, novelId, threadKey],
+    () =>
+      backgroundThreadSummaries(
+        { threads } as AssistantSyncState,
+        novelId,
+        threadKey ?? null,
+      ),
+    [threads, novelId, threadKey],
   );
 
   const submitInput = useCallback(

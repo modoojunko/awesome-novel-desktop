@@ -45,6 +45,7 @@ import {
   type ChatMessageSink,
 } from "./chatAdapter";
 import {
+  chatSessionRemountKey,
   createChatSessionViewSelector,
   type ChatSessionView,
   type ChatSessionViewSelector,
@@ -190,6 +191,99 @@ export function useAssistantSyncStore(
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const actions = useMemo(() => createAssistantSyncActions(store), [store]);
   return { store, state, actions, dispatch: actions.dispatch };
+}
+
+/**
+ * 细粒度订阅：只在本 selector 选中值变化时重渲染。
+ * 同 state 引用直接命中缓存；next 与上次 selected 按 isEqual 相同则继续返回旧引用。
+ * 用于高频 transient 更新时隔离 Aui2Dock 的控制态/历史消息订阅。
+ */
+export function useAssistantSyncSelector<T>(
+  store: AssistantSyncStore,
+  selector: (state: AssistantSyncState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+  const equalRef = useRef(isEqual);
+  equalRef.current = isEqual;
+  const cacheRef = useRef<{
+    store: AssistantSyncStore;
+    state: AssistantSyncState;
+    selected: T;
+  } | null>(null);
+  const getSnapshot = useCallback(() => {
+    const state = store.getState();
+    const cache = cacheRef.current;
+    if (cache && cache.store === store && cache.state === state) {
+      return cache.selected;
+    }
+    const next = selectorRef.current(state);
+    if (cache && cache.store === store && equalRef.current(cache.selected, next)) {
+      cacheRef.current = { store, state, selected: cache.selected };
+      return cache.selected;
+    }
+    cacheRef.current = { store, state, selected: next };
+    return next;
+  }, [store]);
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
+/** Aui2Dock 等宿主只需要控制态，不订阅消息正文；避免每个流式帧整组件重渲染。 */
+export interface ChatSessionControlView {
+  sessionId: string | null;
+  remountKey: string;
+  hasSession: boolean;
+  readOnly: boolean;
+  isCurrent: boolean;
+  streaming: boolean;
+  run: ChatSessionView["run"];
+  contextCapacity: ChatSessionView["contextCapacity"];
+}
+
+export function selectChatSessionControlView(
+  state: AssistantSyncState,
+  sessionId: string | null,
+): ChatSessionControlView {
+  const session = sessionId ? state.sessions[sessionId] : undefined;
+  const run = session?.run ?? null;
+  return {
+    sessionId,
+    remountKey: chatSessionRemountKey(sessionId),
+    hasSession: Boolean(session),
+    readOnly: !session || session.readOnly || session.isCurrent === false,
+    isCurrent: Boolean(session?.isCurrent),
+    streaming: Boolean(run),
+    run,
+    contextCapacity: session?.contextCapacity ?? null,
+  };
+}
+
+function sameChatSessionControlView(
+  a: ChatSessionControlView,
+  b: ChatSessionControlView,
+): boolean {
+  return (
+    a.sessionId === b.sessionId &&
+    a.remountKey === b.remountKey &&
+    a.hasSession === b.hasSession &&
+    a.readOnly === b.readOnly &&
+    a.isCurrent === b.isCurrent &&
+    a.streaming === b.streaming &&
+    a.run === b.run &&
+    a.contextCapacity === b.contextCapacity
+  );
+}
+
+export function useAssistantSyncControlView(
+  store: AssistantSyncStore,
+  sessionId: string | null,
+): ChatSessionControlView {
+  return useAssistantSyncSelector(
+    store,
+    (state) => selectChatSessionControlView(state, sessionId),
+    sameChatSessionControlView,
+  );
 }
 
 // ── 会话视图 hook ───────────────────────────────────────────────────────
