@@ -433,6 +433,9 @@ export interface AgentArtifact {
 /** 计划快照按 `agent_artifacts.kind === "plan_snapshot"` 存储。 */
 export const PLAN_SNAPSHOT_ARTIFACT_KIND = "plan_snapshot";
 
+/** 旧过程/工具步导入的只读档案：只做保留与审计，不渲染为作家产物卡。 */
+export const TRACE_SNAPSHOT_ARTIFACT_KIND = "trace_snapshot";
+
 export interface PlanItem {
   id?: string;
   title?: string;

@@ -21,6 +21,7 @@ import type { TMessage } from "@agentscope-ai/chat";
 import {
   PLAN_SNAPSHOT_ARTIFACT_KIND,
   TERMINAL_RUN_STATUSES,
+  TRACE_SNAPSHOT_ARTIFACT_KIND,
   isActiveRunStatus,
   type AgentApproval,
   type AgentArtifact,
@@ -1291,6 +1292,10 @@ function buildViewWithCache(
   const standaloneArtifacts: AgentArtifact[] = [];
   for (const artifact of session?.artifacts ?? []) {
     if (artifact.kind === PLAN_SNAPSHOT_ARTIFACT_KIND) continue;
+    // trace_snapshot 是旧过程/工具步的只读保留档案（审计可读），不是作家可见
+    // 产物卡：其内容已由 message.payload.process/tool 的折叠轨迹卡呈现；若再
+    // 映射为 artifact 卡，会把 kind/process/thinking 等内部 JSON 原样倒进对话流。
+    if (artifact.kind === TRACE_SNAPSHOT_ARTIFACT_KIND) continue;
     const target = artifact.message_id
       ? messageById.get(artifact.message_id)?.id
       : undefined;

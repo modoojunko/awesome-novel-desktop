@@ -1364,6 +1364,59 @@ describe("3.4 授权卡服务端驱动选项", () => {
     expect(artifact.stale).toBe(false);
   });
 
+  it("旧 trace_snapshot 只留档，不把过程 JSON 当产物卡渲染给作家", () => {
+    const state = snapshotState();
+    const base = state.sessions["s-current"]!.artifacts[0]!;
+    const tracePayload = {
+      kind: "process",
+      role: "assistant",
+      content: "给作家的回答",
+      process: [{ kind: "thinking", text: "后台过程不应原样展示" }],
+      payload: {},
+    };
+    const traces = [
+      {
+        ...base,
+        id: "art-trace-standalone",
+        kind: "trace_snapshot",
+        payload: tracePayload,
+        status: "read_only",
+        message_id: null,
+        adopted_at: null,
+        target_key: null,
+        target_version: null,
+      },
+      {
+        ...base,
+        id: "art-trace-message",
+        kind: "trace_snapshot",
+        payload: tracePayload,
+        status: "read_only",
+        message_id: "m-a0",
+        adopted_at: null,
+        target_key: null,
+        target_version: null,
+      },
+    ];
+    const mutated: AssistantSyncState = {
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "s-current": {
+          ...state.sessions["s-current"]!,
+          artifacts: [...state.sessions["s-current"]!.artifacts, ...traces],
+        },
+      },
+    };
+    const view = buildChatSessionView(mutated, "s-current", { projectId: "p1" });
+    const visibleKinds = findByCardCode(view, "artifact").map(
+      (entry) => (entry.card.data as { kind?: string }).kind,
+    );
+    expect(visibleKinds).not.toContain("trace_snapshot");
+    // 其它正常产物卡仍显示，不能被一起过滤。
+    expect(visibleKinds).toContain("draft");
+  });
+
   it("服务端 adopted/stale 原样投影（不做客户端推算）", () => {
     const state = snapshotState();
     const artifacts = state.sessions["s-current"]!.artifacts.map((artifact) =>
