@@ -2296,3 +2296,22 @@ describe("Aui2Dock v2 write.effect 刷新域 chapter/setting", () => {
     );
   });
 });
+
+describe("发送键方框停止（同 main）", () => {
+  it("run 中发送箭头变方框按钮（无独立停止钮），点方框调用按 runId 的 cancelRun", async () => {
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    await waitFor(() =>
+      expect(
+        document.querySelector("button.ant-sender-actions-btn-loading-button"),
+      ).not.toBeNull(),
+    );
+    expect(screen.queryByTestId("aui2-stop")).toBeNull();
+    const stopBtn = document.querySelector(
+      "button.ant-sender-actions-btn-loading-button",
+    ) as HTMLButtonElement;
+    fireEvent.click(stopBtn);
+    await waitFor(() =>
+      expect(syncRuntimeMock.cancelRun).toHaveBeenCalledWith("run-1"),
+    );
+  });
+});

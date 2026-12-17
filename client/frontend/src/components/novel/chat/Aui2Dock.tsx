@@ -2167,17 +2167,25 @@ export function Aui2Dock({
   const authMenuRef = useRef<HTMLDivElement | null>(null);
   // 弹层落点（portal 到 body：sender-content 有 overflow:hidden，内联绝对定位会被裁切）
   const [authMenuPos, setAuthMenuPos] = useState<{ left: number; bottom: number } | null>(null);
-  /** 停止当前 run（按 runId 的 cancel_run；发送/停止分离）。 */
+  /** 停止当前 run（按 runId 的 cancel_run；由发送键翻转出的方框触发）。 */
   const stopRun = useCallback(() => {
     const runId = syncView.run?.id ?? syncRuntime.thread?.activeRun?.id ?? null;
-    if (runId) void syncRuntime.cancelRun(runId).catch(() => {});
+    if (!runId) return;
+    // 取消回执一到就用服务端真相重取线程（已终态/取消收口中都立刻翻回发送
+    // 箭头，不靠等下一次事件轮询）；失败也刷新一次，避免本地旧 streaming。
+    void syncRuntime
+      .cancelRun(runId)
+      .catch(() => {})
+      .then(() => syncRuntime.refreshThread?.())
+      .catch(() => {});
   }, [syncRuntime, syncView.run?.id]);
-  // ChatAnywhere 的 loading 保持 false（发送键始终可用，run 中仍可入队）。
-  // 运行中在底栏既有控件排里出现明确「停止」按钮（主链路能力同 main）。
+  // 停止钮回 main：就在发送键里，run 中发送箭头翻成方框（ChatAnywhere 的
+  // loading 语义），点击方框走 onStop -> cancel_run 取消当前 run；收口翻回箭头。
+  // ref 未就绪（挂载竞速）按帧重试有上限。
   useEffect(() => {
     let raf = 0;
     let tries = 120;
-    const apply = (api: ChatAnywhereRef) => api.setLoading(false);
+    const apply = (api: ChatAnywhereRef) => api.setLoading(syncView.streaming);
     const kick = () => {
       const api = apiRef.current;
       if (api) apply(api);
@@ -2188,7 +2196,7 @@ export function Aui2Dock({
     };
     kick();
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [syncView.streaming]);
 
   // v2：服务端 durable/queue 已接受这条 requestId 后清掉本地 echo（3.6 之前只做
   // 最小回显；身份仍以服务端 messageId/queue id 为准，ChatAnywhere 里同 id 替换）。
@@ -3142,18 +3150,6 @@ export function Aui2Dock({
                     <span className="cd-think-dot" aria-hidden />
                     深度思考
                   </button>
-                  {syncView.streaming && (
-                    <button
-                      type="button"
-                      className="cd-auth-pill cd-stop-pill"
-                      data-testid="aui2-stop"
-                      aria-label="停止当前回复"
-                      title="停止当前回复（将取消当前 run）"
-                      onClick={() => stopRun()}
-                    >
-                      停止
-                    </button>
-                  )}
                   <div
                     className="cd-authwrap"
                     ref={authWrapRef}
