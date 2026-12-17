@@ -32,6 +32,7 @@ import type {
   ThreadFollowQuery,
   ThreadSnapshotQuery,
 } from "./assistantSyncTransport";
+import { createChatSessionViewSelector } from "./conversationAssembler";
 import type {
   BookOverviewResponse,
   BookScopeDataset,
@@ -1596,6 +1597,42 @@ describe("流式 transient 帧按动画帧合批", () => {
     expect(
       manager.getState().liveProcesses?.["s-current"]?.["run-1"]?.items[0]?.text,
     ).toBe("先想");
+    subscription.stop();
+  });
+});
+
+
+describe("提交回执 refreshThread messageMode=merge", () => {
+  it("只追加新消息并保留旧 durable message 对象引用（发送瞬间不整表重渲染）", async () => {
+    const transport = new FakeTransport();
+    const manager = newManager(transport);
+    const subscription = manager.subscribeThread("n1", "tab");
+    await waitUntil(() => expect(transport.followCalls.length).toBe(1));
+    const selector = createChatSessionViewSelector();
+    const options = { projectId: "n1" };
+    const before = selector.select(manager.getState(), "s-current", options);
+    expect(before.messages.length).toBeGreaterThan(0);
+
+    transport.snapshots.set("tab", [advancedSnapshot()]);
+    await manager.refreshThread("n1", "tab", { messageMode: "merge" });
+    const after = selector.select(manager.getState(), "s-current", options);
+    expect(after.messages.some((m) => m.id === "m-a2")).toBe(true);
+    for (const oldMessage of before.messages.filter((m) => m.meta.source === "durable")) {
+      const same = after.messages.find((m) => m.id === oldMessage.id);
+      expect(same, oldMessage.id).toBe(oldMessage);
+    }
+    subscription.stop();
+  });
+
+  it("不传 messageMode 的 refresh 仍走 replace（显式重载/缺口修复语义不变）", async () => {
+    const transport = new FakeTransport();
+    const manager = newManager(transport);
+    const subscription = manager.subscribeThread("n1", "tab");
+    await waitUntil(() => expect(transport.followCalls.length).toBe(1));
+    transport.snapshots.set("tab", [advancedSnapshot()]);
+    await manager.refreshThread("n1", "tab");
+    const session = manager.getState().sessions["s-current"]!;
+    expect(session.messages.map((m) => m.id)).toEqual(["m-u1", "m-a2"]);
     subscription.stop();
   });
 });

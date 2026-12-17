@@ -562,7 +562,7 @@ export class AssistantSyncManager {
   async refreshThread(
     novelId: string,
     threadKey: string,
-    options: { sessionId?: string | null } = {},
+    options: { sessionId?: string | null; messageMode?: "replace" | "merge" } = {},
   ): Promise<void> {
     this.assertAlive();
     const query = options.sessionId ? { session_id: options.sessionId } : undefined;
@@ -571,7 +571,11 @@ export class AssistantSyncManager {
       threadKey,
       query,
     );
-    this.dispatch({ type: "thread_snapshot", response });
+    this.dispatch({
+      type: "thread_snapshot",
+      response,
+      ...(options.messageMode ? { messageMode: options.messageMode } : {}),
+    });
     if (response.snapshot_required || !response.snapshot) {
       throw new SnapshotRequiredRetry();
     }

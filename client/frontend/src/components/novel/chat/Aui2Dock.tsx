@@ -3112,14 +3112,17 @@ export function Aui2Dock({
           const notice = submitNoticeFromReceipt(view);
           setSyncSubmitNotice(notice?.text ?? null);
           setSyncSubmitNoticeStatus(notice?.status ?? null);
-          setSyncEchoes((prev) => prev.filter((echo) => echo.requestId !== requestId));
           if (syncPendingSubmitRef.current?.requestId === requestId) {
             syncPendingSubmitRef.current = null;
           }
+          // 收据被接受后本地 echo 保留到权威快照/队列项出现；refresh 用 merge 模式，
+          // 不重建未变化的 durable message（仅补入新的 user message），避免发送瞬间
+          // 整份历史重渲染。快照失败时 echo 仍在，由 follow/重连补齐。
           try {
-            await syncRuntime.refreshThread();
+            await syncRuntime.refreshThread(undefined, { messageMode: "merge" });
+            setSyncEchoes((prev) => prev.filter((echo) => echo.requestId !== requestId));
           } catch {
-            /* 收据已接受；snapshot 失败由 follow/重连继续补齐 */
+            /* 收据已接受；snapshot 失败由 follow/重连继续补齐，echo 不消失 */
           }
         } else if ((receipt as { ok?: boolean })?.ok === true) {
           // 兼容仅返回 {ok:true} 的旧 mock / 无映射收据：保留本地 echo，

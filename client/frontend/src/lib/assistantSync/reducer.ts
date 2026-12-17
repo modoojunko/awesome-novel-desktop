@@ -703,6 +703,32 @@ function byQueuePosition(a: QueueItem, b: QueueItem): number {
   return a.position - b.position || a.id.localeCompare(b.id);
 }
 
+function sameSnapshotMessage(a: AgentMessage, b: AgentMessage): boolean {
+  if (a === b) return true;
+  let payloadA: string;
+  let payloadB: string;
+  try {
+    payloadA = JSON.stringify(a.payload ?? {});
+    payloadB = JSON.stringify(b.payload ?? {});
+  } catch {
+    return false;
+  }
+  return (
+    a.id === b.id &&
+    a.seq === b.seq &&
+    a.role === b.role &&
+    a.kind === b.kind &&
+    a.content === b.content &&
+    a.status === b.status &&
+    a.run_id === b.run_id &&
+    a.attempt_id === b.attempt_id &&
+    a.tool_call_id === b.tool_call_id &&
+    a.created_at === b.created_at &&
+    a.updated_at === b.updated_at &&
+    payloadA === payloadB
+  );
+}
+
 function byMessageSeq(a: AgentMessage, b: AgentMessage): number {
   return a.seq - b.seq || a.id.localeCompare(b.id);
 }
@@ -984,8 +1010,20 @@ function applyThreadSnapshot(
       for (const message of existing.messages) byId.set(message.id, message);
       for (const message of snapshot.messages) {
         const current = byId.get(message.id);
-        // 更早分页与当前页重叠时，以消息 seq 较大的那份内容为准。
-        if (!current || message.seq >= current.seq) byId.set(message.id, message);
+        if (!current) {
+          byId.set(message.id, message);
+          continue;
+        }
+        // 更早分页与当前页重叠时，以消息 seq 较大的那份内容为准；同 seq 且
+        // 内容等价时保留旧对象引用，merge 补一轮消息不能使整份历史换新对象。
+        if (message.seq > current.seq) {
+          byId.set(message.id, message);
+        } else if (
+          message.seq === current.seq &&
+          !sameSnapshotMessage(current, message)
+        ) {
+          byId.set(message.id, message);
+        }
       }
       messages = Array.from(byId.values()).sort(byMessageSeq);
     } else {

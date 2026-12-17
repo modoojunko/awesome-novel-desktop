@@ -65,8 +65,12 @@ export interface UseAssistantSyncRuntimeResult {
   refreshBook(): Promise<void>;
   /** 队列等通用命令入口（3.3）：command_id 由调用方/纯帮助函数稳定派生。 */
   postCommand(command: AssistantSyncCommandEnvelope): Promise<CommandReceipt | null>;
-  /** 主动刷新线程 snapshot + overview；sessionId 可覆盖当前渲染的 pinned 会话。 */
-  refreshThread(sessionId?: string | null): Promise<void>;
+  /** 主动刷新线程 snapshot + overview；sessionId 可覆盖当前渲染的 pinned 会话。
+   * messageMode=merge 仅补变化/新增消息，保留历史 message 引用（提交回执后快照用）。 */
+  refreshThread(
+    sessionId?: string | null,
+    options?: { messageMode?: "replace" | "merge" },
+  ): Promise<void>;
   /** 3.7：线程历史会话分页（manager 收到后写 store）。 */
   loadThreadHistory(limit?: number, offset?: number): Promise<ThreadHistoryResponse>;
   /** 当前线程 follow 连接态；reconnecting 时只显示重连中，不代表 run 终态。 */
@@ -183,12 +187,16 @@ export function useAssistantSyncRuntime(
   );
 
   const refreshThread = useCallback(
-    async (overrideSessionId?: string | null): Promise<void> => {
+    async (
+      overrideSessionId?: string | null,
+      options?: { messageMode?: "replace" | "merge" },
+    ): Promise<void> => {
       if (!runtime || !threadKey) return;
       const target =
         overrideSessionId !== undefined ? overrideSessionId : sessionId ?? undefined;
       await runtime.manager.refreshThread(novelId, threadKey, {
         sessionId: target ?? undefined,
+        ...(options?.messageMode ? { messageMode: options.messageMode } : {}),
       });
     },
     [runtime, novelId, threadKey, sessionId],
