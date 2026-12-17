@@ -351,7 +351,8 @@ export function artifactAnchorMessageId(
   artifact: AgentArtifact,
   messages: readonly AgentMessage[],
 ): string | null {
-  if (artifact.message_id) return loadedMessageId(messages, artifact.message_id);
+  const explicit = artifact.timeline_anchor?.message_id ?? artifact.message_id;
+  if (explicit) return loadedMessageId(messages, explicit);
   return legacyMessageForRunMoment(messages, artifact.run_id, artifact.created_at);
 }
 

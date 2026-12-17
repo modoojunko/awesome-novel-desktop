@@ -1236,8 +1236,10 @@ function buildViewWithCache(
   const approvalByMessage = new Map<string, AgentApproval[]>();
   const standaloneApprovals: AgentApproval[] = [];
   for (const approval of sortApprovals(approvalsRaw)) {
-    const target = approval.message_id
-      ? messageById.get(approval.message_id)?.id
+    const anchorMessageId =
+      approval.timeline_anchor?.message_id ?? approval.message_id;
+    const target = anchorMessageId
+      ? messageById.get(anchorMessageId)?.id
       : undefined;
     if (target) {
       const list = approvalByMessage.get(target) ?? [];
@@ -1251,8 +1253,10 @@ function buildViewWithCache(
   const interactionByMessage = new Map<string, AgentInteraction[]>();
   const standaloneInteractions: AgentInteraction[] = [];
   for (const interaction of sortInteractions(interactionsRaw)) {
-    const target = interaction.source_message_id
-      ? messageById.get(interaction.source_message_id)?.id
+    const anchorMessageId =
+      interaction.timeline_anchor?.message_id ?? interaction.source_message_id;
+    const target = anchorMessageId
+      ? messageById.get(anchorMessageId)?.id
       : undefined;
     if (target) {
       const list = interactionByMessage.get(target) ?? [];

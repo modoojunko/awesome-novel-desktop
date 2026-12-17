@@ -410,11 +410,21 @@ export interface AgentAttempt {
   [key: string]: unknown;
 }
 
+/** 服务端签发的快照/实体归属锚点（消息、产物、授权、交互、写入效果共用）。 */
+export interface WireTimelineAnchor {
+  run_id?: string | null;
+  message_id?: string | null;
+  step_id?: string | null;
+  tool_call_id?: string | null;
+  order_key?: string | null;
+}
+
 export interface AgentArtifact {
   id: string;
   session_id: string;
   run_id: string | null;
   message_id: string | null;
+  timeline_anchor?: WireTimelineAnchor | null;
   kind: string;
   payload: JsonValue;
   target_key: string | null;
@@ -463,6 +473,7 @@ export interface AgentApproval {
   thread_key: string | null;
   session_id: string;
   message_id: string | null;
+  timeline_anchor?: WireTimelineAnchor | null;
   run_id: string | null;
   tool_call_id: string | null;
   tool_name: string | null;
@@ -499,6 +510,7 @@ export interface AgentInteraction {
   payload: JsonValue | null;
   source_message_id: string | null;
   source_run_id: string | null;
+  timeline_anchor?: WireTimelineAnchor | null;
   consent_kind: string | null;
   consent_message_id: string | null;
   target_key: string | null;
