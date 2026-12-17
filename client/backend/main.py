@@ -553,14 +553,14 @@ async def lifespan(app: FastAPI):
     except Exception as _e:  # noqa: BLE001 — 索引重建失败不挡启动
         _log.warning("fts derived index startup failed: %s", _e)
 
+    _agent_stop = None
+    _agent_task = None
     # 生产/桌面应用默认启用；测试（conftest）置 0 以免共享测试库被 daemon 抢跑。
     if os.environ.get("AGENT_RUNTIME_BOOTSTRAP", "1") != "0":
         # ── v2 agent 启动清理 + 常驻 worker（c-agent-runtime-sqlite 2.1/2.3）──────
         # 必须成对且先清理后启动：上次进程遗留的 active run/审批/queued inbox 若不先
         # 收口，worker 会被线程唯一活跃 run/并发名额阻塞或分派旧状态。cleanup 全量、
         # 幂等；worker 是 daemon run_forever，由本 lifespan 显式拉起、关停时取消。
-        _agent_stop = None
-        _agent_task = None
         try:
             import asyncio as _asyncio
 
