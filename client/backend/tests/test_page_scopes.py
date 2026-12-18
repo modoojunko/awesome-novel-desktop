@@ -89,7 +89,8 @@ def test_discipline_per_thread(monkeypatch):
     set_disc = discipline_of_thread("set:intro")
     for kw in (
         "题材→简介→世界→角色→主线", "不要预读后面的项", "想写个什么故事",
-        "basis=title", "统一问题面板", "同一轮等作家回答", "answers",
+        "直接调 settings_genre_pick", "basis=description", "basis=title",
+        "统一问题面板", "同一轮等作家回答", "answers",
         "skipped=true", "draft_arc 的 material",
     ):
         assert kw in set_disc

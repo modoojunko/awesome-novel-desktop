@@ -1680,6 +1680,21 @@ function TraceToolCard({ data }: { data: TraceToolData }) {
   const { tool, label, note, args, ok, running, interrupted, apiCalls } = data;
   const failed = ok === false;
   const noteHead = toolNoteHead(tool, note ?? "");
+  // 所有长耗时工具共用：运行中卡从挂载起走真实已等秒数，不伪造步数/进度。
+  const [startedAt] = useState<number | null>(() => (running ? Date.now() : null));
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running || startedAt == null) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [running, startedAt]);
+  const elapsed =
+    running && startedAt != null
+      ? Math.max(0, Math.floor((now - startedAt) / 1000))
+      : null;
+  const runningSummary = `${label || "正在执行…"}${
+    elapsed != null ? ` · 已等 ${fmtElapsed(elapsed)}` : ""
+  }`;
   const icon = running ? (
     <SparkLoadingLine spin />
   ) : interrupted ? (
@@ -1690,7 +1705,7 @@ function TraceToolCard({ data }: { data: TraceToolData }) {
     <SparkTrueLine />
   );
   const summary = running
-    ? label || "正在执行…"
+    ? runningSummary
     : interrupted
       ? "被打断"
       : noteHead || (failed ? "没成功" : "已完成");

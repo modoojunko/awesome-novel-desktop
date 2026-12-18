@@ -40,28 +40,81 @@ async def test_pick_emits_catalog_card_without_writing():
     assert "按你的故事描述匹配" in res.summary
 
 
+def _ctx(waiter):
+    from assistant.tools import ToolContext
+
+    return ToolContext(
+        novel_id="n-1",
+        root_path="",
+        user_id="u-1",
+        runtime_ask_user_question=waiter,
+    )
+
+
 @pytest.mark.asyncio
-async def test_pick_interview_reads_prompt_pack(monkeypatch):
-    """访谈脚本优先读提示词包：包改文本不用发 C 端。"""
-    from assistant import prompt_text
+async def test_pick_missing_story_asks_shared_question_panel():
+    """缺故事时走共享问题面板：同一工具调用内等回答，不再返回聊天访谈稿。"""
+    from assistant.tools import ToolResult
 
-    monkeypatch.setattr(prompt_text, "text", lambda name, fallback="": "包里的题材访谈")
-    res = await _settings_genre_pick(None, theme="都市")
-    assert res.ok is True
-    assert res.card is None
-    assert res.summary == "包里的题材访谈"
+    asked = {}
 
+    async def waiter(payload):
+        asked["questions"] = payload["questions"]
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [
+                        {"question_id": "story", "selected": [], "custom": "夜班便利店遇到怪事"}
+                    ],
+                }
+            },
+        )
 
-@pytest.mark.asyncio
-async def test_pick_asks_for_story_before_choosing():
-    """没说故事就不出卡：先把「想写个什么故事」回给模型去问作家。"""
     res = await _settings_genre_pick(
-        None, theme="都市", sub_genre="都市职场", note="书名带夜班"
+        _ctx(waiter), theme="都市", sub_genre="都市职场", note="书名带夜班"
     )
     assert res.ok is True
     assert res.card is None
-    for kw in ("想写个什么故事", "主角是什么人", "什么脾气", "basis=title", "basis=author"):
-        assert kw in res.summary
+    questions = asked["questions"]
+    assert [q["id"] for q in questions] == ["story"]
+    assert "想写个什么故事" in questions[0]["question"]
+    assert [o["label"] for o in questions[0]["options"]] == ["都市异能", "西式奇幻", "现实职场"]
+    assert "夜班便利店遇到怪事" in res.summary
+    assert "settings_genre_pick" in res.summary
+    assert "basis='description'" in res.summary
+
+
+@pytest.mark.asyncio
+async def test_pick_skipped_story_uses_author_basis_without_plain_interview():
+    from assistant.tools import ToolResult
+
+    asked = {}
+
+    async def waiter(payload):
+        asked["questions"] = payload["questions"]
+        return ToolResult(
+            ok=True,
+            summary="用户跳过了这个问题。",
+            meta={"user_question": {"status": "skipped", "answers": []}},
+        )
+
+    res = await _settings_genre_pick(_ctx(waiter), theme="都市", basis="description")
+    assert res.ok is True
+    assert res.card is None
+    assert len(asked["questions"]) == 1
+    assert "basis='author'" in res.summary
+    assert "不要在普通聊天" in res.summary
+
+
+@pytest.mark.asyncio
+async def test_pick_missing_story_without_runtime_question_never_emits_text_interview():
+    res = await _settings_genre_pick(None, theme="都市")
+    assert res.ok is False
+    assert res.card is None
+    assert "当前运行不能向用户提问" in res.summary
 
 
 @pytest.mark.asyncio

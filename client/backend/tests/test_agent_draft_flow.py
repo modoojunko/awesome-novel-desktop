@@ -127,3 +127,121 @@ def test_adapter_registry_is_explicit_and_rejects_duplicates():
     assert get_draft_adapter("settings.intro").spec.id == "settings.intro"
     with pytest.raises(ValueError):
         register_draft(get_draft_adapter("settings.intro"))
+
+
+@pytest.mark.asyncio
+async def test_required_slots_retry_once_then_fail_instead_of_partial_generate():
+    required = DraftAdapter(
+        id="test.required.retry",
+        spec=DraftSpec(
+            id="test.required.retry",
+            slots=(
+                DraftSlot(id="identity", header="身份", question="什么身份？", required=True),
+                DraftSlot(id="function", header="剧情功能", question="负责什么？", required=True),
+            ),
+            skip_policy="require_answers",
+        ),
+        generate=_generate,
+    )
+    asked = []
+
+    async def first_only_identity(payload):
+        asked.append([q["id"] for q in payload["questions"]])
+        if len(asked) == 1:
+            return ToolResult(
+                ok=True,
+                summary="用户已回答：",
+                meta={
+                    "user_question": {
+                        "status": "answered",
+                        "answers": [
+                            {"question_id": "identity", "selected": [], "custom": "账房先生"}
+                        ],
+                    }
+                },
+            )
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [
+                        {"question_id": "function", "selected": [], "custom": "提供线索"}
+                    ],
+                }
+            },
+        )
+
+    result = await run_draft(Ctx(waiter=first_only_identity), required)
+    assert asked == [["identity", "function"], ["function"]]
+    assert result.ok is True
+    assert result.meta == {
+        "answers": {"identity": "账房先生", "function": "提供线索"},
+        "skipped": False,
+    }
+
+    async def skips_function(payload):
+        asked.append([q["id"] for q in payload["questions"]])
+        if len(asked) == 3:
+            return ToolResult(
+                ok=True,
+                summary="用户已回答：",
+                meta={
+                    "user_question": {
+                        "status": "answered",
+                        "answers": [
+                            {"question_id": "identity", "selected": [], "custom": "账房先生"}
+                        ],
+                    }
+                },
+            )
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={"user_question": {"status": "skipped", "answers": []}},
+        )
+
+    result = await run_draft(Ctx(waiter=skips_function), required)
+    assert result.ok is False
+    assert result.card is None
+    assert "剧情功能" in result.summary
+
+
+@pytest.mark.asyncio
+async def test_supplied_partial_answers_trigger_required_followup():
+    required = DraftAdapter(
+        id="test.required.partial",
+        spec=DraftSpec(
+            id="test.required.partial",
+            slots=(
+                DraftSlot(id="identity", question="什么身份？", required=True),
+                DraftSlot(id="name", question="名字？"),
+            ),
+            skip_policy="require_answers",
+        ),
+        generate=_generate,
+    )
+    asked = {}
+
+    async def waiter(payload):
+        asked["questions"] = payload["questions"]
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [
+                        {"question_id": "identity", "selected": [], "custom": "账房先生"}
+                    ],
+                }
+            },
+        )
+
+    result = await run_draft(Ctx(waiter=waiter), required, supplied={"name": "周伯"})
+    assert [q["id"] for q in asked["questions"]] == ["identity"]
+    assert result.meta == {
+        "answers": {"name": "周伯", "identity": "账房先生"},
+        "skipped": False,
+    }

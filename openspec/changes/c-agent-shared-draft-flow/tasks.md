@@ -25,8 +25,11 @@
 
 - [x] 3.1 **简介试点**：`settings.intro` DraftSpec（protagonist/taste/musts，均可跳过）+ Adapter 调 `intro_ai_action`；`_settings_intro` 缺回答不再返回 `_INTRO_INTERVIEW`，同一工具调用内经 `run_draft` 走共享提问与生成；tool description 与设定域 prompt 已改为统一问题面板。
 - [ ] 3.2 简介验收：全流程只有一个 run、无普通文本三问、问题 dock 被复用；回答提交后同一 run 产出 artifact；运行中工具卡持续可见并在步骤结束后 durable 文本不消失；跳过策略有测试（可跳过 → 用题材推导生成）。
-- [ ] 3.3 题材：`settings.genre`（`settings_genre_pick` 与 `genre_*` 四问）迁入 Adapter/Spec；删除 `tools_settings.py` 中“先别调工具、直接问作家”分支；保留 `basis` 跳过语义。
-- [ ] 3.4 世界观、角色、主线、文风、伏笔域的“先问/追问”分支迁入同一注册表；每域完成 Adapter 与 Spec 测试后才删旧分支；无页专属自由文本访谈。
+- [x] 3.3a 题材选择：`settings.genre` DraftSpec（单槽 `story`，三方向可点/自写）注册 Adapter；`settings_genre_pick` 缺故事且 `basis=description` 时经共享 Coordinator 用统一问题面板提问，跳过按 `basis=author` 处理；删除 `_GENRE_INTERVIEW` / `_genre_interview_text` 与页面专属访谈文案，`read_genre_catalog`/tool/scopes 提示改为直接调用共享面板；回归测试通过。
+- [ ] 3.3b 题材四问（`settings_genre_core_promise` / `forbidden_list` / `cost_ratio` / `battlefield`）：仍是页面专属直调生成核；补阶段进度与统一 DraftAdapter 契约。
+- [x] 3.4a 创建角色：`settings.character` DraftSpec（name/gender_age/identity/relation/function/personality，后三项必填）+ Adapter；`draft_character` 缺必填时经统一问题面板同 run 收集，必填漏填最多补问一次后失败不产不完整卡；已传齐字段仍直接出确认卡；新增契约测试。
+- [ ] 3.4b 世界观、主线、文风、伏笔等域的“先问/追问”分支迁入同一注册表；每域完成 Adapter 与 Spec 测试后才删旧分支；无页专属自由文本访谈。
+- [x] 3.4c `DraftCoordinator` 支持必填槽位（`required`）：缺项按共享面板补问一次、仍缺则返回可读失败不生成半成品；有测试覆盖部分已传 + 第一次只答部分 + 跳过必填。
 - [ ] 3.5 清理 `scopes.py` 中各页 prompt 的“直接问作家再调工具”段落，统一改为共享纪律（缺信息由共享 Coordinator 问，不在对话里直接追问）；回归 prompt 快照/边界测试。
 - [ ] 3.6 启动校验与旧别名：保证旧工具名/旧 answers 入参在灰度期可回退；迁移完成后删除旧内置访谈函数和死代码，grep 旧访谈文案零残留。
 

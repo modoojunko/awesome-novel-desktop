@@ -155,17 +155,26 @@ async def run_draft(
     """Run ``clarify → generate`` for one adapter.
 
     Returns the domain ToolResult unchanged.  ``supplied`` answers skip the
-    question phase (used by explicit retries / model-provided answers).  When
-    the shared question batch is answered inside the same run, its answers are
-    mapped back to slot ids and passed to ``adapter.generate``.
+    initial question batch (used by explicit retries / model-provided
+    answers); missing *required* slots still get a shared question batch.  If
+    the writer skips a required slot in the first batch, it is asked once more
+    before giving up instead of generating an incomplete artifact.
     """
     from assistant.tools import ToolResult
 
-    clean = _supplied_answers(adapter.spec, supplied)
-    if clean:
-        return await adapter.generate(ctx, clean, False)
-    if skipped:
+    spec = adapter.spec
+    clean = _supplied_answers(spec, supplied)
+    required = [slot for slot in spec.slots if slot.required]
+    if skipped and not clean:
+        if spec.skip_policy == "require_answers" or required:
+            return ToolResult(ok=False, summary="作家跳过了必填的信息，先不生成。")
         return await adapter.generate(ctx, {}, True)
+
+    def missing_slots() -> list[DraftSlot]:
+        return [slot for slot in required if not clean.get(slot.id)]
+
+    if not missing_slots() and clean:
+        return await adapter.generate(ctx, clean, False)
 
     waiter = getattr(ctx, "runtime_ask_user_question", None)
     if waiter is None:
@@ -174,40 +183,71 @@ async def run_draft(
             summary="当前运行不能向用户提问，先不生成；请在可交互的会话里重试。",
         )
 
-    try:
-        questions = question_service.normalize_questions(adapter.spec.to_questions())
-    except question_service.QuestionValidationError as exc:
-        return ToolResult(ok=False, summary=f"提问格式不对：{exc}")
+    async def ask(slots: list[DraftSlot]) -> tuple[dict[str, Any] | None, Any]:
+        try:
+            questions = question_service.normalize_questions(
+                [slot.to_question() for slot in slots]
+            )
+        except question_service.QuestionValidationError as exc:
+            return None, ToolResult(ok=False, summary=f"提问格式不对：{exc}")
+        try:
+            result = await waiter({"questions": questions})
+        except Exception:  # noqa: BLE001 - tool failures feed back to the model
+            import logging
 
-    try:
-        result = await waiter({"questions": questions})
-    except Exception:  # noqa: BLE001 - tool failures feed back to the model
-        import logging
+            logging.getLogger(__name__).exception("shared draft question failed")
+            return None, ToolResult(ok=False, summary="提问没有完成，先不生成。")
+        meta = getattr(result, "meta", None)
+        row = meta.get("user_question") if isinstance(meta, dict) else None
+        if not getattr(result, "ok", False) or not isinstance(row, dict):
+            if isinstance(row, dict) and row.get("status") == question_service.STATUS_CANCELLED:
+                return None, ToolResult(ok=False, summary="用户没有回答就停止了。")
+            return None, ToolResult(
+                ok=False,
+                summary=getattr(result, "summary", "") or "提问没有完成，先不生成。",
+            )
+        return row, None
 
-        logging.getLogger(__name__).exception("shared draft question failed")
-        return ToolResult(ok=False, summary="提问没有完成，先不生成。")
+    first_batch_done = False
+    if not clean:
+        row, failure = await ask(list(spec.slots))
+        first_batch_done = True
+        if failure is not None:
+            return failure
+        status = str(row.get("status") or "")
+        answers = _answers_from_question(spec, row.get("answers"))
+        if status == question_service.STATUS_SKIPPED:
+            if spec.skip_policy == "require_answers" or required:
+                return ToolResult(ok=False, summary="作家跳过了这些信息，先不生成。")
+            return await adapter.generate(ctx, {}, True)
+        if not answers:
+            if spec.skip_policy == "require_answers" or required:
+                return ToolResult(ok=False, summary="作家没有给出有效回答，先不生成。")
+            return await adapter.generate(ctx, {}, True)
+        clean.update(answers)
 
-    meta = getattr(result, "meta", None)
-    row = meta.get("user_question") if isinstance(meta, dict) else None
-    if not getattr(result, "ok", False) or not isinstance(row, dict):
-        if isinstance(row, dict) and row.get("status") == question_service.STATUS_CANCELLED:
-            return ToolResult(ok=False, summary="用户没有回答就停止了。")
-        return ToolResult(
-            ok=False,
-            summary=getattr(result, "summary", "") or "提问没有完成，先不生成。",
-        )
-
-    status = str(row.get("status") or "")
-    answers = _answers_from_question(adapter.spec, row.get("answers"))
-    if status == question_service.STATUS_SKIPPED:
-        if adapter.spec.skip_policy == "require_answers":
-            return ToolResult(ok=False, summary="作家跳过了这些信息，先不生成。")
-        return await adapter.generate(ctx, {}, True)
-    if not answers:
-        if adapter.spec.skip_policy == "require_answers":
-            return ToolResult(ok=False, summary="作家没有给出有效回答，先不生成。")
-        return await adapter.generate(ctx, {}, True)
-    return await adapter.generate(ctx, answers, False)
+    # Missing required fields get one retry after the first batch through the
+    # same shared dock; never silently turn a half-filled character into a
+    # confirmed draft.
+    retries_left = 1
+    missing = missing_slots()
+    while missing:
+        if first_batch_done:
+            if retries_left <= 0:
+                break
+            retries_left -= 1
+        row, failure = await ask(missing)
+        first_batch_done = True
+        if failure is not None:
+            return failure
+        answers = _answers_from_question(spec, row.get("answers"))
+        if answers:
+            clean.update(answers)
+        missing = missing_slots()
+    if missing:
+        labels = "、".join(slot.header or slot.id for slot in missing)
+        return ToolResult(ok=False, summary=f"还缺必填信息：{labels}，先不生成。")
+    return await adapter.generate(ctx, clean, False)
 
 
 __all__ = [
