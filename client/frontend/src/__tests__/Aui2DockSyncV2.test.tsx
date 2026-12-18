@@ -23,6 +23,7 @@ import type {
   ThreadHistoryResponse,
   ThreadSnapshotResponse,
   TransientFrame,
+  UserQuestion,
 } from "../lib/assistantSync/protocol";
 
 const syncRuntimeMock = vi.hoisted(() => ({
@@ -2482,5 +2483,86 @@ describe("AssistantPageBridge 是 Aui2Dock 的页面输入入口", () => {
     expect(payload.text).toBe("只由桥触发");
     expect(payload.snapshot.page).toBe("桥接页面");
     expect(payload.snapshot.unsaved).toEqual(["桥接未保存"]);
+  });
+});
+
+
+describe("ask_user_question：输入区上方的问答面板", () => {
+  it("pending 时显示面板，提交 question_answer；answered 事件到达后收起并回显回答卡", async () => {
+    const pending: UserQuestion = {
+      id: "q-1",
+      session_id: "s-current",
+      run_id: "run-1",
+      tool_call_id: "call-q",
+      message_id: "m-u1",
+      status: "pending",
+      revision: 1,
+      questions: [
+        {
+          id: "main",
+          header: "主要看什么",
+          question: "往哪个方向拉？",
+          multiple: false,
+          allow_custom: true,
+          options: [
+            { label: "算无遗策的掌控感", recommended: true },
+            { label: "有代价的算计", description: "赢也赢得疼。" },
+          ],
+        },
+      ],
+      answers: [],
+      created_at: "2026-12-18T09:00:00",
+      updated_at: "2026-12-18T09:00:00",
+      answered_at: null,
+      answered_by: null,
+    };
+    const store = seedStore((response) => {
+      response.snapshot!.questions = [pending];
+    });
+    render(
+      <Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />,
+    );
+    await waitFor(() => expect(screen.getByTestId("question-composer")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("question-option-main-有代价的算计"));
+    fireEvent.click(screen.getByTestId("question-next"));
+    await waitFor(() => expect(syncRuntimeMock.postCommand).toHaveBeenCalledTimes(1));
+    const command = syncRuntimeMock.postCommand.mock.calls[0]![0] as {
+      command_type: string;
+      command_id: string;
+      payload: { question_id: string; answers: unknown[]; skipped: boolean };
+    };
+    expect(command.command_type).toBe("question_answer");
+    expect(command.payload.question_id).toBe("q-1");
+    expect(command.payload.answers).toEqual([
+      { question_id: "main", selected: ["有代价的算计"] },
+    ]);
+    expect(command.payload.skipped).toBe(false);
+
+    const answered: UserQuestion = {
+      ...pending,
+      status: "answered",
+      revision: 2,
+      answers: [{ question_id: "main", selected: ["有代价的算计"] }],
+      answered_at: "2026-12-18T09:00:03",
+    };
+    const template = fixture.session_events[0]!;
+    act(() => {
+      store.dispatch({
+        type: "session_event",
+        event: {
+          ...template,
+          session_id: "s-current",
+          session_seq: 8,
+          run_id: "run-1",
+          type: "question.changed",
+          payload: answered,
+          created_at: "2026-12-18T09:00:03",
+        } as SessionEventEnvelope,
+      });
+    });
+    await waitFor(() => expect(screen.queryByTestId("question-composer")).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByTestId("question-answer-q-1")).toBeTruthy(),
+    );
   });
 });

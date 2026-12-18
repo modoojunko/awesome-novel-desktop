@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useNavigate } from "react-router-dom";
@@ -44,6 +45,7 @@ import { useEnsureModelsFresh } from "@/lib/modelCatalog";
 import { ModelPicker } from "@/components/novel/workbench/modals";
 import { getAssistantCapabilities } from "@/lib/chatApi";
 import { CardBody, _clip } from "./CardBody";
+import { QuestionComposer } from "./QuestionComposer";
 // 卡面事件翻译单一映射（c-agent-card-protocol-unify）：live/replay 共用 protocol，
 // 形状知识只活在该模块——组件内不再出现事件/落库形状判断
 import type { ArtifactCardData, GateCardData, PlanCardData } from "./protocol";
@@ -52,6 +54,7 @@ import { stripToolMarkup } from "@/lib/stripToolMarkup";
 import { useAssistantSyncRuntime } from "@/lib/assistantSync/useAssistantSyncRuntime";
 import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 import { pendingQueueItems } from "@/lib/assistantSync/assistantSyncQueue";
+import { selectActiveQuestion } from "@/lib/assistantSync/userQuestions";
 import { toast } from "@/lib/toast";
 import {
   useAssistantSyncControlView,
@@ -69,6 +72,7 @@ import type {
   ChatInteractionCardData,
   ChatPlanCardData,
   ChatPolicyGateCardData,
+  ChatQuestionAnswerCardData,
   ChatTerminalNoticeData,
   ChatWriteEffectCardData,
 } from "@/lib/assistantSync/conversationAssembler";
@@ -1979,6 +1983,45 @@ function QueuePendingCard({ data }: { data: {
   );
 }
 
+function QuestionAnswerCard({ data }: { data: ChatQuestionAnswerCardData }) {
+  const question = data.question;
+  const answerById = new Map(
+    (question.answers ?? []).map((answer) => [answer.question_id, answer]),
+  );
+  const rows = (question.questions ?? []).flatMap((item) => {
+    const answer = answerById.get(item.id);
+    if (!answer) return [];
+    const selected = answer.selected ?? [];
+    const custom = (answer.custom ?? "").trim();
+    if (!selected.length && !custom) return [];
+    const value = [
+      selected.length ? selected.join("、") : "",
+      custom ? (selected.length ? `其他：${custom}` : custom) : "",
+    ]
+      .filter(Boolean)
+      .join("；");
+    return [{ key: item.id, label: item.header || item.question, value }];
+  });
+  return (
+    <div
+      className="cd-question-answer"
+      data-testid={`question-answer-${question.id}`}
+    >
+      <div className="cd-question-answer-kicker">你的选择</div>
+      {rows.length ? (
+        rows.map((row) => (
+          <div className="cd-question-answer-row" key={row.key}>
+            <span className="cd-question-answer-q">{row.label}</span>
+            <span className="cd-question-answer-a">{row.value}</span>
+          </div>
+        ))
+      ) : (
+        <div className="cd-question-answer-a">已跳过这组问题</div>
+      )}
+    </div>
+  );
+}
+
 const CARD_REGISTRY = {
   queue_pending: QueuePendingCard,
   artifact: ArtifactCard,
@@ -1994,6 +2037,7 @@ const CARD_REGISTRY = {
   error: ErrorCard,
   sys_action: SysActionCard,
   plan: PlanCard,
+  question_answer: QuestionAnswerCard,
 };
 
 /** 产物卡数据形状见 protocol.ts（ArtifactCardData/cardTargetKey 已迁出） */
@@ -2225,6 +2269,7 @@ export function Aui2Dock({
     subscribeState: false,
   });
   const apiRef = useRef<ChatAnywhereRef | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
   const threadKeyRef = useRef(threadKey);
   threadKeyRef.current = threadKey;
   // c-agent-client-sync 3.2 v2 渲染桥：v2 默认开启时用 3.1 store/adapter 的
@@ -2257,6 +2302,14 @@ export function Aui2Dock({
     syncRuntime.store,
     syncSessionId,
   );
+  const activeQuestion = useAssistantSyncSelector(
+    syncRuntime.store,
+    (current) => selectActiveQuestion(current, syncSessionId),
+  );
+  const activeQuestionRef = useRef(activeQuestion);
+  activeQuestionRef.current = activeQuestion;
+  const [questionLayerBottom, setQuestionLayerBottom] = useState(146);
+  const [questionReserveHeight, setQuestionReserveHeight] = useState(0);
   const syncUiEffects = useAssistantSyncSelector(
     syncRuntime.store,
     (current) => current.uiEffects ?? EMPTY_UI_EFFECTS,
@@ -2276,6 +2329,75 @@ export function Aui2Dock({
         ? current.sessions[syncSessionId]?.messages
         : undefined) ?? EMPTY_SESSION_MESSAGES,
   );
+  // 问题面板贴在 ChatAnywhere 输入区正上方：测 sender wrapper 的顶边相对
+  // dock 底部的位置（输入区会随内容/文件变高）。找不到 wrapper 的测试环境用
+  // 默认 146px，仅影响视觉位置。
+  useLayoutEffect(() => {
+    if (!activeQuestion) {
+      setQuestionReserveHeight(0);
+      return;
+    }
+    const root = dockRef.current;
+    if (!root) return;
+    let raf = 0;
+    const sender = root.querySelector<HTMLElement>(
+      '[class*="chat-anywhere-sender-wrapper"]',
+    );
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const currentSender = root.querySelector<HTMLElement>(
+          '[class*="chat-anywhere-sender-wrapper"]',
+        );
+        if (!currentSender) return;
+        const rootRect = root.getBoundingClientRect();
+        const senderRect = currentSender.getBoundingClientRect();
+        if (!rootRect.height || !senderRect.height) return;
+        const bottom = Math.max(
+          8,
+          Math.round(rootRect.bottom - senderRect.top + 8),
+        );
+        setQuestionLayerBottom((previous) =>
+          previous === bottom ? previous : bottom,
+        );
+        const layer = root.querySelector<HTMLElement>(".cd-question-layer");
+        const layerHeight = layer?.getBoundingClientRect().height ?? 0;
+        const reserve = Math.max(0, Math.round(layerHeight + 10));
+        // 给 ChatAnywhere 消息列表保留底部空间：面板伸缩时最后一条消息和
+        // 过程卡不被盖住（是 overlay，但滚动容器底垫跟着面板高度走）。
+        root.style.setProperty("--cd-question-reserve", `${reserve}px`);
+        setQuestionReserveHeight((previous) =>
+          previous === reserve ? previous : reserve,
+        );
+      });
+    };
+    if (typeof ResizeObserver !== "undefined" && sender) {
+      const observer = new ResizeObserver(measure);
+      observer.observe(sender);
+      observer.observe(root);
+      const layer = root.querySelector<HTMLElement>(".cd-question-layer");
+      if (layer) observer.observe(layer);
+      measure();
+      window.addEventListener("resize", measure);
+      return () => {
+        cancelAnimationFrame(raf);
+        observer.disconnect();
+        window.removeEventListener("resize", measure);
+      };
+    }
+    measure();
+    window.addEventListener("resize", measure);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", measure);
+    };
+  }, [activeQuestion?.id, activeQuestion?.revision]);
+
+  useEffect(() => {
+    if (activeQuestion) return;
+    dockRef.current?.style.setProperty("--cd-question-reserve", "0px");
+  }, [activeQuestion]);
+
   // 4.4：页面卸载/刷新后仍可从回执撤销——本机缓存只保存 undoable effect 的
   // 身份/版本/before/after/receipt；服务端仍校验归属与当前版本，不授予授权。
   useEffect(() => {
@@ -3243,6 +3365,15 @@ export function Aui2Dock({
     async (data: { query: string }) => {
       const query = (data?.query ?? "").trim();
       if (!query) return;
+      if (activeQuestionRef.current) {
+        toast.info("请先回答上面的问题，或点「跳过本题」");
+        // ChatAnywhere 在 onSubmit 返回后会清空输入框；把用户刚才输入的字
+        // 放回去，避免“问题还没答完，我写的话没了”。
+        requestAnimationFrame(() => {
+          apiRef.current?.setInputContent?.(query);
+        });
+        return;
+      }
       await onSubmitSyncV2(query);
     },
     [onSubmitSyncV2],
@@ -3320,7 +3451,14 @@ export function Aui2Dock({
   }, [syncAuthError, syncAuthNotice]);
 
   return (
-    <div className="chatdock aui2" data-testid="aui2-dock" data-dialog-prose={dialogProseOn ? "on" : "off"}>
+    <div
+      ref={dockRef}
+      className="chatdock aui2"
+      data-testid="aui2-dock"
+      style={{ "--cd-question-reserve": `${questionReserveHeight}px` } as CSSProperties}
+      data-dialog-prose={dialogProseOn ? "on" : "off"}
+      data-question-active={activeQuestion ? "true" : undefined}
+    >
       <div className="chatdock-head">
         <span className="chatdock-avatar">助</span>
         <b>写作助手</b>
@@ -3511,6 +3649,22 @@ export function Aui2Dock({
           />
         </DockCtx.Provider>
       </ConfigProvider>
+      {activeQuestion && (
+        <div
+          className="cd-question-layer"
+          data-testid="question-layer"
+          style={{ bottom: questionLayerBottom }}
+        >
+          <QuestionComposer
+            key={activeQuestion.id}
+            question={activeQuestion}
+            postCommand={syncRuntime.postCommand}
+            onRefresh={() =>
+              syncRuntime.refreshThread(undefined, { messageMode: "merge" })
+            }
+          />
+        </div>
+      )}
       {authOpen &&
         authMenuPos &&
         createPortal(

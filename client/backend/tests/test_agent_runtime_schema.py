@@ -28,6 +28,7 @@ from models.agent_runtime import (
     AgentMaintenanceFence,
     AgentMessage,
     AgentMigrationPending,
+    AgentQuestion,
     AgentMigrationRecord,
     AgentRequest,
     AgentRun,
@@ -127,6 +128,11 @@ EXPECTED_COLUMNS = {
         "conversation_count", "memory_count", "decision_count", "profile_count",
         "unfinished_count", "unfinished_json", "error_message",
         "retry_of_record_id", "legacy_version", "target_version", "source_retained",
+    },
+    "agent_questions": {
+        "id", "user_id", "novel_id", "thread_key", "session_id", "run_id",
+        "tool_call_id", "message_id", "status", "revision", "questions_json",
+        "answers_json", "created_at", "updated_at", "answered_at", "answered_by",
     },
     "agent_interactions": {
         "id", "user_id", "novel_id", "session_id", "kind", "payload_json",

@@ -13,6 +13,7 @@ from models.agent_runtime import (
     AgentInteraction,
     AgentMaintenanceFence,
     AgentMessage,
+    AgentQuestion,
     AgentMigrationPending,
     AgentMigrationRecord,
     AgentRequest,

@@ -35,8 +35,10 @@ import {
   type PlanItem,
   type SessionCursor,
   type TerminalRunStatus,
+  type UserQuestion,
 } from "./protocol";
 import { interactionTexts } from "./assistantSyncInteraction";
+import { sessionQuestions } from "./userQuestions";
 import {
   artifactAnchorMessageId,
   buildProcessCards,
@@ -343,6 +345,11 @@ export interface ChatTerminalView {
   endedAt: string | null;
   inboxId: string | null;
   budget: JsonValue | null;
+}
+
+/** 已回答问题的回显卡：数据只来自 durable question，不本地推算。 */
+export interface ChatQuestionAnswerCardData {
+  question: UserQuestion;
 }
 
 export interface ChatSessionView {
@@ -1016,6 +1023,7 @@ interface ViewCache {
   transient: SessionTransientSlot;
   approvals: AgentApproval[];
   interactions: AgentInteraction[];
+  questions: UserQuestion[];
   echoes: AssistantLocalEcho[];
   /** thread 队列里已接受的 request_id 会让同 request 的本地 echo 退场；必须进 deps。 */
   queueRequestIds: string[];
@@ -1086,6 +1094,12 @@ function buildViewWithCache(
   const interactionsRaw = session
     ? selectSessionInteractions(state, session.id)
     : [];
+  const answeredQuestions = session
+    ? sessionQuestions(state, session.id).filter(
+        (question) =>
+          question.status === "answered" || question.status === "skipped",
+      )
+    : [];
   const echoes = filterEchoes(options.localEchoes, sessionId);
   const queueRequestIds = queueRequestIdsFor(state, session);
   const projectId = options.projectId;
@@ -1135,6 +1149,22 @@ function buildViewWithCache(
 
   const messageById = new Map<string, AgentMessage>();
   for (const m of session?.messages ?? []) messageById.set(m.id, m);
+
+  const answerQuestionsByMessage = new Map<string, UserQuestion[]>();
+  const standaloneAnsweredQuestions: UserQuestion[] = [];
+  for (const question of answeredQuestions) {
+    const anchor =
+      question.message_id && messageById.has(question.message_id)
+        ? question.message_id
+        : null;
+    if (anchor) {
+      const list = answerQuestionsByMessage.get(anchor) ?? [];
+      list.push(question);
+      answerQuestionsByMessage.set(anchor, list);
+    } else {
+      standaloneAnsweredQuestions.push(question);
+    }
+  }
 
   // 4.4：effect 以 receipt_message_id 回到对应 tool_result 回执；adopt_artifact
   // 等命令型 effect 没有回执消息：按 artifact/tool_call_id/run 时刻归位，
@@ -1319,6 +1349,37 @@ function buildViewWithCache(
 
   const built: ChatMessage[] = [];
 
+  const questionAnswerMessage = (question: UserQuestion): ChatMessage => {
+    const id = `adapter:question-answer:${question.id}`;
+    const inputs: unknown[] = [question, readOnly];
+    return take(id, inputs, () => ({
+      id,
+      role: "user",
+      content: "",
+      cards: [
+        {
+          id: `question-answer-${question.id}`,
+          code: "question_answer",
+          data: { question } satisfies ChatQuestionAnswerCardData,
+        },
+      ],
+      meta: {
+        source: "card",
+        seq: null,
+        kind: "question_answer",
+        status: question.status,
+        terminalStatus: null,
+        incomplete: false,
+        incompleteLabel: null,
+        streaming: false,
+        readOnly,
+        requestId: null,
+        runId: question.run_id,
+        attemptId: null,
+      },
+    } satisfies ChatMessage));
+  };
+
   for (const message of durableMessages) {
     const approvals = approvalByMessage.get(message.id) ?? [];
     const interactions = interactionByMessage.get(message.id) ?? [];
@@ -1475,6 +1536,13 @@ function buildViewWithCache(
       } satisfies ChatMessage;
     });
     built.push(chatMessage);
+    for (const question of answerQuestionsByMessage.get(message.id) ?? []) {
+      built.push(questionAnswerMessage(question));
+    }
+  }
+
+  for (const question of standaloneAnsweredQuestions) {
+    built.push(questionAnswerMessage(question));
   }
 
   // 未对上 durable message 的暂态叶子（attempt、offline overlay、durableText）
@@ -1962,6 +2030,7 @@ function buildViewWithCache(
       transient: slot,
       approvals: approvalsRaw,
       interactions: interactionsRaw,
+      questions: answeredQuestions,
       echoes,
       queueRequestIds,
       projectId,
@@ -2013,6 +2082,12 @@ export function createChatSessionViewSelector(): ChatSessionViewSelector {
       const slot = (sessionId && state.transient[sessionId]) || EMPTY_TRANSIENT;
       const approvals = session ? selectSessionApprovals(state, session.id) : [];
       const interactions = session ? selectSessionInteractions(state, session.id) : [];
+      const questions = session
+        ? sessionQuestions(state, session.id).filter(
+            (question) =>
+              question.status === "answered" || question.status === "skipped",
+          )
+        : [];
       const echoes = filterEchoes(options.localEchoes, sessionId);
       const queueRequestIds = queueRequestIdsFor(state, session);
       const same =
@@ -2022,6 +2097,7 @@ export function createChatSessionViewSelector(): ChatSessionViewSelector {
         cache.transient === slot &&
         sameRefList(cache.approvals, approvals) &&
         sameRefList(cache.interactions, interactions) &&
+        sameRefList(cache.questions, questions) &&
         sameEchoList(cache.echoes, echoes) &&
         sameRefList(cache.queueRequestIds, queueRequestIds) &&
         cache.projectId === options.projectId &&

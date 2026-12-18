@@ -52,6 +52,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_approval_service as approval_service
+from assistant import agent_question_service as question_service
 from assistant import agent_artifact_service as artifact_service
 from assistant import agent_fence_service as fence_service
 from assistant import agent_plan_snapshot as plan_snapshot_service
@@ -1523,6 +1524,7 @@ async def resume_waiting_run(
                 await approval_service.cancel_pending_for_run(
                     db, run.id, reason="maintenance_fence", now=ts
                 )
+                await question_service.cancel_pending_for_run(db, run.id, now=ts)
             except RunStatusConflictError:
                 pass
         return None
@@ -1819,6 +1821,7 @@ class AgentWorker:
         await approval_service.cancel_pending_for_run(
             db, run.id, reason=status_reason, now=now
         )
+        await question_service.cancel_pending_for_run(db, run.id, now=now)
 
     # ── 执行 ────────────────────────────────────────────────────────
 
@@ -2084,6 +2087,7 @@ class AgentWorker:
                     await approval_service.cancel_pending_for_run(
                         db, run.id, reason=status_reason, now=now
                     )
+                    await question_service.cancel_pending_for_run(db, run.id, now=now)
                 except RunStatusConflictError:
                     await db.rollback()
                     return (
@@ -2223,6 +2227,7 @@ class AgentWorker:
                 await approval_service.cancel_pending_for_run(
                     db, run.id, reason=target.outcome, now=now
                 )
+                await question_service.cancel_pending_for_run(db, run.id, now=now)
             except RunStatusConflictError:
                 await db.rollback()
                 return (

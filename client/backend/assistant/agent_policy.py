@@ -536,6 +536,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec("read_story_state", "read", None, "shared", "low", "never"),
     ToolSpec("read_progress", "read", None, "shared", "low", "never"),
     ToolSpec("read_write_prompt", "read", None, "shared", "low", "never"),
+    ToolSpec("ask_user_question", "read", None, "shared", "low", "never"),
     # 卷纲域
     ToolSpec("write_volume_fields", "write", "ai-plan", ("vol",), "high", "confirm", requires_execute=True),
     ToolSpec("draft_volume_plan", "generate", "ai-plan", ("vol",), "high", "never"),

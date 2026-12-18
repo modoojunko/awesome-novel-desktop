@@ -54,6 +54,7 @@ from assistant import agent_approval_service as approval_service
 from assistant import agent_book_cleanup_service as book_cleanup_service
 from assistant import agent_command_service as command_service
 from assistant import agent_interaction_service as interaction_service
+from assistant import agent_question_service as question_service
 from assistant import agent_queue_service as queue_service
 from assistant import agent_repository as repo
 from assistant import agent_sync_command_service as command_http_service
@@ -87,6 +88,11 @@ _EXCEPTION_CODES: dict[type[BaseException], str] = {
     approval_service.ApprovalServiceError: "approval_error",
     interaction_service.InteractionNotFoundError: "interaction_not_found",
     interaction_service.InteractionServiceError: "interaction_error",
+    question_service.QuestionNotFoundError: "question_not_found",
+    question_service.QuestionStateConflictError: "question_state_conflict",
+    question_service.QuestionRevisionConflictError: "question_revision_conflict",
+    question_service.QuestionValidationError: "invalid_question_payload",
+    question_service.QuestionServiceError: "question_error",
     book_cleanup_service.SessionClearNotFoundError: "session_not_found",
     book_cleanup_service.SessionClearError: "session_clear_error",
     book_cleanup_service.BookCleanupError: "book_cleanup_error",
@@ -215,11 +221,16 @@ def _error_code(exc: BaseException) -> str:
 
 
 def _error_status(exc: BaseException) -> int:
-    if isinstance(exc, command_service.CommandValidationError):
+    if isinstance(
+        exc,
+        (command_service.CommandValidationError, question_service.QuestionValidationError),
+    ):
         return 422
     if isinstance(exc, SQLAlchemyError):
         return 503
-    if isinstance(exc, repo.AgentNotFoundError):
+    if isinstance(
+        exc, (repo.AgentNotFoundError, question_service.QuestionNotFoundError)
+    ):
         return 404
     if isinstance(exc, ValueError):
         return 422
@@ -230,6 +241,7 @@ def _error_status(exc: BaseException) -> int:
             repo.AgentRepositoryError,
             approval_service.ApprovalServiceError,
             interaction_service.InteractionServiceError,
+            question_service.QuestionServiceError,
             book_cleanup_service.BookCleanupError,
             effect_service.WriteEffectError,
             queue_service.QueueServiceError,
@@ -321,6 +333,7 @@ async def post_command(
                 repo.AgentRepositoryError,
                 approval_service.ApprovalServiceError,
                 interaction_service.InteractionServiceError,
+                question_service.QuestionServiceError,
                 book_cleanup_service.BookCleanupError,
                 effect_service.WriteEffectError,
                 queue_service.QueueServiceError,

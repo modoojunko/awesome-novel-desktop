@@ -38,6 +38,7 @@ _SHARED_TOOLS = frozenset(
         "confirm_chapter", "unconfirm_chapter",
         "archive_chapter", "unarchive_chapter",
         "add_volume", "add_chapter",
+        "ask_user_question",
     }
 )
 

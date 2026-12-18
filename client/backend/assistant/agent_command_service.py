@@ -145,6 +145,7 @@ from assistant import agent_artifact_service as artifact_service
 from assistant import agent_book_cleanup_service as book_cleanup_service
 from assistant import agent_compaction_service as compaction_service
 from assistant import agent_interaction_service as interaction_service
+from assistant import agent_question_service as question_service
 from assistant import agent_queue_service as queue_service
 from assistant import agent_repository as repo
 from assistant import agent_scope_service as scope_service
@@ -188,6 +189,7 @@ COMMAND_INTERACTION_EDIT = interaction_service.COMMAND_INTERACTION_EDIT
 COMMAND_INTERACTION_APPROVE = interaction_service.COMMAND_INTERACTION_APPROVE
 COMMAND_INTERACTION_DENY = interaction_service.COMMAND_INTERACTION_DENY
 COMMAND_INTERACTION_WITHDRAW = interaction_service.COMMAND_INTERACTION_WITHDRAW
+COMMAND_QUESTION_ANSWER = question_service.COMMAND_QUESTION_ANSWER
 COMMAND_ACCOUNT_LOGOUT = "account.logout"
 COMMAND_ACCOUNT_SWITCH = "account.switch"
 COMMAND_ACCOUNT_CLEANUP = "account.cleanup"
@@ -809,6 +811,48 @@ def _norm_empty(payload: Any, command_id: str) -> dict[str, Any]:
     return {}
 
 
+def _norm_question_answer(payload: Any, command_id: str) -> dict[str, Any]:
+    obj = _as_object(payload)
+    _only(obj, ("question_id", "revision", "answers", "skipped"), COMMAND_QUESTION_ANSWER)
+    question_id = _id_field(obj, "question_id", max_len=64)
+    revision = obj.get("revision")
+    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+        raise CommandValidationError("question_answer.revision 必须是非负整数")
+    answers = obj.get("answers", [])
+    if not isinstance(answers, list):
+        raise CommandValidationError("question_answer.answers 必须是数组")
+    clean_answers: list[dict[str, Any]] = []
+    for answer in answers:
+        if not isinstance(answer, Mapping):
+            raise CommandValidationError("question_answer.answers 的项目必须是对象")
+        _only(answer, ("question_id", "selected", "custom"), COMMAND_QUESTION_ANSWER)
+        qid = answer.get("question_id")
+        if not isinstance(qid, str) or not qid or len(qid) > 64:
+            raise CommandValidationError("answer.question_id 必须是 1..64 字符")
+        selected = answer.get("selected", [])
+        if not isinstance(selected, list) or any(
+            not isinstance(item, str) or not item for item in selected
+        ):
+            raise CommandValidationError("answer.selected 必须是字符串数组")
+        cleaned: dict[str, Any] = {"question_id": qid, "selected": list(selected)}
+        custom = answer.get("custom")
+        if custom is not None:
+            if not isinstance(custom, str) or len(custom) > 10000:
+                raise CommandValidationError("answer.custom 必须不超过 10000 字符")
+            if custom.strip():
+                cleaned["custom"] = custom.strip()
+        clean_answers.append(cleaned)
+    skipped = obj.get("skipped") is True
+    if skipped and clean_answers:
+        raise CommandValidationError("skipped=true 时不能同时带 answers")
+    return {
+        "question_id": question_id,
+        "revision": revision,
+        "answers": clean_answers,
+        "skipped": skipped,
+    }
+
+
 # ── 作用域解析（读取目标记录并校验归属；不写任何行）─────────────────────
 
 
@@ -844,6 +888,23 @@ async def _resolve_approval(
     if row is None:
         raise approval_service.ApprovalNotFoundError(
             f"审批不存在或不属于该用户: {args['approval_id']}"
+        )
+    return {
+        "novel_id": row.novel_id,
+        "thread_key": row.thread_key,
+        "session_id": row.session_id,
+    }
+
+
+async def _resolve_question(
+    db: AsyncSession, args: Mapping[str, Any], user_id: str
+) -> dict[str, Any]:
+    row = await question_service.get_question(
+        db, args["question_id"], user_id=user_id
+    )
+    if row is None:
+        raise question_service.QuestionNotFoundError(
+            f"问题不存在或不属于该用户: {args['question_id']}"
         )
     return {
         "novel_id": row.novel_id,
@@ -1651,6 +1712,28 @@ async def _handle_interaction(ctx: CommandContext) -> dict[str, Any]:
         document["memory_id"] = memory_row.id
         document["memory_kind"] = memory_row.kind
     return document
+
+
+async def _handle_question_answer(ctx: CommandContext) -> dict[str, Any]:
+    args = ctx.args
+    result = await question_service.answer_question(
+        ctx.db,
+        args["question_id"],
+        user_id=ctx.user_id,
+        expected_revision=args["revision"],
+        answers=args["answers"],
+        skipped=bool(args.get("skipped")),
+        now=ctx.now,
+    )
+    # 同一进程内 executor 正在等待：事务提交前的唤醒可能读回 pending，
+    # waiter 的 0.1s 轮询仍会收口；先 notify 可在提交快速完成时直接唤醒。
+    try:
+        from assistant.agent_approval_hub import get_approval_hub
+
+        get_approval_hub().notify(str(args["question_id"]))
+    except Exception:  # noqa: BLE001 - waiter 轮询兜底
+        pass
+    return result
 
 
 # ── handler：账号生命周期 ───────────────────────────────────────────
@@ -2602,6 +2685,17 @@ def _register_builtin_commands() -> None:
                 description=_INTERACTION_DESCRIPTIONS[command_type],
             )
         )
+    builtins.extend(
+        [
+            CommandSpec(
+                command_type=COMMAND_QUESTION_ANSWER,
+                handler=_handle_question_answer,
+                normalize=_norm_question_answer,
+                resolve_scope=_resolve_question,
+                description="回答 pending 用户问题（按 revision 幂等保护，答案回给等待中的工具）",
+            )
+        ]
+    )
     for spec in builtins:
         _COMMANDS[spec.command_type] = spec
 

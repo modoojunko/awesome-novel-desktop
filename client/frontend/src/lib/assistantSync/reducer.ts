@@ -89,6 +89,7 @@ import type {
   ThreadSnapshot,
   ThreadSnapshotResponse,
   TransientFrame,
+  UserQuestion,
   AccountStateChangedPayload,
   ProfilePausedChangedPayload,
   WriteEffectEventPayload,
@@ -380,6 +381,8 @@ export interface AssistantSyncState {
   approvals: Record<string, AgentApproval>;
   /** 归一化：session_interactions 与 pending_interactions 写同一张表。 */
   interactions: Record<string, AgentInteraction>;
+  /** ask_user_question 批次：id → durable 问题（pending 显示在输入区上方）。 */
+  questions: Record<string, UserQuestion>;
   required: RequiredSyncAction | null;
   /** 暂态单独槽位：key=session_id → `${runId}:${attemptId ?? ""}` → overlay。 */
   transient: Record<string, SessionTransientSlot>;
@@ -538,6 +541,7 @@ export function createEmptySyncState(): AssistantSyncState {
     sessions: {},
     approvals: {},
     interactions: {},
+    questions: {},
     required: null,
     transient: {},
     liveProcesses: {},
@@ -987,7 +991,33 @@ function applyThreadSnapshot(
       is_pending: interaction.status === "pending",
     };
   }
-  state = { ...state, approvals, interactions };
+  // questions：并入 snapshot 的问题；同会话里已不在 snapshot 的 pending 视为
+  // 已被服务端收口（取消/清空），避免重连后幽灵面板挡住输入。
+  const incomingQuestions = snapshot.questions ?? [];
+  const incomingQuestionIds = new Set(incomingQuestions.map((q) => q.id));
+  const questions: Record<string, UserQuestion> = { ...(state.questions ?? {}) };
+  if (snapshot.session) {
+    for (const [id, item] of Object.entries(questions)) {
+      if (
+        item.session_id === snapshot.session.id &&
+        item.status === "pending" &&
+        !incomingQuestionIds.has(id)
+      ) {
+        delete questions[id];
+      }
+    }
+  }
+  for (const question of incomingQuestions) {
+    const existing = questions[question.id];
+    if (
+      !existing ||
+      existing.revision !== question.revision ||
+      existing.status !== question.status
+    ) {
+      questions[question.id] = question;
+    }
+  }
+  state = { ...state, approvals, interactions, questions };
 
   // session（canonical 数据 + 游标）
   if (snapshot.session) {
@@ -1896,6 +1926,23 @@ function applySessionEventPayload(
         payload as InteractionChangedPayload,
         { scopeType: undefined, scopeId: undefined, sessionId: session.id },
       );
+    }
+
+    case "question.changed": {
+      const question = payload as UserQuestion;
+      if (
+        !question ||
+        typeof question.id !== "string" ||
+        question.session_id !== session.id
+      ) {
+        return prev;
+      }
+      const existing = prev.questions[question.id];
+      if (existing && existing.revision > question.revision) return prev;
+      return {
+        ...prev,
+        questions: { ...prev.questions, [question.id]: question },
+      };
     }
 
     default:

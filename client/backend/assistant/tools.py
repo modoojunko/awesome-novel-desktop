@@ -89,6 +89,8 @@ class ToolContext:
     # 记忆写入用它验证“记住/记下”证据，不能由模型工具参数伪造。
     runtime_user_message_id: str = ""
     runtime_write_transaction: Callable[..., Awaitable[Any]] | None = None
+    # ask_user_question 在 runtime 内的等待入口（executor 注入；离线为空）。
+    runtime_ask_user_question: Callable[..., Awaitable[Any]] | None = None
 
 
 @dataclass
@@ -2423,6 +2425,9 @@ from assistant.tools_plan import PLAN_TOOLS  # noqa: E402
 
 TOOL_REGISTRY: tuple[Tool, ...] = TOOL_REGISTRY + PLAN_TOOLS
 
+from assistant.tools_questions import ASK_USER_QUESTION_TOOL  # noqa: E402
+
+TOOL_REGISTRY: tuple[Tool, ...] = TOOL_REGISTRY + (ASK_USER_QUESTION_TOOL,)
 
 
 _KIND_LABEL = {"read": "读", "card": "产卡·不写书", "write": "写·授权"}
@@ -2439,6 +2444,10 @@ _BOUNDARY_LINES = (
     (
         "产卡类工具只出草稿，不写书：不得说「已落库／已保存／我写完了」；"
         "写入走对应面板或授权卡。"
+    ),
+    (
+        "需要作家本人选方向/偏好/取舍时用 ask_user_question 把选项收成一个会等待的问题；"
+        "不要把同一个决策拆成多张产物卡。能自己查到的资料不要问。"
     ),
 )
 

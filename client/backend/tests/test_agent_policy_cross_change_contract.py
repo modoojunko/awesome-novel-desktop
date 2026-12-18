@@ -75,7 +75,9 @@ def test_snapshot_approval_projection_matches_frontend_sync_fixture():
         projected = snapshot._approval_to_dict(
             _approval_from_fixture(item), actionable=item["actionable"]
         )
-        assert set(projected) == set(item), item["id"]
+        # timeline_anchor is an additive server projection field (timeline work);
+        # the shared fixture predates it and only asserts the older common shape.
+        assert set(projected) == set(item) | {"timeline_anchor"}, item["id"]
         for field in (
             "status",
             "is_pending",

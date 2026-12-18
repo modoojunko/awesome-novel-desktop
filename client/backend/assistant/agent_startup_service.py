@@ -33,6 +33,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_approval_service as approval_service
+from assistant import agent_question_service as question_service
 from assistant import agent_queue_service as queue_service
 from assistant import agent_repository as repo
 from assistant.agent_queue_service import QueueHoldResult
@@ -134,6 +135,8 @@ async def startup_cleanup(
     hold = await queue_service.hold_queues_for_restart(
         db, user_id=user_id, limits=limits, now=ts
     )
+    for run_id in hold.cancelled_run_ids:
+        await question_service.cancel_pending_for_run(db, run_id, now=ts)
     approval_ids: list[str] = list(hold.cancelled_approval_ids)
     # 覆盖未绑定活跃 run 的 pending approval（close_active_runs 只处理其 run 的）。
     expired = await approval_service.expire_pending_for_restart(

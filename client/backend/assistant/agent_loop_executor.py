@@ -121,6 +121,8 @@ from assistant.agent_context_service import (
     tool_manifest_hash,
 )
 from assistant.agent_fence_service import WorkerCommitRejectedError
+from assistant import agent_question_service as question_service
+from assistant import agent_approval_hub
 from assistant.agent_plan_snapshot import finalize_plan_for_terminal
 from assistant.agent_policy import (
     DEFAULT_POLICY_ENGINE,
@@ -152,6 +154,7 @@ from assistant.tool_contracts import format_arg_error, validate_args
 from assistant.tools import (  # noqa: F401 - 兼容旧测试 monkeypatch
     PreviewRejected,
     ToolContext,
+    ToolResult,
     get_tool,
 )
 from models.agent_runtime import AgentInbox, AgentMessage, AgentSession
@@ -1633,6 +1636,74 @@ class _RunLoopExecution:
         tool_ctx.runtime_receipt_message_id = (
             str(uuid.uuid4()) if runtime_effect else ""
         )
+        tool_ctx.runtime_ask_user_question = (
+            self._ask_user_question
+            if tool == "ask_user_question" and bool(call_id)
+            else None
+        )
+
+    async def _ask_user_question(
+        self, args: Mapping[str, Any]
+    ) -> ToolResult:
+        """创建 durable question 并阻塞到回答/跳过/取消；答案作为工具结果返回。"""
+        if self._prepared is None:
+            return ToolResult(ok=False, summary="当前运行不能向用户提问。")
+        tool_ctx = self._prepared.tool_ctx
+        call_id = str(tool_ctx.runtime_tool_call_id or "")
+        message_id = self._tool_call_message_ids.get(call_id)
+        if not call_id or not message_id:
+            return ToolResult(ok=False, summary="当前工具调用缺少问题落点，先不提问。")
+        try:
+            async with self.ctx.worker.session_factory() as db:
+                question = await question_service.create_question(
+                    db,
+                    user_id=self.ctx.user_id,
+                    novel_id=self.ctx.novel_id,
+                    thread_key=self.ctx.thread_key,
+                    session_id=self.ctx.session_id,
+                    run_id=self.ctx.run_id,
+                    tool_call_id=call_id,
+                    message_id=message_id,
+                    questions=args.get("questions"),
+                    now=self.ctx.worker._now(),
+                )
+                question_id = question.id
+                await db.commit()
+        except question_service.QuestionValidationError as exc:
+            return ToolResult(ok=False, summary=f"提问格式不对：{exc}")
+        except Exception:  # noqa: BLE001 - 工具错误回喂模型，不让整轮崩
+            logger.exception("ask_user_question create failed")
+            return ToolResult(ok=False, summary="现在无法创建问题，先不要提问，继续当前任务。")
+
+        hub = agent_approval_hub.get_approval_hub()
+        event = hub.register(question_id)
+        try:
+            while True:
+                event.clear()
+                async with self.ctx.worker.session_factory() as db:
+                    row = await question_service.get_question(db, question_id)
+                    if row is None:
+                        return ToolResult(ok=False, summary="问题记录已不存在。")
+                    if row.status != question_service.STATUS_PENDING:
+                        return ToolResult(
+                            ok=row.status != question_service.STATUS_CANCELLED,
+                            summary=question_service.format_answer_for_model(row),
+                        )
+                if self.ctx.cancel_event.is_set():
+                    async with self.ctx.worker.session_factory() as db:
+                        await question_service.cancel_pending_for_run(
+                            db,
+                            self.ctx.run_id,
+                            now=self.ctx.worker._now(),
+                        )
+                        await db.commit()
+                    return ToolResult(ok=False, summary="用户没有回答就停止了。")
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=0.1)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            hub.unregister(question_id, event)
 
     def _clear_tool_runtime_context(self) -> None:
         if self._prepared is None:
@@ -1643,6 +1714,7 @@ class _RunLoopExecution:
         tool_ctx.runtime_step_id = ""
         tool_ctx.runtime_attempt_id = None
         tool_ctx.runtime_receipt_message_id = ""
+        tool_ctx.runtime_ask_user_question = None
 
     # ── attempt / message 写入 ──────────────────────────────────────
 

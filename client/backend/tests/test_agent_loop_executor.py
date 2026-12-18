@@ -44,6 +44,7 @@ from models.agent_runtime import (
     AgentEvent,
     AgentInbox,
     AgentMessage,
+    AgentQuestion,
     AgentRun,
 )
 from models.project import Novel
@@ -2449,4 +2450,133 @@ def test_transcript_builder_drops_orphan_tool_calls_and_supports_text():
     assert any(
         m.get("role") == "user" and m.get("content") == "[tool result] 读到的结果"
         for m in text
+    )
+
+
+# ── ask_user_question：阻塞等待答案，命令回答后作为工具结果继续 ─────────
+
+
+async def _ask_user_question_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    _set_permission(
+        monkeypatch,
+        tier="max",
+        features={"assistant-execute", "ai-plan"},
+    )
+    questions = [
+        {
+            "id": "main",
+            "header": "主要看什么",
+            "question": "往哪个方向拉？",
+            "options": [
+                {"label": "算无遗策的掌控感", "recommended": True},
+                {"label": "有代价的算计"},
+            ],
+        }
+    ]
+    client = _NativeClient(
+        [
+            (
+                "先让作家选个方向。",
+                [_tc("call-q", "ask_user_question", {"questions": questions})],
+            ),
+            ("好，就按「有代价的算计」来。", []),
+        ]
+    )
+    _patch_client(monkeypatch, client)
+    await _submit(
+        factory,
+        "帮我选主要看什么",
+        command_id="q-submit-1",
+        thread="set:genre",
+        snapshot={"page": "settings"},
+    )
+    w = _worker(factory, AgentLoopExecutor(), heartbeat_interval=0.05, lease_ttl=8)
+    runner = asyncio.create_task(w.run_until_idle())
+
+    row = None
+    for _ in range(200):
+        async with factory() as db:
+            row = await db.scalar(select(AgentQuestion))
+        if row is not None:
+            break
+        await asyncio.sleep(0.02)
+    if row is None:
+        async with factory() as db:
+            _runs = list((await db.scalars(select(AgentRun))).all())
+            _msgs = list((await db.scalars(select(AgentMessage))).all())
+            _evs = list((await db.scalars(select(AgentEvent).order_by(AgentEvent.session_seq))).all())
+        raise AssertionError(
+            "no question; runner_done=" + str(runner.done()) + " runs="
+            + str([(r.status, r.status_reason, r.error) for r in _runs])
+            + " msgs=" + str([(m.role, m.kind, m.content[:120]) for m in _msgs])
+            + " events=" + str([(e.type, e.payload_json[:120]) for e in _evs])
+        )
+    assert row.status == "pending"
+    assert row.message_id is not None
+    # 等待期间 run 仍在执行，工具确实被挂起，没有提前产出最终回答。
+    async with factory() as db:
+        before = await db.scalars(select(AgentMessage).order_by(AgentMessage.seq))
+        assert [m.kind for m in before.all()][-1] == "tool_call"
+    assert not runner.done()
+
+    async with factory() as db:
+        receipt = await cmd.dispatch_command(
+            db,
+            command_id="q-answer-1",
+            user_id="u1",
+            command_type="question_answer",
+            payload={
+                "question_id": row.id,
+                "revision": 1,
+                "answers": [
+                    {"question_id": "main", "selected": ["有代价的算计"]}
+                ],
+                "skipped": False,
+            },
+            now=_t(20),
+        )
+        await db.commit()
+        assert receipt.result["outcome"] == "answered"
+
+    records = await asyncio.wait_for(runner, timeout=10)
+    assert [r.status for r in records] == ["completed"]
+    async with factory() as db:
+        messages = list(
+            (
+                await db.scalars(
+                    select(AgentMessage).order_by(AgentMessage.seq, AgentMessage.id)
+                )
+            ).all()
+        )
+        question = await db.get(AgentQuestion, row.id)
+    assert question is not None and question.status == "answered"
+    tool_rows = [m for m in messages if m.role == "tool"]
+    assert len(tool_rows) == 1
+    assert "用户已回答" in tool_rows[0].content
+    assert "有代价的算计" in tool_rows[0].content
+    assert messages[-1].role == "assistant"
+    assert "有代价的算计" in messages[-1].content
+    async with factory() as db:
+        events = list(
+            (
+                await db.scalars(
+                    select(AgentEvent)
+                    .where(AgentEvent.type == "question.changed")
+                    .order_by(AgentEvent.session_seq)
+                )
+            ).all()
+        )
+    assert [json.loads(e.payload_json)["status"] for e in events] == [
+        "pending",
+        "answered",
+    ]
+
+
+def test_ask_user_question_blocks_tool_until_answered_then_continues(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _ask_user_question_scenario(factory, tmp_path, monkeypatch),
     )

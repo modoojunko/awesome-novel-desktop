@@ -526,6 +526,48 @@ export interface AgentInteraction {
   [key: string]: unknown;
 }
 
+export type UserQuestionStatus = "pending" | "answered" | "skipped" | "cancelled";
+
+export interface UserQuestionOption {
+  label: string;
+  description?: string | null;
+  recommended?: boolean;
+}
+
+export interface UserQuestionItem {
+  id: string;
+  header?: string | null;
+  question: string;
+  detail?: string | null;
+  multiple?: boolean;
+  allow_custom?: boolean;
+  options?: UserQuestionOption[];
+}
+
+export interface UserQuestionAnswer {
+  question_id: string;
+  selected: string[];
+  custom?: string;
+}
+
+/** ask_user_question 的一批 durable 问题；答案经 question_answer 命令写入。 */
+export interface UserQuestion {
+  id: string;
+  session_id: string;
+  run_id: string;
+  tool_call_id: string;
+  message_id: string | null;
+  status: UserQuestionStatus;
+  revision: number;
+  questions: UserQuestionItem[];
+  answers: UserQuestionAnswer[];
+  created_at: string | null;
+  updated_at: string | null;
+  answered_at: string | null;
+  answered_by: string | null;
+  [key: string]: unknown;
+}
+
 // ── 队列 / grants / context / 账号 / 维护 fence ────────────────────────
 
 export interface QueueCounts {
@@ -759,6 +801,7 @@ export interface ThreadSnapshot {
   session_interactions: AgentInteraction[];
   pending_interactions: AgentInteraction[];
   interactions_page: PageMeta;
+  questions?: UserQuestion[];
   grants: BookGrants;
   account_state: AccountState | null;
   profile_paused: boolean;
@@ -1071,6 +1114,7 @@ export type CommandType =
   | "interaction_approve"
   | "interaction_deny"
   | "interaction_withdraw"
+  | "question_answer"
   | "account.logout"
   | "account.switch"
   | (string & {});

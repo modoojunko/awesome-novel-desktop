@@ -59,6 +59,7 @@ from models.agent_runtime import (
     AgentInteraction,
     AgentMaintenanceFence,
     AgentMessage,
+    AgentQuestion,
     AgentMigrationPending,
     AgentMigrationRecord,
     AgentRequest,
@@ -2298,6 +2299,7 @@ _SESSION_SCOPED_MODELS: tuple[tuple[str, Any], ...] = (
     ("agent_context_sources", AgentContextSource),
     ("agent_compactions", AgentCompaction),
     ("agent_artifacts", AgentArtifact),
+    ("agent_questions", AgentQuestion),
 )
 
 

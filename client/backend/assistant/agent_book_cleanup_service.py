@@ -59,6 +59,7 @@ from models.agent_runtime import (
     AgentInteraction,
     AgentMaintenanceFence,
     AgentMessage,
+    AgentQuestion,
     AgentMigrationPending,
     AgentRequest,
     AgentRun,
@@ -89,6 +90,7 @@ BOOK_CLEANUP_TABLES: tuple[str, ...] = (
     "agent_artifacts",
     "agent_approvals",
     "agent_interactions",
+    "agent_questions",
     "agent_messages",
     "agent_inbox",
     "agent_commands",
@@ -135,6 +137,7 @@ SESSION_CLEAR_TABLES: tuple[str, ...] = (
     "agent_artifacts",
     "agent_approvals",
     "agent_interactions",
+    "agent_questions",
     "agent_inbox",
     "agent_commands",
     "agent_runs",
@@ -424,6 +427,16 @@ def _book_cleanup_ops(
                 or_(
                     AgentInteraction.novel_id == nid,
                     AgentInteraction.session_id.in_(sessions),
+                ),
+            ),
+        ),
+        (
+            "agent_questions",
+            AgentQuestion,
+            (
+                or_(
+                    AgentQuestion.novel_id == nid,
+                    AgentQuestion.session_id.in_(sessions),
                 ),
             ),
         ),

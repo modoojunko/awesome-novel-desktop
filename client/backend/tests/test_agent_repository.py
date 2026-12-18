@@ -1243,6 +1243,7 @@ async def _cleanup_scenario(factory):
             "agent_artifacts": 0,
             "agent_approvals": 0,
             "agent_interactions": 0,
+            "agent_questions": 0,
             "agent_inbox": 0,
             "agent_commands": 0,
             "agent_runs": 0,

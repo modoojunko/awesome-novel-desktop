@@ -742,6 +742,50 @@ class AgentInteraction(Base):
     )
 
 
+class AgentQuestion(Base):
+    """ask_user_question 的待回答/已回答记录（一次工具调用 = 一批问题）。"""
+
+    __tablename__ = "agent_questions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'answered', 'skipped', 'cancelled')",
+            name="ck_agent_questions_status",
+        ),
+        Index("ix_agent_questions_session_status", "session_id", "status"),
+        Index("ix_agent_questions_run", "run_id"),
+        Index("ix_agent_questions_user", "user_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    novel_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    thread_key: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    session_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    run_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    tool_call_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    message_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    questions_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]", server_default="[]"
+    )
+    answers_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]", server_default="[]"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    answered_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class AgentAccountState(Base):
     """本地后端持久 deleted 信号与清理状态（无对话内容）。"""
 

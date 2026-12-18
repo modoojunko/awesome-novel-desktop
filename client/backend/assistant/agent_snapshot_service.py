@@ -52,6 +52,7 @@ from assistant import agent_approval_service as approval_service
 from assistant import agent_artifact_service as artifact_service
 from assistant import agent_context_source_service as context_source_service
 from assistant import agent_interaction_service as interaction_service
+from assistant import agent_question_service as question_service
 from assistant import agent_repository as repo
 from assistant import agent_scope_service as scope_service
 from models.agent_runtime import (
@@ -976,6 +977,7 @@ async def get_thread_snapshot(
         approvals_page = {"has_more": False, "limit": app_limit}
         session_interactions: list[dict[str, Any]] = []
         interactions_page = {"has_more": False, "limit": int_limit}
+        questions: list[dict[str, Any]] = []
         history_sessions: list[dict[str, Any]] = []
         history_page = {"has_more": False, "limit": hist_limit}
 
@@ -1040,6 +1042,12 @@ async def get_thread_snapshot(
                     ),
                 )
                 for row in raw_interactions[:int_limit]
+            ]
+            question_rows = await question_service.list_questions_for_session(
+                db, session.id, limit=80
+            )
+            questions = [
+                question_service.question_to_dict(row) for row in question_rows
             ]
 
         history_rows = await repo.list_sessions(
@@ -1237,6 +1245,7 @@ async def get_thread_snapshot(
             "session_interactions": session_interactions,
             "pending_interactions": pending_interactions,
             "interactions_page": interactions_page,
+            "questions": questions,
             "grants": _grant_view(book_scope),
             "account_state": account_service.account_state_to_dict(account_view),
             "profile_paused": bool(profile_paused_row),
