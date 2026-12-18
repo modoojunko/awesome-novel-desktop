@@ -91,6 +91,18 @@ class ToolContext:
     runtime_write_transaction: Callable[..., Awaitable[Any]] | None = None
     # ask_user_question 在 runtime 内的等待入口（executor 注入；离线为空）。
     runtime_ask_user_question: Callable[..., Awaitable[Any]] | None = None
+    # 当前运行中工具卡的真实阶段文案入口（executor 注入；无 DB/快照开销）。
+    runtime_report_progress: Callable[[str], None] | None = None
+
+
+def report_tool_progress(ctx: ToolContext, label: str) -> None:
+    """Domain adapters/tools report a real running stage through shared layer."""
+    callback = getattr(ctx, "runtime_report_progress", None)
+    if callable(callback):
+        try:
+            callback(label)
+        except Exception:  # noqa: BLE001 - progress is best-effort only
+            pass
 
 
 @dataclass
@@ -1635,6 +1647,7 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: s
             shape_text = "kv"
         else:
             shape_text = "text"
+    report_tool_progress(ctx, "正在起草世界观候选…")
     result = await draft_world_cap(
         ctx.novel_id, ctx.user_id,
         {"topic": topic_text, "shape": shape_text, "current": current_text},
@@ -1719,6 +1732,7 @@ def _world_check_digest(result: dict) -> str:
 async def _check_worldbuilding(ctx):
     from assistant.caps.world import check_world_cap
 
+    report_tool_progress(ctx, "正在检查世界观一致性…")
     result = await check_world_cap(ctx.novel_id, ctx.user_id, {})
     payload_items = _as_check_items(result.get("items") or result.get("checks") or [])
     return ToolResult(
@@ -1758,6 +1772,7 @@ async def _lore_suggest(ctx, chapter_ref: str = ""):
             ok=False,
             summary="全书还没有写过正文的章——先去正文页写一章，再来提世界要素。",
         )
+    report_tool_progress(ctx, "正在查找传说候选…")
     try:
         result = await lore_suggest_cap(ctx.novel_id, ctx.user_id, {"chapter_ref": ref})
     except HTTPException as e:

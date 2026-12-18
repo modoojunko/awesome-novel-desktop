@@ -1641,6 +1641,33 @@ class _RunLoopExecution:
         tool_ctx.runtime_ask_user_question = (
             self._ask_user_question if bool(call_id) else None
         )
+        tool_ctx.runtime_report_progress = (
+            self._report_tool_progress if bool(call_id) else None
+        )
+
+    def _report_tool_progress(self, label: str) -> None:
+        """为当前运行中工具步发布真实阶段文案（瞬态、不落库、不拉快照）。"""
+        if self._prepared is None:
+            return
+        tool_ctx = self._prepared.tool_ctx
+        call_id = str(tool_ctx.runtime_tool_call_id or "")
+        text = " ".join(str(label or "").split())[:120]
+        if not call_id or not text:
+            return
+        try:
+            self.ctx.publish_transient(
+                "tool.progress",
+                phase="tool",
+                payload={
+                    "stepId": str(tool_ctx.runtime_step_id or ""),
+                    "tool_call_id": call_id,
+                    "label": text,
+                },
+                attempt_id=tool_ctx.runtime_attempt_id,
+                message_id=self._tool_call_message_ids.get(call_id),
+            )
+        except Exception:  # noqa: BLE001 - report failure never breaks a tool
+            logger.exception("tool progress publish failed")
 
     async def _ask_user_question(
         self, args: Mapping[str, Any]
@@ -1716,6 +1743,7 @@ class _RunLoopExecution:
         tool_ctx.runtime_attempt_id = None
         tool_ctx.runtime_receipt_message_id = ""
         tool_ctx.runtime_ask_user_question = None
+        tool_ctx.runtime_report_progress = None
 
     # ── attempt / message 写入 ──────────────────────────────────────
 

@@ -82,6 +82,7 @@ class DraftAdapter:
     id: str
     spec: DraftSpec
     generate: DraftGenerate
+    stage: str = ""
 
 
 @dataclass(frozen=True)
@@ -306,6 +307,10 @@ async def run_draft(
     )
     if outcome.failure is not None:
         return outcome.failure
+    if adapter.stage:
+        from assistant.tools import report_tool_progress
+
+        report_tool_progress(ctx, adapter.stage)
     return await adapter.generate(ctx, outcome.answers, outcome.skipped)
 
 

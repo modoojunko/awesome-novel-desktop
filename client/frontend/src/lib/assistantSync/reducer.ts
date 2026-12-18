@@ -2428,7 +2428,8 @@ function applyLiveProcessFrame(
     type !== "assistant.thinking" &&
     type !== "assistant.text_delta" &&
     type !== "tool.step_started" &&
-    type !== "tool.step_finished"
+    type !== "tool.step_finished" &&
+    type !== "tool.progress"
   ) {
     return state;
   }
@@ -2499,6 +2500,26 @@ function applyLiveProcessFrame(
     }
   } else if (type === "assistant.text_delta") {
     clearThinkingRunning();
+  } else if (type === "tool.progress") {
+    // 共享阶段帧只更新当前运行中工具节点；不建新节点、不持久化、不拉快照。
+    const stepId = typeof payload.stepId === "string" ? payload.stepId : "";
+    const toolCallId =
+      typeof payload.tool_call_id === "string" ? payload.tool_call_id : "";
+    const label =
+      typeof payload.label === "string"
+        ? payload.label.replace(/\s+/g, " ").trim().slice(0, 120)
+        : "";
+    if (!label) return state;
+    const index = items.findIndex(
+      (it) =>
+        it.kind === "tool" &&
+        it.running === true &&
+        ((stepId && it.stepId === stepId) ||
+          (toolCallId && it.toolCallId === toolCallId)),
+    );
+    if (index < 0) return state;
+    const current = items[index] as ProcessItem;
+    items[index] = { ...current, label };
   } else if (type === "tool.step_started" || type === "tool.step_finished") {
     const stepId = String(payload.stepId ?? `step-${frame.seq}`);
     const toolCallId =

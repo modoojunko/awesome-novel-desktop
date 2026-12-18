@@ -356,3 +356,32 @@ async def test_run_choice_skip_or_invalid_never_picks_default_action():
     bad = await run_choice(Ctx(waiter=None), free_form)
     assert bad.failure is not None
     assert "固定选项" in bad.failure.summary
+
+
+@pytest.mark.asyncio
+async def test_run_draft_reports_real_stage_before_generate_and_helper_swallows_errors():
+    from assistant.tools import ToolContext, report_tool_progress
+
+    progress: list[str] = []
+
+    async def generate(ctx, answers, skipped):
+        progress.append("generate")
+        return ToolResult(ok=True, summary="done", meta={"answers": dict(answers)})
+
+    adapter = DraftAdapter(
+        id="test.stage",
+        spec=SPEC,
+        generate=generate,
+        stage="正在生成示例候选…",
+    )
+    ctx = Ctx(waiter=None)
+    ctx.runtime_report_progress = lambda label: progress.append(label)
+    result = await run_draft(ctx, adapter, supplied={"choice": "甲"})
+    assert result.ok
+    assert progress == ["正在生成示例候选…", "generate"]
+
+    broken = ToolContext(
+        novel_id="n", root_path="/tmp/n", user_id="u",
+        runtime_report_progress=lambda _label: (_ for _ in ()).throw(RuntimeError("bus down")),
+    )
+    report_tool_progress(broken, "stage")  # best-effort: never raises

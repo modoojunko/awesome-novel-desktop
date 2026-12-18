@@ -55,9 +55,9 @@
 - [x] 6.1 **W0 提问内核**：从 `draft_flow.run_draft` 抽出 `ask_slots`（建题/等待/归一化/必填补问/取消/跳过）并新增 `run_choice`；`run_draft` 保持现有行为，新增契约测试（UI 标签→选项 id、显式传入跳过提问、跳过/无效输入绝不默认选动作、自由输入规格拒绝）；不新增 `draft_field` 大工具，旧域工具名保留薄壳。
 - [x] 6.2a **W1 正文范围决策**：`draft_prose_plan` 新增可选 `mode`（rewrite/continue）；已有正文时经共享 `run_choice` + `QuestionComposer` 问“整章重写 / 只续写 / 补结尾”，按选项分支；选续写/补结尾不出整章方案卡、提示正文区续写/补足字数；跳过/取消不默认重写；`scopes.py` 正文纪律与工具说明更新；新增回归测试。
 - [x] 6.2b **W1 改章目标字数确认**：`draft_prose_plan` 检测提示词字数线低于下限时，经共享 `run_choice` 问“保留本章目标 / 改本章目标字数”；选改目标后再用共享面板收集 500–6000 的新目标，返回 `write_chapter_fields` 写回指引，不绕过写授权、不直接写库；保留服务端组装稿单源约束；新增测试覆盖保留目标、改目标有效数字、越界数字、本书偏好目标。
-- [ ] 6.3 **W1 卷纲固定决策**：拆卷入口“已经想清楚全书走向 / 只知道开头边走边看”、结局画面确认、逐卷冲突确认迁入共享面板（确定性选项用 `run_choice`，需展开说明的用 `ask_user_question`），保留原有提示词规则（不强推、不编造）。
-- [ ] 6.4 **W2 章纲/卷纲开放追问**：将 `scopes.py` 中“直接问作家/一次只问一个/追问两三轮”等流程改为调用 `ask_user_question`（同一 run + 输入区面板），删除页面专属文字访谈指令；grep 回归确认旧文案零残留（明确标注为产品口径说明的固定文案除外）。
-- [ ] 6.5 **W3 共享阶段进度**：`ToolContext.report_progress(label)` + executor transient `tool.progress` + 前端 live 工具节点/`TraceToolCard` 阶段显示；无阶段事件兜底“正在执行… · 已等 N 秒”，不写 DB、不拉快照、不伪造进度百分比；接文风/主线/世界观/卷纲/章纲等长耗时工具。
+- [x] 6.3 **W1 卷纲决策 + W2 开放追问**：卷纲纪律的入口分人（固定两选项 `allow_custom=false`）、结局画面确认/最后一幕、逐卷冲突确认、章纲/卷纲补剧情缺口均改为调用 `ask_user_question`，同一 run + 输入区面板；卷纲流程无单工具入口，未强套 `run_choice`（固定选项由 `ask_user_question.options` 约束；`run_choice` 用于正文范围/字数等工具内决策）；删除页面专属文字访谈指令，保留不强推/不编造/假设前提等口径，`test_page_scopes` 通过。
+- [x] 6.4 **W2 文案清零**：`scopes.py` 中章纲/卷纲的“一次只问一个/追问两三轮/直接问作家”旧文字访谈已改为 `ask_user_question` 调用纪律；grep 检查页面专属旧访谈文案清零（工具说明中“统一问题面板逐项问作家”属于共享面板描述）。
+- [x] 6.5 **W3 共享阶段进度**：`ToolContext.runtime_report_progress` / `report_tool_progress` + executor transient `tool.progress` + 前端 reducer 更新运行中 live 工具节点 label（不建节点/不落库/不拉快照）；`TraceToolCard` 显示阶段 + 已等秒数；已接简介/角色/题材整理、题材四问生成、伏笔、文风、世界观/校验/传说、主线、卷纲/拆章/正文方案/命名等长工具；`test_agent_draft_flow` 与 `reducer.test` 增加回调/帧测试，`tsc` 通过。
 - [ ] 6.6 **W4 域 Adapter**：世界观 `draft_worldbuilding`/主线 `draft_arc`/文风 `draft_style`/伏笔 `settings_hooks_draft`/题材四问等按需注册 `DraftAdapter`/`DraftSpec`；没有固定槽位的自由追问走 `ask_user_question`，不硬造表；每域迁完删旧文案和 `if not answers: return 文本` 分支。
 - [ ] 6.7 **W5 产物 Dock 泛化**：抽出 `resolveArtifactDockModel`（`direct_adopt` / `choice_adopt` / `confirm_action` / `read_only`）；简介现有多候选保持；命名/卷纲方向/拆章/章纲补全等候选迁移 `choice_adopt`；角色草案、正文方案等确认型迁 `confirm_action`；pending 期间仅底部 Dock，无重复内联卡；只读报告不伪造采纳。
 - [ ] 6.8 **统一回归与 PR**：四类共性共用一套验收（无新用户气泡/新 run、统一面板、阶段+计时、Dock 不重复、取消/跳过/刷新一致、不逐 token 拉快照）；每批 push 到 `c-agent-harness-v2` 并更新本 change；全部完成且有测试证据后才勾完/归档，PR #1214 不自动 merge。

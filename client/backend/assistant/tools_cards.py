@@ -26,7 +26,7 @@ from assistant.card_digest import (
     one_line,
 )
 from assistant.prompt_text import layers
-from assistant.tools import Tool, ToolContext, ToolResult, _clip
+from assistant.tools import Tool, ToolContext, ToolResult, _clip, report_tool_progress
 from assistant.draft_flow import (
     DraftOption,
     DraftSlot,
@@ -96,6 +96,7 @@ async def _draft_volume_plan(
         ending=ending or "",
         vol_no=vol_no,
     )
+    report_tool_progress(ctx, "正在生成三套本卷走法…")
     async with async_session() as db:
         project = await get_novel(db, ctx.novel_id, ctx.user_id)
         if project is None:
@@ -120,6 +121,7 @@ async def _draft_volume_expand(ctx: ToolContext, line: str, vol_no: int | None =
     from volumes.ai_plan import ExpandBody, volume_expand_core
 
     body = ExpandBody(line=line or "", vol_no=vol_no)
+    report_tool_progress(ctx, "正在铺开本卷卷纲草稿…")
     async with async_session() as db:
         project = await get_novel(db, ctx.novel_id, ctx.user_id)
         if project is None:
@@ -142,6 +144,7 @@ async def _draft_chapter_split(ctx: ToolContext) -> ToolResult:
     from novels.service import get_novel
     from repositories import volume_repo
 
+    report_tool_progress(ctx, "正在生成下一章剧情方向…")
     async with async_session() as db:
         project = await get_novel(db, ctx.novel_id, ctx.user_id)
         if project is None:
@@ -311,6 +314,7 @@ async def _draft_arc(
         return ToolResult(ok=False, summary=f"未知主线动作：{action}")
     material_text = str(material or input or "")
     constraints_text = str(constraints or "")
+    report_tool_progress(ctx, "正在起草/校准主线…")
     try:
         result = await arc_ai_action(
             ctx.novel_id,
@@ -541,6 +545,7 @@ async def _draft_names(ctx: ToolContext, kind: str = "主角", context: str = ""
         )
         user_text = f"角色定位：{kind}。语境：{context or '（无）'}"
     _project, client = await _project_and_client(ctx)
+    report_tool_progress(ctx, "正在想角色名字候选…")
     parsed = await _ai_json(client, system, user_text, max_tokens=1024)
     candidates = (parsed or {}).get("candidates") or []
     candidates = candidates[:3]
@@ -878,6 +883,7 @@ async def _draft_prose_plan(
         seen.add(eid)
         norm.append((eid, " ".join(str(p.get("reason") or "").split())[:60]))
 
+    report_tool_progress(ctx, "正在准备正文方案…")
     async with async_session() as db:
         project = await get_novel(db, ctx.novel_id, ctx.user_id)
         if project is None:

@@ -1980,4 +1980,37 @@ describe("liveProcess：运行中累积 thinking/tool 暂态过程卡", () => {
     state = syncReducer(state, { type: "session_event", event: terminal }).state;
     expect(state.liveProcesses?.["s-current"]?.["run-1"]).toBeUndefined();
   });
+
+  it("tool.progress 只更新匹配的运行中工具节点标签，不新建节点", () => {
+    let state = freshSnapshotState();
+    for (const frame of [
+      toolFrame("tool.step_started", 1, {
+        stepId: "step-1",
+        tool: "draft_style",
+        tool_call_id: "call-1",
+      }),
+      toolFrame("tool.progress", 2, {
+        stepId: "step-1",
+        tool_call_id: "call-1",
+        label: "正在起草文风三区…",
+      }),
+      toolFrame("tool.progress", 3, {
+        stepId: "unknown-step",
+        tool_call_id: "unknown-call",
+        label: "别的阶段",
+      }),
+    ]) {
+      state = syncReducer(state, { type: "transient", frame }).state;
+    }
+    const live = state.liveProcesses?.["s-current"]?.["run-1"]!;
+    expect(live.items).toHaveLength(1);
+    expect(live.items[0]).toMatchObject({
+      kind: "tool",
+      stepId: "step-1",
+      toolCallId: "call-1",
+      tool: "draft_style",
+      running: true,
+      label: "正在起草文风三区…",
+    });
+  });
 });

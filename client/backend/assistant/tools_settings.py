@@ -33,7 +33,7 @@ from assistant.draft_flow import (
     register_draft,
     run_draft,
 )
-from assistant.tools import Tool, ToolContext, ToolResult
+from assistant.tools import Tool, ToolContext, ToolResult, report_tool_progress
 from db import async_session
 from novels.service import get_novel
 
@@ -117,6 +117,7 @@ async def _settings_field(
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
     from assistant.caps.settings import CapabilityError, generate_settings_field
 
+    report_tool_progress(ctx, f"正在生成「{summary_head}」候选…")
     try:
         result = await generate_settings_field(
             ctx.novel_id,
@@ -329,6 +330,7 @@ register_draft(
         id="settings.intro",
         spec=_SETTINGS_INTRO_SPEC,
         generate=_settings_intro_generate_draft,
+        stage="正在生成简介候选…",
     )
 )
 
@@ -372,6 +374,9 @@ def _make_hooks_tool(action: str, desc: str) -> Tool:
             return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
         from assistant.caps.settings import CapabilityError, hooks_ai_action
 
+        report_tool_progress(
+            ctx, "正在起草伏笔候选…" if action == "draft" else "正在检查伏笔埋设与回收…"
+        )
         try:
             result = await hooks_ai_action(ctx.novel_id, action, ctx.user_id)
         except CapabilityError as e:
@@ -521,6 +526,7 @@ register_draft(
         id="settings.genre",
         spec=_GENRE_SPEC,
         generate=_genre_draft_generate,
+        stage="正在整理题材选择…",
     )
 )
 
@@ -853,6 +859,7 @@ register_draft(
         id="settings.character",
         spec=_CHARACTER_SPEC,
         generate=_character_draft_generate,
+        stage="正在整理角色草案…",
     )
 )
 
@@ -948,6 +955,7 @@ async def _draft_style(ctx: ToolContext) -> ToolResult:
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
     from settings.ai_router import draft_style_core
 
+    report_tool_progress(ctx, "正在起草文风三区…")
     try:
         async with async_session() as db:
             result = await draft_style_core(ctx.novel_id, {"id": ctx.user_id}, db)
