@@ -37,6 +37,7 @@
 
 - [ ] 4.1 **P0 首反馈验收**：测量 `assistant 工具调用 → tool.step_started → 运行中工具卡可见` 的时延（目标 p95 ≤ 1s），并断言阶段文案/已用时可见；`tool.step_started` → `tool.step_finished` 期间卡片不消失；`tool.call` 不触发 snapshot；`tool.step_finished` 后 merge snapshot 保留 durable 工具前叙述（manager 回归已覆盖基础时序，补阶段/计时 UI 验收）；`time_to_artifact` 仅记录、不作为卡死判定。
 - [ ] 4.2 artifact dock：可采纳 draft 的内容在 dock 内完整可见（`CardBody`/`ProsePlanBody`）；原内联卡隐藏；采纳后回历史已采纳卡；先不采纳后下一条或内联按钮恢复；多 adoptable draft 时按序处理不重复。
+- [x] 4.2a 简介多候选接入采纳 dock：`isDockAdoptableArtifact` 不再排除简介；`ArtifactAdoptDock` 内嵌 `IntroCandidatesBody` 选条、提交 `choice_index`、按所选条播放简介写入动画；dock 展示期间所有 canAdopt 内联卡（含简介）退场，候选不再落到对话中间要回翻；`Aui2DockSyncV2.test.tsx` 回归通过。
 - [ ] 4.3 问题 dock：简介问题字段 id/options/custom/skip 与共享 `QuestionComposer` 一致，刷新/重连恢复 pending；回答经 `question_answer` 回执，不出现普通用户消息气泡转场。
 - [ ] 4.4 性能回归：不逐 token snapshot；问题/artifact dock 不因流式 token 重渲染；manager 300 条事件 snapshotCalls=0 保持；`tool.step_finished` 单次 merge。
 - [ ] 4.5 清理/安全：新增共享问题继续进入 `agent_questions`，book/account/session cleanup 路径覆盖；取消/失败/超时的 pending 问题不残留。

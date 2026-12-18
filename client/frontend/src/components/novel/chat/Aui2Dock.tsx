@@ -453,7 +453,7 @@ function artifactIsIntroDraft(data: ArtifactCardViewData): boolean {
   );
 }
 
-/** 可复用问答 dock 展示的采纳候选：简单产物直采；候选选择类仍留在卡内。 */
+/** 可复用问答 dock 展示的采纳候选：简单产物直采，简介多候选在 dock 内选一条。 */
 function isDockAdoptableArtifact(artifact: AgentArtifact): boolean {
   if (
     artifact.status !== "draft" ||
@@ -464,7 +464,7 @@ function isDockAdoptableArtifact(artifact: AgentArtifact): boolean {
   ) {
     return false;
   }
-  return !artifactIsIntroDraft(artifactViewDataFromRaw(artifact));
+  return true;
 }
 
 function artifactViewDataFromRaw(artifact: AgentArtifact): ArtifactCardViewData {
@@ -488,7 +488,7 @@ function artifactViewDataFromRaw(artifact: AgentArtifact): ArtifactCardViewData 
   };
 }
 
-/** 选择当前会话最新一条可由采纳 dock 接手的 draft 产物（返回 store 内稳定对象）。 */
+/** 选择当前会话最新一条可由采纳 dock 接手的 draft 产物（含简介多候选；返回 store 内稳定对象）。 */
 function selectPendingAdoptArtifact(
   state: { sessions: Record<string, { artifacts?: AgentArtifact[] }> },
   sessionId: string | null,
@@ -607,6 +607,12 @@ async function animateArtifactAdoptedToPage(
 }
 
 function artifactAdoptPromptText(data: ArtifactCardViewData): { topic: string; detail: string } {
+  if (artifactIsIntroDraft(data)) {
+    return {
+      topic: "简介候选",
+      detail: "选一条采纳后写入当前作品的简介；先不采纳只保留候选，稍后仍可回来决定。",
+    };
+  }
   const payload = artifactPayloadRecord(data);
   let topic = "";
   const raw = payload.value as Record<string, unknown> | undefined;
@@ -637,11 +643,10 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   // 本地不根据 payload/版本推算能否采纳或已采纳。
   const canAdopt =
     !readOnly && data.adoptable === true && status === "draft";
-  // 只要有采纳 dock 在场，所有能进 dock 的待采纳产物都先退场（不只当前那张）；
-  // 否则页面多字段一次起草多张时，仍是“几张卡 + 一个问题”的混杂状态。
-  const promptInDock = Boolean(
-    ctx?.promptArtifactId && canAdopt && !artifactIsIntroDraft(data),
-  );
+  // 只要有采纳 dock 在场，所有能进 dock 的待采纳产物都先退场（不只当前那张，
+  // 简介多候选也一样）；否则页面多字段一次起草多张时，仍是“几张卡 + 一个问题”
+  // 的混杂状态，且作家要回翻历史才能看到待采纳内容。
+  const promptInDock = Boolean(ctx?.promptArtifactId && canAdopt);
   const isCharacterDraft = payload.character_draft != null;
   const introCandidates = Array.isArray(payload.candidates)
     ? (payload.candidates as IntroCandidate[]).filter((c) => c && typeof c === "object")
@@ -838,6 +843,16 @@ function ArtifactAdoptDock({
   const data = useMemo(() => artifactViewDataFromRaw(artifact), [artifact]);
   const prompt = artifactAdoptPromptText(data);
   const isProsePlan = data.kind === "prose_plan";
+  const isIntroDraft = artifactIsIntroDraft(data);
+  const introCandidates = useMemo(() => {
+    const payload = artifactPayloadRecord(data);
+    return Array.isArray(payload.candidates)
+      ? (payload.candidates as IntroCandidate[]).filter(
+          (candidate) => candidate && typeof candidate === "object",
+        )
+      : [];
+  }, [data]);
+  const [introPick, setIntroPick] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -845,6 +860,7 @@ function ArtifactAdoptDock({
 
   useEffect(() => {
     setCollapsed(false);
+    setIntroPick(0);
     setBusy(false);
     setNotice(null);
     setError(null);
@@ -863,11 +879,16 @@ function ArtifactAdoptDock({
         buildAdoptArtifactCommand({
           artifactId: artifact.id,
           targetVersion: artifact.target_version,
+          choiceIndex: isIntroDraft ? introPick : undefined,
         }),
       );
       if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
       setNotice(artifactAdoptNotice(artifactAdoptResult(receipt)));
-      await animateArtifactAdoptedToPage(ctx, data, 0);
+      await animateArtifactAdoptedToPage(
+        ctx,
+        data,
+        isIntroDraft ? introPick : 0,
+      );
       ctx.refreshDomain?.(artifactAdoptDomain(data));
     } catch (caught) {
       const failure = classifyArtifactAdoptFailure(caught);
@@ -918,10 +939,20 @@ function ArtifactAdoptDock({
           <div className="cd-question-scroll">
             <h3 className="cd-question-title">
               <span className="cd-question-topic">{prompt.topic}</span>
-              {isProsePlan ? "要采纳这个正文方案吗？" : "要采纳这个产物吗？"}
+              {isIntroDraft
+                ? "要采纳哪一条？"
+                : isProsePlan
+                  ? "要采纳这个正文方案吗？"
+                  : "要采纳这个产物吗？"}
             </h3>
             <div className="cd-artifact-adopt-body" data-testid="artifact-adopt-content">
-              {isProsePlan ? (
+              {isIntroDraft ? (
+                <IntroCandidatesBody
+                  candidates={introCandidates}
+                  picked={introPick}
+                  onPick={setIntroPick}
+                />
+              ) : isProsePlan ? (
                 <ProsePlanBody payload={artifactPayloadRecord(data)} />
               ) : (
                 <CardBody kind={data.kind} payload={data.payload} />
@@ -959,7 +990,11 @@ function ArtifactAdoptDock({
             </button>
             <span className="cd-question-foot-right">
               <span className="cd-question-picked">
-                {busy ? "正在写入…" : "确认后写入当前作品"}
+                {busy
+                  ? "正在写入…"
+                  : isIntroDraft
+                    ? `已选第 ${introPick + 1} 条 · 确认后写入简介`
+                    : "确认后写入当前作品"}
               </span>
               <button
                 type="button"

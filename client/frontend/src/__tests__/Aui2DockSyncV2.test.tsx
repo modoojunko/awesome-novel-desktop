@@ -2619,4 +2619,68 @@ describe("产物采纳复用问答 composer dock", () => {
     );
     expect(inline).toBeTruthy();
   });
+
+  it("简介多候选也在输入框上方 dock 里选一条并采纳，不再回翻对话历史", async () => {
+    seedStore((r) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? ({
+              ...a,
+              kind: "text",
+              status: "draft",
+              adoptable: true,
+              target_key: "story.synopsis",
+              target_version: "3",
+              payload: {
+                stype: "story",
+                field: "synopsis",
+                candidates: [
+                  { label: "甲", synopsis: "第一条简介正文" },
+                  { label: "乙", synopsis: "第二条简介正文" },
+                ],
+              },
+            } as typeof a)
+          : a,
+      );
+    });
+    const streamSettingsField = vi.fn(async () => "已写进简介：乙。");
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        streamSettingsField={streamSettingsField}
+      />,
+    );
+    const dock = await screen.findByTestId("artifact-adopt-dock");
+    expect(within(dock).getByTestId("intro-candidates")).toBeTruthy();
+    expect(within(dock).getByText("第一条简介正文")).toBeTruthy();
+    expect(within(dock).getByText("第二条简介正文")).toBeTruthy();
+    expect(within(dock).getByTestId("chat-adopt")).toBeTruthy();
+    expect(screen.getAllByTestId("chat-adopt")).toHaveLength(1);
+    expect(document.querySelector('[data-artifact-id="art-draft"]')).toBeNull();
+
+    fireEvent.click(within(dock).getByTestId("intro-candidate-1"));
+    fireEvent.click(within(dock).getByTestId("chat-adopt"));
+    await waitFor(() =>
+      expect(syncRuntimeMock.postCommand).toHaveBeenCalledTimes(1),
+    );
+    const command = syncRuntimeMock.postCommand.mock.calls[0]![0] as {
+      command_type: string;
+      payload: Record<string, unknown>;
+    };
+    expect(command.command_type).toBe("adopt_artifact");
+    expect(command.payload).toMatchObject({
+      artifact_id: "art-draft",
+      choice_index: 1,
+    });
+    await waitFor(() =>
+      expect(streamSettingsField).toHaveBeenCalledWith(
+        "story",
+        "synopsis",
+        "第二条简介正文",
+        "乙",
+      ),
+    );
+  });
 });
