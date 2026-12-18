@@ -166,34 +166,63 @@ _TYPE_HINTS = {
 }
 
 
-def _hint_of(prop: dict) -> str:
-    """单属性→入参示例文案：description 优先，枚举平铺，类型兜底。"""
-    if prop.get("description"):
-        return str(prop["description"])
-    if prop.get("enum"):
-        return "|".join(str(v) for v in prop["enum"])
-    return _TYPE_HINTS.get(str(prop.get("type")), "值")
+def _schema_example(spec: object) -> Any:
+    """从 JSON Schema 派生**类型正确**的入参示例（不是把 schema 描述塞进字符串）。
+
+    旧实现只展一层 object，把 array／integer／boolean 一律变成描述字符串，于是
+    文本协议里的「入参示例」会把 ``update_plan.items`` 教成
+    ``"items": "任务项列表（一件一行）"``；模型第一次照抄就被严格校验拒绝，
+    重试时才发对数组。native schema 虽正确，但文本提示与之冲突仍会稳定触发一次
+    失败。这里按 schema 的类型生成真正的示例值，数组就是数组、对象就是对象。
+    """
+    if not isinstance(spec, dict):
+        return "值"
+    if "example" in spec:
+        return spec["example"]
+    if "default" in spec and spec["default"] is not None:
+        return spec["default"]
+    enum = spec.get("enum")
+    if isinstance(enum, list) and enum:
+        return enum[0]
+    typ = spec.get("type")
+    if isinstance(typ, list):
+        typ = next((item for item in typ if item != "null"), None)
+    if typ == "array" or "items" in spec:
+        return [_schema_example(spec.get("items") or {})]
+    if typ == "object" or "properties" in spec:
+        properties = spec.get("properties")
+        if isinstance(properties, dict) and properties:
+            return {
+                key: _schema_example(value)
+                for key, value in properties.items()
+            }
+        return {}
+    if typ == "integer":
+        return 1
+    if typ == "number":
+        return 1
+    if typ == "boolean":
+        return True
+    if typ == "null":
+        return None
+    description = spec.get("description")
+    if isinstance(description, str) and description:
+        return description
+    return "文本"
 
 
 def _args_hint_from_schema(schema: dict | None) -> str:
-    """JSON Schema → text 协议模板的入参示例串（嵌套对象展开一层）。"""
+    """JSON Schema → text 协议模板的入参示例串（递归保真 JSON 类型）。"""
     if not schema:
         return "{}"
     props = schema.get("properties") or {}
     if not props:
         return "{}"
-    parts: list[str] = []
-    for key, spec in props.items():
-        spec = spec if isinstance(spec, dict) else {}
-        if spec.get("type") == "object" and spec.get("properties"):
-            inner = ", ".join(
-                f'"{ik}": "{_hint_of(ispec if isinstance(ispec, dict) else {})}"'
-                for ik, ispec in spec["properties"].items()
-            )
-            parts.append(f'"{key}": {{{inner}}}')
-        else:
-            parts.append(f'"{key}": "{_hint_of(spec)}"')
-    return "{" + ", ".join(parts) + "}"
+    sample = {
+        str(key): _schema_example(spec)
+        for key, spec in props.items()
+    }
+    return json.dumps(sample, ensure_ascii=False, separators=(", ", ": "))
 
 
 # ── 读类工具实现（全部薄包装既有实现；工具自开自关短会话）─────────────────
