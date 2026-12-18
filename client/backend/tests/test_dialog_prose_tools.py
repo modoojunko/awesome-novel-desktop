@@ -10,6 +10,8 @@ import json
 import tempfile
 import uuid
 
+import pytest
+
 from sqlalchemy import select
 
 from assistant.tools import ToolContext, _read_write_prompt
@@ -738,3 +740,117 @@ def test_书级文风过滤_用本书题材且排除跨题材副本():
                 await db.commit()
 
         _run(_clean())
+
+
+async def _seed_with_existing_prose() -> tuple[ToolContext, str, list[str]]:
+    from chapters.store import save_chapter
+
+    uid, nid, ctx, ids = await _seed()
+    await save_chapter(ctx.root_path, "vol-1-ch-1", {"prose": "林野已经写下的正文段落。"})
+    return ctx, uid, ids
+
+
+def _ctx_with_waiter(ctx: ToolContext, waiter) -> ToolContext:
+    from dataclasses import replace
+
+    return replace(ctx, runtime_ask_user_question=waiter)
+
+
+@pytest.mark.asyncio
+async def test_draft_prose_plan_existing_prose_asks_shared_choice_and_rewrites():
+    from assistant.tools import ToolResult
+
+    ctx, _uid, ids = await _seed_with_existing_prose()
+    asked = {}
+
+    async def waiter(payload):
+        asked["questions"] = payload["questions"]
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [{"question_id": "scope", "selected": ["整章重写"]}],
+                }
+            },
+        )
+
+    res = await _draft_prose_plan(
+        _ctx_with_waiter(ctx, waiter),
+        "vol-1-ch-1",
+        "提示词全文",
+        picks=[{"entry_id": ids[0], "reason": "切中冲突"}],
+    )
+    question = asked["questions"][0]
+    assert question["id"] == "scope"
+    assert question["allow_custom"] is False
+    assert [o["label"] for o in question["options"]] == ["整章重写", "只续写 / 补结尾"]
+    assert res.ok is True
+    assert res.card["kind"] == "prose_plan"
+    assert res.card["payload"]["has_existing_prose"] is True
+
+
+@pytest.mark.asyncio
+async def test_draft_prose_plan_existing_prose_continue_emits_no_plan_card():
+    from assistant.tools import ToolResult
+
+    ctx, _uid, _ids = await _seed_with_existing_prose()
+
+    async def waiter(payload):
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [{"question_id": "scope", "selected": ["只续写 / 补结尾"]}],
+                }
+            },
+        )
+
+    res = await _draft_prose_plan(
+        _ctx_with_waiter(ctx, waiter), "vol-1-ch-1", "提示词全文"
+    )
+    assert res.ok is True
+    assert res.card is None
+    assert "不出整章方案卡" in res.summary
+    assert "补足字数" in res.summary
+
+
+@pytest.mark.asyncio
+async def test_draft_prose_plan_existing_prose_skip_refuses_to_pick_a_scope():
+    from assistant.tools import ToolResult
+
+    ctx, _uid, _ids = await _seed_with_existing_prose()
+
+    async def waiter(payload):
+        return ToolResult(
+            ok=True,
+            summary="用户跳过了这个问题。",
+            meta={"user_question": {"status": "skipped", "answers": []}},
+        )
+
+    res = await _draft_prose_plan(
+        _ctx_with_waiter(ctx, waiter), "vol-1-ch-1", "提示词全文"
+    )
+    assert res.ok is False
+    assert res.card is None
+    assert "跳过" in res.summary
+
+
+@pytest.mark.asyncio
+async def test_draft_prose_plan_existing_prose_explicit_mode_skips_question():
+    ctx, _uid, _ids = await _seed_with_existing_prose()
+    rewrite = await _draft_prose_plan(
+        ctx, "vol-1-ch-1", "提示词全文", mode="rewrite"
+    )
+    assert rewrite.ok is True
+    assert rewrite.card["kind"] == "prose_plan"
+
+    cont = await _draft_prose_plan(
+        ctx, "vol-1-ch-1", "提示词全文", mode="continue"
+    )
+    assert cont.ok is True
+    assert cont.card is None
+    assert "不出整章方案卡" in cont.summary

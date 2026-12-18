@@ -10,7 +10,7 @@ user message and no page-specific interview prose.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Mapping
 
 from assistant import agent_question_service as question_service
@@ -21,6 +21,7 @@ class DraftOption:
     label: str
     description: str = ""
     recommended: bool = False
+    id: str = ""
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,25 @@ class DraftAdapter:
     id: str
     spec: DraftSpec
     generate: DraftGenerate
+
+
+@dataclass(frozen=True)
+class AskResult:
+    """Outcome of the shared durable-question cycle."""
+
+    answers: dict[str, str]
+    skipped: bool = False
+    failure: Any = None
+
+
+@dataclass(frozen=True)
+class ChoiceResult:
+    """Outcome of a fixed single-choice decision."""
+
+    value: str = ""
+    label: str = ""
+    skipped: bool = False
+    failure: Any = None
 
 
 _DRAFT_ADAPTERS: dict[str, DraftAdapter] = {}
@@ -145,42 +165,47 @@ def _supplied_answers(spec: DraftSpec, raw: Any) -> dict[str, str]:
     return out
 
 
-async def run_draft(
+async def ask_slots(
     ctx: Any,
-    adapter: DraftAdapter,
+    spec: DraftSpec,
     *,
     supplied: Any = None,
     skipped: bool = False,
-) -> Any:
-    """Run ``clarify → generate`` for one adapter.
+) -> AskResult:
+    """Collect a DraftSpec's answers through the shared durable question dock.
 
-    Returns the domain ToolResult unchanged.  ``supplied`` answers skip the
-    initial question batch (used by explicit retries / model-provided
-    answers); missing *required* slots still get a shared question batch.  If
-    the writer skips a required slot in the first batch, it is asked once more
-    before giving up instead of generating an incomplete artifact.
+    This is the single implementation of "create question → block in the
+    current run → normalize answers → required follow-up".  ``run_draft`` and
+    ``run_choice`` both build on it; domain adapters never talk to the
+    question service directly.
     """
     from assistant.tools import ToolResult
 
-    spec = adapter.spec
     clean = _supplied_answers(spec, supplied)
     required = [slot for slot in spec.slots if slot.required]
     if skipped and not clean:
         if spec.skip_policy == "require_answers" or required:
-            return ToolResult(ok=False, summary="作家跳过了必填的信息，先不生成。")
-        return await adapter.generate(ctx, {}, True)
+            return AskResult(
+                answers={},
+                skipped=True,
+                failure=ToolResult(ok=False, summary="作家跳过了必填的信息，先不生成。"),
+            )
+        return AskResult(answers={}, skipped=True)
 
     def missing_slots() -> list[DraftSlot]:
         return [slot for slot in required if not clean.get(slot.id)]
 
     if not missing_slots() and clean:
-        return await adapter.generate(ctx, clean, False)
+        return AskResult(answers=clean)
 
     waiter = getattr(ctx, "runtime_ask_user_question", None)
     if waiter is None:
-        return ToolResult(
-            ok=False,
-            summary="当前运行不能向用户提问，先不生成；请在可交互的会话里重试。",
+        return AskResult(
+            answers={},
+            failure=ToolResult(
+                ok=False,
+                summary="当前运行不能向用户提问，先不生成；请在可交互的会话里重试。",
+            ),
         )
 
     async def ask(slots: list[DraftSlot]) -> tuple[dict[str, Any] | None, Any]:
@@ -213,17 +238,25 @@ async def run_draft(
         row, failure = await ask(list(spec.slots))
         first_batch_done = True
         if failure is not None:
-            return failure
+            return AskResult(answers={}, failure=failure)
         status = str(row.get("status") or "")
         answers = _answers_from_question(spec, row.get("answers"))
         if status == question_service.STATUS_SKIPPED:
             if spec.skip_policy == "require_answers" or required:
-                return ToolResult(ok=False, summary="作家跳过了这些信息，先不生成。")
-            return await adapter.generate(ctx, {}, True)
+                return AskResult(
+                    answers={},
+                    skipped=True,
+                    failure=ToolResult(ok=False, summary="作家跳过了这些信息，先不生成。"),
+                )
+            return AskResult(answers={}, skipped=True)
         if not answers:
             if spec.skip_policy == "require_answers" or required:
-                return ToolResult(ok=False, summary="作家没有给出有效回答，先不生成。")
-            return await adapter.generate(ctx, {}, True)
+                return AskResult(
+                    answers={},
+                    skipped=True,
+                    failure=ToolResult(ok=False, summary="作家没有给出有效回答，先不生成。"),
+                )
+            return AskResult(answers={}, skipped=True)
         clean.update(answers)
 
     # Missing required fields get one retry after the first batch through the
@@ -239,15 +272,88 @@ async def run_draft(
         row, failure = await ask(missing)
         first_batch_done = True
         if failure is not None:
-            return failure
+            return AskResult(answers=clean, failure=failure)
         answers = _answers_from_question(spec, row.get("answers"))
         if answers:
             clean.update(answers)
         missing = missing_slots()
     if missing:
         labels = "、".join(slot.header or slot.id for slot in missing)
-        return ToolResult(ok=False, summary=f"还缺必填信息：{labels}，先不生成。")
-    return await adapter.generate(ctx, clean, False)
+        return AskResult(
+            answers=clean,
+            failure=ToolResult(ok=False, summary=f"还缺必填信息：{labels}，先不生成。"),
+        )
+    return AskResult(answers=clean)
+
+
+async def run_draft(
+    ctx: Any,
+    adapter: DraftAdapter,
+    *,
+    supplied: Any = None,
+    skipped: bool = False,
+) -> Any:
+    """Run ``clarify → generate`` for one adapter.
+
+    Returns the domain ToolResult unchanged.  ``supplied`` answers skip the
+    initial question batch (used by explicit retries / model-provided
+    answers); missing *required* slots still get a shared question batch.  If
+    the writer skips a required slot in the first batch, it is asked once more
+    before giving up instead of generating an incomplete artifact.
+    """
+    outcome = await ask_slots(
+        ctx, adapter.spec, supplied=supplied, skipped=skipped
+    )
+    if outcome.failure is not None:
+        return outcome.failure
+    return await adapter.generate(ctx, outcome.answers, outcome.skipped)
+
+
+async def run_choice(
+    ctx: Any,
+    spec: DraftSpec,
+    *,
+    supplied: Any = None,
+) -> ChoiceResult:
+    """Ask one fixed-choice decision in the shared dock and return its option id.
+
+    Decisions are deliberately strict: one slot, fixed options only
+    (``allow_custom=False``), always required.  Skipping or cancelling returns
+    a readable failure so callers never pick a default destructive action
+    without the writer's explicit answer.
+    """
+    from assistant.tools import ToolResult
+
+    if len(spec.slots) != 1:
+        return ChoiceResult(
+            failure=ToolResult(ok=False, summary="决策规格必须且只能包含一个问题。")
+        )
+    slot = spec.slots[0]
+    if not slot.options or slot.allow_custom or slot.multiple:
+        return ChoiceResult(
+            failure=ToolResult(
+                ok=False, summary="决策问题必须是固定选项的单选，不能自由填写或多选。"
+            )
+        )
+    effective = replace(
+        spec,
+        slots=(replace(slot, required=True, allow_custom=False, multiple=False),),
+        skip_policy="require_answers",
+    )
+    outcome = await ask_slots(ctx, effective, supplied=supplied)
+    if outcome.failure is not None:
+        return ChoiceResult(skipped=outcome.skipped, failure=outcome.failure)
+    raw = str(outcome.answers.get(slot.id) or "").strip()
+    for option in slot.options:
+        option_id = option.id or option.label
+        if raw == option_id or raw == option.label:
+            return ChoiceResult(value=option_id, label=option.label)
+    return ChoiceResult(
+        failure=ToolResult(
+            ok=False,
+            summary="没有选择有效选项，先不执行；请从固定选项里重新选择。",
+        )
+    )
 
 
 __all__ = [
@@ -255,8 +361,12 @@ __all__ = [
     "DraftOption",
     "DraftSlot",
     "DraftSpec",
+    "AskResult",
+    "ChoiceResult",
+    "ask_slots",
     "draft_adapter_ids",
     "get_draft_adapter",
     "register_draft",
     "run_draft",
+    "run_choice",
 ]

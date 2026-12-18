@@ -27,6 +27,7 @@ from assistant.card_digest import (
 )
 from assistant.prompt_text import layers
 from assistant.tools import Tool, ToolContext, ToolResult, _clip
+from assistant.draft_flow import DraftOption, DraftSlot, DraftSpec, run_choice
 
 # 发散单次候选上限（评估纪要：发散频控，防刷屏）
 DIVERGE_MAX_CANDIDATES = 3
@@ -702,7 +703,11 @@ def _normalize_picks(picks: object) -> tuple[list | None, str]:
 
 
 async def _draft_prose_plan(
-    ctx: ToolContext, chapter_ref: str, prompt: str, picks: object = None
+    ctx: ToolContext,
+    chapter_ref: str,
+    prompt: str,
+    picks: object = None,
+    mode: str = "",
 ) -> ToolResult:
     """出「正文方案」结论卡：选中文笔/写法条目＋用户提示词全文（不生成正文）。
 
@@ -786,6 +791,24 @@ async def _draft_prose_plan(
         )
     chapter_data = await load_chapter(ctx.root_path, chapter_ref) or {}
     has_prose = bool(str(chapter_data.get("prose") or "").strip())
+    if has_prose:
+        supplied = {"scope": str(mode or "").strip()} if str(mode or "").strip() else None
+        scope_choice = await run_choice(
+            ctx, _PROSE_SCOPE_DECISION, supplied=supplied
+        )
+        if scope_choice.failure is not None:
+            return scope_choice.failure
+        if scope_choice.value == "continue":
+            return ToolResult(
+                ok=True,
+                summary=(
+                    "作家选择「只续写 / 补结尾」：保留本章已有正文，不出整章方案卡，"
+                    "也不清空重写。请让作家到正文区直接续写或补结尾；"
+                    "正文低于下限时用正文区「补足字数」（refill，append），"
+                    "已达标就让作家手动接着写。"
+                ),
+                meta={"prose_scope": "continue"},
+            )
     conflict, word_warn = _word_target_check(prompt, target)
     if conflict:
         return ToolResult(ok=False, summary=conflict)
@@ -834,6 +857,38 @@ async def _draft_prose_plan(
         payload,
         _clip(f"{head}{note}。作家过目提示词与条目，点卡上「开始生成」后才开始。", 400),
     )
+
+
+_PROSE_SCOPE_DECISION = DraftSpec(
+    id="prose.scope",
+    slots=(
+        DraftSlot(
+            id="scope",
+            header="正文范围",
+            question="本章已经有正文了，这次想怎么处理？",
+            detail=(
+                "选「只续写 / 补结尾」不会出整章方案卡，也不会清空已有正文；"
+                "请到正文区继续写或补足字数。"
+            ),
+            options=(
+                DraftOption(
+                    "整章重写",
+                    "按方案清空重写本章；旧稿会先进版本历史。",
+                    id="rewrite",
+                ),
+                DraftOption(
+                    "只续写 / 补结尾",
+                    "保留已有正文，不出整章方案卡；到正文区续写或使用补足字数。",
+                    id="continue",
+                ),
+            ),
+            allow_custom=False,
+            multiple=False,
+            required=True,
+        ),
+    ),
+    skip_policy="require_answers",
+)
 
 
 CARD_TOOLS: tuple[Tool, ...] = (
@@ -1012,6 +1067,14 @@ CARD_TOOLS: tuple[Tool, ...] = (
                         "required": ["entry_id"],
                     },
                 },
+                "mode": {
+                    "type": "string",
+                    "enum": ["rewrite", "continue"],
+                    "description": (
+                        "可选：作家已明确说整章重写就传 rewrite；明确说只续写/补结尾传 continue。"
+                        "本章已有正文但作家没明说时不要传——工具会先用统一单选框问作家。"
+                    ),
+                },
             },
             "required": ["chapter_ref", "prompt"],
         },
@@ -1020,6 +1083,8 @@ CARD_TOOLS: tuple[Tool, ...] = (
             "作家过目点「开始生成」后才在正文区流式生成。对话内容不会进正文模型调用。"
             "流程：取材（read_chapter/kb_search_craft）→ read_write_prompt 拿提示词基底"
             " → 本工具出卡。没命中写法条目就不带 picks，正文按本书文风设定生成。"
+            "本章已有正文且未传 mode 时，本工具会用统一单选框先问作家「整章重写 / 只续写·补结尾」，"
+            "不要在聊天里直接文字问；选续写/补结尾不会出整章方案卡。"
         ),
         fn=_draft_prose_plan,
     ),

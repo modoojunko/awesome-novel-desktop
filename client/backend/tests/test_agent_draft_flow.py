@@ -8,7 +8,9 @@ from assistant.draft_flow import (
     DraftOption,
     DraftSlot,
     DraftSpec,
+    ask_slots,
     register_draft,
+    run_choice,
     run_draft,
 )
 from assistant.tools import ToolResult
@@ -245,3 +247,112 @@ async def test_supplied_partial_answers_trigger_required_followup():
         "answers": {"name": "周伯", "identity": "账房先生"},
         "skipped": False,
     }
+
+
+CHOICE_SPEC = DraftSpec(
+    id="test.choice",
+    slots=(
+        DraftSlot(
+            id="scope",
+            header="范围",
+            question="这次怎么处理？",
+            options=(
+                DraftOption("重写", "清空重写", id="rewrite"),
+                DraftOption("续写", "保留现有", id="continue"),
+            ),
+            allow_custom=False,
+            multiple=False,
+            required=True,
+        ),
+    ),
+    skip_policy="require_answers",
+)
+
+
+@pytest.mark.asyncio
+async def test_ask_slots_returns_normalized_answers_without_generate():
+    async def waiter(payload):
+        assert [q["id"] for q in payload["questions"]] == ["detail"]
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [
+                        {"question_id": "detail", "selected": [], "custom": "补一句"}
+                    ],
+                }
+            },
+        )
+
+    outcome = await ask_slots(
+        Ctx(waiter=waiter),
+        DraftSpec(id="test.slots", slots=(DraftSlot(id="detail", question="补充？"),)),
+    )
+    assert outcome.failure is None
+    assert outcome.answers == {"detail": "补一句"}
+    assert outcome.skipped is False
+
+
+@pytest.mark.asyncio
+async def test_run_choice_maps_ui_label_to_option_id_and_can_skip_dock_with_explicit_input():
+    from assistant.draft_flow import run_choice
+
+    async def waiter(payload):
+        question = payload["questions"][0]
+        assert question["id"] == "scope"
+        assert question["allow_custom"] is False
+        assert [o["label"] for o in question["options"]] == ["重写", "续写"]
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [{"question_id": "scope", "selected": ["续写"]}],
+                }
+            },
+        )
+
+    result = await run_choice(Ctx(waiter=waiter), CHOICE_SPEC)
+    assert result.failure is None
+    assert result.value == "continue"
+    assert result.label == "续写"
+
+    supplied = await run_choice(
+        Ctx(waiter=None), CHOICE_SPEC, supplied={"scope": "continue"}
+    )
+    assert supplied.failure is None
+    assert supplied.value == "continue"
+    assert supplied.label == "续写"
+
+
+@pytest.mark.asyncio
+async def test_run_choice_skip_or_invalid_never_picks_default_action():
+    from assistant.draft_flow import run_choice
+
+    async def waiter(payload):
+        return ToolResult(
+            ok=True,
+            summary="用户跳过了这个问题。",
+            meta={"user_question": {"status": "skipped", "answers": []}},
+        )
+
+    skipped = await run_choice(Ctx(waiter=waiter), CHOICE_SPEC)
+    assert skipped.failure is not None and skipped.failure.ok is False
+    assert skipped.skipped is True
+    assert "跳过" in skipped.failure.summary
+
+    invalid = await run_choice(Ctx(waiter=None), CHOICE_SPEC, supplied={"scope": "随便"})
+    assert invalid.failure is not None
+    assert not invalid.failure.ok
+    assert "有效选项" in invalid.failure.summary
+
+    free_form = DraftSpec(
+        id="bad.choice",
+        slots=(DraftSlot(id="scope", question="随便说？"),),
+    )
+    bad = await run_choice(Ctx(waiter=None), free_form)
+    assert bad.failure is not None
+    assert "固定选项" in bad.failure.summary
