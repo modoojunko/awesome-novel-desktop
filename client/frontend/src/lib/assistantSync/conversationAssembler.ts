@@ -933,7 +933,10 @@ function candidatesForSession(
     );
     const liveProcess = state.liveProcesses?.[session.id]?.[runId] ?? null;
     const liveItems = liveProcess ? liveProcess.items : [];
-    if (content || thinking || liveItems.length > 0) {
+    const runActive = Boolean(
+      session.run && isActiveRunStatus(session.run.status),
+    );
+    if (content || thinking || liveItems.length > 0 || runActive) {
       const serverMessageId = attempt.message_id ?? null;
       const id =
         serverMessageId ??
@@ -1609,6 +1612,22 @@ function buildViewWithCache(
             text: candidate.thinking,
             live: streaming,
           } satisfies ChatTraceThinkingCardData,
+        });
+      } else if (streaming && runActive && !candidate.content) {
+        // 模型首个 token 前（无 thinking / 无暂态过程项）也要有真实等待行：
+        // 至少给「运行中 · 思考中 · 第 1 步 · 已等 N 秒」，不留下空白让人以为卡死。
+        cards.push({
+          code: "trace_status",
+          id: "live-waiting",
+          data: {
+            live: true,
+            startedAt: run?.started_at
+              ? Date.parse(run.started_at) || undefined
+              : undefined,
+            stepCount: 0,
+            stepNo: 1,
+            current: "思考中",
+          },
         });
       }
       return {

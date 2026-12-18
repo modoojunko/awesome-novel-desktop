@@ -248,6 +248,22 @@ describe("Aui2Dock 3.2 v2 消息渲染（store → chatAdapter → ChatAnywhere�
 });
 
 describe("Aui2Dock 3.2 v2 发送 / 停止分离", () => {
+  it("run 首 token 前也显示真实等待行（不留下空白像卡死）", async () => {
+    seedStore((r) => {
+      r.snapshot!.active_attempt = {
+        ...r.snapshot!.active_attempt!,
+        content: "",
+        content_length: 0,
+        status: "streaming",
+      };
+    });
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    const status = await screen.findByTestId("chat-trace-status");
+    expect(status.textContent).toContain("运行中");
+    expect(status.textContent).toContain("思考中");
+    expect(status.textContent).toContain("已等");
+  });
+
   it("输入走 submitInput（不经旧 chat 流）；run 中再次发送仍提交、不打断当前 run", async () => {
     const store = syncRuntimeMock.store!;
     const { rerender } = render(

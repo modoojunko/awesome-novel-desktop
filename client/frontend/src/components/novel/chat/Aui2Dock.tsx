@@ -2849,6 +2849,24 @@ export function Aui2Dock({
     syncRuntime.store,
     (current) => selectActiveQuestion(current, syncSessionId),
   );
+  const syncLiveToolSignature = useAssistantSyncSelector(
+    syncRuntime.store,
+    (current) => {
+      const session = syncSessionId ? current.sessions[syncSessionId] : null;
+      const live =
+        syncSessionId && session?.run
+          ? current.liveProcesses?.[syncSessionId]?.[session.run.id]
+          : null;
+      return (
+        live?.items
+          .map(
+            (item) =>
+              `${item.nodeId}:${item.kind}:${item.tool ?? ""}:${item.running ? 1 : 0}`,
+          )
+          .join("|") ?? ""
+      );
+    },
+  );
   const syncQueue = syncRuntime.thread?.queue ?? null;
   const pendingSyncQueueCount = syncQueue ? pendingQueueItems(syncQueue).length : 0;
   const hasQueueDock = pendingSyncQueueCount > 0;
@@ -2895,6 +2913,23 @@ export function Aui2Dock({
     },
     [threadKey],
   );
+  // 工具步刚启动时，模型通常紧接着就会出 ask_user_question。若 follow 帧
+  // 漏了/晚了 question.changed，趁工具步事件到达 600ms 后主动 merge 一次
+  // snapshot 把 pending 问题捞回；已有问题或换了会话自动取消。
+  useEffect(() => {
+    if (!syncLiveToolSignature || activeQuestion || !syncSessionId) return;
+    const timer = window.setTimeout(() => {
+      if (activeQuestionRef.current) return;
+      const state = syncRuntime.store.getState();
+      if (!state.sessions[syncSessionId]) return;
+      void syncRuntime
+        .refreshThread(undefined, { messageMode: "merge" })
+        .catch(() => {
+          /* 兜底失败由 follow/重连继续收敛 */
+        });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [syncLiveToolSignature, activeQuestion, syncSessionId, syncRuntime]);
   const [questionLayerBottom, setQuestionLayerBottom] = useState(146);
   const [questionReserveHeight, setQuestionReserveHeight] = useState(0);
   const syncUiEffects = useAssistantSyncSelector(
@@ -3964,7 +3999,7 @@ export function Aui2Dock({
           }
           postSubmitQuestionTimersRef.current = [];
           const submittedThread = threadKeyRef.current;
-          for (const delay of [1500, 3500, 7000]) {
+          for (const delay of [1500, 3500, 7000, 12000]) {
             const timer = window.setTimeout(() => {
               postSubmitQuestionTimersRef.current =
                 postSubmitQuestionTimersRef.current.filter((id) => id !== timer);
