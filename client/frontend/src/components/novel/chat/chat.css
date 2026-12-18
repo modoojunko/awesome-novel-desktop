@@ -1283,94 +1283,192 @@ aside.col-ai.as-off {
   white-space: nowrap;
 }
 
-/* c-agent-client-sync 3.3：线程队列 UI（四态 + 编辑/移除/继续；默认关的 v2 灰度） */
-.chatdock-queue {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
+/* 队列 dock：紧贴 ChatAnywhere 输入框上缘的 DSH 风格紧凑条（不是消息气泡）。
+   多条默认折叠成 36px count 栏，单条直接露出 preview + 图标操作。 */
+.chatdock-queue.cdq {
+  box-sizing: border-box;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 16px 16px 0 0;
+  background: var(--surface);
+  box-shadow:
+    0 -12px 28px -24px color-mix(in oklch, var(--fg) 35%, transparent),
+    0 1px 0 color-mix(in oklch, var(--fg) 5%, transparent);
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.4;
 }
-.chatdock-queue-head {
+.cdq-panel { min-width: 0; }
+.cdq-header {
+  box-sizing: border-box;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.chatdock-queue-summary {
-  color: var(--muted);
-  line-height: 1.5;
-}
-.chatdock-queue-continue {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
-.chatdock-queue-list {
-  list-style: none;
+.cdq-header:hover:not(:disabled) { background: color-mix(in oklch, var(--fg) 5%, transparent); }
+.cdq-header:disabled { cursor: default; }
+.cdq-lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+.cdq-count {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cdq-state-chip {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in oklch, var(--border) 85%, transparent);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+.cdq-chevron { display: grid; flex: none; place-items: center; color: var(--muted); }
+.cdq-summary {
+  padding: 0 12px 7px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.cdq-sr {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+.cdq-list {
+  max-height: 180px;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 180px;
   overflow-y: auto;
+  list-style: none;
 }
-.chatdock-queue-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-}
-.chatdock-queue-itemHead {
+.cdq-row {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 3px 6px 3px 12px;
 }
-.chatdock-queue-pos {
+.cdq-row-single { padding-left: 12px; }
+.cdq-row + .cdq-row { box-shadow: inset 0 1px 0 var(--border); }
+.cdq-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  opacity: .86;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cdq-actions { display: flex; flex: none; align-items: center; gap: 2px; }
+.cdq-action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
   color: var(--muted);
+  cursor: pointer;
 }
-.chatdock-queue-status {
-  color: var(--accent);
+.cdq-action:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--fg) 8%, transparent);
+  color: var(--fg);
 }
-.chatdock-queue-text {
-  white-space: pre-wrap;
-  word-break: break-word;
-  line-height: 1.5;
+.cdq-action:disabled { cursor: default; opacity: .45; }
+.cdq-action svg { display: block; }
+.cdq-edit {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 0;
 }
-.chatdock-queue-itemActions {
+.cdq-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 8px;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  line-height: 1.45;
+}
+.cdq-edit-actions { justify-content: flex-end; }
+.cdq-continue {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+  padding: 2px 12px 8px 12px;
 }
-.chatdock-queue-edit {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.chatdock-queue-textarea {
-  width: 100%;
+.cdq-pill {
   box-sizing: border-box;
-  resize: vertical;
-  font: inherit;
-  color: var(--fg);
-  background: var(--bg);
+  height: 26px;
+  padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 6px;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--fg) 4%, transparent);
+  color: var(--fg);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 24px;
+  cursor: pointer;
 }
-.chatdock-queue-error {
-  color: var(--warn);
-  line-height: 1.5;
+.cdq-pill:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--fg) 8%, transparent);
 }
-.chatdock-queue-notice {
+.cdq-pill:disabled { cursor: default; opacity: .5; }
+.cdq-continue-hint {
+  flex: 1 1 100%;
   color: var(--muted);
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 1.4;
 }
+.cdq-error, .cdq-notice {
+  padding: 0 12px 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.cdq-error { color: var(--warn); }
+.cdq-notice { color: var(--muted); }
 
 /* 6.4：尊重 prefers-reduced-motion——助手抽屉/队列的滑动、过渡、闪烁动画
    一律退化为立即终值；不隐藏任何内容。 */
@@ -1425,12 +1523,22 @@ aside.col-ai.as-off {
 
 /* ── ask_user_question：输入区上方的持久问答面板 ─────────────────────── */
 .chatdock.aui2 { position: relative; }
-.cd-question-layer {
+.cd-composer-dock-stack {
   position: absolute;
   left: 12px;
   right: 12px;
   z-index: 45;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
   pointer-events: none;
+}
+.cd-question-layer { width: 100%; pointer-events: none; }
+.cd-question-layer:not(:last-child) { margin-bottom: 8px; }
+.cd-queue-layer {
+  width: calc(100% - 8px);
+  margin: 0 4px 10px;
+  pointer-events: auto;
 }
 .cd-question-panel {
   pointer-events: auto;

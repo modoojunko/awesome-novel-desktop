@@ -1977,29 +1977,6 @@ function InteractionCard(props: { data: ChatInteractionCardData; id?: string }) 
   );
 }
 
-/** 待发送队列（3.3 队列）：以对话流末尾的一张卡呈现；无队列项时不渲染。 */
-function QueuePendingCard({ data }: { data: {
-  state: Parameters<typeof AssistantSyncQueue>[0]["state"];
-  queue: Parameters<typeof AssistantSyncQueue>[0]["queue"];
-  activeRunId: string | null;
-  novelId: string;
-  threadKey: string;
-} }) {
-  const ctx = useContext(DockCtx);
-  if (!ctx) return null;
-  return (
-    <AssistantSyncQueue
-      state={data.state}
-      queue={data.queue}
-      activeRunId={data.activeRunId}
-      novelId={data.novelId}
-      threadKey={data.threadKey}
-      postCommand={ctx.postCommand ?? (async () => null)}
-      refresh={ctx.refreshThread ?? (async () => {})}
-    />
-  );
-}
-
 function QuestionAnswerCard({ data }: { data: ChatQuestionAnswerCardData }) {
   const question = data.question;
   const answerById = new Map(
@@ -2040,7 +2017,6 @@ function QuestionAnswerCard({ data }: { data: ChatQuestionAnswerCardData }) {
 }
 
 const CARD_REGISTRY = {
-  queue_pending: QueuePendingCard,
   artifact: ArtifactCard,
   gate: GateCard,
   policy_gate: PolicyGateCard,
@@ -2096,8 +2072,6 @@ function AssistantSessionMessageBridge({
   projectId,
   threadKey,
   localEchoes,
-  queue,
-  threadActiveRunId,
 }: {
   store: AssistantSyncStore;
   sessionId: string | null;
@@ -2106,8 +2080,6 @@ function AssistantSessionMessageBridge({
   projectId: string;
   threadKey: string;
   localEchoes: readonly AssistantLocalEcho[];
-  queue: ThreadQueueState | undefined;
-  threadActiveRunId: string | null;
 }) {
   const viewOptions = useMemo(
     () => ({
@@ -2124,53 +2096,7 @@ function AssistantSessionMessageBridge({
   );
   const syncView = useAssistantSyncSession(store, sessionId, viewOptions).view;
 
-  const queueBubbleMessage = useMemo<ChatMessage | null>(() => {
-    if (!queue || pendingQueueItems(queue).length === 0) return null;
-    const activeRunId =
-      syncView.run?.id ?? threadActiveRunId ?? queue.activeRunId ?? null;
-    return {
-      id: "queue:pending",
-      role: "user",
-      content: "",
-      cards: [
-        {
-          id: "queue:pending",
-          code: "queue_pending",
-          data: {
-            state: store.getState(),
-            queue,
-            activeRunId,
-            novelId: projectId,
-            threadKey,
-          },
-        },
-      ],
-      className: "cd-queue-message",
-      meta: {
-        source: "local",
-        seq: null,
-        kind: "queue_pending",
-        status: "queue_pending",
-        terminalStatus: null,
-        incomplete: false,
-        incompleteLabel: null,
-        streaming: false,
-        readOnly: false,
-        requestId: null,
-        runId: null,
-        attemptId: null,
-      },
-    } as unknown as ChatMessage;
-  }, [queue, syncView.run?.id, threadActiveRunId, store, projectId, threadKey]);
-
-  const bridgedSyncView = useMemo(
-    () =>
-      queueBubbleMessage
-        ? { ...syncView, messages: [...syncView.messages, queueBubbleMessage] }
-        : syncView,
-    [syncView, queueBubbleMessage],
-  );
-  useChatMessageBridge(apiRef, bridgedSyncView, enabled);
+  useChatMessageBridge(apiRef, syncView, enabled);
   return null;
 }
 
@@ -2323,6 +2249,17 @@ export function Aui2Dock({
     syncRuntime.store,
     (current) => selectActiveQuestion(current, syncSessionId),
   );
+  const syncQueue = syncRuntime.thread?.queue ?? null;
+  const pendingSyncQueueCount = syncQueue ? pendingQueueItems(syncQueue).length : 0;
+  const hasQueueDock = pendingSyncQueueCount > 0;
+  const queueItemsKey = syncQueue
+    ? (syncQueue.items ?? []).map((item) => item.id).join("|")
+    : "";
+  const queueActiveRunId =
+    syncView.run?.id ??
+    syncRuntime.thread?.activeRun?.id ??
+    syncQueue?.activeRunId ??
+    null;
   const lastTerminal = useAssistantSyncSelector(
     syncRuntime.store,
     (current) =>
@@ -2357,7 +2294,7 @@ export function Aui2Dock({
   // dock 底部的位置（输入区会随内容/文件变高）。找不到 wrapper 的测试环境用
   // 默认 146px，仅影响视觉位置。
   useLayoutEffect(() => {
-    if (!activeQuestion) {
+    if (!activeQuestion && !hasQueueDock) {
       setQuestionReserveHeight(0);
       return;
     }
@@ -2384,7 +2321,7 @@ export function Aui2Dock({
         setQuestionLayerBottom((previous) =>
           previous === bottom ? previous : bottom,
         );
-        const layer = root.querySelector<HTMLElement>(".cd-question-layer");
+        const layer = root.querySelector<HTMLElement>(".cd-composer-dock-stack");
         const layerHeight = layer?.getBoundingClientRect().height ?? 0;
         const reserve = Math.max(0, Math.round(layerHeight + 10));
         // 给 ChatAnywhere 消息列表保留底部空间：面板伸缩时最后一条消息和
@@ -2399,7 +2336,7 @@ export function Aui2Dock({
       const observer = new ResizeObserver(measure);
       observer.observe(sender);
       observer.observe(root);
-      const layer = root.querySelector<HTMLElement>(".cd-question-layer");
+      const layer = root.querySelector<HTMLElement>(".cd-composer-dock-stack");
       if (layer) observer.observe(layer);
       measure();
       window.addEventListener("resize", measure);
@@ -2415,12 +2352,12 @@ export function Aui2Dock({
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", measure);
     };
-  }, [activeQuestion?.id, activeQuestion?.revision]);
+  }, [activeQuestion?.id, activeQuestion?.revision, hasQueueDock, queueItemsKey]);
 
   useEffect(() => {
-    if (activeQuestion) return;
+    if (activeQuestion || hasQueueDock) return;
     dockRef.current?.style.setProperty("--cd-question-reserve", "0px");
-  }, [activeQuestion]);
+  }, [activeQuestion, hasQueueDock]);
 
   // run 在首个 attempt 前就 failed（典型：本书未绑模型）时没有 assistant message
   // 可挂终态卡；由 assembler 的独立终态卡显示失败原因。另补一次 merge snapshot，
@@ -3608,8 +3545,6 @@ export function Aui2Dock({
             projectId={projectId}
             threadKey={threadKey}
             localEchoes={syncEchoes}
-            queue={syncRuntime.thread?.queue}
-            threadActiveRunId={syncRuntime.thread?.activeRun?.id ?? null}
           />
           <ChatAnywhere
             key={syncView.remountKey}
@@ -3717,20 +3652,39 @@ export function Aui2Dock({
           />
         </DockCtx.Provider>
       </ConfigProvider>
-      {activeQuestion && (
+      {(activeQuestion || hasQueueDock) && (
         <div
-          className="cd-question-layer"
-          data-testid="question-layer"
+          className="cd-composer-dock-stack"
+          data-testid="composer-dock-stack"
           style={{ bottom: questionLayerBottom }}
         >
-          <QuestionComposer
-            key={activeQuestion.id}
-            question={activeQuestion}
-            postCommand={syncRuntime.postCommand}
-            onRefresh={() =>
-              syncRuntime.refreshThread(undefined, { messageMode: "merge" })
-            }
-          />
+          {activeQuestion && (
+            <div className="cd-question-layer" data-testid="question-layer">
+              <QuestionComposer
+                key={activeQuestion.id}
+                question={activeQuestion}
+                postCommand={syncRuntime.postCommand}
+                onRefresh={() =>
+                  syncRuntime.refreshThread(undefined, { messageMode: "merge" })
+                }
+              />
+            </div>
+          )}
+          {hasQueueDock && syncQueue && (
+            <div className="cd-queue-layer" data-testid="queue-layer">
+              <AssistantSyncQueue
+                state={syncRuntime.store.getState()}
+                queue={syncQueue}
+                activeRunId={queueActiveRunId}
+                novelId={projectId}
+                threadKey={threadKey}
+                postCommand={syncRuntime.postCommand}
+                refresh={() =>
+                  syncRuntime.refreshThread(undefined, { messageMode: "merge" })
+                }
+              />
+            </div>
+          )}
         </div>
       )}
       {authOpen &&

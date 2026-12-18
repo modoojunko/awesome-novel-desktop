@@ -109,7 +109,7 @@ describe("AssistantSyncQueue 四态列表", () => {
     render(
       <AssistantSyncQueue {...props({ activeRunId: "run-1" })} />,
     );
-    expect(screen.getByTestId("aui2-queue-title").textContent).toContain("待处理队列（4）");
+    expect(screen.getByTestId("aui2-queue-title").textContent).toContain("4 条排队消息");
     expect(screen.getByTestId("aui2-queue-summary").textContent).toBe(
       "已停止当前回复，后面还有 4 条消息，已暂停发送。",
     );
@@ -388,5 +388,62 @@ describe("AssistantSyncQueue 编辑 / 移除", () => {
     );
     expect(screen.queryByTestId("aui2-queue-edit-input-inbox-1")).toBeNull();
     expect(postCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe("AssistantSyncQueue DSH 式紧贴 dock", () => {
+  it("多条 queued 默认折叠为 count 栏，点开后才有行；不是空队列气泡", () => {
+    const base = baseQueue();
+    const queued: ThreadQueueState = {
+      ...base,
+      state: "queued",
+      reason: "thread_busy",
+      pendingCount: 3,
+      counts: { queued: 3, paused: 0, held_after_restart: 0, held_after_logout: 0 },
+      items: base.items.slice(0, 3).map((item, index) => ({
+        ...item,
+        position: index + 1,
+        status: "queued" as const,
+        status_reason: "thread_busy" as const,
+      })),
+      activeRunId: "run-1",
+    };
+    const { props } = setup();
+    render(<AssistantSyncQueue {...props({ queue: queued })} />);
+    const toggle = screen.getByTestId("aui2-queue-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("aui2-queue-title").textContent).toBe("3 条排队消息");
+    expect(screen.queryByTestId("aui2-queue-list")).toBeNull();
+    expect(screen.queryByTestId("aui2-queue-item-inbox-1")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("aui2-queue-list").children).toHaveLength(3);
+    expect(screen.getByTestId("aui2-queue-text-inbox-1").textContent).toBe("排队消息一");
+  });
+
+  it("单条队列直接露出紧凑行（无 count header）；暂停状态默认展开供继续", () => {
+    const queued = baseQueue();
+    const one: ThreadQueueState = {
+      ...queued,
+      pendingCount: 1,
+      items: [queued.items[0]!],
+    };
+    const { props } = setup();
+    const { rerender } = render(<AssistantSyncQueue {...props({ queue: one })} />);
+    expect(screen.queryByTestId("aui2-queue-toggle")).toBeNull();
+    expect(screen.getByTestId("aui2-queue-item-inbox-1")).toBeTruthy();
+
+    const pausedOne: ThreadQueueState = {
+      ...one,
+      state: "paused",
+      reason: "user_stop",
+      counts: { queued: 0, paused: 1, held_after_restart: 0, held_after_logout: 0 },
+      items: [{ ...one.items[0]!, status: "paused", status_reason: "user_stop" }],
+      activeRunId: null,
+    };
+    rerender(<AssistantSyncQueue {...props({ queue: pausedOne })} />);
+    expect(screen.getByTestId("aui2-queue-item-inbox-1")).toBeTruthy();
+    expect(screen.getByTestId("aui2-queue-continue-one")).toBeTruthy();
   });
 });
