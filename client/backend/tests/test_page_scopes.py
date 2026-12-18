@@ -89,8 +89,8 @@ def test_discipline_per_thread(monkeypatch):
     set_disc = discipline_of_thread("set:intro")
     for kw in (
         "题材→简介→世界→角色→主线", "不要预读后面的项", "想写个什么故事",
-        "先访谈", "basis=title", "settings_intro(draft) 的访谈回执", "answers",
-        "draft_arc 的 material",
+        "basis=title", "统一问题面板", "同一轮等作家回答", "answers",
+        "skipped=true", "draft_arc 的 material",
     ):
         assert kw in set_disc
     # 默认域＝仅全局背景段（c-agent-writing-flow-context：背景全域注入，域纪律仍随域）

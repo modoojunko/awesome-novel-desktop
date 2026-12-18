@@ -102,43 +102,101 @@ class _IntroProject:
 
 
 @pytest.mark.asyncio
-async def test_settings_intro_interview_reads_prompt_pack(monkeypatch):
-    """访谈脚本优先读提示词包：包改文本不用发 C 端。"""
-    from assistant import prompt_text, tools_settings
+async def test_settings_intro_shared_spec_asks_via_question_panel(monkeypatch):
+    """简介三问走共享 DraftSpec/DraftCoordinator → QuestionComposer 等待。"""
+    from assistant import tools_settings
 
     async def _project(ctx):
         return _IntroProject()
 
+    calls = []
+
+    async def fake_intro(novel_id, action, user_id, body=None):
+        calls.append(body)
+        return {
+            "candidates": [{"label": "守卫新兵", "synopsis": "第一条正文，结尾甲。"}],
+            "act": "replace",
+        }
+
+    asked = {}
+
+    async def waiter(payload):
+        asked["questions"] = payload["questions"]
+        return tools_settings.ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [
+                        {"question_id": "protagonist", "selected": [], "custom": "守卫新兵"}
+                    ],
+                }
+            },
+        )
+
     monkeypatch.setattr(tools_settings, "_load_project", _project)
-    monkeypatch.setattr(prompt_text, "text", lambda name, fallback="": "包里的简介访谈")
-    ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", fake_intro)
+    ctx = tools_settings.ToolContext(
+        novel_id="n", root_path="", user_id="u", runtime_ask_user_question=waiter
+    )
     res = await tools_settings._settings_intro(ctx, "draft")
 
     assert res.ok is True
-    assert res.card is None
-    assert res.summary == "包里的简介访谈"
+    assert [q["id"] for q in asked["questions"]] == ["protagonist", "taste", "musts"]
+    assert all(q["allow_custom"] is True and q["options"] == [] for q in asked["questions"])
+    assert calls == [{"title": "测试书", "answers": {"protagonist": "守卫新兵"}}]
 
 
 @pytest.mark.asyncio
-async def test_settings_intro_draft_asks_before_writing(monkeypatch):
-    """没答三问不调生成核：先把三问回给模型去问作家（面板两段式同款）。"""
+async def test_settings_intro_draft_without_runtime_question_does_not_emit_text_interview(monkeypatch):
     from assistant import tools_settings
 
     async def _project(ctx):
         return _IntroProject()
 
     async def _must_not_call(*args, **kwargs):
-        raise AssertionError("没答三问不该调生成核")
+        raise AssertionError("没有回答时不该直接调生成核")
 
     monkeypatch.setattr(tools_settings, "_load_project", _project)
     monkeypatch.setattr("assistant.caps.settings.intro_ai_action", _must_not_call)
     ctx = tools_settings.ToolContext(novel_id="n", root_path="", user_id="u")
     res = await tools_settings._settings_intro(ctx, "draft")
 
-    assert res.ok is True
+    assert res.ok is False
+    assert "当前运行不能向用户提问" in res.summary
     assert res.card is None
-    for kw in ("主角是谁", "什么味道", "必须保留", "skipped=true"):
-        assert kw in res.summary
+
+
+@pytest.mark.asyncio
+async def test_settings_intro_shared_question_all_skipped_uses_skip_policy(monkeypatch):
+    from assistant import tools_settings
+
+    async def _project(ctx):
+        return _IntroProject()
+
+    calls = []
+
+    async def fake_intro(novel_id, action, user_id, body=None):
+        calls.append(body)
+        return {"candidates": [{"label": "铁匠", "synopsis": "第一条正文。"}], "act": "replace"}
+
+    async def waiter(payload):
+        return tools_settings.ToolResult(
+            ok=True,
+            summary="用户跳过了这个问题。",
+            meta={"user_question": {"status": "skipped", "answers": []}},
+        )
+
+    monkeypatch.setattr(tools_settings, "_load_project", _project)
+    monkeypatch.setattr("assistant.caps.settings.intro_ai_action", fake_intro)
+    ctx = tools_settings.ToolContext(
+        novel_id="n", root_path="", user_id="u", runtime_ask_user_question=waiter
+    )
+    res = await tools_settings._settings_intro(ctx, "draft")
+
+    assert res.ok is True
+    assert calls == [{"title": "测试书", "answers": {}}]
 
 
 @pytest.mark.asyncio

@@ -1636,10 +1636,10 @@ class _RunLoopExecution:
         tool_ctx.runtime_receipt_message_id = (
             str(uuid.uuid4()) if runtime_effect else ""
         )
+        # Shared wait entry: ask_user_question and registered draft adapters both
+        # use this callback; it stays scoped to the current runtime tool call.
         tool_ctx.runtime_ask_user_question = (
-            self._ask_user_question
-            if tool == "ask_user_question" and bool(call_id)
-            else None
+            self._ask_user_question if bool(call_id) else None
         )
 
     async def _ask_user_question(
@@ -1688,6 +1688,7 @@ class _RunLoopExecution:
                         return ToolResult(
                             ok=row.status != question_service.STATUS_CANCELLED,
                             summary=question_service.format_answer_for_model(row),
+                            meta={"user_question": question_service.question_to_dict(row)},
                         )
                 if self.ctx.cancel_event.is_set():
                     async with self.ctx.worker.session_factory() as db:
