@@ -155,4 +155,11 @@ def load_layers(name: str) -> tuple[str, str]:
         return "", raw.strip()
     head, _, tail = raw.partition(USER_MARK)
     system = _strip_comment_lines(head.replace(SYSTEM_MARK, ""))
+    # 已装提示词包会在 system 段首注入公共前缀，模板原有的 ## 变更注释
+    # 因此可能落在前缀之后（不再是段首）。不再次剔除会把注释里的
+    # {placeholder} 留给 .format，触发 KeyError（如 world_draft_topic 的
+    # {current}）并把内部注释送进模型。只剥 system 内独立成行的注释。
+    system = "\n".join(
+        line for line in system.splitlines() if not line.lstrip().startswith("##")
+    ).strip()
     return system, tail.strip()

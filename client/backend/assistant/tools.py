@@ -1670,7 +1670,11 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: s
     # 面板 chips 只传 topic；条目格形状按题名补默认（与 WorldSettingPanel SINK_SHAPE
     # 同口径）——否则势力/铁律被当成一段话生成，写回时没有结构化条目。
     # 只在**没传**时推断；模型显式要 text（写一段话）必须尊重。
-    shape_text = str(shape or "").strip()
+    shape_raw = str(shape or "").strip().lower()
+    # 模型偶尔把 shape 写成 entries/list 等同义猜测；严格 enum 会让参数校验
+    # 直接拒掉整次调用（真机连续失败）。只认三种合法值，其余按未传处理，
+    # 由 topic 推断落格形状，避免把模型的表述差异变成工具失败。
+    shape_text = shape_raw if shape_raw in ("text", "kv", "faction") else ""
     if not shape_text:
         if topic_text in ("势力",):
             shape_text = "faction"
@@ -2244,8 +2248,8 @@ STRUCTURE_TOOLS: tuple = (
 WORLD_TOOLS: tuple = (
     Tool(
         name="draft_worldbuilding", kind="card", risk_level="high", feature_key="settings-ai-fields",
-        parameters={"type": "object", "properties": {"topic": {"type": "string", "description": "世界要素名（力量体系/代价/历史/势力/铁律……任意）"}, "shape": {"type": "string", "enum": ["text", "kv", "faction"], "description": "落格形状"}, "current": {"type": "string", "description": "当前格已有文字（作者刚说的新想法也放这里；不传＝自动读已保存的这格）"}}, "required": ["topic"]},
-        description="按主题起草世界观候选（一段话/条目/势力行）。不传 current 时自动按已保存的这格底稿补全，不推翻作者原文。设定·世界观语境用；产物过目采纳。", fn=_draft_worldbuilding_fn,
+        parameters={"type": "object", "properties": {"topic": {"type": "string", "description": "世界要素名（力量体系/代价/历史/势力/铁律……任意）"}, "shape": {"type": "string", "description": "可选落格形状：text（一段话）/kv（名目条目）/faction（势力行）；不传或不确定就省略，由 topic 推断"}, "current": {"type": "string", "description": "当前格已有文字（作者刚说的新想法也放这里；不传＝自动读已保存的这格）"}}, "required": ["topic"]},
+        description="按主题起草世界观候选（一段话/条目/势力行）。shape 通常省略，由 topic 自动推断（势力→faction、铁律/历史等→kv、其余→text）。不传 current 时自动按已保存的这格底稿补全，不推翻作者原文。设定·世界观语境用；产物过目采纳。", fn=_draft_worldbuilding_fn,
     ),
     Tool(
         name="check_worldbuilding", kind="card", risk_level="high", feature_key="settings-ai-fields",

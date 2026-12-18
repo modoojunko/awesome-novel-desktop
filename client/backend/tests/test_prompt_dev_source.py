@@ -117,6 +117,26 @@ class TestCommentStripping:
         assert user == "输入：{material}"
         assert "★★" not in system + user
 
+    def test_load_layers_strips_mid_system_comments_after_pack_prefix(
+        self, tmp_path, monkeypatch
+    ):
+        """提示词包注入的公共前缀会把模板变更注释挪到 system 中段；
+        注释里的 {current} 等占位符不能再留到 system.format() 撞 KeyError。"""
+        _write_template(
+            tmp_path,
+            "t",
+            "<<system>>\n公共写作约束。\n\n"
+            "## v3：{current}=作者底稿\n"
+            "你是测试助手。\n"
+            "<<user>>\n本格：{current}\n",
+        )
+        monkeypatch.setenv(prompts.DEV_DIR_ENV, str(tmp_path))
+        system, user = load_layers("t")
+        assert system == "公共写作约束。\n\n你是测试助手。"
+        assert "{current}" not in system
+        assert system.format(topic="x") == system
+        assert user.format(current="底稿") == "本格：底稿"
+
     def test_fragment_path_strips(self, tmp_path, monkeypatch):
         """片段加载（volumes/ai_plan.load_fragment）产物不含注释。"""
         from volumes.ai_plan import load_fragment

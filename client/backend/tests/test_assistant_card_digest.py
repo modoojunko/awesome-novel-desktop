@@ -631,6 +631,34 @@ async def test_worldbuilding_draft_respects_explicit_text_shape(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_worldbuilding_draft_unknown_shape_alias_falls_back_to_topic_inference(monkeypatch):
+    """模型把 shape 猜成 entries 时不因 enum 校验拒绝；按 topic 推断形状并继续。"""
+    from assistant import tools
+    from assistant.tools import ToolContext, _draft_worldbuilding
+
+    calls = []
+
+    async def fake_current(ctx, topic):
+        return ""
+
+    async def fake_draft(novel_id, user_id, body):
+        calls.append(body)
+        return {"value": "一段世界格局描述", "topic": body["topic"]}
+
+    monkeypatch.setattr(tools, "_saved_world_current", fake_current)
+    monkeypatch.setattr("assistant.caps.world.draft_world_cap", fake_draft)
+    ctx = ToolContext(novel_id="n", root_path="", user_id="u")
+
+    res = await _draft_worldbuilding(
+        ctx, topic="世界格局与生存法则", shape="entries"
+    )
+    assert res.ok is True
+    assert calls[0]["shape"] == "text"
+    assert res.card["payload"]["shape"] == "text"
+    assert res.card["payload"]["draft"] == "一段世界格局描述"
+
+
+@pytest.mark.asyncio
 async def test_worldbuilding_draft_puts_text_in_summary(monkeypatch):
     from assistant.tools import ToolContext, _draft_worldbuilding
 
