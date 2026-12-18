@@ -1,0 +1,47 @@
+# Proposal: c-agent-shared-draft-flow
+
+## Why
+
+设定页实机走查发现“先问再起草”仍按页面各写一套，没有复用 v2 已经拥有的共享问答/产物基础设施：
+
+- `settings_intro` 没拿到回答时返回 `_INTRO_INTERVIEW` 文案，助手再用普通聊天文字问三问；作答变成一条新的用户消息并另起一轮 run，随后才调用 `settings_intro(answers=...)`。
+- `settings_intro` 内部再同步调用 `intro_ai_action` 生成候选；一次实测该内层调用耗时 10.1 秒。当前共享工具生命周期没有及时展示可识别“正在生成”的阶段，内层调用期间用户只能等结果卡。
+- 题材、世界观、角色、主线等域同样分别维护“先问作家”“缺项追问”的脚本；共享的 `ask_user_question`、`QuestionComposer`、持久问题表、产物采纳 dock 只覆盖了部分路径，页面专属工具仍可绕过它们。
+- 具体到本轮工具卡：早期在 `tool.call` 补 durable snapshot 会把 tool_call 消息提前对上，丢掉 live 过程卡；改成 `tool.step_finished` 后才保留运行中工具卡。但这仍是局部时序修复，不能解决“页面各写一套提问/生成流程”的结构问题。
+
+结果就是：同一个“缺少信息 → 问作家 → 生成候选 → 作家过目采纳”流程，在不同页面走不同的 run 数、不同的提问 UI、不同的进度可见性，体感卡顿且无法统一验收。
+
+## What Changes
+
+- 新增 `assistant-draft-flow` 共享能力：以 `DraftSpec` 声明一个域的访谈槽位、问题选项、跳过策略和回答映射；页面只注册 `DraftAdapter`（领域 prompt/生成器/artifact 形状），不再自行写访谈文案或另起一条问答流程。
+- 新增共享 `DraftCoordinator`：缺信息时通过 `agent_questions` + `ask_user_question` 同一套问题服务创建问题，阻塞等待同一个 run 的 `question_answer`；回答直接变成结构化 `inputs`，再调用领域生成器，不再用一条新用户消息和额外 run 来中转。
+- 共享问答 UI 仍是 `QuestionComposer`/`question.changed`/snapshot 恢复；共享产物交互仍是 `ArtifactAdoptDock`（采纳面板承载完整内容、隐藏重复内联卡，采纳或先不采纳后收敛）。领域适配器不直接操作问题 dock 或采纳按钮。
+- 共享工具生命周期保留 live 运行中工具卡：`tool.step_started` 到 `tool.step_finished` 期间不提前用 durable snapshot 替换 live candidate；步骤结束后才 merge，避免“工具 10 秒但界面空白”。共享进度可显示阶段和已用时，不能让每个域自造进度协议。
+- 统一工具入参示例从 JSON Schema 派生为类型正确的 JSON（数组即数组、对象即对象）；模型不再因示例把 `items` 写成字符串而首次调用必败再重试。
+- 迁移旧域：简介、题材、世界观、角色、主线、文风等域注册到同一 DraftAdapter 表；旧工具名/入参作为兼容 alias，随后删除 `_INTRO_INTERVIEW`、`_settings_genre_pick` 的“先别调工具、直接问作家”等页面专属访谈分支。历史 pending 问题与事件/快照继续兼容。
+
+## Capabilities
+
+### New Capabilities
+
+- `assistant-draft-flow`: 共享的“澄清 → 起草 → 过目采纳”流程：声明式访谈规格、单 run 持久问题、共享进度与 artifact 契约、领域适配器注册和旧域迁移规则。
+
+### Modified Capabilities
+
+- 无。复用 `assistant-client-sync` 的线程队列/命令/快照语义、`assistant-conversation-timeline` 的过程节点契约和既有 `assistant-chat-ui` 卡面；不重定义 ChatAnywhere 或鉴权/写入语义。
+
+## Design Impact
+
+- **受影响端**：C 端。
+- **受影响屏/弹层**：AI 助手输入区上方的 `QuestionComposer` 问答 dock、`ArtifactAdoptDock` 采纳 dock、工具过程卡（运行中/完成/失败及阶段耗时）；设定页各字段与写作/卷纲工作台的“让助手起草”入口共用同一流程。不新增独立屏。
+- **对象状态**：沿用现有 `pending/answered/skipped/cancelled`、`running/done/failed` 与产物 `draft/adopted/stale` 状态；仅增加共享进度展示（阶段文案 + 已用时），不新增语气词或胶囊形态。
+- **是否触碰两端共享段**：否；不改 `base.css` 令牌或共享组件类，不触 S 端。
+- **原型先行**：沿用已批准的 `docs/design-c/prototypes/ask-user-question/` 问答面板与现有工具卡/采纳 dock 视觉，不新增视觉族；实现前只需补充“运行中工具卡阶段/耗时”走查截图和 `ADJUSTMENTS.md` 登记（如产生偏差）。设计工件由实现侧自查。
+
+## Impact
+
+- **后端**：`assistant/tools_settings.py`、`tools_cards.py`、`tools.py`、`agent_loop_executor.py`、`agent_question_service.py`、`agent_sync_command_router.py`、`agent_command_service.py`、`agent_snapshot_service.py`；新增共享 DraftAdapter 注册表与 `DraftCoordinator`；旧页面工具的 interview 分支和 prompt 文本在迁移完成后删除。
+- **前端**：`assistantSync/assistantSyncManager.ts`（共享 tool 生命周期/快照时序）、`conversationAssembler.ts`（live/durable 工具节点与消息合并）、`QuestionComposer.tsx`、`Aui2Dock.tsx`、`userQuestions.ts`；当前 `ArtifactAdoptDock`/`QuestionComposer` 继续复用，不新增第二套 widget。
+- **数据**：继续复用 `agent_questions`、`agent_events.question.changed`、`question_answer`、artifact 与 `tool.artifact`；不新增问答表。领域适配器不写入独立问题状态。
+- **测试**：新增契约测试（`DraftSpec` → `UserQuestion` → answers、跳过、取消、revision 冲突）、共享 coordinator 单测（单 run 阻塞与恢复）、工具卡 live→durable 时序回归、领域 adapter 迁移对照、无旧访谈文案的 prompt 回归；现有问答/采纳/队列/快照全量测试保持通过。
+- **不触**：S 端、支付/权益、模型 provider 实现、正文流式生成解析算法；图片/长文模型流式本身不在本 change 范围。
