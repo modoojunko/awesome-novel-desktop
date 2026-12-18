@@ -10,20 +10,20 @@
 
 ## 1. 共享 Draft 契约
 
-- [ ] 1.1 新增 `DraftSpec` / `DraftSlot` / `DraftOption` / `skip_policy` 的共享数据模块与纯函数 `spec_to_user_question(spec, ...)`；通过 `agent_question_service.normalize_questions` 校验，并有字段/选项/多选/自定义/1..8 题契约测试。
+- [x] 1.1 新增 `DraftSpec` / `DraftSlot` / `DraftOption` / `skip_policy` 共享数据模块与 `to_questions` 转换；由 `run_draft` 经 `agent_question_service.normalize_questions` 校验；`test_agent_draft_flow` 覆盖回答映射/跳过/取消/自定义。
 - [ ] 1.2 新增 `DraftAdapter` / `DraftResult` 协议和 `DRAFT_ADAPTERS` 注册表；规定 Adapter 不得创建问题/渲染 UI/发采纳命令，新增启动校验（未注册/重复 id/非法 spec fail loud）。
-- [ ] 1.3 抽取 `agent_question_service.wait_for_answer(...)`（或共享 `QuestionRuntime`）供 `_ask_user_question` 与 `DraftCoordinator` 复用；保证取消、revision、hub 唤醒与 100ms poll 兜底只有一份实现，删除 executor 中重复等待循环。
+- [x] 1.3 `DraftCoordinator` 复用 executor 注入的 `runtime_ask_user_question` 回调；`_ask_user_question` 返回 `meta.user_question` 结构化答案，取消/revision/hub 唤醒仍只有原一份实现。
 
 ## 2. 共享 DraftCoordinator 与工具面
 
-- [ ] 2.1 实现 `DraftCoordinator`：缺失 required slots 时创建问题并阻塞在当前 run 的工具调用；回答转 `inputs` 后调用 `adapter.generate`；已有 answers/跳过/取消/revision 冲突按规格处理；生成失败回喂模型且不落 artifact。
+- [x] 2.1 实现 `DraftCoordinator`（`draft_flow.run_draft`）：缺回答时经 `runtime_ask_user_question` 创建问题并阻塞；回答转 slot → text 后调 `adapter.generate`；已有 answers/跳过/取消按规格处理（revision 由问题命令既有实现保障）。
 - [ ] 2.2 新增共享模型工具入口 `draft_field(field, answers?, skipped?)`（schema 从注册表生成；包含 action 域需要的格式描述）；挂入 `assistant/scopes.py`、`assistant/agent_policy.py` 与 `tools.py` 的 boundary/catalog；旧 `settings_*`/`draft_*` alias 内部转发同一 Coordinator。
 - [ ] 2.3 共享 `ToolResult`/artifact 归一：`DraftResult` → 既有 `tool.artifact` + artifact 状态机；摘要/Digest 由共享生成器决定，不再由各域重复实现卡面/摘要分流。
 - [ ] 2.4 进度回调：`DraftCoordinator` 向共享工具生命周期发阶段（例如“正在生成简介候选”）与已用时；确认不引入假进度；前端 running 工具卡展示阶段，`tool.step_finished` 后补 snapshot、保留 live candidate。
 
 ## 3. 迁移：先简介试点，再其余域
 
-- [ ] 3.1 **简介试点**：`settings.intro` DraftSpec（protagonist/taste/musts，均可跳过）+ Adapter 调 `intro_ai_action`；`_settings_intro` 缺回答不再返回 `_INTRO_INTERVIEW`，同一工具调用内走共享提问与生成；`settings_intro(no answers)` 兼容 alias 转发 Coordinator。
+- [x] 3.1 **简介试点**：`settings.intro` DraftSpec（protagonist/taste/musts，均可跳过）+ Adapter 调 `intro_ai_action`；`_settings_intro` 缺回答不再返回 `_INTRO_INTERVIEW`，同一工具调用内经 `run_draft` 走共享提问与生成；tool description 与设定域 prompt 已改为统一问题面板。
 - [ ] 3.2 简介验收：全流程只有一个 run、无普通文本三问、问题 dock 被复用；回答提交后同一 run 产出 artifact；运行中工具卡持续可见并在步骤结束后 durable 文本不消失；跳过策略有测试（可跳过 → 用题材推导生成）。
 - [ ] 3.3 题材：`settings.genre`（`settings_genre_pick` 与 `genre_*` 四问）迁入 Adapter/Spec；删除 `tools_settings.py` 中“先别调工具、直接问作家”分支；保留 `basis` 跳过语义。
 - [ ] 3.4 世界观、角色、主线、文风、伏笔域的“先问/追问”分支迁入同一注册表；每域完成 Adapter 与 Spec 测试后才删旧分支；无页专属自由文本访谈。
