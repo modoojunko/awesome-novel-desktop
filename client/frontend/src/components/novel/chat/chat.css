@@ -1535,6 +1535,16 @@ aside.col-ai.as-off {
 }
 .cd-question-layer { width: 100%; pointer-events: none; }
 .cd-adopt-layer { width: 100%; pointer-events: auto; }
+.cd-artifact-adopt-body {
+  margin: 9px 0 0;
+  padding-top: 9px;
+  border-top: 1px dashed color-mix(in oklch, var(--border) 85%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.cd-artifact-adopt-body > :first-child { margin-top: 0; }
+.cd-artifact-adopt-body > :last-child { margin-bottom: 0; }
 .cd-question-layer:not(:last-child),
 .cd-adopt-layer:not(:last-child) { margin-bottom: 8px; }
 .cd-queue-layer {

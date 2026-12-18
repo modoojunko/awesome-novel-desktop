@@ -633,14 +633,15 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   const readOnly = data.readOnly === true;
   const payload = (data.payload ?? {}) as Record<string, unknown>;
   const status = data.status ?? "draft";
-  const promptTargetId = data.artifactId ?? data.cardId;
-  const promptInDock = Boolean(
-    promptTargetId && ctx?.promptArtifactId === promptTargetId,
-  );
   // 只认服务端计算的 adoptable（draft + 可写世界草案形状）且当前会话可操作；
   // 本地不根据 payload/版本推算能否采纳或已采纳。
   const canAdopt =
     !readOnly && data.adoptable === true && status === "draft";
+  // 只要有采纳 dock 在场，所有能进 dock 的待采纳产物都先退场（不只当前那张）；
+  // 否则页面多字段一次起草多张时，仍是“几张卡 + 一个问题”的混杂状态。
+  const promptInDock = Boolean(
+    ctx?.promptArtifactId && canAdopt && !artifactIsIntroDraft(data),
+  );
   const isCharacterDraft = payload.character_draft != null;
   const introCandidates = Array.isArray(payload.candidates)
     ? (payload.candidates as IntroCandidate[]).filter((c) => c && typeof c === "object")
@@ -651,6 +652,10 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
     payload.field === "synopsis" &&
     introCandidates.length > 0;
   const [introPick, setIntroPick] = useState(0);
+  // 待采纳内容已经完整搬进输入区上方的采纳 dock：原内联卡先退场，避免
+  // “卡还在输出/已有采纳按钮，同时上面又问是否采纳”的重复与混乱。决定完
+  // （采纳成 adopted / 点先不采纳）后卡再以终态/可内联采纳形态回到历史。
+  if (canAdopt && promptInDock) return null;
   const isProsePlan = data.kind === "prose_plan";
   const isVolumeDraft =
     data.kind === "text" &&
@@ -832,6 +837,7 @@ function ArtifactAdoptDock({
 }) {
   const data = useMemo(() => artifactViewDataFromRaw(artifact), [artifact]);
   const prompt = artifactAdoptPromptText(data);
+  const isProsePlan = data.kind === "prose_plan";
   const [collapsed, setCollapsed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -912,8 +918,15 @@ function ArtifactAdoptDock({
           <div className="cd-question-scroll">
             <h3 className="cd-question-title">
               <span className="cd-question-topic">{prompt.topic}</span>
-              要采纳这个产物吗？
+              {isProsePlan ? "要采纳这个正文方案吗？" : "要采纳这个产物吗？"}
             </h3>
+            <div className="cd-artifact-adopt-body" data-testid="artifact-adopt-content">
+              {isProsePlan ? (
+                <ProsePlanBody payload={artifactPayloadRecord(data)} />
+              ) : (
+                <CardBody kind={data.kind} payload={data.payload} />
+              )}
+            </div>
             <p className="cd-question-detail">{prompt.detail}</p>
             {notice && (
               <div
@@ -2533,7 +2546,6 @@ export function Aui2Dock({
     pendingAdoptArtifact &&
     !syncView.readOnly &&
     syncView.isCurrent &&
-    !activeQuestion &&
     !dismissedAdoptIds.includes(pendingAdoptArtifact.id)
       ? pendingAdoptArtifact
       : null;

@@ -2590,7 +2590,7 @@ describe("产物采纳复用问答 composer dock", () => {
     });
   };
 
-  it("可采纳 draft 出现在输入区上方 dock（同 question 面板样式），卡片只留预览不重复按钮", async () => {
+  it("可采纳 draft 的内容搬进 input 上方 dock；原内联卡暂时退场，不再卡+问题重复", async () => {
     makeAdoptable();
     render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
     const dock = await screen.findByTestId("artifact-adopt-dock");
@@ -2598,9 +2598,11 @@ describe("产物采纳复用问答 composer dock", () => {
     expect(layer.contains(dock)).toBe(true);
     expect(within(layer).getByTestId("chat-adopt")).toBeTruthy();
     expect(screen.getAllByTestId("chat-adopt")).toHaveLength(1);
-    const card = document.querySelector('[data-artifact-id="art-draft"]')!;
-    expect(card).toBeTruthy();
-    expect(within(card as HTMLElement).queryByTestId("chat-adopt")).toBeNull();
+    // 原内联产物卡在 dock 展示期间退场，避免“还在出卡又有采纳问题”的双份 UI。
+    expect(document.querySelector('[data-artifact-id="art-draft"]')).toBeNull();
+    const content = within(dock).getByTestId("artifact-adopt-content");
+    expect(content.textContent).toContain("科幻");
+    expect(content.textContent).toContain("星际");
     expect(dock.textContent).toContain("要采纳这个产物吗");
     expect(dock.textContent).toContain("先不采纳");
   });
