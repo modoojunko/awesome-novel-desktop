@@ -67,6 +67,19 @@ describe("user question selectors / commands", () => {
     expect(activeQuestionForSession(oldState, "s-current")).toBeNull();
   });
 
+  it("问题已到但 run.started 尚未落到 store（active_run=null）时仍立即显示 pending 面板", () => {
+    const state = stateWith(pendingQuestion());
+    const session = state.sessions["s-current"]!;
+    const withoutRun = {
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "s-current": { ...session, run: null, lastTerminal: null },
+      },
+    };
+    expect(activeQuestionForSession(withoutRun, "s-current")?.id).toBe("q-1");
+  });
+
   it("推荐项默认选择：单选只选第一个 recommended，多选保留全部 recommended", () => {
     const item = pendingQuestion().questions[0]!;
     expect(recommendedSelections(item)).toEqual(["算无遗策的掌控感"]);

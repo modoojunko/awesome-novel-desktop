@@ -2828,6 +2828,8 @@ export function Aui2Dock({
   const syncPendingSubmitRef = useRef<{ requestId: string; text: string; scopeKey: string } | null>(null);
   /** 同一文本在途重复点击只发一次（ChatAnywhere 在 onSubmit 后会清输入）。 */
   const syncInFlightSubmitRef = useRef<{ requestId: string; text: string; scopeKey: string } | null>(null);
+  /** 提交后问题面板的短窗兜底对齐定时器（SSE 若晚到/漏帧，不让面板等下一次重连）。 */
+  const postSubmitQuestionTimersRef = useRef<number[]>([]);
   // 3.7 历史会话面板
   const [syncHistoryOpen, setSyncHistoryOpen] = useState(false);
   const [syncHistoryLoading, setSyncHistoryLoading] = useState(false);
@@ -2884,6 +2886,15 @@ export function Aui2Dock({
       : null;
   const activeQuestionRef = useRef(activeQuestion);
   activeQuestionRef.current = activeQuestion;
+  useEffect(
+    () => () => {
+      for (const timer of postSubmitQuestionTimersRef.current) {
+        window.clearTimeout(timer);
+      }
+      postSubmitQuestionTimersRef.current = [];
+    },
+    [threadKey],
+  );
   const [questionLayerBottom, setQuestionLayerBottom] = useState(146);
   const [questionReserveHeight, setQuestionReserveHeight] = useState(0);
   const syncUiEffects = useAssistantSyncSelector(
@@ -3943,6 +3954,41 @@ export function Aui2Dock({
             setSyncEchoes((prev) => prev.filter((echo) => echo.requestId !== requestId));
           } catch {
             /* 收据已接受；snapshot 失败由 follow/重连继续补齐，echo 不消失 */
+          }
+          // 首轮工具调用通常在 1–2 秒内落下 ask_user_question。若 follow 帧
+          // 晚到/漏帧，下一次心跳/重连前问题面板会迟显；提交后短窗内补几次
+          // merge snapshot（只对齐当前会话，已有活动问题后不再拉），保证面板
+          // 在模型刚出问题时就能出现。到期未出现/已离开线程则自动放弃。
+          for (const timer of postSubmitQuestionTimersRef.current) {
+            window.clearTimeout(timer);
+          }
+          postSubmitQuestionTimersRef.current = [];
+          const submittedThread = threadKeyRef.current;
+          for (const delay of [1500, 3500, 7000]) {
+            const timer = window.setTimeout(() => {
+              postSubmitQuestionTimersRef.current =
+                postSubmitQuestionTimersRef.current.filter((id) => id !== timer);
+              if (
+                threadKeyRef.current !== submittedThread ||
+                activeQuestionRef.current
+              ) {
+                return;
+              }
+              const state = syncRuntime.store.getState();
+              const currentThread = Object.values(state.threads).find(
+                (candidate) =>
+                  candidate.novelId === projectId &&
+                  candidate.threadKey === submittedThread,
+              );
+              const sid = currentThread?.currentSessionId ?? null;
+              if (!sid || !state.sessions[sid]) return;
+              void syncRuntime
+                .refreshThread(undefined, { messageMode: "merge" })
+                .catch(() => {
+                  /* 兜底刷新失败由 follow/重连继续收敛 */
+                });
+            }, delay);
+            postSubmitQuestionTimersRef.current.push(timer);
           }
         } else if ((receipt as { ok?: boolean })?.ok === true) {
           // 兼容仅返回 {ok:true} 的旧 mock / 无映射收据：保留本地 echo，

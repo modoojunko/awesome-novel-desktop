@@ -34,12 +34,19 @@ export function activeQuestionForSession(
   if (!sessionId) return null;
   const session = state.sessions[sessionId];
   if (!session) return null;
+  const pendingAll = sessionQuestions(state, sessionId).filter(
+    (question) => question.status === "pending",
+  );
+  if (!pendingAll.length) return null;
+  // run.started 与 question.changed 同走 durable 事件；即使当前快照里
+  // active_run 还是 null、或 run.started 尚未落到 store，pending 问题也应
+  // 立即显示，不能卡在“先证明 run 存在”的旧门禁上。只有已经收口了旧
+  // run（lastTerminal）时排除该旧 run 的迟到 pending，避免卡住新输入。
   const pending = session.run
-    ? sessionQuestions(state, sessionId).filter(
-        (question) =>
-          question.status === "pending" && question.run_id === session.run?.id,
-      )
-    : [];
+    ? pendingAll.filter((question) => question.run_id === session.run?.id)
+    : pendingAll.filter(
+        (question) => question.run_id !== session.lastTerminal?.runId,
+      );
   return pending[0] ?? null;
 }
 
