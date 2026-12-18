@@ -43,6 +43,14 @@ const syncRuntimeMock = vi.hoisted(() => ({
   },
   refreshBook: vi.fn(async () => {}),
   refreshThread: vi.fn(async () => {}),
+  modelOptions: [] as Array<{
+    api_config_id: string;
+    config_name: string;
+    model: string;
+    vendor: string;
+  }>,
+  currentConfigId: null as string | null,
+  currentModel: null as string | null,
   loadThreadHistory: vi.fn(async (_limit?: number, offset?: number): Promise<ThreadHistoryResponse> => ({
     kind: "thread_history" as const,
     sessions: [],
@@ -58,9 +66,9 @@ const syncRuntimeMock = vi.hoisted(() => ({
 
 vi.mock("@/hooks/useModelStatus", () => ({
   useModelStatus: () => ({
-    modelOptions: [],
-    currentConfigId: null,
-    currentModel: null,
+    modelOptions: syncRuntimeMock.modelOptions,
+    currentConfigId: syncRuntimeMock.currentConfigId,
+    currentModel: syncRuntimeMock.currentModel,
     loading: false,
     configs: [],
     aiState: "ready",
@@ -202,6 +210,9 @@ beforeEach(() => {
     },
   }));
   syncRuntimeMock.connection = "connected";
+  syncRuntimeMock.modelOptions = [];
+  syncRuntimeMock.currentConfigId = null;
+  syncRuntimeMock.currentModel = null;
   seedStore();
 });
 
@@ -2717,5 +2728,98 @@ describe("产物采纳复用问答 composer dock", () => {
     expect(within(dock).getByTestId("chat-adopt").textContent).toBe("确认建卡");
     expect(dock.textContent).toContain("确认后创建角色卡");
     expect(document.querySelector('[data-artifact-id="art-draft"]')).toBeNull();
+  });
+
+  it("正文方案停靠输入区 Dock：显示提示词卡、生成模型选择，点开始生成复用宿主开流桥", async () => {
+    syncRuntimeMock.modelOptions = [
+      {
+        api_config_id: "cfg-book",
+        config_name: "本书配置",
+        model: "book-model",
+        vendor: "openai",
+      },
+      {
+        api_config_id: "cfg-other",
+        config_name: "备用配置",
+        model: "other-model",
+        vendor: "openai",
+      },
+    ];
+    syncRuntimeMock.currentConfigId = "cfg-book";
+    syncRuntimeMock.currentModel = "book-model";
+    seedStore((r) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? ({
+              ...a,
+              kind: "prose_plan",
+              status: "read_only",
+              adoptable: false,
+              target_key: null,
+              payload: {
+                chapter_ref: "vol-1-ch-7",
+                chapter_title: "短刃震颤引血族",
+                prompt: "提示词全文：林野在哨站被血族循味逼到窗前。",
+                picks: [{ entry_id: "kb-1", title: "他方感知侧写", concept: "手法", reason: "先写血族嗅觉感知" }],
+                has_existing_prose: false,
+                word_target: 2500,
+              },
+            } as typeof a)
+          : a,
+      );
+    });
+    const onProsePlanStart = vi.fn(
+      (
+        _payload: Record<string, unknown>,
+        onStarted?: () => void,
+        _selection?: { api_config_id: string; model: string },
+      ) => onStarted?.(),
+    );
+    render(
+      <Aui2Dock
+        projectId="p1"
+        page="工作台 · 章纲"
+        scope={SCOPE}
+        onProsePlanStart={onProsePlanStart}
+      />,
+    );
+    const dock = await screen.findByTestId("artifact-adopt-dock");
+    expect(within(dock).getByText("正文方案")).toBeTruthy();
+    expect(within(dock).getByText("要按这份方案开始生成吗？")).toBeTruthy();
+    expect(dock.textContent).toContain("提示词全文：林野在哨站");
+    expect(within(dock).getByTestId("prose-plan-body")).toBeTruthy();
+    const modelBlock = within(dock).getByTestId("prose-plan-model");
+    expect(within(modelBlock).getByTestId("ai-model-name").textContent).toBe(
+      "本书配置 · book-model",
+    );
+    // 默认本书模型；切换为本次生成模型后随开流桥携带按次模型对。
+    fireEvent.click(within(modelBlock).getByTestId("ai-model-select"));
+    fireEvent.click(
+      await waitFor(() => {
+        const option = screen.getByText("other-model");
+        return option;
+      }),
+    );
+    expect(within(modelBlock).getByTestId("ai-model-name").textContent).toBe(
+      "备用配置 · other-model",
+    );
+    expect(document.querySelector('[data-artifact-id="art-draft"]')).toBeNull();
+    expect(within(dock).getByTestId("chat-adopt").textContent).toBe("开始生成");
+    expect(within(dock).getByTestId("artifact-adopt-dismiss").textContent).toBe("先不生成");
+    fireEvent.click(within(dock).getByTestId("chat-adopt"));
+    await waitFor(() => expect(onProsePlanStart).toHaveBeenCalledTimes(1));
+    const call = onProsePlanStart.mock.calls[0]!;
+    expect(call[0]).toMatchObject({
+      chapter_ref: "vol-1-ch-7",
+      prompt: "提示词全文：林野在哨站被血族循味逼到窗前。",
+      has_existing_prose: false,
+    });
+    expect(call[2]).toEqual({
+      api_config_id: "cfg-other",
+      model: "other-model",
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("artifact-adopt-dock")).toBeNull(),
+    );
   });
 });

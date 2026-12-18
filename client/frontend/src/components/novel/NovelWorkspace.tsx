@@ -544,6 +544,52 @@ export default function NovelWorkspace() {
     [railData?.wordCount, chapterRef, doProseStart],
   );
 
+  // 正文方案卡「开始生成」宿主桥：提示词与选中写法来自方案 payload；
+  // 确认（已有正文时）与开流复用既有 beginProseWrite/doProseStart 链。
+  const handleProsePlanStart = useCallback(
+    (
+      payload: Record<string, unknown>,
+      onStarted?: () => void,
+      modelSelection?: ModelSelection,
+    ) => {
+      if (railData?.archived) {
+        toast.info("本章已归档 · 恢复编辑后可用");
+        return;
+      }
+      if (isForeignProsePlan(payload, chapterRef)) {
+        toast.info("这张方案卡是另一章的——先切回那一章再生成。");
+        return;
+      }
+      const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+      const picksRaw = Array.isArray(payload.picks) ? payload.picks : [];
+      const kbPicks = picksRaw
+        .filter(
+          (p): p is Record<string, unknown> => p != null && typeof p === "object",
+        )
+        .filter((p) => typeof p.entry_id === "string" && p.entry_id)
+        .map((p) => ({
+          entry_id: p.entry_id as string,
+          ...(typeof p.reason === "string" && p.reason ? { reason: p.reason } : {}),
+        }));
+      const modelSel =
+        modelSelection &&
+        typeof modelSelection.api_config_id === "string" &&
+        modelSelection.api_config_id &&
+        typeof modelSelection.model === "string" &&
+        modelSelection.model
+          ? modelSelection
+          : undefined;
+      beginProseWrite(
+        prompt || undefined,
+        { kbPicks },
+        modelSel,
+        onStarted,
+        payload.has_existing_prose === true,
+      );
+    },
+    [railData?.archived, chapterRef, beginProseWrite],
+  );
+
   const runAiAction = useCallback(
     (action: AiAction) => {
       if (action.kind === "write") {
@@ -1749,6 +1795,7 @@ export default function NovelWorkspace() {
             projectId={projectId}
             onUpgrade={onUpgrade}
             onCloseDrawer={assistantNarrow ? () => setAssistantOpen(false) : undefined}
+            onProsePlanStart={handleProsePlanStart}
             onStreamingChange={(v) => {
               // 流式存活上抛（树锁定守卫；Aui2 契约与 ChatDock 同款）
               chatStreamingRef.current = v;
@@ -1932,4 +1979,3 @@ function ProPhaseSurface({
     </>
   );
 }
-

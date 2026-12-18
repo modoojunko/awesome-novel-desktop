@@ -43,6 +43,7 @@ import { useFeature } from "@/hooks/useTier";
 import { useModelStatus } from "@/hooks/useModelStatus";
 import { useEnsureModelsFresh } from "@/lib/modelCatalog";
 import { ModelPicker } from "@/components/novel/workbench/modals";
+import type { FlatModelOption, ModelSelection } from "@/types/api-config";
 import { getAssistantCapabilities } from "@/lib/chatApi";
 import { CardBody, _clip } from "./CardBody";
 import { QuestionComposer } from "./QuestionComposer";
@@ -245,7 +246,52 @@ const DockCtx = createContext<{
   streamStyleFields?: (
     fields: Record<string, unknown>,
   ) => Promise<string | null>;
+  /** 正文方案卡「开始生成」宿主桥：确认/规则/开流都在宿主，onStarted 只在真开流后回调。 */
+  proseStart?: (
+    payload: Record<string, unknown>,
+    onStarted?: () => void,
+    modelSelection?: ModelSelection,
+  ) => void;
+  /** 方案卡按次生成模型候选（与助手底栏同一份 useModelStatus 状态）。 */
+  proseModel?: {
+    options: FlatModelOption[];
+    bookKey: string;
+    ready: boolean;
+  };
 } | null>(null);
+
+/** 正文方案卡模型选择（默认本书模型；失效选择回退本书模型，只本次生成生效）。 */
+function useProseModelSelection(ctx: React.ContextType<typeof DockCtx>) {
+  const [pickedKey, setPickedKey] = useState("");
+  const options = ctx?.proseModel?.options ?? [];
+  const bookKey = ctx?.proseModel?.bookKey ?? "";
+  const value =
+    pickedKey && options.some((o) => `${o.api_config_id}::${o.model}` === pickedKey)
+      ? pickedKey
+      : bookKey;
+  let selection: ModelSelection | undefined;
+  if (value && value !== bookKey) {
+    const cut = value.indexOf("::");
+    if (cut > 0) {
+      selection = {
+        api_config_id: value.slice(0, cut),
+        model: value.slice(cut + 2),
+      };
+    }
+  }
+  return {
+    show:
+      ctx?.proseModel?.ready === true &&
+      options.length >= 2,
+    model: {
+      options,
+      bookKey,
+      value,
+      onPick: setPickedKey,
+    },
+    selection,
+  };
+}
 
 /** 产物卡（cardConfig 注册：code="artifact"）——复用既有 CardBody，视觉零变化；
  *  「采纳 · 写入」按卡种写回（c-agent-panel-consolidate）：卷纲草案 PUT volumes／
@@ -256,7 +302,18 @@ const DockCtx = createContext<{
 /** 正文方案卡体（c-agent-dialog-prose）：选中写法条目（含理由）＋用户提示词全文
  *  （折叠展示、可展开——作家过目的就是要发给正文模型的东西）＋按次生成模型
  *  （c-prose-plan-model-select：单模型/未就绪不渲染，默认本书模型）。 */
-function ProsePlanBody({ payload }: { payload: Record<string, unknown> }) {
+function ProsePlanBody({
+  payload,
+  model,
+}: {
+  payload: Record<string, unknown>;
+  model?: {
+    options: FlatModelOption[];
+    bookKey: string;
+    value: string;
+    onPick: (key: string) => void;
+  };
+}) {
   const [expanded, setExpanded] = useState(false);
   const picks = Array.isArray(payload.picks)
     ? (payload.picks as Array<Record<string, unknown>>)
@@ -312,6 +369,22 @@ function ProsePlanBody({ payload }: { payload: Record<string, unknown> }) {
         </div>
         <pre className={`cd-plan-prompt-text${expanded ? " full" : ""}`}>{preview}</pre>
       </div>
+      {model && model.options.length >= 2 && (
+        <div className="cd-plan-model" data-testid="prose-plan-model">
+          <b>生成模型</b>
+          <ModelPicker
+            options={model.options}
+            value={model.value}
+            bookValue={model.bookKey}
+            onPick={model.onPick}
+            label="生成模型"
+            triggerClass="cd-auth-pill cd-model-pill cd-plan-model-pill"
+            panelWidth={300}
+            triggerTitle="生成模型：仅本次生成生效，不改本书模型"
+          />
+          <span className="cd-dim">仅本次生成生效，不改本书模型</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -467,6 +540,11 @@ function isDockAdoptableArtifact(artifact: AgentArtifact): boolean {
   return true;
 }
 
+/** 正文方案是 confirm_action（开始生成走宿主桥，不走 adopt_artifact 写入命令）。 */
+function isDockProsePlanArtifact(artifact: AgentArtifact): boolean {
+  return artifact.kind === "prose_plan" && artifact.stale !== true;
+}
+
 function artifactViewDataFromRaw(artifact: AgentArtifact): ArtifactCardViewData {
   const status = artifact.status || "draft";
   const adoptable = artifact.adoptable === true;
@@ -497,7 +575,9 @@ function selectPendingAdoptArtifact(
   const artifacts = state.sessions[sessionId]?.artifacts ?? [];
   for (let index = artifacts.length - 1; index >= 0; index -= 1) {
     const artifact = artifacts[index]!;
-    if (isDockAdoptableArtifact(artifact)) return artifact;
+    if (isDockAdoptableArtifact(artifact) || isDockProsePlanArtifact(artifact)) {
+      return artifact;
+    }
   }
   return null;
 }
@@ -630,6 +710,17 @@ function resolveArtifactDockModel(data: ArtifactCardViewData): ArtifactDockModel
   const status = data.status ?? "draft";
   const canAdopt =
     data.readOnly !== true && data.adoptable === true && status === "draft";
+  if (data.kind === "prose_plan" && status !== "stale" && data.stale !== true) {
+    return {
+      mode: "confirm_action",
+      topic: "正文方案",
+      prompt: "要按这份方案开始生成吗？",
+      detail: "先过目提示词与写法条目，选好生成模型再开始；取消不会开始生成，也不会清空已有正文。",
+      confirmLabel: "开始生成",
+      pickedPrefix: "按所选模型开始生成正文",
+      choices: [],
+    };
+  }
   if (!canAdopt) {
     return {
       mode: "read_only",
@@ -698,9 +789,12 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   const [adoptBusy, setAdoptBusy] = useState(false);
   const [adoptNotice, setAdoptNotice] = useState<string | null>(null);
   const [adoptError, setAdoptError] = useState<string | null>(null);
+  const [proseBusy, setProseBusy] = useState(false);
   const readOnly = data.readOnly === true;
   const payload = (data.payload ?? {}) as Record<string, unknown>;
   const status = data.status ?? "draft";
+  const isProsePlan = data.kind === "prose_plan";
+  const prosePicker = useProseModelSelection(ctx);
   // 只认服务端计算的 adoptable（draft + 可写世界草案形状）且当前会话可操作；
   // 本地不根据 payload/版本推算能否采纳或已采纳。
   const canAdopt =
@@ -708,7 +802,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   // 只要有采纳 dock 在场，所有能进 dock 的待采纳产物都先退场（不只当前那张，
   // 简介多候选也一样）；否则页面多字段一次起草多张时，仍是“几张卡 + 一个问题”
   // 的混杂状态，且作家要回翻历史才能看到待采纳内容。
-  const promptInDock = Boolean(ctx?.promptArtifactId && canAdopt);
+  const promptInDock = Boolean(ctx?.promptArtifactId && (canAdopt || isProsePlan));
   const isCharacterDraft = payload.character_draft != null;
   const introCandidates = Array.isArray(payload.candidates)
     ? (payload.candidates as IntroCandidate[]).filter((c) => c && typeof c === "object")
@@ -722,8 +816,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   // 待采纳内容已经完整搬进输入区上方的采纳 dock：原内联卡先退场，避免
   // “卡还在输出/已有采纳按钮，同时上面又问是否采纳”的重复与混乱。决定完
   // （采纳成 adopted / 点先不采纳）后卡再以终态/可内联采纳形态回到历史。
-  if (canAdopt && promptInDock) return null;
-  const isProsePlan = data.kind === "prose_plan";
+  if ((canAdopt || isProsePlan) && promptInDock) return null;
   const isVolumeDraft =
     data.kind === "text" &&
     typeof (payload.draft as Record<string, unknown> | undefined) === "object" &&
@@ -797,6 +890,23 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
       setAdoptBusy(false);
     }
   };
+  const startProse = () => {
+    if (proseBusy || !ctx?.proseStart) return;
+    setProseBusy(true);
+    setAdoptError(null);
+    setAdoptNotice(null);
+    try {
+      ctx.proseStart(
+        payload,
+        () => setAdoptNotice("已开始生成正文。"),
+        prosePicker.selection,
+      );
+    } catch (e) {
+      setAdoptError((e as Error)?.message || "正文生成没有启动，请稍后重试。");
+    } finally {
+      setProseBusy(false);
+    }
+  };
   return (
     <div
       className="cd-card"
@@ -826,7 +936,10 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
         )}
       </div>
       {isProsePlan ? (
-        <ProsePlanBody payload={payload} />
+        <ProsePlanBody
+          payload={payload}
+          model={prosePicker.show ? prosePicker.model : undefined}
+        />
       ) : isIntroDraft ? (
         <IntroCandidatesBody
           candidates={introCandidates}
@@ -858,6 +971,19 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
           </button>
         </div>
       )}
+      {isProsePlan && !promptInDock && (
+        <div style={{ padding: "0 10px 8px" }}>
+          <button
+            type="button"
+            className="cd-expand-btn"
+            data-testid="prose-plan-start"
+            disabled={proseBusy || !ctx?.proseStart}
+            onClick={startProse}
+          >
+            {proseBusy ? "准备生成…" : "开始生成"}
+          </button>
+        </div>
+      )}
       {adoptNotice && (
         <div
           data-testid="aui2-artifact-notice"
@@ -875,7 +1001,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
           {adoptError}
         </div>
       )}
-      {readOnly && typeof data.serverStatus === "string" && (
+      {readOnly && !isProsePlan && typeof data.serverStatus === "string" && (
         <div
           data-testid="aui2-artifact-readonly-note"
           style={{ fontSize: 12, color: "var(--muted)", padding: "0 10px 8px" }}
@@ -906,6 +1032,7 @@ function ArtifactAdoptDock({
   const dockModel = useMemo(() => resolveArtifactDockModel(data), [data]);
   const isProsePlan = data.kind === "prose_plan";
   const isIntroDraft = artifactIsIntroDraft(data);
+  const prosePicker = useProseModelSelection(ctx);
   const introCandidates = useMemo(
     () =>
       dockModel.mode === "choice_adopt"
@@ -936,6 +1063,20 @@ function ArtifactAdoptDock({
     setError(null);
     setNotice(null);
     try {
+      if (isProsePlan) {
+        if (!ctx?.proseStart) {
+          throw new Error("正文生成入口尚未就绪，请稍后重试。");
+        }
+        ctx.proseStart(
+          artifactPayloadRecord(data),
+          () => {
+            setNotice("已开始生成正文。");
+            onDismiss();
+          },
+          prosePicker.selection,
+        );
+        return;
+      }
       if (!ctx?.postCommand) {
         throw new Error("命令入口尚未就绪，请稍后重试。");
       }
@@ -1013,7 +1154,10 @@ function ArtifactAdoptDock({
                   onPick={setIntroPick}
                 />
               ) : isProsePlan ? (
-                <ProsePlanBody payload={artifactPayloadRecord(data)} />
+                <ProsePlanBody
+                  payload={artifactPayloadRecord(data)}
+                  model={prosePicker.show ? prosePicker.model : undefined}
+                />
               ) : (
                 <CardBody kind={data.kind} payload={data.payload} />
               )}
@@ -1046,12 +1190,14 @@ function ArtifactAdoptDock({
               disabled={busy}
               onClick={onDismiss}
             >
-              先不采纳
+              {isProsePlan ? "先不生成" : "先不采纳"}
             </button>
             <span className="cd-question-foot-right">
               <span className="cd-question-picked">
                 {busy
-                  ? "正在写入…"
+                  ? isProsePlan
+                    ? "准备生成…"
+                    : "正在写入…"
                   : dockModel.mode === "choice_adopt"
                     ? `已选第 ${introPick + 1} 条 · ${dockModel.pickedPrefix}`
                     : dockModel.pickedPrefix}
@@ -1063,7 +1209,11 @@ function ArtifactAdoptDock({
                 disabled={busy}
                 onClick={() => void adopt()}
               >
-                {busy ? "采纳中…" : dockModel.confirmLabel || "采纳 · 写入"}
+                {busy
+                  ? isProsePlan
+                    ? "准备生成…"
+                    : "采纳中…"
+                  : dockModel.confirmLabel || "采纳 · 写入"}
               </button>
             </span>
           </div>
@@ -2499,6 +2649,7 @@ export function Aui2Dock({
   streamStyleFields: streamStyleFieldsProp,
   streamChapterFields: streamChapterFieldsProp,
   streamVolumeFields: streamVolumeFieldsProp,
+  onProsePlanStart,
 }: {
   projectId: string;
   /** 缺省由 AssistantPageBridge 提供；直接单测可传 props。 */
@@ -2552,6 +2703,12 @@ export function Aui2Dock({
     auto?: boolean,
   ) => Promise<string | null>;
   streamStyleFields?: (fields: Record<string, unknown>) => Promise<string | null>;
+  /** 正文方案卡「开始生成」宿主桥：确认/拦截/开流在宿主，onStarted 真开流后才回调。 */
+  onProsePlanStart?: (
+    payload: Record<string, unknown>,
+    onStarted?: () => void,
+    modelSelection?: ModelSelection,
+  ) => void;
 }) {
   const pageBridge = useAssistantPageBridge();
   const page = pageBridge?.page ?? pageProp ?? "";
@@ -3119,6 +3276,12 @@ export function Aui2Dock({
       streamStyleFields,
       streamChapterFields,
       streamVolumeFields,
+      proseStart: onProsePlanStart,
+      proseModel: {
+        options: modelStatus.modelOptions,
+        bookKey: bookModelKey,
+        ready: modelStatus.aiState === "ready",
+      },
     }),
     [
       refreshDomain,
@@ -3130,6 +3293,10 @@ export function Aui2Dock({
       streamStyleFields,
       streamChapterFields,
       streamVolumeFields,
+      onProsePlanStart,
+      modelStatus.modelOptions,
+      modelStatus.aiState,
+      bookModelKey,
     ],
   );
 
