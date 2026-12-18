@@ -108,6 +108,35 @@ def _strip_comment_lines(text: str) -> str:
     return "\n".join(lines[i:]).strip()
 
 
+# 模板段首变更注释的开头形态（`## v3…`、`## v2（分层协议）…` 等）。
+# 已装提示词包会在 system 段首注入公共约束，使这些注释落到段中段；
+# 只剥这类变更注释块，不能误删正文自己的 `## 输出契约` 等 Markdown 小节。
+_SYSTEM_CHANGELOG_HEAD_RE = re.compile(
+    r"^##\s+(?:v\d+\b|★|system\s*[＝=]|.*纳管注释|.*分层协议)"
+)
+
+
+def _strip_system_changelog_comments(text: str) -> str:
+    """剥除 system 中残留的段首变更注释块（含其连续 `##` 续行）。"""
+    lines = text.splitlines()
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if _SYSTEM_CHANGELOG_HEAD_RE.match(line.lstrip()):
+            index += 1
+            while index < len(lines):
+                nxt = lines[index]
+                if not nxt.strip() or nxt.lstrip().startswith("##"):
+                    index += 1
+                    continue
+                break
+            continue
+        out.append(line)
+        index += 1
+    return "\n".join(out).strip()
+
+
 def load(name: str) -> str:
     """Load a prompt template by name (without .prompt extension).
 
@@ -155,11 +184,8 @@ def load_layers(name: str) -> tuple[str, str]:
         return "", raw.strip()
     head, _, tail = raw.partition(USER_MARK)
     system = _strip_comment_lines(head.replace(SYSTEM_MARK, ""))
-    # 已装提示词包会在 system 段首注入公共前缀，模板原有的 ## 变更注释
-    # 因此可能落在前缀之后（不再是段首）。不再次剔除会把注释里的
-    # {placeholder} 留给 .format，触发 KeyError（如 world_draft_topic 的
-    # {current}）并把内部注释送进模型。只剥 system 内独立成行的注释。
-    system = "\n".join(
-        line for line in system.splitlines() if not line.lstrip().startswith("##")
-    ).strip()
+    # 已装提示词包会在 system 段首注入公共前缀，模板原有的变更注释
+    # 因此可能落在前缀之后（不再是段首）。只剥变更注释块，保留正文
+    # 自己的 `## 输出契约` / `## 开篇期节奏` 等 Markdown 小节标题。
+    system = _strip_system_changelog_comments(system)
     return system, tail.strip()

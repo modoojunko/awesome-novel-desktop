@@ -127,15 +127,21 @@ class TestCommentStripping:
             "t",
             "<<system>>\n公共写作约束。\n\n"
             "## v3：{current}=作者底稿\n"
+            "## 续行说明也不进模型\n"
             "你是测试助手。\n"
-            "<<user>>\n本格：{current}\n",
+            "## 输出契约\n"
+            "只输出 JSON。\n"
+            "<<user>>\n本格：{current}\n"
+            "## 检查任务\n",
         )
         monkeypatch.setenv(prompts.DEV_DIR_ENV, str(tmp_path))
         system, user = load_layers("t")
-        assert system == "公共写作约束。\n\n你是测试助手。"
+        assert system == (
+            "公共写作约束。\n\n你是测试助手。\n## 输出契约\n只输出 JSON。"
+        )
         assert "{current}" not in system
         assert system.format(topic="x") == system
-        assert user.format(current="底稿") == "本格：底稿"
+        assert user.format(current="底稿") == "本格：底稿\n## 检查任务"
 
     def test_fragment_path_strips(self, tmp_path, monkeypatch):
         """片段加载（volumes/ai_plan.load_fragment）产物不含注释。"""
