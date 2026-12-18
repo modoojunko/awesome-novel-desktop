@@ -610,6 +610,58 @@ describe("线程订阅：snapshot → follow 游标", () => {
     expect(manager.getState().sessions["s-current"]?.run).toBeNull();
   });
 
+  it("tool.call：补一次 merge snapshot，把工具前已落库的 assistant 叙述保留为 durable 消息", async () => {
+    const transport = new FakeTransport();
+    const toolSnapshot = snapshotBase();
+    toolSnapshot.snapshot!.messages = [
+      ...toolSnapshot.snapshot!.messages,
+      {
+        ...toolSnapshot.snapshot!.messages[0]!,
+        id: "m-tool-call",
+        seq: 2,
+        role: "assistant",
+        kind: "tool_call",
+        content: "先看一眼页面，再决定怎么起草。",
+        payload: {},
+        status: "done",
+        run_id: "run-1",
+        attempt_id: "att-tool",
+        tool_call_id: "call-1",
+      },
+    ];
+    toolSnapshot.snapshot!.last_event_cursor = { session_id: "s-current", session_seq: 8 };
+    transport.snapshots.set("tab", [snapshotBase(), toolSnapshot]);
+    const manager = newManager(transport);
+    const sub = manager.subscribeThread("n1", "tab");
+    await waitUntil(() => expect(transport.followCalls.length).toBe(1));
+    const baseEvent = clone(fixture.session_events[1]!);
+    const toolEvent = {
+      ...baseEvent,
+      type: "tool.call",
+      session_seq: 8,
+      cursor: { session_id: "s-current", session_seq: 8 },
+      run_id: "run-1",
+      payload: {
+        run_id: "run-1",
+        message_id: "m-tool-call",
+        tool: "read_page_fields",
+        tool_call_id: "call-1",
+        step: 1,
+        args: {},
+      },
+    } as SessionEventEnvelope;
+    transport.followFor("tab").stream.push(toolEvent);
+    await waitUntil(() => expect(transport.snapshotCalls.length).toBe(2));
+    expect(transport.snapshotCalls[1]!.query).toEqual({ session_id: "s-current" });
+    await waitUntil(() => {
+      const message = manager
+        .getState()
+        .sessions["s-current"]?.messages.find((m) => m.id === "m-tool-call");
+      expect(message?.content).toBe("先看一眼页面，再决定怎么起草。");
+    });
+    sub.stop();
+  });
+
   it("snapshot_required 帧 → 重取 snapshot + 刷新 overview/scope，再用新游标重连", async () => {
     const transport = new FakeTransport();
     transport.snapshots.set("tab", [snapshotBase(), advancedSnapshot()]);

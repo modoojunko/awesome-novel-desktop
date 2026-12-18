@@ -371,6 +371,8 @@ export class AssistantSyncManager {
   private readonly connectionListeners = new Set<() => void>();
   private readonly reportError: NonNullable<AssistantSyncManagerOptions["onError"]>;
   private readonly interactionResyncInFlight = new Set<string>();
+  /** tool.call 后按线程串行重取的一次 durable snapshot（补回工具前叙述消息）。 */
+  private readonly toolDurableResync = new Map<string, Promise<void>>();
   private disposed = false;
   /** 高频思考/正文/工具 transient 帧按动画帧合批；durable 到达前同步 flush。 */
   private pendingTransients: TransientFrame[] = [];
@@ -920,6 +922,13 @@ export class AssistantSyncManager {
     switch (frame.kind) {
       case "session_event":
         this.dispatch({ type: "session_event", event: frame });
+        // 工具调用前的 assistant 叙述已落成 durable message（content + process），
+        // 但 follow 的 assistant.message 事件只在最终答复时发一次；attempt_settled
+        // 又清掉暂态 overlay。若不在 tool.call 补一次 merge snapshot，这段文字会
+        // 刚好显示一瞬，然后随下一次 attempt_started 消失，直到最终 snapshot。
+        if (frame.type === "tool.call") {
+          this.requestToolDurableResync(frame.session_id);
+        }
         break;
       case "scope_event":
         this.dispatch({ type: "scope_event", event: frame });
@@ -1039,6 +1048,45 @@ export class AssistantSyncManager {
 
   private dispatch(action: SyncAction): void {
     this.store.dispatch(action);
+  }
+
+  /** tool.call 后把已落库的 assistant tool_call 消息 merge 回 store（不重拉整书）。
+   *  同一线程串行执行，避免并发 snapshot 旧响应覆盖新响应。 */
+  private requestToolDurableResync(sessionId: string | null | undefined): void {
+    if (!sessionId) return;
+    const session = this.store.getState().sessions[sessionId];
+    if (!session || session.readOnly || !session.isCurrent) return;
+    const novelId = session.novelId;
+    const threadKey = session.threadKey;
+    const key = `${novelId}\u0000${threadKey}`;
+    const previous = this.toolDurableResync.get(key) ?? Promise.resolve();
+    const next = previous
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.disposed) return;
+        const response = await this.transport.getThreadSnapshot(
+          novelId,
+          threadKey,
+          { session_id: sessionId },
+        );
+        if (this.disposed) return;
+        this.dispatch({
+          type: "thread_snapshot",
+          response,
+          messageMode: "merge",
+        });
+        if (response.snapshot_required || !response.snapshot) return;
+        this.wakeThreads(novelId, threadKey);
+      })
+      .catch(() => {
+        /* 工具前叙述的补取失败：run 结束的 snapshot/重连仍会收敛；不打断 follow */
+      });
+    this.toolDurableResync.set(key, next);
+    void next.finally(() => {
+      if (this.toolDurableResync.get(key) === next) {
+        this.toolDurableResync.delete(key);
+      }
+    });
   }
 
   /** 合并同一线程的 interaction.changed → snapshot 重取（终稿/原提案只在 snapshot 里）。 */
