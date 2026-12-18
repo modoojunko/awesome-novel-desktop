@@ -51,14 +51,19 @@
 - **WHEN** 生成的候选成为 `draft + adoptable` artifact
 - **THEN** 它通过共享采纳 dock 展示完整内容；dock 展示期间不出现重复内联采纳卡；采纳后走向原 `adopt_artifact` 写入与 effect 刷新
 
-### Requirement: 共享工具生命周期与进度连续可见
+### Requirement: 共享工具生命周期与进度连续可见（首反馈 P0）
 
-共享工具层 SHALL 在 `tool.step_started` 时即显示运行中工具卡，并保持至 `tool.step_finished`；工具执行期间的 durable 补取 SHALL 仅在 `tool.step_finished` 后进行，不得在 `tool.call` 提前 merge 导致 live candidate 或运行中工具卡被替换丢失。运行中阶段 SHALL 可显示真实阶段文案与已用时，不得显示没有节点支撑的假步数。
+共享工具层 SHALL 在 `tool.step_started` 时即显示运行中工具卡，目标是在下一次绘制（本地 p95 ≤ 1 秒）内让作家看到旋转指示与“正在执行…”/阶段文案，并保持至 `tool.step_finished`；工具执行期间的 durable 补取 SHALL 仅在 `tool.step_finished` 后进行，不得在 `tool.call` 提前 merge 导致 live candidate 或运行中工具卡被替换丢失。运行中阶段 SHALL 可显示真实阶段文案与已用时，不得显示没有节点支撑的假步数。`time_to_artifact` SHALL 仅作观测指标，SHALL NOT 作为判断首反馈是否卡死的条件。
 
 #### Scenario: 10 秒生成期间不是空白
 
 - **WHEN** `settings_intro` 的内层模型调用持续 10 秒
-- **THEN** 助手说“这就起三条候选”后，工具卡立即出现并持续显示运行中（阶段如“正在生成简介候选”），到工具返回才原地更新为完成并产生 artifact
+- **THEN** 工具调用一开始即在同一绘制周期出现运行中工具卡（旋转指示 + 阶段如“正在生成简介候选” + 已用时），持续显示到工具返回才原地更新为完成并产生 artifact；`time_to_artifact` 仍约 10 秒，但 `time_to_first_feedback` ≤ 1 秒，不存在无信息空窗
+
+#### Scenario: 流式能力可用时展示中间内容
+
+- **WHEN** 某个生成能力支持流式返回候选/阶段内容
+- **THEN** 中间内容 SHALL 在同一共享运行中工具卡/artifact 展示，不能等到完整结果才出现第一份反馈；不支持流式的域至少展示运行中卡与阶段，不伪造内容或假进度
 
 #### Scenario: 工具步骤完成后补 durable 叙述
 

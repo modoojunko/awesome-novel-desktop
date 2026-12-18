@@ -11,12 +11,23 @@
 
 结果就是：同一个“缺少信息 → 问作家 → 生成候选 → 作家过目采纳”流程，在不同页面走不同的 run 数、不同的提问 UI、不同的进度可见性，体感卡顿且无法统一验收。
 
+## 首要目标：先消灭“空白等待”，不是压缩模型生成时间
+
+这次 change 的 P0 目标只有一个：**用户发出/回答后，界面立刻有可信的状态反馈，不能在没有信息的空窗里等 10 秒**。内层模型生成候选的 10 秒仍可能发生，它是模型推理时间，不作为本 change 的硬性压缩目标；目标是这 10 秒里始终能看到“正在生成/正在执行”的共享工具卡、阶段文案和已用时，并在能力支持时展示流式中间结果。
+
+验收以首反馈时延为准：
+
+- 助手发出工具调用后，`tool.step_started` 到达即出现运行中工具卡（同一帧/下一次绘制，目标 p95 ≤ 1 秒），卡片有运行中旋转指示和“正在执行…”/领域阶段文案；
+- 生成期间卡片不消失；`tool.step_finished` 后原地转为结果状态；
+- 结果卡出现的时间（`time_to_artifact`）单独记录，不作为“是否卡死”的判断依据；
+- 如果某个生成能力接入流式输出，中间内容必须在同一张运行中卡/artifact 里实时展示，不能只等完整结果。
+
 ## What Changes
 
 - 新增 `assistant-draft-flow` 共享能力：以 `DraftSpec` 声明一个域的访谈槽位、问题选项、跳过策略和回答映射；页面只注册 `DraftAdapter`（领域 prompt/生成器/artifact 形状），不再自行写访谈文案或另起一条问答流程。
 - 新增共享 `DraftCoordinator`：缺信息时通过 `agent_questions` + `ask_user_question` 同一套问题服务创建问题，阻塞等待同一个 run 的 `question_answer`；回答直接变成结构化 `inputs`，再调用领域生成器，不再用一条新用户消息和额外 run 来中转。
 - 共享问答 UI 仍是 `QuestionComposer`/`question.changed`/snapshot 恢复；共享产物交互仍是 `ArtifactAdoptDock`（采纳面板承载完整内容、隐藏重复内联卡，采纳或先不采纳后收敛）。领域适配器不直接操作问题 dock 或采纳按钮。
-- 共享工具生命周期保留 live 运行中工具卡：`tool.step_started` 到 `tool.step_finished` 期间不提前用 durable snapshot 替换 live candidate；步骤结束后才 merge，避免“工具 10 秒但界面空白”。共享进度可显示阶段和已用时，不能让每个域自造进度协议。
+- 共享工具生命周期保留 live 运行中工具卡：`tool.step_started` 到 `tool.step_finished` 期间不提前用 durable snapshot 替换 live candidate；步骤结束后才 merge，避免“工具 10 秒但界面空白”。共享进度 SHALL 立刻显示运行中状态、阶段和已用时；可选流式能力在同一卡片展示中间内容；不能让每个域自造进度协议。
 - 统一工具入参示例从 JSON Schema 派生为类型正确的 JSON（数组即数组、对象即对象）；模型不再因示例把 `items` 写成字符串而首次调用必败再重试。
 - 迁移旧域：简介、题材、世界观、角色、主线、文风等域注册到同一 DraftAdapter 表；旧工具名/入参作为兼容 alias，随后删除 `_INTRO_INTERVIEW`、`_settings_genre_pick` 的“先别调工具、直接问作家”等页面专属访谈分支。历史 pending 问题与事件/快照继续兼容。
 

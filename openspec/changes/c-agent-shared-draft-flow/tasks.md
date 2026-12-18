@@ -32,7 +32,7 @@
 
 ## 4. 共享 UI 与行为回归
 
-- [ ] 4.1 running 工具卡：阶段文案/已用时可见，`tool.step_started` → `tool.step_finished` 期间卡片不消失；`tool.call` 不触发 snapshot；`tool.step_finished` 后 merge snapshot 保留 durable 工具前叙述（manager 回归已覆盖基础时序，补阶段/计时 UI 验收）。
+- [ ] 4.1 **P0 首反馈验收**：测量 `assistant 工具调用 → tool.step_started → 运行中工具卡可见` 的时延（目标 p95 ≤ 1s），并断言阶段文案/已用时可见；`tool.step_started` → `tool.step_finished` 期间卡片不消失；`tool.call` 不触发 snapshot；`tool.step_finished` 后 merge snapshot 保留 durable 工具前叙述（manager 回归已覆盖基础时序，补阶段/计时 UI 验收）；`time_to_artifact` 仅记录、不作为卡死判定。
 - [ ] 4.2 artifact dock：可采纳 draft 的内容在 dock 内完整可见（`CardBody`/`ProsePlanBody`）；原内联卡隐藏；采纳后回历史已采纳卡；先不采纳后下一条或内联按钮恢复；多 adoptable draft 时按序处理不重复。
 - [ ] 4.3 问题 dock：简介问题字段 id/options/custom/skip 与共享 `QuestionComposer` 一致，刷新/重连恢复 pending；回答经 `question_answer` 回执，不出现普通用户消息气泡转场。
 - [ ] 4.4 性能回归：不逐 token snapshot；问题/artifact dock 不因流式 token 重渲染；manager 300 条事件 snapshotCalls=0 保持；`tool.step_finished` 单次 merge。
@@ -42,6 +42,6 @@
 
 - [ ] 5.1 后端契约/适配器测试：`DraftSpec` 校验、`spec_to_user_question`、DraftCoordinator 单 run 阻塞/回答继续/跳过/取消/revision；新共享工具注册/策略/权限测试；domain alias 一致性测试。
 - [ ] 5.2 前端/契约测试：`QuestionComposer`、`ArtifactAdoptDock`、tool 生命周期、live/durable 合并和 snapshot 时序回归；全量前端 `tsc` + `vitest` 通过。
-- [ ] 5.3 端到端验收：设定页“帮我起草简介”只出现输入区上方问题 dock；答完后同一 run 继续生成；10 秒等待期间 running 工具卡与阶段可见；生成后 artifact dock 内容可过目；采纳/先不采纳/刷新恢复均通过。
+- [ ] 5.3 端到端验收：设定页“帮我起草简介”只出现输入区上方问题 dock；答完后同一 run 继续生成；**首要验收：工具开始即出现 running 卡，10 秒等待期间阶段/已用时持续可见，不存在无信息空白**；生成后 artifact dock 内容可过目；采纳/先不采纳/刷新恢复均通过。
 - [ ] 5.4 更新设计登记：`docs/design-c/prototypes/ADJUSTMENTS.md` 记录 running 工具卡阶段/耗时与 artifact dock 复用偏差（如有），截图证据；不新增未批准视觉部件。
 - [ ] 5.5 提交并推送至 `c-agent-harness-v2`（PR #1214）：`c-agent-shared-draft-flow` change 文档随实现分批提交；无法一次完成的域列为后续检查项，不伪装为已完成；PR 说明引本 change。

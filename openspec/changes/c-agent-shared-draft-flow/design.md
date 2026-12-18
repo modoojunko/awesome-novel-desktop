@@ -32,7 +32,8 @@ v2 分支已经具备三块共享基础：
 
 - 不把各领域的生成 prompt 合并成一个大 prompt；领域质量内容留在 Domain Adapter 的 `generate` 与提示词中。
 - 不改变现有 artifact 采纳命令、写回 effect、撤销/版本检查语义；不新增第二套采纳命令。
-- 不要求所有模型调用流式 token；先保证运行中卡与阶段可见，后续再把生成能力接到共享流式通道。
+- 不要求所有模型调用流式 token；P0 先保证运行中卡与阶段可见；能力支持流式时 SHALL 在同一共享运行卡内展示中间内容。
+- 不把“把内层模型 10 秒压缩到 X 秒”作为本 change 验收条件；那是独立的性能优化，需单独立项测量。
 
 ## 共享契约
 
@@ -151,7 +152,7 @@ Adapter 不创建问题、不处理 `question.changed`、不渲染 UI、不发�
 
 1. 把 `settings_intro` 的三问数据迁为 `DraftSpec("settings.intro", ...)`；`generate` 调 `intro_ai_action`；跳过策略为使用题材推导，绝不调自由文本访谈。
 2. `_settings_intro` 缺 answers 时不再返回 `_intro_interview_text`；改由共享 Coordinator 提问。
-3. 验证：用户说“帮我起草简介”→ 问题 dock 出现；作答后同一 run 生成、artifact dock 出内容并可采纳；全程只有一个 run；生成 10 秒期间 running 工具卡显示阶段/耗时。
+3. 验证：用户说“帮我起草简介”→ 问题 dock 出现；作答后同一 run 生成、artifact dock 出内容并可采纳；全程只有一个 run；生成 10 秒期间运行中工具卡**从工具调用开始就可见**（旋转指示 + 阶段 + 已用时），用户不经历无信息空窗。
 
 ### 阶段 C（按注册表迁余下字段）
 
