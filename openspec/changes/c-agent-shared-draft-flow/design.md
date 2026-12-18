@@ -179,3 +179,72 @@ Adapter 不创建问题、不处理 `question.changed`、不渲染 UI、不发�
 - 后端修改：`assistant/tools_settings.py`（intro 试点及后续各域 alias）、`assistant/tools.py`（`draft_field` 工具、boundary/catalog 文案）、`assistant/agent_question_service.py`（wait 复用）、`assistant/agent_loop_executor.py`、`assistant/agent_policy.py`、`assistant/scopes.py`、`assistant/agent_command_service.py`（若需要新 action，优先复用 question_answer）。
 - 前端修改：`assistantSync/assistantSyncManager.ts`、`conversationAssembler.ts`（工具卡阶段/live-durable 合并、snapshot 时序）、`QuestionComposer.tsx`、`Aui2Dock.tsx`（如有运行中耗时显示）；保留现有 `ArtifactAdoptDock`。
 - 设计/测试：`docs/design-c/prototypes/ask-user-question/`（复用）、`docs/design-c/prototypes/ADJUSTMENTS.md`（阶段/耗时偏差登记）、前后端共享 fixture。
+
+## 六、MVP 后的统一收口设计
+
+### 1. 一个提问内核，两类调用方式
+
+从 `assistant/draft_flow.py` 的 `run_draft` 抽出：
+
+```text
+ask_slots(ctx, spec, supplied=None, skipped=False, *, first_batch="all"|"missing")
+  → {slot_id: normalized_text}
+
+run_draft(ctx, adapter)   # ask_slots + adapter.generate   （缺信息再起草）
+run_choice(ctx, decision) # ask_slots + 返回所选项/失败     （先拍板再执行）
+```
+
+- `DraftSpec` 负责“要收集哪些信息”：槽位、选项、必填、可跳过、`skip_policy`。已有 `settings.intro`、`settings.genre`、`settings.character` 不改工具名，仅保留薄入口。
+- 固定决策使用同一个 `DraftSlot` 数据形状（单选题、固定选项、`allow_custom=False`），`run_choice` 在同一个 run 工具调用里等待表单提交并返回选项 id；不落 artifact、不调生成器。
+- 取消、跳过、必填补问、revision 冲突、刷新恢复全部沿用 `ask_slots` 的同一套状态机，不写两份。
+- 旧工具名保持兼容并在内部转发 Coordinator；**不再新增 `draft_field` 泛化工具**，避免工具面重复和模型选错工具。未来新域直接加自己的薄工具 + Adapter/Spec 注册。
+
+### 2. 开放追问统一走 `ask_user_question`
+
+不是所有追问都能预先枚举。章纲/卷纲里“基于已读材料问一句剧情方向”仍由模型临场组织，但调用方式改为共享工具：
+
+- 模型调用 `ask_user_question(questions=[{id, header, question, options?, allow_custom, multiple?}])`；
+- 输入区上方 `QuestionComposer` 展示，作答作为工具返回值回到同一 run，不产生新用户消息/新 run；
+- 约束由提示词纪律 + 单题问答测试保障：一次 1 题（最多 1-3 题），带已知事实，不先问已经能查到的东西；
+- 固定决策不走这条路（避免选项被模型说漏），改用 `run_choice` 的领域薄工具或工具内分支。
+
+迁移后 `scopes.py` 等处不再出现“先把问题直接问作家 / 先访谈 / 先别调工具、直接把问题问作家 / 逐项问作家，别一次全问”等页面专属文字；开放追问统一为 `ask_user_question` 纪律，确定性收集统一为共享 Coordinator。
+
+### 3. 长耗时工具阶段进度
+
+运行中工具卡已有共享“已等 N 秒”计时；再增加真实阶段文案通道：
+
+1. `ToolContext` 注入 `report_progress(label: str)`（由 executor 绑定当前 `tool_call_id`/`nodeId`，只允许运行中调用）；
+2. executor 在该工具当前 transient/live process item 上发布瞬态 `tool.progress` 帧（无 DB 事件、无 session_seq、不触发 snapshot）；
+3. 管理器/装配器把 `label` 更新到同一 live 工具节点；`TraceToolCard` 以 `阶段文案 · 已等 N 秒` 显示，没有阶段帧时兜底“正在执行… · 已等 N 秒”；
+4. `DraftAdapter`/领域工具在真正开始内层 AI 调用前上报阶段，例如“正在生成简介候选…”、“正在核对世界观…”；`tool.step_finished` 仍按原时序补齐 durable snapshot 并以结果收口；
+5. 阶段必须对应真实调用节点，不编造百分比或子步骤；后续单域流式输出可复用同一卡片内的 transient 通道，不在本次要求内。
+
+### 4. 产物 Dock 统一展示契约
+
+当前前端 `ArtifactAdoptDock` 与 `isDockAdoptableArtifact` / `artifactIsIntroDraft` 已有直接采纳和简介多候选两种形态。下一步抽出前端纯转换函数（如 `resolveArtifactDockModel(artifact)`），返回四种展示模式之一：
+
+| 模式 | 适用 | Dock 内容 | 确认动作 |
+|---|---|---|---|
+| `direct_adopt` | 单个值可直接采纳的 draft artifact | 字段/产物正文 | `adopt_artifact`（无 `choice_index`） |
+| `choice_adopt` | 多候选里选一条采纳（简介、命名、方向候选等） | 候选列表 + 当前选择 | `adopt_artifact(choice_index)` |
+| `confirm_action` | 需要作家确认后才执行/建卡的动作（角色草案、正文方案等） | 摘要/草案 + 动作说明 | 对应既有命令（确认建卡/开始生成等） |
+| `read_only` | 报告/历史只读卡 | 不进入采纳 Dock | 无 |
+
+约束：
+
+- 选择哪种模式由 artifact 契约/payload 归一化结果决定，不按页面 id 或组件分支写死；
+- 所有状态为 `draft + adoptable` 的产物（包括 choice/confirm 类）都优先由输入框上方 Dock 接管；接管期间原消息位置不显示重复卡；
+- 采纳成功/确认后 Dock 收起，历史锚点保留已采纳/已完成记录；“先不采纳”只收起 Dock，恢复内联卡作为延后决定入口；
+- 读入只读报告不做伪造采纳按钮；若要减少回翻，可后续另加“本次结果”跳转/托盘，不混进采纳状态机。
+
+### 5. 分批施工与验收
+
+- **W0 共享内核**：拆出 `ask_slots`/`run_choice`，补契约测试；不迁新域。
+- **W1 固定决策**：正文重写/续写/补结尾 + 改章目标字数确认；卷纲入口分叉/结局确认；逐卷冲突确认按固定选项或 `ask_user_question` 分类迁。
+- **W2 开放追问纪律**：章纲/卷纲 prompt 改为 `ask_user_question`，删文字访谈纪律并加 grep 回归。
+- **W3 阶段进度**：`report_progress` → `tool.progress` → 运行中工具卡阶段 + 计时；先接文风/主线/世界观/章纲卷纲等长耗时工具。
+- **W4 其余 DraftAdapter**：世界观、主线、文风、伏笔、题材四问等；每域带 Spec/Adapter 测试并删旧分支。
+- **W5 产物 Dock 泛化**：抽出 `resolveArtifactDockModel`；命名/方向/拆章候选迁 `choice_adopt`；角色草案/正文方案迁 `confirm_action`；简介保持现有行为。
+
+统一验收基线：回答不生成新用户消息/新 run；缺项和固定决策都在输入区上方统一面板；长工具运行即有反馈且阶段/已等时间递增；待决定产物在输入区上方 Dock 且对话中不重复；取消/跳过/必填补答/刷新恢复一致；旧文字访谈文案 grep 零残留；`time_to_first_snapshot` 不因逐 token/问题/进度事件增加。

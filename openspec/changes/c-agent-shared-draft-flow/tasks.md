@@ -17,7 +17,7 @@
 ## 2. 共享 DraftCoordinator 与工具面
 
 - [x] 2.1 实现 `DraftCoordinator`（`draft_flow.run_draft`）：缺回答时经 `runtime_ask_user_question` 创建问题并阻塞；回答转 slot → text 后调 `adapter.generate`；已有 answers/跳过/取消按规格处理（revision 由问题命令既有实现保障）。
-- [ ] 2.2 新增共享模型工具入口 `draft_field(field, answers?, skipped?)`（schema 从注册表生成；包含 action 域需要的格式描述）；挂入 `assistant/scopes.py`、`assistant/agent_policy.py` 与 `tools.py` 的 boundary/catalog；旧 `settings_*`/`draft_*` alias 内部转发同一 Coordinator。
+- [x] 2.2（方案修订）不新增 `draft_field` 泛化模型工具：保留各域既有工具名作为薄入口并在内部转发共享 Coordinator，避免重复工具面与模型选错；统一收口见 §6.1。
 - [ ] 2.3 共享 `ToolResult`/artifact 归一：`DraftResult` → 既有 `tool.artifact` + artifact 状态机；摘要/Digest 由共享生成器决定，不再由各域重复实现卡面/摘要分流。
 - [ ] 2.4 进度回调：`DraftCoordinator` 向共享工具生命周期发阶段（例如“正在生成简介候选”）与已用时；确认不引入假进度；前端 running 工具卡展示阶段，`tool.step_finished` 后补 snapshot、保留 live candidate。
 
@@ -49,3 +49,14 @@
 - [ ] 5.3 端到端验收：设定页“帮我起草简介”只出现输入区上方问题 dock；答完后同一 run 继续生成；**首要验收：工具开始即出现 running 卡，10 秒等待期间阶段/已用时持续可见，不存在无信息空白**；生成后 artifact dock 内容可过目；采纳/先不采纳/刷新恢复均通过。
 - [ ] 5.4 更新设计登记：`docs/design-c/prototypes/ADJUSTMENTS.md` 记录 running 工具卡阶段/耗时与 artifact dock 复用偏差（如有），截图证据；不新增未批准视觉部件。
 - [ ] 5.5 提交并推送至 `c-agent-harness-v2`（PR #1214）：`c-agent-shared-draft-flow` change 文档随实现分批提交；无法一次完成的域列为后续检查项，不伪装为已完成；PR 说明引本 change。
+
+## 6. MVP 后的统一收口（按四类共性做，不逐页造轮子）
+
+- [ ] 6.1 **W0 提问内核**：从 `draft_flow.run_draft` 抽出 `ask_slots`（建题/等待/归一化/必填补问/取消/跳过）并新增 `run_choice`；`run_draft` 保持现有行为，新增决策路径契约测试；不新增 `draft_field` 大工具，旧域工具名保留薄壳。
+- [ ] 6.2 **W1 正文固定决策**：`draft_prose_plan`/正文纪律在已有正文时先以共享单选框问“整章重写 / 续写 / 补结尾”（固定选项、不允许自由编造），按答案分支；改章目标字数确认同样走共享决策，不再用聊天文字问。
+- [ ] 6.3 **W1 卷纲固定决策**：拆卷入口“已经想清楚全书走向 / 只知道开头边走边看”、结局画面确认、逐卷冲突确认迁入共享面板（确定性选项用 `run_choice`，需展开说明的用 `ask_user_question`），保留原有提示词规则（不强推、不编造）。
+- [ ] 6.4 **W2 章纲/卷纲开放追问**：将 `scopes.py` 中“直接问作家/一次只问一个/追问两三轮”等流程改为调用 `ask_user_question`（同一 run + 输入区面板），删除页面专属文字访谈指令；grep 回归确认旧文案零残留（明确标注为产品口径说明的固定文案除外）。
+- [ ] 6.5 **W3 共享阶段进度**：`ToolContext.report_progress(label)` + executor transient `tool.progress` + 前端 live 工具节点/`TraceToolCard` 阶段显示；无阶段事件兜底“正在执行… · 已等 N 秒”，不写 DB、不拉快照、不伪造进度百分比；接文风/主线/世界观/卷纲/章纲等长耗时工具。
+- [ ] 6.6 **W4 域 Adapter**：世界观 `draft_worldbuilding`/主线 `draft_arc`/文风 `draft_style`/伏笔 `settings_hooks_draft`/题材四问等按需注册 `DraftAdapter`/`DraftSpec`；没有固定槽位的自由追问走 `ask_user_question`，不硬造表；每域迁完删旧文案和 `if not answers: return 文本` 分支。
+- [ ] 6.7 **W5 产物 Dock 泛化**：抽出 `resolveArtifactDockModel`（`direct_adopt` / `choice_adopt` / `confirm_action` / `read_only`）；简介现有多候选保持；命名/卷纲方向/拆章/章纲补全等候选迁移 `choice_adopt`；角色草案、正文方案等确认型迁 `confirm_action`；pending 期间仅底部 Dock，无重复内联卡；只读报告不伪造采纳。
+- [ ] 6.8 **统一回归与 PR**：四类共性共用一套验收（无新用户气泡/新 run、统一面板、阶段+计时、Dock 不重复、取消/跳过/刷新一致、不逐 token 拉快照）；每批 push 到 `c-agent-harness-v2` 并更新本 change；全部完成且有测试证据后才勾完/归档，PR #1214 不自动 merge。
