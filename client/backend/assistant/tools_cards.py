@@ -114,8 +114,35 @@ async def _draft_volume_plan(
     )
 
 
-async def _draft_volume_expand(ctx: ToolContext, line: str, vol_no: int | None = None) -> ToolResult:
-    """一句铺成本卷卷纲草稿（text 卡；不落库）。"""
+async def _draft_volume_expand(ctx: ToolContext, line: str = "", vol_no: int | None = None) -> ToolResult:
+    """一句铺成本卷卷纲草稿（text 卡；不落库）。缺这一句时用共享面板问作家。"""
+    line_text = str(line or "").strip()
+    if not line_text:
+        from assistant.draft_flow import DraftSlot, DraftSpec, ask_slots
+
+        asked = await ask_slots(
+            ctx,
+            DraftSpec(
+                id="volume.expand.line",
+                slots=(
+                    DraftSlot(
+                        id="line",
+                        header="这一卷想看什么",
+                        question="用一句话说说，这一卷你想看什么？",
+                        detail="走向由你定：谁、想要什么、遇到什么阻碍、到哪收住。",
+                        allow_custom=True,
+                        required=True,
+                    ),
+                ),
+                skip_policy="require_answers",
+            ),
+        )
+        if asked.failure is not None:
+            return asked.failure
+        line_text = str(asked.answers.get("line") or "").strip()
+        if not line_text:
+            return ToolResult(ok=False, summary="还没写这一卷想看什么，先不铺卷纲。")
+    line = line_text
     from db import async_session
     from novels.service import get_novel
     from volumes.ai_plan import ExpandBody, volume_expand_core
@@ -1042,12 +1069,16 @@ CARD_TOOLS: tuple[Tool, ...] = (
         parameters={
             "type": "object",
             "properties": {
-                "line": {"type": "string", "description": "这一卷的目标/重点事件"},
+                "line": {"type": "string", "description": "这一卷的目标/重点事件；可空——缺时会用统一问题面板问作家"},
                 "vol_no": {"type": "integer", "description": "卷号（可空＝当前卷）"},
             },
-            "required": ["line"],
+            "required": [],
         },
-        description="把一句目标铺成本卷卷纲草稿（不落库，过目采纳）。",
+        description=(
+            "把一句目标铺成本卷卷纲草稿（不落库，过目采纳）。"
+            "作家还没说这一卷想看什么时直接调用（line 留空），工具会用统一问题面板问作家，"
+            "拿到同一轮的回答后再铺卷纲；不要在普通聊天里先问。"
+        ),
         fn=_draft_volume_expand,
     ),
     Tool(

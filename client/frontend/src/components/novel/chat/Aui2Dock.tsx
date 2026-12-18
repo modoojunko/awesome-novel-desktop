@@ -606,18 +606,75 @@ async function animateArtifactAdoptedToPage(
   }
 }
 
-function artifactAdoptPromptText(data: ArtifactCardViewData): { topic: string; detail: string } {
-  if (artifactIsIntroDraft(data)) {
+type ArtifactDockMode =
+  | "direct_adopt"
+  | "choice_adopt"
+  | "confirm_action"
+  | "read_only";
+
+type ArtifactDockChoice = { label: string; description: string };
+
+type ArtifactDockModel = {
+  mode: ArtifactDockMode;
+  topic: string;
+  prompt: string;
+  detail: string;
+  confirmLabel: string;
+  pickedPrefix: string;
+  choices: ArtifactDockChoice[];
+};
+
+/** 产物 → 共享 Dock 展示契约的唯一判定点（不按页面组件分支）。 */
+function resolveArtifactDockModel(data: ArtifactCardViewData): ArtifactDockModel {
+  const payload = artifactPayloadRecord(data);
+  const status = data.status ?? "draft";
+  const canAdopt =
+    data.readOnly !== true && data.adoptable === true && status === "draft";
+  if (!canAdopt) {
     return {
-      topic: "简介候选",
-      detail: "选一条采纳后写入当前作品的简介；先不采纳只保留候选，稍后仍可回来决定。",
+      mode: "read_only",
+      topic: "产物",
+      prompt: "这张产物只作回看参考。",
+      detail: "不会写入当前作品。",
+      confirmLabel: "",
+      pickedPrefix: "",
+      choices: [],
     };
   }
-  const payload = artifactPayloadRecord(data);
+  if (artifactIsIntroDraft(data)) {
+    const choices = ((payload.candidates as Array<Record<string, unknown>>) ?? []).map(
+      (candidate) => ({
+        label: String(candidate.label ?? ""),
+        description: String(candidate.synopsis ?? ""),
+      }),
+    );
+    return {
+      mode: "choice_adopt",
+      topic: "简介候选",
+      prompt: "要采纳哪一条？",
+      detail: "选一条采纳后写入当前作品的简介；先不采纳只保留候选，稍后仍可回来决定。",
+      confirmLabel: "采纳 · 写入",
+      pickedPrefix: "确认后写入简介",
+      choices,
+    };
+  }
+  if (payload.character_draft != null) {
+    return {
+      mode: "confirm_action",
+      topic: "角色草案",
+      prompt: "确认创建这个角色吗？",
+      detail: "确认后才会写入当前作品的角色卡；先不采纳只保留草案，稍后仍可回来确认。",
+      confirmLabel: "确认建卡",
+      pickedPrefix: "确认后创建角色卡",
+      choices: [],
+    };
+  }
   let topic = "";
   const raw = payload.value as Record<string, unknown> | undefined;
   if (data.kind === "text" && payload.stype === "genre" && raw && typeof raw === "object") {
-    topic = [raw.theme, raw.sub_genre].filter((v) => typeof v === "string" && v).join(" · ");
+    topic = [raw.theme, raw.sub_genre]
+      .filter((value) => typeof value === "string" && value)
+      .join(" · ");
   }
   if (!topic) {
     const candidate = payload.label ?? payload.title ?? payload.name ?? payload.topic ?? payload.stype;
@@ -625,8 +682,13 @@ function artifactAdoptPromptText(data: ArtifactCardViewData): { topic: string; d
   }
   if (!topic) topic = data.kind === "prose_plan" ? "正文方案" : "产物";
   return {
+    mode: "direct_adopt",
     topic,
+    prompt: data.kind === "prose_plan" ? "要采纳这个正文方案吗？" : "要采纳这个产物吗？",
     detail: "采纳后会写入当前作品；先不采纳只保留卡片，稍后仍可回来决定。",
+    confirmLabel: "采纳 · 写入",
+    pickedPrefix: "确认后写入当前作品",
+    choices: [],
   };
 }
 
@@ -841,17 +903,19 @@ function ArtifactAdoptDock({
   onDismiss: () => void;
 }) {
   const data = useMemo(() => artifactViewDataFromRaw(artifact), [artifact]);
-  const prompt = artifactAdoptPromptText(data);
+  const dockModel = useMemo(() => resolveArtifactDockModel(data), [data]);
   const isProsePlan = data.kind === "prose_plan";
   const isIntroDraft = artifactIsIntroDraft(data);
-  const introCandidates = useMemo(() => {
-    const payload = artifactPayloadRecord(data);
-    return Array.isArray(payload.candidates)
-      ? (payload.candidates as IntroCandidate[]).filter(
-          (candidate) => candidate && typeof candidate === "object",
-        )
-      : [];
-  }, [data]);
+  const introCandidates = useMemo(
+    () =>
+      dockModel.mode === "choice_adopt"
+        ? dockModel.choices.map((choice) => ({
+            label: choice.label,
+            synopsis: choice.description,
+          }))
+        : [],
+    [dockModel],
+  );
   const [introPick, setIntroPick] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -938,15 +1002,11 @@ function ArtifactAdoptDock({
         <>
           <div className="cd-question-scroll">
             <h3 className="cd-question-title">
-              <span className="cd-question-topic">{prompt.topic}</span>
-              {isIntroDraft
-                ? "要采纳哪一条？"
-                : isProsePlan
-                  ? "要采纳这个正文方案吗？"
-                  : "要采纳这个产物吗？"}
+              <span className="cd-question-topic">{dockModel.topic}</span>
+              {dockModel.prompt}
             </h3>
             <div className="cd-artifact-adopt-body" data-testid="artifact-adopt-content">
-              {isIntroDraft ? (
+              {dockModel.mode === "choice_adopt" ? (
                 <IntroCandidatesBody
                   candidates={introCandidates}
                   picked={introPick}
@@ -958,7 +1018,7 @@ function ArtifactAdoptDock({
                 <CardBody kind={data.kind} payload={data.payload} />
               )}
             </div>
-            <p className="cd-question-detail">{prompt.detail}</p>
+            <p className="cd-question-detail">{dockModel.detail}</p>
             {notice && (
               <div
                 className="cd-question-detail"
@@ -992,9 +1052,9 @@ function ArtifactAdoptDock({
               <span className="cd-question-picked">
                 {busy
                   ? "正在写入…"
-                  : isIntroDraft
-                    ? `已选第 ${introPick + 1} 条 · 确认后写入简介`
-                    : "确认后写入当前作品"}
+                  : dockModel.mode === "choice_adopt"
+                    ? `已选第 ${introPick + 1} 条 · ${dockModel.pickedPrefix}`
+                    : dockModel.pickedPrefix}
               </span>
               <button
                 type="button"
@@ -1003,7 +1063,7 @@ function ArtifactAdoptDock({
                 disabled={busy}
                 onClick={() => void adopt()}
               >
-                {busy ? "采纳中…" : "采纳 · 写入"}
+                {busy ? "采纳中…" : dockModel.confirmLabel || "采纳 · 写入"}
               </button>
             </span>
           </div>

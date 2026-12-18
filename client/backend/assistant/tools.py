@@ -1628,7 +1628,38 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: s
 
     topic_text = str(topic or "").strip()
     if not topic_text:
-        return _struct_fail("告诉我要素名（力量体系/代价/历史/势力/铁律……）。")
+        from assistant.draft_flow import DraftOption, DraftSlot, DraftSpec, run_choice
+
+        topic_choice = await run_choice(
+            ctx,
+            DraftSpec(
+                id="world.topic",
+                slots=(
+                    DraftSlot(
+                        id="topic",
+                        header="世界观要素",
+                        question="这次想起草哪个世界观要素？",
+                        detail="选定后工具会按该要素的格式给出候选，过目后再采纳写入。",
+                        options=(
+                            DraftOption("力量体系"),
+                            DraftOption("代价"),
+                            DraftOption("世界舞台"),
+                            DraftOption("历史与旧账"),
+                            DraftOption("势力"),
+                            DraftOption("世界铁律"),
+                            DraftOption("更多世界细节"),
+                        ),
+                        allow_custom=False,
+                        multiple=False,
+                        required=True,
+                    ),
+                ),
+                skip_policy="require_answers",
+            ),
+        )
+        if topic_choice.failure is not None:
+            return topic_choice.failure
+        topic_text = topic_choice.label
     # 面板端点会把当前格作者底稿直传 current（未保存的半稿也算，AI 在其上补全
     # 不推翻）。agent 侧模型未必主动读页面——这里兜底读已保存的这格，防止
     # 「作者写了半截，AI 当没看见从零编」。

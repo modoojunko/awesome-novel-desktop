@@ -2683,4 +2683,39 @@ describe("产物采纳复用问答 composer dock", () => {
       ),
     );
   });
+
+  it("角色草案走共享 confirm_action Dock：确认创建文案与按钮由 Dock 模型决定", async () => {
+    seedStore((r) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? ({
+              ...a,
+              kind: "text",
+              status: "draft",
+              adoptable: true,
+              target_key: "character:draft",
+              target_version: "0",
+              payload: {
+                character_draft: {
+                  name: "周伯",
+                  gender_age: "男，六十来岁",
+                  identity: "补给站账房先生",
+                  relation: "与林野是旧识",
+                  function: "握有撤离名单线索",
+                  personality: "谨慎怕事",
+                },
+                confirmed: false,
+              },
+            } as typeof a)
+          : a,
+      );
+    });
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    const dock = await screen.findByTestId("artifact-adopt-dock");
+    expect(within(dock).getByText("角色草案")).toBeTruthy();
+    expect(within(dock).getByText("确认创建这个角色吗？")).toBeTruthy();
+    expect(within(dock).getByTestId("chat-adopt").textContent).toBe("确认建卡");
+    expect(dock.textContent).toContain("确认后创建角色卡");
+    expect(document.querySelector('[data-artifact-id="art-draft"]')).toBeNull();
+  });
 });

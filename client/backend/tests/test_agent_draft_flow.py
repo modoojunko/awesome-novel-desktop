@@ -385,3 +385,51 @@ async def test_run_draft_reports_real_stage_before_generate_and_helper_swallows_
         runtime_report_progress=lambda _label: (_ for _ in ()).throw(RuntimeError("bus down")),
     )
     report_tool_progress(broken, "stage")  # best-effort: never raises
+
+
+@pytest.mark.asyncio
+async def test_world_topic_missing_uses_shared_fixed_choice_before_capability_call():
+    from assistant.tools import _draft_worldbuilding
+
+    asked = {}
+
+    async def waiter(payload):
+        question = payload["questions"][0]
+        asked["question"] = question
+        return ToolResult(
+            ok=True,
+            summary="用户跳过了这个问题。",
+            meta={"user_question": {"status": "skipped", "answers": []}},
+        )
+
+    ctx = Ctx(waiter=waiter)
+    res = await _draft_worldbuilding(ctx, topic="")
+    assert res.ok is False
+    assert "跳过" in res.summary
+    assert asked["question"]["id"] == "topic"
+    assert asked["question"]["allow_custom"] is False
+    labels = [o["label"] for o in asked["question"]["options"]]
+    assert "力量体系" in labels and "世界铁律" in labels
+
+
+@pytest.mark.asyncio
+async def test_volume_expand_missing_line_asks_shared_open_question():
+    from assistant.tools_cards import _draft_volume_expand
+
+    asked = {}
+
+    async def waiter(payload):
+        question = payload["questions"][0]
+        asked["question"] = question
+        return ToolResult(
+            ok=True,
+            summary="用户跳过了这个问题。",
+            meta={"user_question": {"status": "skipped", "answers": []}},
+        )
+
+    ctx = Ctx(waiter=waiter)
+    res = await _draft_volume_expand(ctx, line="")
+    assert res.ok is False
+    assert "跳过" in res.summary
+    assert asked["question"]["id"] == "line"
+    assert asked["question"]["allow_custom"] is True
