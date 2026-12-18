@@ -1992,6 +1992,54 @@ function buildViewWithCache(
     );
   }
 
+  // run 在首个 attempt/assistant message 之前就 failed（如模型未绑定）时，没有
+  // 任何可挂 terminal notice 的 assistant message；补一条独立终态卡，否则失败
+  // 只留在 store 里，用户只看到队列一直空等/排队。
+  const lastTerminalState = session?.lastTerminal ?? null;
+  if (
+    lastTerminalState &&
+    lastTerminalState.status !== "completed" &&
+    lastTerminalState.runId &&
+    !(session?.messages ?? []).some(
+      (message) => message.run_id === lastTerminalState.runId,
+    )
+  ) {
+    const id = `adapter:terminal-status:${lastTerminalState.runId}`;
+    const notice: ChatTerminalNoticeData = {
+      status: lastTerminalState.status,
+      label: incompleteLabelForStatus(lastTerminalState.status) ?? "未完成",
+      statusReason: lastTerminalState.statusReason,
+      approvalExpired: false,
+    };
+    built.push(
+      take(
+        id,
+        [notice, readOnly],
+        () =>
+          ({
+            id,
+            role: "assistant",
+            content: "",
+            cards: [{ code: TERMINAL_NOTICE_CARD_CODE, id: "incomplete", data: notice }],
+            meta: {
+              source: "card",
+              seq: null,
+              kind: "terminal_notice",
+              status: lastTerminalState.status,
+              terminalStatus: lastTerminalState.status,
+              incomplete: true,
+              incompleteLabel: notice.label,
+              streaming: false,
+              readOnly,
+              requestId: null,
+              runId: lastTerminalState.runId,
+              attemptId: null,
+            },
+          }) satisfies ChatMessage,
+      ),
+    );
+  }
+
   const terminal: ChatTerminalView | null = session?.lastTerminal
     ? {
         runId: session.lastTerminal.runId,

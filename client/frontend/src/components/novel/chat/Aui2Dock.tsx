@@ -1627,8 +1627,20 @@ function SysActionCard({ data }: { data: { action?: string; label?: string } }) 
 
 /** 未完成正文的固定标记卡（3.10）：只在服务端终态落库后由 chatAdapter 产出。
  *  断线/重连不产生此卡；completed 也不出卡（页面用 run.terminal 显示“已完成”）。 */
+function terminalFailureNote(statusReason: string | null | undefined): string | null {
+  if (!statusReason) return null;
+  if (statusReason === "model_client_unavailable") {
+    return "没有可用的模型。请先在模型选择里为这本书指定一个模型，或到「模型配置」检查 Key 后再重试。";
+  }
+  if (statusReason === "missing_user_message") {
+    return "找不到这条提交对应的用户消息，请重新发送。";
+  }
+  return null;
+}
+
 function TerminalNoticeCard(props: { data: ChatTerminalNoticeData; id?: string }) {
   const { data } = props;
+  const note = terminalFailureNote(data.statusReason);
   return (
     <div
       className="cd-card chatdock-terminal-notice"
@@ -1639,6 +1651,11 @@ function TerminalNoticeCard(props: { data: ChatTerminalNoticeData; id?: string }
       <div className="cd-card-head">
         <b>{data.label}</b>
       </div>
+      {note && (
+        <div className="cd-dim" data-testid="chat-terminal-reason">
+          {note}
+        </div>
+      )}
       {data.approvalExpired && (
         <div className="cd-dim" data-testid="chat-approval-expired-note">
           等待确认的授权已过期，这一步没有执行
@@ -2306,6 +2323,13 @@ export function Aui2Dock({
     syncRuntime.store,
     (current) => selectActiveQuestion(current, syncSessionId),
   );
+  const lastTerminal = useAssistantSyncSelector(
+    syncRuntime.store,
+    (current) =>
+      syncSessionId
+        ? current.sessions[syncSessionId]?.lastTerminal ?? null
+        : null,
+  );
   const activeQuestionRef = useRef(activeQuestion);
   activeQuestionRef.current = activeQuestion;
   const [questionLayerBottom, setQuestionLayerBottom] = useState(146);
@@ -2397,6 +2421,33 @@ export function Aui2Dock({
     if (activeQuestion) return;
     dockRef.current?.style.setProperty("--cd-question-reserve", "0px");
   }, [activeQuestion]);
+
+  // run 在首个 attempt 前就 failed（典型：本书未绑模型）时没有 assistant message
+  // 可挂终态卡；由 assembler 的独立终态卡显示失败原因。另补一次 merge snapshot，
+  // 把可能没被 consumed scope 事件清掉的队列项收回（只在无消息终态做一次，正常
+  // 结束不刷新，保留 terminal 性能优化）。
+  const terminalResyncRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !lastTerminal ||
+      !lastTerminal.runId ||
+      lastTerminal.status === "completed" ||
+      terminalResyncRef.current === lastTerminal.runId
+    ) {
+      return;
+    }
+    if (
+      syncSessionMessages.some(
+        (message) => message.run_id === lastTerminal.runId,
+      )
+    ) {
+      return;
+    }
+    terminalResyncRef.current = lastTerminal.runId;
+    void syncRuntime.refreshThread(undefined, { messageMode: "merge" }).catch(() => {
+      /* 终态卡仍显示；follow/重连负责快照补齐 */
+    });
+  }, [lastTerminal, syncSessionMessages, syncRuntime]);
 
   // 4.4：页面卸载/刷新后仍可从回执撤销——本机缓存只保存 undoable effect 的
   // 身份/版本/before/after/receipt；服务端仍校验归属与当前版本，不授予授权。
@@ -2532,6 +2583,13 @@ export function Aui2Dock({
   const modelKeyRef = useRef(validModelKey);
   modelKeyRef.current = validModelKey;
   const effectiveModelKey = validModelKey || bookModelKey;
+  const modelReadyForSubmit = !(
+    modelStatus.modelOptions.length > 0 &&
+    !modelStatus.loading &&
+    !effectiveModelKey
+  );
+  const modelReadyRef = useRef(modelReadyForSubmit);
+  modelReadyRef.current = modelReadyForSubmit;
   const modelLabel =
     modelStatus.modelOptions.find(
       (o) => `${o.api_config_id}::${o.model}` === effectiveModelKey,
@@ -3369,6 +3427,16 @@ export function Aui2Dock({
         toast.info("请先回答上面的问题，或点「跳过本题」");
         // ChatAnywhere 在 onSubmit 返回后会清空输入框；把用户刚才输入的字
         // 放回去，避免“问题还没答完，我写的话没了”。
+        requestAnimationFrame(() => {
+          apiRef.current?.setInputContent?.(query);
+        });
+        return;
+      }
+      if (!modelReadyRef.current) {
+        // 模型选项已经加载，但好书未绑定模型且没有本次选择：后端 run 会在
+        // 首个 attempt 前 model_client_unavailable。先在本地拦住，不要把
+        // 用户消息送进队列后只看到“排队中”。
+        toast.info("先选一个模型再发送：点输入框底部的模型选择（选模型）");
         requestAnimationFrame(() => {
           apiRef.current?.setInputContent?.(query);
         });
