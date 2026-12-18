@@ -104,6 +104,34 @@ def test_prepare_tool_args_normalizes_aliases_and_json_strings():
     assert norm["extra_requirements"] == "多写对白"
     assert norm["mode"] == "rewrite"
 
+    plan = get_tool("update_plan")
+    norm, errs = prepare_tool_args(
+        plan,
+        {
+            "items": "1. 世界观候选\n- 角色候选",
+            "mode": "重开",
+        },
+    )
+    assert errs == []
+    assert norm == {
+        "items": [{"title": "世界观候选"}, {"title": "角色候选"}],
+        "mode": "replace",
+    }
+    norm, errs = prepare_tool_args(
+        plan,
+        {
+            "items": [
+                {"task": "世界观", "status": "进行中"},
+                {"title": "角色", "status": "做完了"},
+            ]
+        },
+    )
+    assert errs == []
+    assert norm["items"] == [
+        {"title": "世界观", "status": "active"},
+        {"title": "角色", "status": "done"},
+    ]
+
 
 def test_normalization_does_not_hide_real_validation_errors():
     world = get_tool("draft_worldbuilding")

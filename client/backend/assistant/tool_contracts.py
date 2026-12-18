@@ -284,12 +284,90 @@ def _normalize_prose_plan(args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _normalize_update_plan(args: dict[str, Any]) -> dict[str, Any]:
+    """计划清单模型偶尔把 items 回成“一件一行”的字符串/字符串数组。"""
+    out = dict(args)
+    items = out.get("items")
+    if isinstance(items, dict):
+        items = [items]
+    elif isinstance(items, str):
+        text = items.strip()
+        parsed = _json_object_if_string(text)
+        if isinstance(parsed, list):
+            items = parsed
+        elif isinstance(parsed, dict):
+            items = [parsed]
+        else:
+            rows: list[dict[str, Any]] = []
+            for raw in text.splitlines():
+                line = raw.strip()
+                if not line:
+                    continue
+                # 容忍常见列表前缀：`1.` / `1、` / `-` / `*` / `•`
+                line = re.sub(r"^(?:[-*•]\s+|\d+\s*[.、)]\s*)", "", line).strip()
+                if line:
+                    rows.append({"title": line})
+            items = rows
+    if isinstance(items, list):
+        status_aliases = {
+            "todo": "pending",
+            "待办": "pending",
+            "未开始": "pending",
+            "还没动": "pending",
+            "doing": "active",
+            "in_progress": "active",
+            "进行中": "active",
+            "在做": "active",
+            "完成": "done",
+            "已完成": "done",
+            "做完了": "done",
+            "失败": "failed",
+            "没做成": "failed",
+        }
+        normalized: list[Any] = []
+        for item in items:
+            if isinstance(item, str):
+                line = re.sub(
+                    r"^(?:[-*•]\s+|\d+\s*[.、)]\s*)", "", item.strip()
+                ).strip()
+                if line:
+                    normalized.append({"title": line})
+                continue
+            if not isinstance(item, dict):
+                normalized.append(item)
+                continue
+            row = dict(item)
+            if "title" not in row:
+                for alias in ("task", "name", "label", "item"):
+                    if alias in row:
+                        row["title"] = row.pop(alias)
+                        break
+            if isinstance(row.get("status"), str):
+                status = row["status"].strip().lower()
+                row["status"] = status_aliases.get(status, row["status"].strip())
+            normalized.append(row)
+        out["items"] = normalized
+    mode = out.get("mode")
+    if isinstance(mode, str):
+        raw = mode.strip().lower()
+        mode_aliases = {
+            "替换": "replace",
+            "重开": "replace",
+            "重置": "replace",
+            "更新": "merge",
+            "合并": "merge",
+        }
+        out["mode"] = mode_aliases.get(raw, raw)
+    return out
+
+
 _ARG_NORMALIZERS = {
     "draft_worldbuilding": _normalize_world_draft,
     "draft_character": _normalize_draft_character,
     "settings_intro": _normalize_settings_intro,
     "draft_volume_plan": _normalize_volume_plan,
     "draft_prose_plan": _normalize_prose_plan,
+    "update_plan": _normalize_update_plan,
 }
 
 
