@@ -150,7 +150,7 @@ from assistant.scopes import (
     domain_of_thread,
     out_of_scope_guidance,
 )
-from assistant.tool_contracts import format_arg_error, validate_args
+from assistant.tool_contracts import format_arg_error, prepare_tool_args
 from assistant.tools import (  # noqa: F401 - 兼容旧测试 monkeypatch
     PreviewRejected,
     ToolContext,
@@ -2348,7 +2348,7 @@ class _RunLoopExecution:
         tool = get_tool(tool_name)
         if tool is None:
             raise PreviewRejected("这个工具现在不可用，这一步没有执行。")
-        violations = validate_args(tool, args)
+        args, violations = prepare_tool_args(tool, args)
         if violations:
             raise PreviewRejected(format_arg_error(tool, violations))
         async with self.ctx.worker.session_factory() as db:

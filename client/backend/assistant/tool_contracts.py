@@ -29,6 +29,44 @@ class ToolContract:
     input_hint: str
     output_shape: str
     output_example: str
+    description: str = ""
+    kind: str = ""
+    feature_key: str = ""
+    risk_level: str = ""
+
+    def openai_spec(self) -> dict[str, Any]:
+        """native / OpenAI 兼容函数调用清单（由同一 contract 生成）。"""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            },
+        }
+
+    def mcp_tool(self) -> dict[str, Any]:
+        """MCP ``tools/list`` 兼容形态（可被 MCP 网关直接下发）。"""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+            "_meta": {
+                "kind": self.kind,
+                "featureKey": self.feature_key or None,
+                "riskLevel": self.risk_level or None,
+            },
+        }
+
+    def text_catalog_line(self) -> str:
+        """text harness 用的封闭目录行（说明、示例同源自同一 contract）。"""
+        kind_labels = {"read": "读", "card": "产卡·不写书", "write": "写·授权"}
+        gate = f"（{self.feature_key}）" if self.feature_key else ""
+        kind = kind_labels.get(self.kind, self.kind)
+        return (
+            f"- {self.name}〔{kind}〕{gate}：{self.description} "
+            f"入参示例：{self.input_hint}"
+        )
 
 
 _FIELD_EXAMPLES: dict[str, str] = {
@@ -54,6 +92,219 @@ _ID_LOOKUP_HINTS: dict[str, str] = {
     "kb_update_entry": "先调 kb_search 取到 entry_id，再重发。",
     "forget_book_memory": "先调 recall_book_memory 取到 memory_id，再重发。",
 }
+
+
+def _json_object_if_string(value: Any) -> Any:
+    """模型偶尔把对象/数组参数写成 JSON 字符串；只解合法形状，不猜自然语言。"""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text or text[0] not in "[{":
+        return value
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return value
+
+
+def _normalize_world_draft(args: dict[str, Any]) -> dict[str, Any]:
+    out = dict(args)
+    aliases = {
+        "element": "topic",
+        "field": "topic",
+        "world_topic": "topic",
+        "subject": "topic",
+        "format": "shape",
+        "type": "shape",
+        "existing": "current",
+        "current_text": "current",
+        "context": "current",
+    }
+    for alias, canonical in aliases.items():
+        if alias in out:
+            value = out.pop(alias)
+            if canonical not in out:
+                out[canonical] = value
+    if "shape" in out:
+        raw = out.get("shape")
+        if raw is None:
+            out.pop("shape", None)
+        else:
+            shape = str(raw).strip().lower()
+            # 同义/猜测形态（entries/list/items）不拒绝整通调用，省略后由
+            # 业务层按 topic 推断；明确三形态仍原样传给业务层。
+            if shape in ("text", "kv", "faction"):
+                out["shape"] = shape
+            else:
+                out.pop("shape", None)
+    return out
+
+
+_CHARACTER_FIELD_ALIASES: dict[str, str] = {
+    "character_name": "name",
+    "gender": "gender_age",
+    "age": "gender_age",
+    "sex_age": "gender_age",
+    "background": "identity",
+    "identity_background": "identity",
+    "relationship": "relation",
+    "relationships": "relation",
+    "role_function": "function",
+    "story_function": "function",
+    "traits": "personality",
+}
+
+
+def _normalize_draft_character(args: dict[str, Any]) -> dict[str, Any]:
+    out = dict(args)
+    fields = _json_object_if_string(out.get("fields"))
+    if isinstance(fields, dict):
+        fields = dict(fields)
+    elif fields is None:
+        fields = {}
+        out.pop("fields", None)
+    else:
+        # 保留非法形状交给统一校验报人话，而不是在归一化里吞掉
+        return out
+    for alias, canonical in _CHARACTER_FIELD_ALIASES.items():
+        if alias in out:
+            value = out.pop(alias)
+            if canonical not in fields:
+                fields[canonical] = value
+    if fields or "fields" in out:
+        out["fields"] = fields
+    return out
+
+
+def _normalize_settings_intro(args: dict[str, Any]) -> dict[str, Any]:
+    out = dict(args)
+    action = out.get("action")
+    if action is None or not str(action).strip():
+        # 简介工具的默认动作就是起草；省略 action 不制造一次参数失败。
+        out["action"] = "draft"
+    else:
+        raw = str(action).strip().lower()
+        aliases = {
+            "draft_intro": "draft",
+            "generate": "draft",
+            "create": "draft",
+            "write": "draft",
+            "起草": "draft",
+            "生成": "draft",
+            "check_intro": "check",
+            "verify": "check",
+            "体检": "check",
+            "检查": "check",
+        }
+        out["action"] = aliases.get(raw, raw)
+    answers = _json_object_if_string(out.get("answers"))
+    if isinstance(answers, dict) or answers is None:
+        if answers is not None:
+            out["answers"] = answers
+        else:
+            out.pop("answers", None)
+    skipped = out.get("skipped")
+    if isinstance(skipped, str) and skipped.strip().lower() in ("true", "false"):
+        out["skipped"] = skipped.strip().lower() == "true"
+    return out
+
+
+def _normalize_volume_plan(args: dict[str, Any]) -> dict[str, Any]:
+    out = dict(args)
+    aliases = {
+        "idea": "line",
+        "direction": "line",
+        "want": "line",
+        "hook": "line",
+        "requirement": "line",
+        "core_conflict": "conflict",
+        "ending_direction": "ending",
+        "volume_no": "vol_no",
+        "volume_index": "vol_no",
+        "vol": "vol_no",
+    }
+    for alias, canonical in aliases.items():
+        if alias in out:
+            value = out.pop(alias)
+            if canonical not in out:
+                out[canonical] = value
+    vol_no = out.get("vol_no")
+    if isinstance(vol_no, str) and vol_no.strip().isdigit():
+        out["vol_no"] = int(vol_no.strip())
+    return out
+
+
+def _normalize_prose_plan(args: dict[str, Any]) -> dict[str, Any]:
+    out = dict(args)
+    aliases = {
+        "chapter": "chapter_ref",
+        "chapter_id": "chapter_ref",
+        "ref": "chapter_ref",
+        "extra": "extra_requirements",
+        "requirements": "extra_requirements",
+    }
+    for alias, canonical in aliases.items():
+        if alias in out:
+            value = out.pop(alias)
+            if canonical not in out:
+                out[canonical] = value
+    picks = _json_object_if_string(out.get("picks"))
+    if isinstance(picks, dict):
+        picks = [picks]
+    if isinstance(picks, list):
+        normalized_picks: list[Any] = []
+        for item in picks:
+            if not isinstance(item, dict):
+                normalized_picks.append(item)
+                continue
+            row = dict(item)
+            entry_id = row.get("entry_id") or row.get("id")
+            reason = row.get("reason") or row.get("rationale") or row.get("why")
+            clean: dict[str, Any] = {}
+            if entry_id is not None:
+                clean["entry_id"] = entry_id
+            if reason is not None:
+                clean["reason"] = reason
+            normalized_picks.append(clean)
+        out["picks"] = normalized_picks
+    mode = out.get("mode")
+    if isinstance(mode, str):
+        raw = mode.strip().lower()
+        mode_aliases = {
+            "整章重写": "rewrite",
+            "重写": "rewrite",
+            "改写": "rewrite",
+            "整章": "rewrite",
+            "只续写": "continue",
+            "续写": "continue",
+            "补结尾": "continue",
+            "只续写·补结尾": "continue",
+        }
+        out["mode"] = mode_aliases.get(raw, raw)
+    return out
+
+
+_ARG_NORMALIZERS = {
+    "draft_worldbuilding": _normalize_world_draft,
+    "draft_character": _normalize_draft_character,
+    "settings_intro": _normalize_settings_intro,
+    "draft_volume_plan": _normalize_volume_plan,
+    "draft_prose_plan": _normalize_prose_plan,
+}
+
+
+def normalize_args(tool: Tool, args: Any) -> Any:
+    """按 contract 做入口归一化（别名/默认/JSON 字符串/同义值），不替代校验。"""
+    if not isinstance(args, dict):
+        return args
+    normalizer = _ARG_NORMALIZERS.get(tool.name)
+    return normalizer(dict(args)) if normalizer is not None else dict(args)
+
+
+def prepare_tool_args(tool: Tool, args: Any) -> tuple[Any, list[str]]:
+    """统一入口：先归一化再按 schema 校验，返回 (规范化 args, violations)。"""
+    normalized = normalize_args(tool, args)
+    return normalized, validate_args(tool, normalized)
 
 # 高频工具的语义化示例 override（schema 派生是底线，这些让错误回喂更像人话）
 _CONTRACT_OVERRIDES: dict[str, dict[str, Any]] = {
@@ -232,11 +483,42 @@ def _build() -> dict[str, ToolContract]:
             output_shape=override.get("output_shape") or _output_shape(tool),
             output_example=override.get("output_example")
             or _output_example(tool),
+            description=tool.description or "",
+            kind=tool.kind or "",
+            feature_key=tool.feature_key or "",
+            risk_level=tool.risk_level or "",
         )
     return out
 
 
 CONTRACTS: dict[str, ToolContract] = _build()
+
+
+def manifest_for_thread(
+    thread: str = "", *, dialect: str = "openai"
+) -> list[dict[str, Any]]:
+    """按页签 scope 过滤后的工具清单；native/MCP 共用同一批 contract。
+
+    dialect: ``openai``（native FC）｜``mcp``（MCP tools/list 条目）｜``text``
+    若需写 HTTP MCP 适配器，直接序列化 ``dialect="mcp"`` 的结果即可。
+    """
+    from assistant.scopes import tools_for_thread
+
+    allowed = tools_for_thread(thread) if thread else None
+    out: list[dict[str, Any]] = []
+    for name in (t.name for t in TOOL_REGISTRY):
+        if allowed is not None and name not in allowed:
+            continue
+        contract = CONTRACTS[name]
+        if dialect == "openai":
+            out.append(contract.openai_spec())
+        elif dialect == "mcp":
+            out.append(contract.mcp_tool())
+        elif dialect == "text":
+            out.append({"name": name, "text": contract.text_catalog_line()})
+        else:
+            raise ValueError(f"未知工具清单方言：{dialect}")
+    return out
 
 
 def validate_tool_contracts() -> list[str]:

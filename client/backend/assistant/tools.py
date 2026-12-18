@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -42,6 +43,8 @@ from assistant.card_digest import (
     digest_text,
 )
 from assistant.scopes import tools_for_thread
+
+logger = logging.getLogger(__name__)
 
 # 转写预算（write/chapter_writer.py 判例同风格：按中文字符预算，不按 token）
 READ_CHAPTER_BUDGET_CHARS = 1500
@@ -2540,16 +2543,22 @@ def tool_catalog_text(thread: str = "") -> str:
     清单）；空＝全量（兼容旧调用与启动校验路径）。清单末尾附能力边界块
     （c-agent-action-contract）：负向能力与产卡语义不靠模型自行推断。"""
     allowed = tools_for_thread(thread) if thread else None
+    from assistant.tool_contracts import CONTRACTS
+
     lines = []
     has_plan = False
     for t in TOOL_REGISTRY:
         if allowed is not None and t.name not in allowed:
             continue
-        gate = f"（{t.feature_key}）" if t.feature_key else ""
-        kind = _KIND_LABEL.get(t.kind, t.kind)
-        lines.append(
-            f"- {t.name}〔{kind}〕{gate}：{t.description} 入参示例：{t.args_hint}"
-        )
+        contract = CONTRACTS.get(t.name)
+        if contract is not None:
+            lines.append(contract.text_catalog_line())
+        else:
+            gate = f"（{t.feature_key}）" if t.feature_key else ""
+            kind = _KIND_LABEL.get(t.kind, t.kind)
+            lines.append(
+                f"- {t.name}〔{kind}〕{gate}：{t.description} 入参示例：{t.args_hint}"
+            )
         if t.name == "update_plan":
             has_plan = True
     boundary = list(_BOUNDARY_LINES)
@@ -2566,12 +2575,35 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> ToolResult:
     tool = get_tool(name)
     if tool is None or tool.fn is None:
         return ToolResult(ok=False, summary=f"未知工具：{name}")
+    from assistant.tool_contracts import format_arg_error, prepare_tool_args
+
+    normalized, violations = prepare_tool_args(tool, args or {})
+    # 写工具的契约在直接调用入口也要先挡住（授权前校验之外的纵深防御）；
+    # 读/卡类交给业务实现时可给更具体的人话（如 switch_tab 列出可选页签）。
+    if violations and tool.kind == "write":
+        return ToolResult(ok=False, summary=format_arg_error(tool, violations))
     try:
-        return await tool.fn(ctx, **(args or {}))
-    except TypeError as e:
-        return ToolResult(ok=False, summary=f"参数不匹配：{e}")
+        return await tool.fn(ctx, **normalized)
     except Exception as e:  # 工具失败不炸循环，作为结果回填（BLE001 豁免）
-        return ToolResult(ok=False, summary=f"工具执行失败：{e}")
+        if violations:
+            return ToolResult(ok=False, summary=format_arg_error(tool, violations))
+        # 校验已通过后仍抛异常＝实现/环境内部错误，不能回给模型一个像
+        # “参数写错”的原文让它反复改参重试；完整堆栈留日志，面向模型的
+        # 文案明确“内部错误、已记录”。保留旧前缀兼容既有轨迹断言。
+        logger.exception(
+            "tool_internal_error tool=%s exc=%s args_keys=%s",
+            name,
+            type(e).__name__,
+            sorted(normalized) if isinstance(normalized, dict) else [],
+        )
+        return ToolResult(
+            ok=False,
+            summary=(
+                "工具执行失败（内部错误，已记录，不是入参格式问题）。"
+                "不要反复改写参数重试；向作家说明这一步暂时没做成。"
+            ),
+            meta={"error_class": "tool_internal_error", "tool": name},
+        )
 
 
 # ── 书结构总览读工具（c-agent-tools-expand 批9 续：agent 不拉全文也能答进度/状态问题）──

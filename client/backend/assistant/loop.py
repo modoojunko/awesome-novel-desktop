@@ -56,7 +56,12 @@ from assistant.tool_call_salvage import (
     looks_like_unparsed_tool_call,
     salvage_tool_calls,
 )
-from assistant.tool_contracts import format_arg_error, validate_args, validate_result
+from assistant.tool_contracts import (
+    format_arg_error,
+    prepare_tool_args,
+    validate_args,
+    validate_result,
+)
 from assistant.tools import TOOL_REGISTRY, ToolContext, ToolResult, get_tool, run_tool
 
 # 停止/打断的收口话术（openworker 同款语义：已产出保留，随时可以继续）
@@ -504,7 +509,7 @@ class AgentLoop:
             self.transcript.append({"role": "user", "content": f"[system] {unavailable}"})
             yield {"type": "narration", "text": unavailable}
             return
-        violations = validate_args(tool, args)
+        args, violations = prepare_tool_args(tool, args)
         if violations:
             self.transcript.append(
                 {
@@ -1067,7 +1072,7 @@ class AgentLoop:
 
             # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体错误＋
             # 该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
-            violations = validate_args(tool, action.args)
+            tool_args, violations = prepare_tool_args(tool, action.args)
             if violations:
                 self._arg_retries[action.tool] = (
                     self._arg_retries.get(action.tool, 0) + 1
@@ -1089,7 +1094,7 @@ class AgentLoop:
                     run_id,
                     step_no,
                     action.tool,
-                    action.args,
+                    tool_args,
                     tool_call_id=f"{run_id}-{step_no}",
                     reason=violations[0] if violations else "",
                 ):
@@ -1110,7 +1115,7 @@ class AgentLoop:
             self._arg_retries.pop(action.tool, None)
 
             # 连续同工具同参数＝模型原地重跑（抽卡连抽类）——劝退回喂不执行
-            if self._duplicate_call(action.tool, action.args):
+            if self._duplicate_call(action.tool, tool_args):
                 notice = "这一步和上一步完全相同（同工具同参数），产物已经交付——直接收口，或换一个做法。"
                 self.transcript.append({"role": "user", "content": f"[system] {notice}"})
                 yield {"type": "narration", "text": notice}
@@ -1124,7 +1129,7 @@ class AgentLoop:
                 step_no,
                 action.tool,
                 action.thought,
-                action.args,
+                tool_args,
                 tool_call_id=f"{run_id}-{step_no}",
             ):
                 if kind == "event":
@@ -1154,7 +1159,7 @@ class AgentLoop:
             note = _step_note(step_result.summary if step_result else "")
             self.transcript[-1]["_tool"] = {
                 "name": action.tool,
-                "args": action.args,
+                "args": tool_args,
                 "result": note,
             }
             self.transcript.append(
@@ -1482,7 +1487,7 @@ class AgentLoop:
                 # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体
                 # 错误＋该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
                 if isinstance(raw_args, dict):
-                    violations = validate_args(tool, raw_args)
+                    args, violations = prepare_tool_args(tool, raw_args)
                 else:
                     raw_text = str(tc.get("args_raw") or "")
                     parsed_args: Any = None
@@ -1495,8 +1500,7 @@ class AgentLoop:
                             parsed_ok = False
                     if parsed_ok and isinstance(parsed_args, dict):
                         # 字符串形态的合法对象（适配层未解析时兜底）
-                        args = parsed_args
-                        violations = validate_args(tool, parsed_args)
+                        args, violations = prepare_tool_args(tool, parsed_args)
                     elif parsed_ok:
                         # 合法 JSON 但不是对象（[]/null/"x" 等）：形状错，不是截断
                         violations = ["arguments 不是 JSON 对象"]

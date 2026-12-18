@@ -1190,15 +1190,18 @@ def tool_manifest_for_thread(thread: str = "") -> list[dict[str, Any]]:
     """返回 loop-native 实际会下发的工具 schema（按页签域过滤，与 loop 同源）。
 
     ``thread`` 为空＝全量（旧调用/测试/兜底路径）；非空时取 ``tools_for_thread``。
-    输出为稳定的 ``Tool.openai_spec()`` 列表，供 tool_manifest_hash 与容量估算共享。
+    输出由 ``ToolContract`` 单源生成，供 tool_manifest_hash 与容量估算共享。
     """
-    from assistant.scopes import tools_for_thread
-    from assistant.tools import TOOL_REGISTRY
+    from assistant.tool_contracts import manifest_for_thread
 
-    allowed = tools_for_thread(thread) if thread else None
-    return [
-        t.openai_spec() for t in TOOL_REGISTRY if allowed is None or t.name in allowed
-    ]
+    return manifest_for_thread(thread, dialect="openai")
+
+
+def mcp_tool_manifest_for_thread(thread: str = "") -> list[dict[str, Any]]:
+    """MCP ``tools/list`` 兼容清单；与 native 清单由同一批 ToolContract 生成。"""
+    from assistant.tool_contracts import manifest_for_thread
+
+    return manifest_for_thread(thread, dialect="mcp")
 
 
 def hash_tool_manifest(tools: Sequence[Any]) -> str:

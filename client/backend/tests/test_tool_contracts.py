@@ -3,6 +3,8 @@
 from assistant.tool_contracts import (
     CONTRACTS,
     format_arg_error,
+    manifest_for_thread,
+    prepare_tool_args,
     validate_args,
     validate_result,
     validate_tool_contracts,
