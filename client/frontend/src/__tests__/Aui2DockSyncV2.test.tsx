@@ -2784,7 +2784,7 @@ describe("产物采纳复用问答 composer dock", () => {
       />,
     );
     const dock = await screen.findByTestId("artifact-adopt-dock");
-    expect(within(dock).getByText("正文方案")).toBeTruthy();
+    expect(within(dock).getAllByText("正文方案").length).toBeGreaterThan(0);
     expect(within(dock).getByText("要按这份方案开始生成吗？")).toBeTruthy();
     expect(dock.textContent).toContain("提示词全文：林野在哨站");
     expect(within(dock).getByTestId("prose-plan-body")).toBeTruthy();
@@ -2820,6 +2820,45 @@ describe("产物采纳复用问答 composer dock", () => {
     });
     await waitFor(() =>
       expect(screen.queryByTestId("artifact-adopt-dock")).toBeNull(),
+    );
+  });
+
+  it("只读建议/报告也停靠输入区结果区，但只给收起不给假采纳", async () => {
+    seedStore((r) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? ({
+              ...a,
+              kind: "text",
+              status: "read_only",
+              adoptable: false,
+              target_key: null,
+              target_version: null,
+              payload: {
+                candidates: [
+                  { name: "林野", rationale: "两个字，短促好记" },
+                  { name: "闻崇", rationale: "带压迫感" },
+                ],
+              },
+            } as typeof a)
+          : a,
+      );
+    });
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    const dock = await screen.findByTestId("artifact-adopt-dock");
+    expect(within(dock).getByText("本次结果")).toBeTruthy();
+    expect(within(dock).getByText("只读")).toBeTruthy();
+    expect(dock.textContent).toContain("候选结果");
+    expect(dock.textContent).toContain("林野");
+    expect(dock.textContent).toContain("短促好记");
+    expect(within(dock).queryByTestId("chat-adopt")).toBeNull();
+    expect(within(dock).getByTestId("artifact-adopt-dismiss").textContent).toBe("收起");
+    const inline = document.querySelector('[data-artifact-id="art-draft"]');
+    expect(inline).toBeNull();
+    fireEvent.click(within(dock).getByTestId("artifact-adopt-dismiss"));
+    expect(screen.queryByTestId("artifact-adopt-dock")).toBeNull();
+    await waitFor(() =>
+      expect(document.querySelector('[data-artifact-id="art-draft"]')).toBeTruthy(),
     );
   });
 });

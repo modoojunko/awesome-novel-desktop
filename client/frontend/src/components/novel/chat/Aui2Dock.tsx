@@ -582,6 +582,30 @@ function selectPendingAdoptArtifact(
   return null;
 }
 
+/** 最新一条只读结果（建议/报告）：不伪造采纳，但统一停靠输入区上方。 */
+function selectPendingReviewArtifact(
+  state: { sessions: Record<string, { artifacts?: AgentArtifact[] }> },
+  sessionId: string | null,
+): AgentArtifact | null {
+  if (!sessionId) return null;
+  const artifacts = state.sessions[sessionId]?.artifacts ?? [];
+  for (let index = artifacts.length - 1; index >= 0; index -= 1) {
+    const artifact = artifacts[index]!;
+    if (isReviewableResultArtifact(artifact)) {
+      return artifact;
+    }
+  }
+  return null;
+}
+
+function isReviewableResultArtifact(artifact: AgentArtifact): boolean {
+  return (
+    artifact.status === "read_only" &&
+    artifact.stale !== true &&
+    (artifact.kind === "text" || artifact.kind === "report" || artifact.kind === "pick")
+  );
+}
+
 function artifactAdoptDomain(
   data: ArtifactCardViewData,
 ): "settings" | "chapters" | "volumes" {
@@ -722,13 +746,20 @@ function resolveArtifactDockModel(data: ArtifactCardViewData): ArtifactDockModel
     };
   }
   if (!canAdopt) {
+    let topic = "本次结果";
+    if (Array.isArray(payload.candidates)) topic = "候选结果";
+    else if (Array.isArray(payload.directions)) topic = "剧情方向";
+    else if (Array.isArray(payload.plans)) topic = "本卷走法";
+    else if (Array.isArray(payload.checks) || Array.isArray(payload.items)) topic = "检查结果";
+    else if (Array.isArray(payload.versions)) topic = "剧情清单";
+    else if (Array.isArray(payload.branches)) topic = "支线候选";
     return {
       mode: "read_only",
-      topic: "产物",
-      prompt: "这张产物只作回看参考。",
-      detail: "不会写入当前作品。",
+      topic,
+      prompt: "请过目本次结果",
+      detail: "只读结果，不需要采纳；收起后仍可在对话记录里查看。",
       confirmLabel: "",
-      pickedPrefix: "",
+      pickedPrefix: "只读结果",
       choices: [],
     };
   }
@@ -802,7 +833,18 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   // 只要有采纳 dock 在场，所有能进 dock 的待采纳产物都先退场（不只当前那张，
   // 简介多候选也一样）；否则页面多字段一次起草多张时，仍是“几张卡 + 一个问题”
   // 的混杂状态，且作家要回翻历史才能看到待采纳内容。
-  const promptInDock = Boolean(ctx?.promptArtifactId && (canAdopt || isProsePlan));
+  const artifactId = data.artifactId ?? data.cardId ?? "";
+  const isReviewOnly =
+    data.serverStatus === "read_only" &&
+    data.stale !== true &&
+    !isProsePlan &&
+    (data.kind === "text" || data.kind === "report" || data.kind === "pick");
+  const promptInDock = Boolean(
+    ctx?.promptArtifactId &&
+      (canAdopt ||
+        isProsePlan ||
+        (isReviewOnly && ctx.promptArtifactId === artifactId)),
+  );
   const isCharacterDraft = payload.character_draft != null;
   const introCandidates = Array.isArray(payload.candidates)
     ? (payload.candidates as IntroCandidate[]).filter((c) => c && typeof c === "object")
@@ -816,7 +858,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   // 待采纳内容已经完整搬进输入区上方的采纳 dock：原内联卡先退场，避免
   // “卡还在输出/已有采纳按钮，同时上面又问是否采纳”的重复与混乱。决定完
   // （采纳成 adopted / 点先不采纳）后卡再以终态/可内联采纳形态回到历史。
-  if ((canAdopt || isProsePlan) && promptInDock) return null;
+  if ((canAdopt || isProsePlan || isReviewOnly) && promptInDock) return null;
   const isVolumeDraft =
     data.kind === "text" &&
     typeof (payload.draft as Record<string, unknown> | undefined) === "object" &&
@@ -1031,6 +1073,7 @@ function ArtifactAdoptDock({
   const data = useMemo(() => artifactViewDataFromRaw(artifact), [artifact]);
   const dockModel = useMemo(() => resolveArtifactDockModel(data), [data]);
   const isProsePlan = data.kind === "prose_plan";
+  const isReadOnlyDock = dockModel.mode === "read_only";
   const isIntroDraft = artifactIsIntroDraft(data);
   const prosePicker = useProseModelSelection(ctx);
   const introCandidates = useMemo(
@@ -1058,7 +1101,7 @@ function ArtifactAdoptDock({
   }, [artifact.id]);
 
   const adopt = async () => {
-    if (busy) return;
+    if (busy || isReadOnlyDock) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -1118,15 +1161,17 @@ function ArtifactAdoptDock({
     <section
       className={`cd-question-panel cd-artifact-adopt${collapsed ? " collapsed" : ""}`}
       data-testid="artifact-adopt-dock"
-      aria-label="采纳产物"
+      aria-label={isReadOnlyDock ? "查看结果" : "采纳产物"}
     >
       <div className="cd-question-head">
         <span className="cd-question-kicker">
           <span className="cd-question-mark" aria-hidden="true">✓</span>
-          产物采纳
+          {isReadOnlyDock ? "本次结果" : isProsePlan ? "正文方案" : "产物采纳"}
         </span>
         <span className="cd-question-tools">
-          <span className="cd-question-progress">待确认</span>
+          <span className="cd-question-progress">
+            {isReadOnlyDock ? "只读" : "待确认"}
+          </span>
           <button
             type="button"
             className="cd-question-icon-btn"
@@ -1182,41 +1227,57 @@ function ArtifactAdoptDock({
               </div>
             )}
           </div>
-          <div className="cd-question-foot">
-            <button
-              type="button"
-              className="cd-question-skip"
-              data-testid="artifact-adopt-dismiss"
-              disabled={busy}
-              onClick={onDismiss}
-            >
-              {isProsePlan ? "先不生成" : "先不采纳"}
-            </button>
-            <span className="cd-question-foot-right">
-              <span className="cd-question-picked">
-                {busy
-                  ? isProsePlan
-                    ? "准备生成…"
-                    : "正在写入…"
-                  : dockModel.mode === "choice_adopt"
-                    ? `已选第 ${introPick + 1} 条 · ${dockModel.pickedPrefix}`
-                    : dockModel.pickedPrefix}
+          {isReadOnlyDock ? (
+            <div className="cd-question-foot">
+              <span className="cd-question-picked">{dockModel.pickedPrefix}</span>
+              <span className="cd-question-foot-right">
+                <button
+                  type="button"
+                  className="cd-question-primary"
+                  data-testid="artifact-adopt-dismiss"
+                  onClick={onDismiss}
+                >
+                  收起
+                </button>
               </span>
+            </div>
+          ) : (
+            <div className="cd-question-foot">
               <button
                 type="button"
-                className="cd-question-primary"
-                data-testid="chat-adopt"
+                className="cd-question-skip"
+                data-testid="artifact-adopt-dismiss"
                 disabled={busy}
-                onClick={() => void adopt()}
+                onClick={onDismiss}
               >
-                {busy
-                  ? isProsePlan
-                    ? "准备生成…"
-                    : "采纳中…"
-                  : dockModel.confirmLabel || "采纳 · 写入"}
+                {isProsePlan ? "先不生成" : "先不采纳"}
               </button>
-            </span>
-          </div>
+              <span className="cd-question-foot-right">
+                <span className="cd-question-picked">
+                  {busy
+                    ? isProsePlan
+                      ? "准备生成…"
+                      : "正在写入…"
+                    : dockModel.mode === "choice_adopt"
+                      ? `已选第 ${introPick + 1} 条 · ${dockModel.pickedPrefix}`
+                      : dockModel.pickedPrefix}
+                </span>
+                <button
+                  type="button"
+                  className="cd-question-primary"
+                  data-testid="chat-adopt"
+                  disabled={busy}
+                  onClick={() => void adopt()}
+                >
+                  {busy
+                    ? isProsePlan
+                      ? "准备生成…"
+                      : "采纳中…"
+                    : dockModel.confirmLabel || "采纳 · 写入"}
+                </button>
+              </span>
+            </div>
+          )}
         </>
       )}
     </section>
@@ -2808,13 +2869,18 @@ export function Aui2Dock({
     syncRuntime.store,
     (current) => selectPendingAdoptArtifact(current, syncSessionId),
   );
+  const pendingReviewArtifact = useAssistantSyncSelector(
+    syncRuntime.store,
+    (current) => selectPendingReviewArtifact(current, syncSessionId),
+  );
   const [dismissedAdoptIds, setDismissedAdoptIds] = useState<string[]>([]);
+  const pendingDockArtifact = pendingAdoptArtifact ?? pendingReviewArtifact;
   const adoptDockArtifact =
-    pendingAdoptArtifact &&
+    pendingDockArtifact &&
     !syncView.readOnly &&
     syncView.isCurrent &&
-    !dismissedAdoptIds.includes(pendingAdoptArtifact.id)
-      ? pendingAdoptArtifact
+    !dismissedAdoptIds.includes(pendingDockArtifact.id)
+      ? pendingDockArtifact
       : null;
   const activeQuestionRef = useRef(activeQuestion);
   activeQuestionRef.current = activeQuestion;
