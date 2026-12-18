@@ -117,7 +117,6 @@ from assistant.agent_context_service import (
     context_capacity,
     project_canonical_context,
     resolve_context_window,
-    tool_manifest_for_thread,
     tool_manifest_hash,
 )
 from assistant.agent_fence_service import WorkerCommitRejectedError
@@ -1132,7 +1131,15 @@ class _RunLoopExecution:
                 vendor=request_vendor,
                 model=request_model,
             )
-            request_tools = tool_manifest_for_thread(ctx.thread_key)
+            if harness == "native":
+                from assistant.tool_contracts import active_openai_specs
+
+                # 首轮实际下发的只有基础工具＋加载器；后续加载成功的
+                # schema 由 AgentLoop 在下一步动态加入。
+                request_tools = active_openai_specs(ctx.thread_key, set())
+            else:
+                # 文本协议的工具由 system 目录承载，不占 tools 输入项
+                request_tools = []
             prepared = _Prepared(
                 user_input=message_for_model,
                 transcript=transcript,
@@ -1215,6 +1222,7 @@ class _RunLoopExecution:
                 cancel_event=self.ctx.cancel_event,
                 harness=prepared.harness,
                 hooks=self._hooks,
+                lazy_tools=True,
             )
             self._loop = loop
             gen = loop.run(prepared.user_input, prime=prepared.prime)

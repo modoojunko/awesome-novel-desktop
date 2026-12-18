@@ -320,6 +320,8 @@ class AgentLoop:
         # env ASSISTANT_HARNESS 可强制）；"native"/"text" 显式钉死。文本协议分支
         # 为降级路径（能力矩阵外供应商），native 为主路径（spike 全过）
         harness: str = "",
+        # 内部工具缓加载（仅 executor 生产路径开启；独立单测默认 False 保持旧全量）
+        lazy_tools: bool = False,
         # c-agent-runtime-sqlite 2.2/2.2a：可选持久检查点回调；None＝旧行为
         hooks: LoopHooks | None = None,
     ) -> None:
@@ -356,6 +358,22 @@ class AgentLoop:
             self.harness = harness
         else:
             self.harness = resolve_harness(client, caps=self._caps)
+        self.lazy_tools = bool(lazy_tools)
+        self._loaded_tool_names: set[str] = set()
+        if self.lazy_tools:
+            from assistant.tool_contracts import lazy_tool_catalog_text, lazy_tool_index_text
+
+            thread = str(getattr(self.tool_ctx, "thread", "") or "")
+            if self.harness == "native":
+                index = lazy_tool_index_text(thread)
+                if index and "工具索引（缓加载" not in self.system:
+                    self.system = f"{self.system}\n\n{index}"
+            elif "工具索引（缓加载" not in self.system:
+                catalog = lazy_tool_catalog_text(thread)
+                if catalog:
+                    self.system = f"{self.system}\n\n{catalog}"
+        else:
+            self.lazy_tools = False
         self.result = LoopResult()
         self._active_run_id = ""
 
@@ -604,6 +622,46 @@ class AgentLoop:
         if not thread:
             return None
         return tools_for_thread(thread)
+
+    def _thread_key(self) -> str:
+        return str(getattr(self.tool_ctx, "thread", "") or "")
+
+    def _run_protocol_loader(self, args: Any) -> ToolResult:
+        """执行内部缓加载工具，并把成功加载的工具加入本 run 可调用集合。"""
+        from assistant.tool_contracts import run_tool_loader
+
+        result, loaded = run_tool_loader(args, self._thread_key())
+        if result.ok and loaded:
+            self._loaded_tool_names.update(loaded)
+        return result
+
+    def _is_tool_loaded(self, name: str) -> bool:
+        if not self.lazy_tools:
+            return True
+        from assistant.tool_contracts import active_tool_names
+
+        return name in active_tool_names(self._thread_key(), self._loaded_tool_names)
+
+    def _lazy_unloaded_message(self, name: str) -> str:
+        from assistant.tool_contracts import CORE_LAZY_TOOL_NAMES, TOOL_LOADER_NAME
+
+        return (
+            f"工具 {name} 尚未加载，未执行。内部工具按需加载："
+            f"先调用 {TOOL_LOADER_NAME}(names=[\"{name}\"]) 获取完整说明，"
+            "成功后的下一步才能调用；也可先用 query 按关键词搜索索引。"
+            f"基础工具（始终可调用）：{', '.join(CORE_LAZY_TOOL_NAMES)}。"
+        )
+
+    def _system_for_model(self) -> str:
+        """text harness 每步把已加载工具完整契约补到 system；native 走 schemas。"""
+        if not self.lazy_tools or self.harness != "text":
+            return self.system
+        from assistant.tool_contracts import lazy_loaded_tool_docs
+
+        docs = lazy_loaded_tool_docs(self._loaded_tool_names, self._thread_key())
+        if not docs:
+            return self.system
+        return f"{self.system}\n\n{docs}"
 
     def _wall_clock_left(self, started: float) -> bool:
         return time.monotonic() - started <= self.cfg.wall_clock
@@ -855,7 +913,7 @@ class AgentLoop:
                 try:
                     async for ev in self.client.chat_stream(
                         model=self.cfg.model_alias,
-                        system=self.system,
+                        system=self._system_for_model(),
                         messages=messages,
                         max_tokens=self.cfg.step_max_tokens,
                         operation="assistant_step",
@@ -908,11 +966,23 @@ class AgentLoop:
                 # 嵌入对象）先抢救；只认本线程允许的工具，未知名不执行。
                 if action.kind in ("degraded", "protocol_error") and full_text:
                     allowed_now = self._allowed_tools()
-                    known = {
-                        t.name
-                        for t in TOOL_REGISTRY
-                        if allowed_now is None or t.name in allowed_now
-                    }
+                    if self.lazy_tools:
+                        from assistant.tool_contracts import (
+                            TOOL_LOADER_NAME,
+                            active_tool_names,
+                        )
+
+                        known = set(
+                            active_tool_names(
+                                self._thread_key(), self._loaded_tool_names
+                            )
+                        ) | {TOOL_LOADER_NAME}
+                    else:
+                        known = {
+                            t.name
+                            for t in TOOL_REGISTRY
+                            if allowed_now is None or t.name in allowed_now
+                        }
                     salvaged = salvage_tool_calls(full_text, known)
                     if salvaged.calls:
                         first = salvaged.calls[0]
@@ -1041,6 +1111,20 @@ class AgentLoop:
                     yield {"type": "narration", "text": action.reply}
                 break
 
+            # 内部缓加载协议工具：不是书内业务工具，不进 get_tool/授权链；
+            # 成功后由 _run_protocol_loader 把完整契约加入本 run 加载集合。
+            if self.lazy_tools and action.tool == "load_tool_contract":
+                result = self._run_protocol_loader(action.args)
+                self.transcript[-1]["_tool"] = {
+                    "name": action.tool,
+                    "args": action.args,
+                    "result": " ".join(result.summary.split())[:220],
+                }
+                self.transcript.append(
+                    {"role": "user", "content": f"[tool result] {result.summary}"}
+                )
+                continue
+
             # tool：未知工具按 final 降级（护栏；不假装调过）
             tool = get_tool(action.tool)
             if tool is None:
@@ -1069,7 +1153,6 @@ class AgentLoop:
                 self.result.final_reply = guidance
                 yield {"type": "narration", "text": guidance}
                 break
-
             # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体错误＋
             # 该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
             tool_args, violations = prepare_tool_args(tool, action.args)
@@ -1113,6 +1196,10 @@ class AgentLoop:
                 continue
 
             self._arg_retries.pop(action.tool, None)
+            if self.lazy_tools:
+                # 兼容模型直接命中索引里的真实工具名：校验仍走完整隐藏契约；
+                # 成功走通后放进已加载集合，后续可随 tools 下发完整 schema。
+                self._loaded_tool_names.add(action.tool)
 
             # 连续同工具同参数＝模型原地重跑（抽卡连抽类）——劝退回喂不执行
             if self._duplicate_call(action.tool, tool_args):
@@ -1200,6 +1287,14 @@ class AgentLoop:
         ]
         step_no = self.result.steps
         while True:
+            if self.lazy_tools:
+                from assistant.tool_contracts import active_openai_specs
+
+                # 每步重算：上一轮 load_tool_contract 新加载的 contract 从
+                # 下一步才开始随 tools 下发（未加载工具不会出现 schema）。
+                schemas = active_openai_specs(
+                    self._thread_key(), self._loaded_tool_names
+                )
             if not self._wall_clock_left(started):
                 yield self._wall_clock_message()
                 break
@@ -1313,11 +1408,23 @@ class AgentLoop:
 
             # native 端点把工具调用写成文本时：先 salvage（只认本线程允许的工具），
             # 成功则转结构化调用；失败且仍像工具调用 → 可重试错误，不假完成。
-            known = {
-                t.name
-                for t in TOOL_REGISTRY
-                if allowed is None or t.name in allowed
-            }
+            if self.lazy_tools:
+                from assistant.tool_contracts import (
+                    TOOL_LOADER_NAME,
+                    active_tool_names,
+                )
+
+                known = set(
+                    active_tool_names(
+                        self._thread_key(), self._loaded_tool_names
+                    )
+                ) | {TOOL_LOADER_NAME}
+            else:
+                known = {
+                    t.name
+                    for t in TOOL_REGISTRY
+                    if allowed is None or t.name in allowed
+                }
             if not native_calls and full_text:
                 salvaged = salvage_tool_calls(full_text, known, strict=True)
                 if salvaged.calls:
@@ -1463,6 +1570,25 @@ class AgentLoop:
                 raw_args = tc.get("arguments")
                 args = raw_args if isinstance(raw_args, dict) else {}
 
+                if self.lazy_tools and name == "load_tool_contract":
+                    loader_args: Any = args
+                    if not isinstance(raw_args, dict):
+                        raw_text = str(tc.get("args_raw") or "")
+                        if raw_text.strip():
+                            try:
+                                loader_args = json.loads(raw_text)
+                            except (TypeError, ValueError):
+                                loader_args = raw_text
+                    result = self._run_protocol_loader(loader_args)
+                    self.transcript.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": result.summary,
+                        }
+                    )
+                    continue
+
                 tool = get_tool(name)
                 if tool is None or (allowed is not None and name not in allowed):
                     # native 口径：tool 结果行回喂让模型自纠。未知工具与域外工具
@@ -1575,6 +1701,10 @@ class AgentLoop:
                     continue
 
                 self._arg_retries.pop(name, None)
+                if self.lazy_tools:
+                    # 与 text 同理：允许模型按索引直接命中；仅真实执行成功
+                    # 才把该工具加入后续 tools 清单（加载器仍可提前取说明）。
+                    self._loaded_tool_names.add(name)
                 denied_refusal = None
                 step_result = None
                 async for kind, payload in self._emit_step(

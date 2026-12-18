@@ -384,6 +384,315 @@ def prepare_tool_args(tool: Tool, args: Any) -> tuple[Any, list[str]]:
     normalized = normalize_args(tool, args)
     return normalized, validate_args(tool, normalized)
 
+
+# ── 内部 Agent 工具缓加载协议：系统只带轻量索引，按需取完整契约 ──────────
+
+TOOL_LOADER_NAME = "load_tool_contract"
+CORE_LAZY_TOOL_NAMES: tuple[str, ...] = (
+    "read_progress",
+    "read_settings",
+    "read_page_fields",
+)
+TOOL_LOADER_DESCRIPTION = (
+    "内部工具缓加载：系统只下发工具索引。调用本工具获取指定工具的完整调用说明"
+    "（描述、入参 schema、示例、输出形状）。names 指定工具名并成功后，这些工具"
+    "才会进入下一步的可调用工具清单；也可用 query 先按关键词搜索候选（不加载）。"
+    "一次最多加载 4 个，优先只加载当前真正要用的工具。"
+)
+TOOL_LOADER_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "names": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "要从当前页工具索引加载的工具名（最多 4 个）",
+        },
+        "query": {
+            "type": "string",
+            "description": "不确定工具名时用来搜索当前页工具索引的关键词（不加载，只返回候选）",
+        },
+    },
+}
+
+
+def _normalize_tool_loader(args: dict[str, Any]) -> dict[str, Any]:
+    out = dict(args)
+    if "names" not in out and "tools" in out:
+        out["names"] = out.pop("tools")
+    if "names" not in out and "tool_names" in out:
+        out["names"] = out.pop("tool_names")
+    names = out.get("names")
+    if isinstance(names, str):
+        raw = names.strip()
+        if raw.startswith("["):
+            parsed = _json_object_if_string(raw)
+            if isinstance(parsed, list):
+                names = parsed
+        if isinstance(names, str):
+            names = [
+                item.strip()
+                for item in re.split(r"[\s,，、]+", raw)
+                if item.strip()
+            ]
+        out["names"] = names
+    if isinstance(names, list):
+        out["names"] = [
+            str(item).strip()
+            for item in names
+            if isinstance(item, str) and item.strip()
+        ]
+    query = out.get("query")
+    if isinstance(query, str):
+        q = query.strip()
+        if q:
+            out["query"] = q
+        else:
+            out.pop("query", None)
+    return out
+
+
+_ARG_NORMALIZERS[TOOL_LOADER_NAME] = _normalize_tool_loader
+
+
+def _tool_loader() -> Tool:
+    return Tool(
+        name=TOOL_LOADER_NAME,
+        kind="read",
+        description=TOOL_LOADER_DESCRIPTION,
+        parameters=TOOL_LOADER_PARAMETERS,
+    )
+
+
+def tool_loader_openai_spec() -> dict[str, Any]:
+    return _tool_loader().openai_spec()
+
+
+def active_openai_specs(
+    thread: str, loaded: set[str] | frozenset[str]
+) -> list[dict[str, Any]]:
+    """native harness 每步实际下发的 schema：基础/已加载工具＋加载器。"""
+    return [
+        CONTRACTS[name].openai_spec()
+        for name in active_tool_names(thread, loaded)
+    ] + [tool_loader_openai_spec()]
+
+
+def allowed_tool_names(thread: str = "") -> list[str]:
+    """当前页签实际可用的注册表工具名（稳定顺序）。"""
+    from assistant.scopes import tools_for_thread
+
+    allowed = tools_for_thread(thread) if thread else None
+    return [
+        tool.name
+        for tool in TOOL_REGISTRY
+        if allowed is None or tool.name in allowed
+    ]
+
+
+def active_tool_names(thread: str, loaded: set[str] | frozenset[str]) -> list[str]:
+    """本轮已可调用的真实工具：核心基础工具 + 已显式加载的工具。"""
+    core = set(CORE_LAZY_TOOL_NAMES)
+    return [name for name in allowed_tool_names(thread) if name in core or name in loaded]
+
+
+def _short_description(description: str, limit: int = 46) -> str:
+    text = " ".join(description.split())
+    if not text:
+        return ""
+    for sep in ("。", "\n", "；"):
+        if sep in text and text.index(sep) <= limit:
+            text = text[: text.index(sep)]
+            break
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+_KIND_LABELS = {"read": "读", "card": "产卡", "write": "写"}
+
+
+def lazy_tool_index_text(thread: str = "") -> str:
+    """轻量索引：只放工具名、类别、<=46 字摘要与加载方法，不放 schema。"""
+    names = allowed_tool_names(thread)
+    if not names:
+        return "（当前页没有可用工具。）"
+    core = [name for name in CORE_LAZY_TOOL_NAMES if name in names]
+    lines = [
+        f"── 工具索引（缓加载；本页 {len(names)} 个）──",
+        "参数协议不随系统常驻。只有基础工具与显式加载过的工具可调用；"
+        f"其他工具先调 `{TOOL_LOADER_NAME}`（names 或 query）获取完整说明，加载成功后的下一步才可调用。",
+        f"基础工具（始终可调用）：{', '.join(core)}",
+        f"{TOOL_LOADER_NAME}：names=[\"工具名\"] 加载说明（一次最多 4 个）；"
+        "query=\"关键词\" 搜索候选（不加载）。",
+    ]
+    for kind in ("read", "card", "write"):
+        group = [
+            name
+            for name in names
+            if CONTRACTS[name].kind == kind
+            and name not in CORE_LAZY_TOOL_NAMES
+        ]
+        if not group:
+            continue
+        lines.append(f"{_KIND_LABELS.get(kind, kind)}（按需加载）：")
+        for name in group:
+            lines.append(
+                f"- {name}：{_short_description(CONTRACTS[name].description)}"
+            )
+    return "\n".join(lines)
+
+
+def lazy_tool_catalog_text(thread: str = "") -> str:
+    """text harness 的轻量目录：索引 + 基础工具完整行（不含其余工具 schema）。"""
+    core = [
+        name
+        for name in CORE_LAZY_TOOL_NAMES
+        if name in allowed_tool_names(thread)
+    ]
+    lines = [lazy_tool_index_text(thread)]
+    if core:
+        lines.append("基础工具已加载的完整说明：")
+        lines.extend(CONTRACTS[name].text_catalog_line() for name in core)
+    return "\n".join(lines)
+
+
+def render_tool_contracts(names: list[str] | tuple[str, ...]) -> str:
+    """给已加载工具回喂完整契约（描述、schema、示例、输出形状）。"""
+    blocks: list[str] = []
+    for name in names:
+        contract = CONTRACTS.get(name)
+        if contract is None:
+            continue
+        blocks.append(
+            f"### {name}（已加载，可调用）\n"
+            f"{contract.description}\n"
+            f"入参 schema：{json.dumps(contract.input_schema, ensure_ascii=False, separators=(',', ':'))}\n"
+            f"入参示例（只示意字段形状）：{contract.input_hint}\n"
+            f"输出：{contract.output_shape}"
+        )
+    return "\n\n".join(blocks)
+
+
+def lazy_loaded_tool_docs(
+    names: set[str] | frozenset[str], thread: str = ""
+) -> str:
+    """text harness 追加到 system 的已加载工具完整说明（不含基础工具重复）。"""
+    allowed = set(allowed_tool_names(thread))
+    selected = [
+        name
+        for name in TOOL_REGISTRY_NAMES
+        if name in names and name in allowed and name not in CORE_LAZY_TOOL_NAMES
+    ]
+    if not selected:
+        return ""
+    return "── 已加载工具完整契约 ──\n" + "\n".join(
+        CONTRACTS[name].text_catalog_line() for name in selected
+    )
+
+
+def run_tool_loader(
+    args: Any,
+    thread: str = "",
+    *,
+    max_load: int = 4,
+) -> tuple[ToolResult, list[str]]:
+    """执行内部 `load_tool_contract`，返回 (ToolResult, 本次真正加载的工具名)。"""
+    tool = _tool_loader()
+    normalized, violations = prepare_tool_args(tool, args)
+    if violations:
+        return ToolResult(ok=False, summary=format_arg_error(tool, violations)), []
+    names = normalized.get("names") or []
+    query = str(normalized.get("query") or "").strip()
+    allowed = allowed_tool_names(thread)
+    allowed_set = set(allowed)
+    if names:
+        if len(names) > max_load:
+            return (
+                ToolResult(
+                    ok=False,
+                    summary=(
+                        f"一次最多加载 {max_load} 个工具（收到 {len(names)} 个）。"
+                        "先只加载本次要用的 1–2 个。"
+                    ),
+                ),
+                [],
+            )
+        unique: list[str] = []
+        for name in names:
+            if name not in unique:
+                unique.append(name)
+        invalid = [name for name in unique if name not in allowed_set]
+        if invalid:
+            near = allowed[:8]
+            return (
+                ToolResult(
+                    ok=False,
+                    summary=(
+                        f"这些工具不在当前页索引里，未加载：{', '.join(invalid)}。"
+                        f"请从索引选当前页工具，或先用 query 搜索。索引前几项：{', '.join(near)}"
+                    ),
+                ),
+                [],
+            )
+        loaded = [name for name in unique if name not in CORE_LAZY_TOOL_NAMES]
+        summary = render_tool_contracts(unique)
+        if loaded:
+            summary += f"\n\n已加载：{', '.join(loaded)}。下一步可按说明调用。"
+        return ToolResult(ok=True, summary=summary), loaded
+    if query:
+        tokens = [token.lower() for token in query.split() if token]
+        ranked: list[tuple[int, str]] = []
+        for name in allowed:
+            desc = CONTRACTS[name].description.lower()
+            hay = f"{name.lower()} {desc}"
+            score = 0
+            for token in tokens:
+                if token in name.lower():
+                    score += 5
+                if token in hay:
+                    score += 1
+            if score:
+                ranked.append((score, name))
+        ranked.sort(key=lambda item: (-item[0], allowed.index(item[1])))
+        if not ranked:
+            return (
+                ToolResult(
+                    ok=True,
+                    summary=(
+                        f"没有匹配「{query}」的工具。可从工具索引换关键词，"
+                        "或直接向作家澄清意图。"
+                    ),
+                ),
+                [],
+            )
+        rows = [
+            f"- {name}：{_short_description(CONTRACTS[name].description)}"
+            for _, name in ranked[:8]
+        ]
+        return (
+            ToolResult(
+                ok=True,
+                summary=(
+                    f"匹配「{query}」的候选（尚未加载）：\n"
+                    + "\n".join(rows)
+                    + "\n用 load_tool_contract(names=[...]) 加载真正要用的（一次最多 4 个）。"
+                ),
+            ),
+            [],
+        )
+    return (
+        ToolResult(
+            ok=False,
+            summary=(
+                "请提供 names（要加载的工具名数组）或 query（关键词搜索）。"
+                "基础工具已可调用；其他工具需先加载。"
+            ),
+        ),
+        [],
+    )
+
+
+# 稳定顺序缓存：用于 loaded docs 按注册表顺序生成
+TOOL_REGISTRY_NAMES: tuple[str, ...] = tuple(t.name for t in TOOL_REGISTRY)
+
 # 高频工具的语义化示例 override（schema 派生是底线，这些让错误回喂更像人话）
 _CONTRACT_OVERRIDES: dict[str, dict[str, Any]] = {
     "read_page_fields": {
@@ -580,20 +889,44 @@ def manifest_for_thread(
     dialect: ``openai``（native FC）｜``mcp``（MCP tools/list 条目）｜``text``
     若需写 HTTP MCP 适配器，直接序列化 ``dialect="mcp"`` 的结果即可。
     """
+    import assistant.tools as tools_mod
     from assistant.scopes import tools_for_thread
 
     allowed = tools_for_thread(thread) if thread else None
     out: list[dict[str, Any]] = []
-    for name in (t.name for t in TOOL_REGISTRY):
+    # 动态读模块属性：运行时/测试可增补注册表，manifest/hash 必须随之变化。
+    for tool in tools_mod.TOOL_REGISTRY:
+        name = tool.name
         if allowed is not None and name not in allowed:
             continue
-        contract = CONTRACTS[name]
-        if dialect == "openai":
-            out.append(contract.openai_spec())
+        contract = CONTRACTS.get(name)
+        if contract is not None:
+            if dialect == "openai":
+                out.append(contract.openai_spec())
+            elif dialect == "mcp":
+                out.append(contract.mcp_tool())
+            elif dialect == "text":
+                out.append({"name": name, "text": contract.text_catalog_line()})
+            else:
+                raise ValueError(f"未知工具清单方言：{dialect}")
+        elif dialect == "openai":
+            out.append(tool.openai_spec())
         elif dialect == "mcp":
-            out.append(contract.mcp_tool())
+            out.append(
+                {
+                    "name": name,
+                    "description": tool.description,
+                    "inputSchema": tool.parameters
+                    or {"type": "object", "properties": {}},
+                }
+            )
         elif dialect == "text":
-            out.append({"name": name, "text": contract.text_catalog_line()})
+            out.append(
+                {
+                    "name": name,
+                    "text": f"- {name}：{tool.description} 入参示例：{tool.args_hint}",
+                }
+            )
         else:
             raise ValueError(f"未知工具清单方言：{dialect}")
     return out

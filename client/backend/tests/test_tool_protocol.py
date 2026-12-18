@@ -2,10 +2,20 @@
 
 import asyncio
 
+import pytest
+
 from assistant.tool_contracts import (
     CONTRACTS,
+    CORE_LAZY_TOOL_NAMES,
+    TOOL_LOADER_NAME,
+    active_openai_specs,
+    allowed_tool_names,
+    lazy_loaded_tool_docs,
+    lazy_tool_catalog_text,
+    lazy_tool_index_text,
     manifest_for_thread,
     prepare_tool_args,
+    run_tool_loader,
 )
 from assistant.tools import TOOL_REGISTRY, ToolContext, get_tool, run_tool
 
@@ -162,3 +172,229 @@ def test_runtime_exception_is_classified_as_internal_not_bad_args(monkeypatch, c
     assert "不要反复改写参数重试" in res.summary
     assert "KeyError" not in res.summary
     assert any("tool_internal_error" in rec.getMessage() for rec in caplog.records)
+
+
+def test_lazy_tool_index_hides_schemas_until_loader_loads_tool():
+    index = lazy_tool_index_text("ch:prose")
+    assert "工具索引（缓加载" in index
+    assert TOOL_LOADER_NAME in index
+    assert "draft_prose_plan" in index
+    # 索引只有名字/摘要，不把完整入参 schema 常驻 system
+    assert '"chapter_ref"' not in index
+    assert "chapter_ref" not in lazy_tool_catalog_text("ch:prose")
+    initial = active_openai_specs("ch:prose", set())
+    initial_names = [item["function"]["name"] for item in initial]
+    allowed_core = {
+        name for name in CORE_LAZY_TOOL_NAMES if name in allowed_tool_names("ch:prose")
+    }
+    assert set(initial_names) == {*allowed_core, TOOL_LOADER_NAME}
+    assert "draft_prose_plan" not in initial_names
+
+    result, loaded = run_tool_loader(
+        {"names": ["draft_prose_plan"]}, "ch:prose"
+    )
+    assert result.ok is True
+    assert loaded == ["draft_prose_plan"]
+    assert "chapter_ref" in result.summary
+    assert "入参 schema" in result.summary
+    after = active_openai_specs("ch:prose", {"draft_prose_plan"})
+    after_names = [item["function"]["name"] for item in after]
+    assert "draft_prose_plan" in after_names
+    assert "draft_prose_plan" in lazy_loaded_tool_docs(
+        {"draft_prose_plan"}, "ch:prose"
+    )
+
+
+def test_lazy_loader_query_searches_without_loading_and_rejects_bad_names():
+    result, loaded = run_tool_loader({"query": "正文方案"}, "ch:prose")
+    assert result.ok is True and loaded == []
+    assert "draft_prose_plan" in result.summary
+    assert "尚未加载" in result.summary
+    assert '"chapter_ref"' not in result.summary
+
+    result, loaded = run_tool_loader({"names": ["no_such_tool"]}, "ch:prose")
+    assert result.ok is False and loaded == []
+    assert "不在当前页索引" in result.summary
+
+    result, loaded = run_tool_loader(
+        {"names": ["read_chapter", "draft_prose_plan", "read_progress", "read_settings", "read_page_fields"]},
+        "ch:prose",
+    )
+    assert result.ok is False and loaded == []
+    assert "最多加载 4 个" in result.summary
+
+    # 别名/字符串形态同样归一化
+    result, loaded = run_tool_loader({"tools": "read_chapter"}, "ch:prose")
+    assert result.ok is True and loaded == ["read_chapter"]
+
+
+@pytest.mark.asyncio
+async def test_native_loop_loads_contract_then_adds_tool_schema_next_step(monkeypatch):
+    from assistant import loop as loop_mod
+    from assistant.loop import AgentLoop, LoopConfig
+    from assistant.tools import Tool, ToolResult
+
+    class NativeClient:
+        supports_native_tools = True
+
+        def __init__(self):
+            self.turns = [
+                [
+                    {
+                        "id": "c-load",
+                        "name": TOOL_LOADER_NAME,
+                        "arguments": {"names": ["read_chapter"]},
+                        "args_raw": '{"names":["read_chapter"]}',
+                    }
+                ],
+                [
+                    {
+                        "id": "c-read",
+                        "name": "read_chapter",
+                        "arguments": {},
+                        "args_raw": "{}",
+                    }
+                ],
+                [],
+            ]
+            self.tool_names = []
+
+        async def chat_stream(self, **kwargs):
+            from ai_client import StreamEvent
+
+            self.tool_names.append(
+                [item["function"]["name"] for item in kwargs.get("tools") or []]
+            )
+            calls = self.turns.pop(0)
+            if calls:
+                yield StreamEvent(tool_calls=calls)
+            yield StreamEvent(text="" if calls else "收口", is_done=True)
+
+        async def chat(self, **kwargs):
+            return "summary"
+
+    async def fake_handler(ctx, **kwargs):
+        return ToolResult(ok=True, summary="已读章节")
+
+    original_get = loop_mod.get_tool
+    fake_tool = Tool(
+        name="read_chapter",
+        kind="read",
+        description="读取章节",
+        parameters={"type": "object", "properties": {}},
+        fn=fake_handler,
+    )
+    monkeypatch.setattr(
+        loop_mod,
+        "get_tool",
+        lambda name: fake_tool if name == "read_chapter" else original_get(name),
+    )
+    monkeypatch.setattr(
+        loop_mod,
+        "run_tool",
+        lambda ctx, name, args: fake_handler(ctx, **args),
+    )
+    client = NativeClient()
+    ctx = ToolContext(novel_id="n", root_path="", user_id="u", thread="ch:prose")
+    loop = AgentLoop(
+        client=client,
+        system="sys",
+        transcript=[],
+        tool_ctx=ctx,
+        config=LoopConfig(),
+        lazy_tools=True,
+        harness="native",
+    )
+    _ = [event async for event in loop.run("读一下")]
+    assert loop.result.final_reply == "收口"
+    # 首轮只给基础工具+loader；load 成功后的第二轮才出现 read_chapter schema
+    assert "read_chapter" not in client.tool_names[0]
+    assert "read_chapter" in client.tool_names[1]
+    assert "read_progress" in client.tool_names[0]
+    assert "工具索引（缓加载" in loop.system
+    assert any(
+        message.get("role") == "tool" and "已读章节" in message.get("content", "")
+        for message in loop.transcript
+    )
+
+
+@pytest.mark.asyncio
+async def test_text_loop_injects_loaded_contract_only_after_loader_success(monkeypatch):
+    from assistant import loop as loop_mod
+    from assistant.loop import AgentLoop, LoopConfig
+    from assistant.tools import Tool, ToolResult
+
+    class TextClient:
+        supports_native_tools = False
+
+        def __init__(self):
+            self.steps = [
+                (
+                    '先查工具说明。\n===ACT===\n'
+                    '{"action":"tool","tool":"load_tool_contract",'
+                    '"args":{"names":["draft_prose_plan"]}}'
+                ),
+                (
+                    '看明白了。\n===ACT===\n'
+                    '{"action":"tool","tool":"draft_prose_plan",'
+                    '"args":{"chapter_ref":"vol-1-ch-7"}}'
+                ),
+                '方案看过了。\n===ACT===\n'
+                '{"action":"final","tool":"","args":{}}',
+            ]
+            self.systems: list[str] = []
+
+        async def chat_stream(self, **kwargs):
+            from ai_client import StreamEvent
+
+            self.systems.append(kwargs.get("system", ""))
+            yield StreamEvent(text=self.steps.pop(0), is_done=True)
+
+        async def chat(self, **kwargs):
+            return "summary"
+
+    async def fake_handler(ctx, **kwargs):
+        return ToolResult(ok=True, summary="方案已出")
+
+    original_get = loop_mod.get_tool
+    fake_tool = Tool(
+        name="draft_prose_plan",
+        kind="card",
+        description="出正文方案",
+        parameters={"type": "object", "properties": {"chapter_ref": {"type": "string"}}},
+        fn=fake_handler,
+    )
+    monkeypatch.setattr(
+        loop_mod,
+        "get_tool",
+        lambda name: fake_tool
+        if name == "draft_prose_plan"
+        else original_get(name),
+    )
+    monkeypatch.setattr(
+        loop_mod,
+        "run_tool",
+        lambda ctx, name, args: fake_handler(ctx, **args),
+    )
+    client = TextClient()
+    ctx = ToolContext(novel_id="n", root_path="", user_id="u", thread="ch:prose")
+    loop = AgentLoop(
+        client=client,
+        system="sys",
+        transcript=[],
+        tool_ctx=ctx,
+        config=LoopConfig(),
+        lazy_tools=True,
+        harness="text",
+    )
+    _ = [event async for event in loop.run("帮我出正文方案")]
+    assert loop.result.final_reply == "方案看过了。"
+    assert "工具索引（缓加载" in client.systems[0]
+    assert "chapter_ref" not in client.systems[0]
+    assert "draft_prose_plan〔产卡·不写书〕" in client.systems[1]
+    assert "chapter_ref" in client.systems[1]
+    assert "已加载工具完整契约" in client.systems[1]
+    assert any(
+        message.get("role") == "user" and "方案已出" in message.get("content", "")
+        for message in loop.transcript
+    )

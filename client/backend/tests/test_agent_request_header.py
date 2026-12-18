@@ -266,7 +266,9 @@ async def _header_usage_scenario(factory, tmp_path, monkeypatch):
         assert req.provider == "openai"
         assert req.model == "deepseek-chat"
         assert req.context_window == 128_000
-        assert req.max_output == 4096
+        from assistant.loop import resolve_step_max_tokens
+
+        assert req.max_output == resolve_step_max_tokens(client)
         assert json.loads(req.thinking_json) == {}
         assert req.tool_manifest_hash and len(req.tool_manifest_hash) == 64
         assert req.system_prompt_hash and len(req.system_prompt_hash) == 64
