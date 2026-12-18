@@ -271,21 +271,116 @@ def test_draft_prose_plan_picks_JSON字符串形态剥壳():
     assert "已解析 1 条" in res.summary
 
 
-def test_draft_prose_plan_字数线低于下限_拒绝出卡():
-    """agent 自写「约 400～600 字」盖掉系统 2500 的硬要求——必须在出卡前拦下。"""
-    _uid, _nid, ctx, _ids = _run(_seed())
+@pytest.mark.asyncio
+async def test_draft_prose_plan_字数线低于下限_共享面板问保留还是改目标():
+    """agent 自写「约 400～600 字」盖掉系统 2500 的硬要求——共享面板拍板，不静默出卡。"""
+    from assistant.tools import ToolResult
 
-    async def _go():
-        return await _draft_prose_plan(
-            ctx, "vol-1-ch-1",
-            "本次任务：只写收尾\n本次写法要求：只收尾，约 400～600 字。字数已远超下限。",
+    _uid, _nid, ctx, _ids = await _seed()
+    asked = {}
+
+    async def waiter(payload):
+        asked["questions"] = payload["questions"]
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [{"question_id": "choice", "selected": ["保留本章目标（2500 字）"]}],
+                }
+            },
         )
 
-    res = _run(_go())
-    assert not res.ok
+    res = await _draft_prose_plan(
+        _ctx_with_waiter(ctx, waiter), "vol-1-ch-1",
+        "本次任务：只写收尾\n本次写法要求：只收尾，约 400～600 字。字数已远超下限。",
+    )
+    question = asked["questions"][0]
+    assert question["id"] == "choice"
+    assert question["allow_custom"] is False
+    assert "低于本章下限" in question["question"]
+    assert "2250" in question["question"]
+    assert [o["label"] for o in question["options"]] == [
+        "保留本章目标（2500 字）",
+        "改本章目标字数",
+    ]
+    assert res.ok is False
     assert res.card is None
-    assert "低于本章下限" in res.summary
+    assert "保留本章目标 2500 字" in res.summary
     assert "2250" in res.summary
+
+
+@pytest.mark.asyncio
+async def test_draft_prose_plan_字数线低于下限_选改目标再问新数字():
+    from assistant.tools import ToolResult
+
+    _uid, _nid, ctx, _ids = await _seed()
+    calls = []
+
+    async def waiter(payload):
+        q = payload["questions"][0]
+        calls.append(q["id"])
+        if q["id"] == "choice":
+            return ToolResult(
+                ok=True,
+                summary="用户已回答：",
+                meta={
+                    "user_question": {
+                        "status": "answered",
+                        "answers": [{"question_id": "choice", "selected": ["改本章目标字数"]}],
+                    }
+                },
+            )
+        assert q["id"] == "word_target"
+        assert q["allow_custom"] is True
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [{"question_id": "word_target", "selected": [], "custom": "3000"}],
+                }
+            },
+        )
+
+    res = await _draft_prose_plan(
+        _ctx_with_waiter(ctx, waiter), "vol-1-ch-1", "约 400～600 字"
+    )
+    assert calls == ["choice", "word_target"]
+    assert res.ok is False
+    assert res.card is None
+    assert "从 2500 字改为 3000 字" in res.summary
+    assert "write_chapter_fields" in res.summary
+    assert res.meta["prose_word_target_request"] == 3000
+
+
+@pytest.mark.asyncio
+async def test_draft_prose_plan_字数线低于下限_改目标数字无效不写库():
+    from assistant.tools import ToolResult
+
+    _uid, _nid, ctx, _ids = await _seed()
+
+    async def waiter(payload):
+        q = payload["questions"][0]
+        if q["id"] == "choice":
+            answer = {"question_id": "choice", "selected": ["改本章目标字数"]}
+        else:
+            answer = {"question_id": "word_target", "selected": [], "custom": "99"}
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={"user_question": {"status": "answered", "answers": [answer]}},
+        )
+
+    res = await _draft_prose_plan(
+        _ctx_with_waiter(ctx, waiter), "vol-1-ch-1", "约 400～600 字"
+    )
+    assert res.ok is False
+    assert res.card is None
+    assert "500–6000" in res.summary
+    assert "prose_word_target_request" not in res.meta
 
 
 def test_draft_prose_plan_字数线符合下限_正常出卡():
@@ -401,18 +496,37 @@ def test_draft_prose_plan_否定句不误伤():
 
 
 def test_draft_prose_plan_目标字数走本书偏好_非2500():
-    """守卫下限必须与写链同源：本书默认 3000 时，2400 低于 2700 应拒绝。"""
+    """守卫下限必须与写链同源：本书默认 3000 时，2400 低于 2700 会在共享面板提示。"""
+    from assistant.tools import ToolResult
+
     _uid, _nid, ctx, _ids = _run(_seed())
     _run(_write_book_prefs(ctx.root_path, 3000))
+    asked = {}
+
+    async def waiter(payload):
+        asked["question"] = payload["questions"][0]
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [{"question_id": "choice", "selected": ["保留本章目标（3000 字）"]}],
+                }
+            },
+        )
 
     async def _go():
         return await _draft_prose_plan(
-            ctx, "vol-1-ch-1", "本章目标 2400 字。每场写足。"
+            _ctx_with_waiter(ctx, waiter),
+            "vol-1-ch-1",
+            "本章目标 2400 字。每场写足。",
         )
 
     res = _run(_go())
     assert not res.ok
     assert res.card is None
+    assert "2700" in asked["question"]["question"]
     assert "2700" in res.summary
 
 

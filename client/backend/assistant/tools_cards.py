@@ -27,7 +27,13 @@ from assistant.card_digest import (
 )
 from assistant.prompt_text import layers
 from assistant.tools import Tool, ToolContext, ToolResult, _clip
-from assistant.draft_flow import DraftOption, DraftSlot, DraftSpec, run_choice
+from assistant.draft_flow import (
+    DraftOption,
+    DraftSlot,
+    DraftSpec,
+    ask_slots,
+    run_choice,
+)
 
 # 发散单次候选上限（评估纪要：发散频控，防刷屏）
 DIVERGE_MAX_CANDIDATES = 3
@@ -625,12 +631,13 @@ def _has_section_word_quota(prompt: str) -> bool:
     return False
 
 
-def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
-    """提示词字数线检查：返回 (冲突错误, 缺字数线告警)。
+def _word_target_check(prompt: str, target: int) -> tuple[str, str, int | None]:
+    """提示词字数线检查：返回 (冲突错误, 缺字数线告警, 低于下限的检测值)。
 
     冲突＝提示词里显式写的字数低于本章下限（目标 -10%）。系统硬要求不得被
     本次写法要求压低（2026-12-14 实锤：agent 自写「约 400～600 字」盖掉 2500）。
     没写任何字数线不拦（可能只改了剧情段），但回执告警让 agent 补回组装稿字数线。
+    ``low_line`` 非空时调用方走共享字数决策，而不是把“先问作家”丢回聊天。
     """
     from write.chapter_writer import word_target_floor
 
@@ -641,6 +648,7 @@ def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
                 "只给全章下限，每场写到自己收得住，体量由内容决定。"
             ),
             "",
+            None,
         )
     values: list[int] = []
     for m in _WORD_COUNT_RANGE_RE.finditer(prompt):
@@ -656,18 +664,128 @@ def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
         return "", (
             f"（提示词未带字数线——正文模型看不到本章目标 {target} 字／下限 {floor} 字；"
             "建议保留组装稿的「字数：至少 … 字」）"
-        )
+        ), None
     low = min(values)
     if low < floor:
         return (
             (
                 f"提示词里的字数线最低 {low} 字，低于本章下限 {floor} 字（目标 {target}）"
-                "——系统字数硬要求不能被本次写法要求压低。请保留组装稿的字数线，"
-                "或先问作家是否改章目标字数。"
+                "——系统字数硬要求不能被本次写法要求压低。"
             ),
             "",
+            low,
         )
-    return "", ""
+    return "", "", None
+
+
+async def _resolve_prose_low_word_line(
+    ctx: ToolContext, chapter_ref: str, target: int, low: int
+) -> ToolResult:
+    """字数线低于下限时，用共享面板问作家保留目标还是改章目标字数。
+
+    真正改章目标仍走 write_chapter_fields（高风险写授权）；本工具只收集明确
+    决定与新目标，绝不直接写库，也不把“先问作家”留给普通聊天文字。
+    """
+    from write.chapter_writer import word_target_floor
+
+    floor = word_target_floor(target)
+    choice_spec = DraftSpec(
+        id="prose.word_choice",
+        slots=(
+            DraftSlot(
+                id="choice",
+                header="字数线冲突",
+                question=(
+                    f"提示词里的字数线（最低 {low} 字）低于本章下限 {floor} 字，"
+                    f"当前目标 {target} 字，想怎么处理？"
+                ),
+                detail=(
+                    "保留系统要求就需要把提示词里的字数线改回下限以上；"
+                    "如果确实要写得更少/更长，可改本章目标字数。"
+                ),
+                options=(
+                    DraftOption(
+                        f"保留本章目标（{target} 字）",
+                        f"不改目标；提示词字数线需不低于 {floor} 字。",
+                        id="keep_target",
+                    ),
+                    DraftOption(
+                        "改本章目标字数",
+                        "填写新的目标字数，经正常写授权写回章设置后再出方案。",
+                        id="change_target",
+                    ),
+                ),
+                allow_custom=False,
+                multiple=False,
+                required=True,
+            ),
+        ),
+        skip_policy="require_answers",
+    )
+    choice = await run_choice(ctx, choice_spec)
+    if choice.failure is not None:
+        return choice.failure
+    if choice.value == "keep_target":
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"作家选择保留本章目标 {target} 字：请把提示词里的字数线改回不少于下限 "
+                f"{floor} 字后，再重新调用 draft_prose_plan；系统字数硬要求不能压低。"
+            ),
+            meta={"prose_word_choice": "keep_target"},
+        )
+
+    from settings.book_prefs_model import (
+        CHAPTER_WORD_TARGET_MAX,
+        CHAPTER_WORD_TARGET_MIN,
+    )
+
+    target_spec = DraftSpec(
+        id="prose.word_target",
+        slots=(
+            DraftSlot(
+                id="word_target",
+                header="新的目标字数",
+                question=(
+                    f"本章目标字数改成多少字？（当前 {target} 字，"
+                    f"范围 {CHAPTER_WORD_TARGET_MIN}–{CHAPTER_WORD_TARGET_MAX}）"
+                ),
+                detail="填一个整数，例如 3000。",
+                allow_custom=True,
+                required=True,
+            ),
+        ),
+        skip_policy="require_answers",
+    )
+    outcome = await ask_slots(ctx, target_spec)
+    if outcome.failure is not None:
+        return outcome.failure
+    raw = str(outcome.answers.get("word_target") or "").strip()
+    try:
+        new_target = int(raw)
+    except (TypeError, ValueError):
+        return ToolResult(
+            ok=False,
+            summary=f"「{raw}」不是整数；本章目标字数仍是 {target} 字，先不修改。",
+        )
+    if not CHAPTER_WORD_TARGET_MIN <= new_target <= CHAPTER_WORD_TARGET_MAX:
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"本章目标字数需在 {CHAPTER_WORD_TARGET_MIN}–{CHAPTER_WORD_TARGET_MAX} 之间，"
+                f"「{new_target}」不合范围；仍是 {target} 字，先不修改。"
+            ),
+        )
+    return ToolResult(
+        ok=False,
+        summary=(
+            f"作家决定把本章目标字数从 {target} 字改为 {new_target} 字：请先调用 "
+            f"write_chapter_fields(chapter_ref='{chapter_ref}', "
+            f"fields={{'word_target': {new_target}}}) 经正常写授权写回；"
+            "成功后再按新目标重新调用 draft_prose_plan 出方案。不要直接压低提示词字数线。"
+        ),
+        meta={"prose_word_target_request": new_target},
+    )
 
 
 def _normalize_picks(picks: object) -> tuple[list | None, str]:
@@ -809,7 +927,9 @@ async def _draft_prose_plan(
                 ),
                 meta={"prose_scope": "continue"},
             )
-    conflict, word_warn = _word_target_check(prompt, target)
+    conflict, word_warn, low_line = _word_target_check(prompt, target)
+    if low_line is not None:
+        return await _resolve_prose_low_word_line(ctx, chapter_ref, target, low_line)
     if conflict:
         return ToolResult(ok=False, summary=conflict)
     payload = {
