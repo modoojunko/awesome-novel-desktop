@@ -122,7 +122,7 @@ import {
   type PolicyTier,
 } from "@/lib/assistantSync/assistantSyncAuth";
 import { createSyncRequestId } from "@/lib/assistantSync/assistantSyncManager";
-import type { CommandReceipt, JsonObject, JsonValue } from "@/lib/assistantSync/protocol";
+import type { AgentArtifact, CommandReceipt, JsonObject, JsonValue } from "@/lib/assistantSync/protocol";
 import type { AssistantSyncCommandEnvelope } from "@/lib/assistantSync/assistantSyncTransport";
 import {
   INTERACTION_EDIT_HINT,
@@ -222,6 +222,8 @@ const DockCtx = createContext<{
   ) => Promise<CommandReceipt | null>;
   /** 3.5 命令结束（成功/409/失败）统一重取 snapshot，让状态/终稿以服务端为准。 */
   refreshThread?: () => Promise<void>;
+  /** 当前由输入区上方采纳 dock 接手的产物：卡面不再重复渲染内联采纳按钮。 */
+  promptArtifactId?: string | null;
   /** 服务端 adoption 已写入后的可见页面字段动画（不写库；未注册/不可见返回 null）。 */
   streamSettingsField?: (
     stype: string,
@@ -436,6 +438,192 @@ type ArtifactCardViewData = ArtifactCardData & {
   adoptable?: boolean;
 };
 
+function artifactPayloadRecord(data: ArtifactCardViewData): Record<string, unknown> {
+  return (data.payload ?? {}) as Record<string, unknown>;
+}
+
+function artifactIsIntroDraft(data: ArtifactCardViewData): boolean {
+  const payload = artifactPayloadRecord(data);
+  return (
+    data.kind === "text" &&
+    payload.stype === "story" &&
+    payload.field === "synopsis" &&
+    Array.isArray(payload.candidates) &&
+    payload.candidates.length > 0
+  );
+}
+
+/** 可复用问答 dock 展示的采纳候选：简单产物直采；候选选择类仍留在卡内。 */
+function isDockAdoptableArtifact(artifact: AgentArtifact): boolean {
+  if (
+    artifact.status !== "draft" ||
+    artifact.adoptable !== true ||
+    artifact.stale === true ||
+    artifact.kind === "plan_snapshot" ||
+    artifact.kind === "trace_snapshot"
+  ) {
+    return false;
+  }
+  return !artifactIsIntroDraft(artifactViewDataFromRaw(artifact));
+}
+
+function artifactViewDataFromRaw(artifact: AgentArtifact): ArtifactCardViewData {
+  const status = artifact.status || "draft";
+  const adoptable = artifact.adoptable === true;
+  return {
+    artifactId: artifact.id,
+    cardId: artifact.id,
+    kind: artifact.kind,
+    payload: artifact.payload,
+    status: status as ArtifactCardViewData["status"],
+    serverStatus: status,
+    adopted: status === "adopted",
+    stale: artifact.stale === true || status === "stale",
+    adoptable,
+    readOnly: !adoptable,
+    targetKey: artifact.target_key,
+    targetVersion: artifact.target_version,
+    adoptedAt: artifact.adopted_at,
+    origin: artifact.origin,
+  };
+}
+
+/** 选择当前会话最新一条可由采纳 dock 接手的 draft 产物（返回 store 内稳定对象）。 */
+function selectPendingAdoptArtifact(
+  state: { sessions: Record<string, { artifacts?: AgentArtifact[] }> },
+  sessionId: string | null,
+): AgentArtifact | null {
+  if (!sessionId) return null;
+  const artifacts = state.sessions[sessionId]?.artifacts ?? [];
+  for (let index = artifacts.length - 1; index >= 0; index -= 1) {
+    const artifact = artifacts[index]!;
+    if (isDockAdoptableArtifact(artifact)) return artifact;
+  }
+  return null;
+}
+
+function artifactAdoptDomain(
+  data: ArtifactCardViewData,
+): "settings" | "chapters" | "volumes" {
+  const payload = artifactPayloadRecord(data);
+  const isVolumeDraft =
+    data.kind === "text" &&
+    typeof payload.draft === "object" &&
+    payload.draft !== null &&
+    payload.vol_no != null;
+  const isSettingsField =
+    payload.stype != null && payload.field != null && payload.value != null;
+  const isWorldCard =
+    data.kind === "text" &&
+    payload.topic != null &&
+    payload.draft != null &&
+    payload.vol_no == null;
+  const isStyleDraft = data.kind === "style_draft";
+  const isCharacterDraft = payload.character_draft != null;
+  return isVolumeDraft
+    ? "volumes"
+    : isSettingsField ||
+        isWorldCard ||
+        artifactIsIntroDraft(data) ||
+        isStyleDraft ||
+        isCharacterDraft
+      ? "settings"
+      : "chapters";
+}
+
+/** 采纳成功后的可见页面填入动画（不写库；未注册/不可见静默跳过）。 */
+async function animateArtifactAdoptedToPage(
+  ctx: React.ContextType<typeof DockCtx>,
+  data: ArtifactCardViewData,
+  introPick = 0,
+): Promise<void> {
+  if (!ctx) return;
+  const payload = artifactPayloadRecord(data);
+  try {
+    if (artifactAdoptDomain(data) === "volumes" && data.kind === "text") {
+      const draft = (payload.draft ?? {}) as Record<string, unknown>;
+      const fields: Record<string, unknown> = {
+        ...draft,
+        title: draft.title ?? draft.name,
+        core_conflict: draft.core_conflict ?? draft.conflict,
+      };
+      delete fields.name;
+      delete fields.conflict;
+      if (ctx.streamVolumeFields) {
+        await ctx.streamVolumeFields(`vol-${String(payload.vol_no)}`, fields);
+      }
+    } else if (payload.stype != null && payload.field != null && payload.value != null) {
+      await ctx.streamSettingsField?.(
+        String(payload.stype),
+        String(payload.field),
+        payload.value,
+        String(payload.label ?? ""),
+      );
+    } else if (
+      data.kind === "text" &&
+      payload.topic != null &&
+      payload.draft != null &&
+      payload.vol_no == null
+    ) {
+      const topic = String(payload.topic ?? "");
+      const key = WORLD_TOPIC_TO_KEY[topic] ?? topic;
+      const value = WORLD_ENTRY_KEYS.has(key) ? payload.value : payload.draft;
+      await ctx.streamSettingsField?.("world", key, value, topic);
+    } else if (payload.character_draft != null) {
+      await ctx.streamSettingsField?.("chars", "draft", payload.character_draft, "");
+    } else if (artifactIsIntroDraft(data)) {
+      const candidates = (payload.candidates as Array<Record<string, unknown>>) ?? [];
+      const picked = candidates[introPick] ?? candidates[0];
+      const synopsis = String(picked?.synopsis ?? "").trim();
+      if (synopsis) {
+        await ctx.streamSettingsField?.(
+          "story",
+          "synopsis",
+          synopsis,
+          String(picked?.label ?? ""),
+        );
+      }
+    } else if (data.kind === "style_draft") {
+      const fields = collectStyleDraftFields(payload);
+      if (Object.keys(fields).length) await ctx.streamStyleFields?.(fields);
+    } else if (data.kind === "text" && payload.chapter_ref != null && payload.fills != null) {
+      const ref = String(payload.chapter_ref ?? "");
+      const fields: Record<string, unknown> = { ...((payload.fills ?? {}) as Record<string, unknown>) };
+      if ("changes" in fields) {
+        fields.required_changes = fields.changes;
+        delete fields.changes;
+      }
+      if ("mood" in fields) {
+        fields.primary_mood = fields.mood;
+        delete fields.mood;
+      }
+      if (ref && Object.keys(fields).length) {
+        await ctx.streamChapterFields?.(ref, fields);
+      }
+    }
+  } catch {
+    /* 动画失败不能把服务端已成功的采纳报成写入失败；随后仍按域刷新 */
+  }
+}
+
+function artifactAdoptPromptText(data: ArtifactCardViewData): { topic: string; detail: string } {
+  const payload = artifactPayloadRecord(data);
+  let topic = "";
+  const raw = payload.value as Record<string, unknown> | undefined;
+  if (data.kind === "text" && payload.stype === "genre" && raw && typeof raw === "object") {
+    topic = [raw.theme, raw.sub_genre].filter((v) => typeof v === "string" && v).join(" · ");
+  }
+  if (!topic) {
+    const candidate = payload.label ?? payload.title ?? payload.name ?? payload.topic ?? payload.stype;
+    if (typeof candidate === "string" && candidate.trim()) topic = candidate.trim();
+  }
+  if (!topic) topic = data.kind === "prose_plan" ? "正文方案" : "产物";
+  return {
+    topic,
+    detail: "采纳后会写入当前作品；先不采纳只保留卡片，稍后仍可回来决定。",
+  };
+}
+
 function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   const { data } = props;
   const ctx = useContext(DockCtx);
@@ -445,6 +633,10 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   const readOnly = data.readOnly === true;
   const payload = (data.payload ?? {}) as Record<string, unknown>;
   const status = data.status ?? "draft";
+  const promptTargetId = data.artifactId ?? data.cardId;
+  const promptInDock = Boolean(
+    promptTargetId && ctx?.promptArtifactId === promptTargetId,
+  );
   // 只认服务端计算的 adoptable（draft + 可写世界草案形状）且当前会话可操作；
   // 本地不根据 payload/版本推算能否采纳或已采纳。
   const canAdopt =
@@ -475,93 +667,12 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   const isOgFill =
     data.kind === "text" && payload.chapter_ref != null && payload.fills != null;
 
-  /** v2 服务端已写：按卡种把权威值播放到当前可见页面（不写库）。 */
   const animateAdoptedToPage = async (): Promise<void> => {
-    if (!ctx) return;
-    try {
-      if (isVolumeDraft) {
-        const draft = (payload.draft ?? {}) as Record<string, unknown>;
-        const fields: Record<string, unknown> = {
-          ...draft,
-          title: draft.title ?? draft.name,
-          core_conflict: draft.core_conflict ?? draft.conflict,
-        };
-        delete fields.name;
-        delete fields.conflict;
-        if (ctx.streamVolumeFields) {
-          await ctx.streamVolumeFields(`vol-${String(payload.vol_no)}`, fields);
-        }
-      } else if (isSettingsField) {
-        if (ctx.streamSettingsField) {
-          await ctx.streamSettingsField(
-            String(payload.stype ?? ""),
-            String(payload.field ?? ""),
-            payload.value,
-            String(payload.label ?? ""),
-          );
-        }
-      } else if (isWorldCard) {
-        const topic = String(payload.topic ?? "");
-        const key = WORLD_TOPIC_TO_KEY[topic] ?? topic;
-        const value = WORLD_ENTRY_KEYS.has(key) ? payload.value : payload.draft;
-        if (ctx.streamSettingsField) {
-          await ctx.streamSettingsField("world", key, value, topic);
-        }
-      } else if (isCharacterDraft) {
-        if (ctx.streamSettingsField) {
-          await ctx.streamSettingsField(
-            "chars",
-            "draft",
-            payload.character_draft,
-            "",
-          );
-        }
-      } else if (isIntroDraft) {
-        const picked = introCandidates[introPick] ?? introCandidates[0];
-        const synopsis = String(picked?.synopsis ?? "").trim();
-        if (synopsis && ctx.streamSettingsField) {
-          await ctx.streamSettingsField(
-            "story",
-            "synopsis",
-            synopsis,
-            String(picked?.label ?? ""),
-          );
-        }
-      } else if (isStyleDraft) {
-        const fields = collectStyleDraftFields(payload);
-        if (Object.keys(fields).length && ctx.streamStyleFields) {
-          await ctx.streamStyleFields(fields);
-        }
-      } else if (isOgFill) {
-        const ref = String(payload.chapter_ref ?? "");
-        const fields: Record<string, unknown> = { ...((payload.fills ?? {}) as Record<string, unknown>) };
-        if ("changes" in fields) {
-          fields.required_changes = fields.changes;
-          delete fields.changes;
-        }
-        if ("mood" in fields) {
-          fields.primary_mood = fields.mood;
-          delete fields.mood;
-        }
-        if (ref && Object.keys(fields).length && ctx.streamChapterFields) {
-          await ctx.streamChapterFields(ref, fields);
-        }
-      }
-    } catch {
-      /* 动画失败不能把服务端已成功的采纳报成写入失败；随后仍按域刷新 */
-    }
+    await animateArtifactAdoptedToPage(ctx, data, introPick);
   };
 
   const adoptDomain = (): "settings" | "chapters" | "volumes" =>
-    isVolumeDraft
-      ? "volumes"
-      : isSettingsField ||
-          isWorldCard ||
-          isIntroDraft ||
-          isStyleDraft ||
-          isCharacterDraft
-        ? "settings"
-        : "chapters";
+    artifactAdoptDomain(data);
 
   const adopt = async () => {
     if (!canAdopt || adoptBusy) return;
@@ -662,7 +773,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
           {canAdopt ? ARTIFACT_ADOPT_VERSION_HINT : "旧版（服务端状态）。这张产物只作历史参考。"}
         </div>
       )}
-      {canAdopt && (
+      {canAdopt && !promptInDock && (
         <div style={{ padding: "0 10px 8px" }}>
           <button
             type="button"
@@ -705,6 +816,152 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** 产物采纳复用 ask_user_question 的 composer dock 外壳：贴输入框、同折叠/视觉/
+ *  单步确认；采纳自己的命令/动画/刷新状态机保持独立，不硬套问答分页。 */
+function ArtifactAdoptDock({
+  artifact,
+  ctx,
+  onDismiss,
+}: {
+  artifact: AgentArtifact;
+  ctx: React.ContextType<typeof DockCtx>;
+  onDismiss: () => void;
+}) {
+  const data = useMemo(() => artifactViewDataFromRaw(artifact), [artifact]);
+  const prompt = artifactAdoptPromptText(data);
+  const [collapsed, setCollapsed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCollapsed(false);
+    setBusy(false);
+    setNotice(null);
+    setError(null);
+  }, [artifact.id]);
+
+  const adopt = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (!ctx?.postCommand) {
+        throw new Error("命令入口尚未就绪，请稍后重试。");
+      }
+      const receipt = await ctx.postCommand(
+        buildAdoptArtifactCommand({
+          artifactId: artifact.id,
+          targetVersion: artifact.target_version,
+        }),
+      );
+      if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
+      setNotice(artifactAdoptNotice(artifactAdoptResult(receipt)));
+      await animateArtifactAdoptedToPage(ctx, data, 0);
+      ctx.refreshDomain?.(artifactAdoptDomain(data));
+    } catch (caught) {
+      const failure = classifyArtifactAdoptFailure(caught);
+      if (failure === "already_adopted") setNotice(ARTIFACT_ADOPT_ALREADY_COPY);
+      else if (failure === "not_adoptable") setNotice(ARTIFACT_ADOPT_NOT_ADOPTABLE_COPY);
+      else if (failure === "not_found") setNotice(ARTIFACT_ADOPT_NOT_FOUND_COPY);
+      else if (failure === "conflict") setError(ARTIFACT_ADOPT_CONFLICT_COPY);
+      else {
+        setError((caught as Error)?.message || "采纳没有完成，请稍后重试。");
+      }
+    } finally {
+      try {
+        await ctx?.refreshThread?.();
+      } catch {
+        /* 刷新失败不覆盖已显示的服务端结果；follow/重连继续收敛 */
+      }
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      className={`cd-question-panel cd-artifact-adopt${collapsed ? " collapsed" : ""}`}
+      data-testid="artifact-adopt-dock"
+      aria-label="采纳产物"
+    >
+      <div className="cd-question-head">
+        <span className="cd-question-kicker">
+          <span className="cd-question-mark" aria-hidden="true">✓</span>
+          产物采纳
+        </span>
+        <span className="cd-question-tools">
+          <span className="cd-question-progress">待确认</span>
+          <button
+            type="button"
+            className="cd-question-icon-btn"
+            aria-label={collapsed ? "展开采纳面板" : "收起采纳面板"}
+            aria-expanded={!collapsed}
+            title={collapsed ? "展开采纳确认" : "收起采纳确认"}
+            onClick={() => setCollapsed((value) => !value)}
+          >
+            {collapsed ? "⌄" : "⌃"}
+          </button>
+        </span>
+      </div>
+      {!collapsed && (
+        <>
+          <div className="cd-question-scroll">
+            <h3 className="cd-question-title">
+              <span className="cd-question-topic">{prompt.topic}</span>
+              要采纳这个产物吗？
+            </h3>
+            <p className="cd-question-detail">{prompt.detail}</p>
+            {notice && (
+              <div
+                className="cd-question-detail"
+                data-testid="artifact-adopt-notice"
+                role="status"
+              >
+                {notice}
+              </div>
+            )}
+            {error && (
+              <div
+                className="cd-question-error"
+                data-testid="artifact-adopt-error"
+                role="alert"
+              >
+                {error}
+              </div>
+            )}
+          </div>
+          <div className="cd-question-foot">
+            <button
+              type="button"
+              className="cd-question-skip"
+              data-testid="artifact-adopt-dismiss"
+              disabled={busy}
+              onClick={onDismiss}
+            >
+              先不采纳
+            </button>
+            <span className="cd-question-foot-right">
+              <span className="cd-question-picked">
+                {busy ? "正在写入…" : "确认后写入当前作品"}
+              </span>
+              <button
+                type="button"
+                className="cd-question-primary"
+                data-testid="chat-adopt"
+                disabled={busy}
+                onClick={() => void adopt()}
+              >
+                {busy ? "采纳中…" : "采纳 · 写入"}
+              </button>
+            </span>
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -2267,6 +2524,19 @@ export function Aui2Dock({
         ? current.sessions[syncSessionId]?.lastTerminal ?? null
         : null,
   );
+  const pendingAdoptArtifact = useAssistantSyncSelector(
+    syncRuntime.store,
+    (current) => selectPendingAdoptArtifact(current, syncSessionId),
+  );
+  const [dismissedAdoptIds, setDismissedAdoptIds] = useState<string[]>([]);
+  const adoptDockArtifact =
+    pendingAdoptArtifact &&
+    !syncView.readOnly &&
+    syncView.isCurrent &&
+    !activeQuestion &&
+    !dismissedAdoptIds.includes(pendingAdoptArtifact.id)
+      ? pendingAdoptArtifact
+      : null;
   const activeQuestionRef = useRef(activeQuestion);
   activeQuestionRef.current = activeQuestion;
   const [questionLayerBottom, setQuestionLayerBottom] = useState(146);
@@ -2294,7 +2564,7 @@ export function Aui2Dock({
   // dock 底部的位置（输入区会随内容/文件变高）。找不到 wrapper 的测试环境用
   // 默认 146px，仅影响视觉位置。
   useLayoutEffect(() => {
-    if (!activeQuestion && !hasQueueDock) {
+    if (!activeQuestion && !adoptDockArtifact && !hasQueueDock) {
       setQuestionReserveHeight(0);
       return;
     }
@@ -2352,12 +2622,18 @@ export function Aui2Dock({
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", measure);
     };
-  }, [activeQuestion?.id, activeQuestion?.revision, hasQueueDock, queueItemsKey]);
+  }, [
+    activeQuestion?.id,
+    activeQuestion?.revision,
+    adoptDockArtifact?.id,
+    hasQueueDock,
+    queueItemsKey,
+  ]);
 
   useEffect(() => {
-    if (activeQuestion || hasQueueDock) return;
+    if (activeQuestion || adoptDockArtifact || hasQueueDock) return;
     dockRef.current?.style.setProperty("--cd-question-reserve", "0px");
-  }, [activeQuestion, hasQueueDock]);
+  }, [activeQuestion, adoptDockArtifact, hasQueueDock]);
 
   // run 在首个 attempt 前就 failed（典型：本书未绑模型）时没有 assistant message
   // 可挂终态卡；由 assembler 的独立终态卡显示失败原因。另补一次 merge snapshot，
@@ -2716,6 +2992,7 @@ export function Aui2Dock({
       prefillPlanRestart,
       postCommand: syncRuntime.postCommand,
       refreshThread: syncRuntime.refreshThread,
+      promptArtifactId: adoptDockArtifact?.id ?? null,
       streamSettingsField,
       streamStyleFields,
       streamChapterFields,
@@ -2726,6 +3003,7 @@ export function Aui2Dock({
       prefillPlanRestart,
       syncRuntime.postCommand,
       syncRuntime.refreshThread,
+      adoptDockArtifact?.id,
       streamSettingsField,
       streamStyleFields,
       streamChapterFields,
@@ -3652,7 +3930,7 @@ export function Aui2Dock({
           />
         </DockCtx.Provider>
       </ConfigProvider>
-      {(activeQuestion || hasQueueDock) && (
+      {(activeQuestion || adoptDockArtifact || hasQueueDock) && (
         <div
           className="cd-composer-dock-stack"
           data-testid="composer-dock-stack"
@@ -3666,6 +3944,22 @@ export function Aui2Dock({
                 postCommand={syncRuntime.postCommand}
                 onRefresh={() =>
                   syncRuntime.refreshThread(undefined, { messageMode: "merge" })
+                }
+              />
+            </div>
+          )}
+          {adoptDockArtifact && (
+            <div className="cd-adopt-layer" data-testid="adopt-layer">
+              <ArtifactAdoptDock
+                key={adoptDockArtifact.id}
+                artifact={adoptDockArtifact}
+                ctx={dockCtx}
+                onDismiss={() =>
+                  setDismissedAdoptIds((previous) =>
+                    previous.includes(adoptDockArtifact.id)
+                      ? previous
+                      : [...previous, adoptDockArtifact.id],
+                  )
                 }
               />
             </div>

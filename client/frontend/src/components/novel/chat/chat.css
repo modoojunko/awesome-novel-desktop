@@ -1534,7 +1534,9 @@ aside.col-ai.as-off {
   pointer-events: none;
 }
 .cd-question-layer { width: 100%; pointer-events: none; }
-.cd-question-layer:not(:last-child) { margin-bottom: 8px; }
+.cd-adopt-layer { width: 100%; pointer-events: auto; }
+.cd-question-layer:not(:last-child),
+.cd-adopt-layer:not(:last-child) { margin-bottom: 8px; }
 .cd-queue-layer {
   width: calc(100% - 8px);
   margin: 0 4px 10px;

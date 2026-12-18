@@ -2566,3 +2566,55 @@ describe("ask_user_question：输入区上方的问答面板", () => {
     );
   });
 });
+
+describe("产物采纳复用问答 composer dock", () => {
+  const makeAdoptable = () => {
+    seedStore((r) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? ({
+              ...a,
+              kind: "text",
+              status: "draft",
+              adoptable: true,
+              target_key: "genre.catalog",
+              target_version: "1",
+              payload: {
+                stype: "genre",
+                field: "catalog",
+                value: { theme: "科幻", sub_genre: "星际" },
+              },
+            } as typeof a)
+          : a,
+      );
+    });
+  };
+
+  it("可采纳 draft 出现在输入区上方 dock（同 question 面板样式），卡片只留预览不重复按钮", async () => {
+    makeAdoptable();
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    const dock = await screen.findByTestId("artifact-adopt-dock");
+    const layer = await screen.findByTestId("adopt-layer");
+    expect(layer.contains(dock)).toBe(true);
+    expect(within(layer).getByTestId("chat-adopt")).toBeTruthy();
+    expect(screen.getAllByTestId("chat-adopt")).toHaveLength(1);
+    const card = document.querySelector('[data-artifact-id="art-draft"]')!;
+    expect(card).toBeTruthy();
+    expect(within(card as HTMLElement).queryByTestId("chat-adopt")).toBeNull();
+    expect(dock.textContent).toContain("要采纳这个产物吗");
+    expect(dock.textContent).toContain("先不采纳");
+  });
+
+  it("先不采纳：收起 dock，并把内联采纳入口还给产物卡", async () => {
+    makeAdoptable();
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    await screen.findByTestId("artifact-adopt-dock");
+    fireEvent.click(screen.getByTestId("artifact-adopt-dismiss"));
+    expect(screen.queryByTestId("artifact-adopt-dock")).toBeNull();
+    const card = document.querySelector('[data-artifact-id="art-draft"]')!;
+    const inline = await waitFor(() =>
+      within(card as HTMLElement).getByTestId("chat-adopt"),
+    );
+    expect(inline).toBeTruthy();
+  });
+});
