@@ -371,7 +371,7 @@ export class AssistantSyncManager {
   private readonly connectionListeners = new Set<() => void>();
   private readonly reportError: NonNullable<AssistantSyncManagerOptions["onError"]>;
   private readonly interactionResyncInFlight = new Set<string>();
-  /** tool.call 后按线程串行重取的一次 durable snapshot（补回工具前叙述消息）。 */
+  /** tool.step_finished 后按线程串行重取的一次 durable snapshot（补回工具前叙述消息）。 */
   private readonly toolDurableResync = new Map<string, Promise<void>>();
   private disposed = false;
   /** 高频思考/正文/工具 transient 帧按动画帧合批；durable 到达前同步 flush。 */
@@ -922,11 +922,13 @@ export class AssistantSyncManager {
     switch (frame.kind) {
       case "session_event":
         this.dispatch({ type: "session_event", event: frame });
-        // 工具调用前的 assistant 叙述已落成 durable message（content + process），
-        // 但 follow 的 assistant.message 事件只在最终答复时发一次；attempt_settled
-        // 又清掉暂态 overlay。若不在 tool.call 补一次 merge snapshot，这段文字会
-        // 刚好显示一瞬，然后随下一次 attempt_started 消失，直到最终 snapshot。
-        if (frame.type === "tool.call") {
+        // 工具调用前的 assistant 叙述已落成 durable message，但 follow 的
+        // assistant.message 事件只在最终答复时发一次；attempt_settled 又清掉
+        // 暂态 overlay。等到 tool.step_finished 才补一次 merge snapshot：
+        // 工具还在跑的这 10 秒里保持 unmatched live candidate（有正文 + 运行中
+        // 工具卡），不会因为过早把 durable message 对上而丢掉 live 过程卡；
+        // 工具结束后再补 snapshot，叙述立即转 durable，赶在下一 attempt 前保留。
+        if (frame.type === "tool.step_finished") {
           this.requestToolDurableResync(frame.session_id);
         }
         break;
@@ -1050,7 +1052,7 @@ export class AssistantSyncManager {
     this.store.dispatch(action);
   }
 
-  /** tool.call 后把已落库的 assistant tool_call 消息 merge 回 store（不重拉整书）。
+  /** tool.step_finished 后把已落库的 assistant tool_call 消息 merge 回 store（不重拉整书）。
    *  同一线程串行执行，避免并发 snapshot 旧响应覆盖新响应。 */
   private requestToolDurableResync(sessionId: string | null | undefined): void {
     if (!sessionId) return;

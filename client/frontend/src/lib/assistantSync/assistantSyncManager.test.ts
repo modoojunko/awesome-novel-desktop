@@ -610,7 +610,7 @@ describe("线程订阅：snapshot → follow 游标", () => {
     expect(manager.getState().sessions["s-current"]?.run).toBeNull();
   });
 
-  it("tool.call：补一次 merge snapshot，把工具前已落库的 assistant 叙述保留为 durable 消息", async () => {
+  it("tool.step_finished：补一次 merge snapshot，把工具前已落库的 assistant 叙述保留为 durable 消息", async () => {
     const transport = new FakeTransport();
     const toolSnapshot = snapshotBase();
     toolSnapshot.snapshot!.messages = [
@@ -629,26 +629,41 @@ describe("线程订阅：snapshot → follow 游标", () => {
         tool_call_id: "call-1",
       },
     ];
-    toolSnapshot.snapshot!.last_event_cursor = { session_id: "s-current", session_seq: 8 };
+    toolSnapshot.snapshot!.last_event_cursor = { session_id: "s-current", session_seq: 9 };
     transport.snapshots.set("tab", [snapshotBase(), toolSnapshot]);
     const manager = newManager(transport);
     const sub = manager.subscribeThread("n1", "tab");
     await waitUntil(() => expect(transport.followCalls.length).toBe(1));
     const baseEvent = clone(fixture.session_events[1]!);
-    const toolEvent = {
+    const toolPayload = {
+      run_id: "run-1",
+      message_id: "m-tool-call",
+      tool: "read_page_fields",
+      tool_call_id: "call-1",
+      stepId: "call-1",
+      step: 1,
+      ok: true,
+      resultNote: "读到了",
+      args: {},
+    };
+    const callEvent = {
       ...baseEvent,
       type: "tool.call",
       session_seq: 8,
       cursor: { session_id: "s-current", session_seq: 8 },
       run_id: "run-1",
-      payload: {
-        run_id: "run-1",
-        message_id: "m-tool-call",
-        tool: "read_page_fields",
-        tool_call_id: "call-1",
-        step: 1,
-        args: {},
-      },
+      payload: toolPayload,
+    } as SessionEventEnvelope;
+    transport.followFor("tab").stream.push(callEvent);
+    // 工具运行中不提前拉 snapshot：保住活的 running 工具卡与叙述气泡。
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(transport.snapshotCalls.length).toBe(1);
+    const toolEvent = {
+      ...callEvent,
+      type: "tool.step_finished",
+      session_seq: 9,
+      cursor: { session_id: "s-current", session_seq: 9 },
+      payload: toolPayload,
     } as SessionEventEnvelope;
     transport.followFor("tab").stream.push(toolEvent);
     await waitUntil(() => expect(transport.snapshotCalls.length).toBe(2));
