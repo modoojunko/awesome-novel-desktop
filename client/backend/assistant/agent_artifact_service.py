@@ -265,6 +265,24 @@ def classify_adopt_target(kind: str, payload: Any) -> ArtifactAdoptTarget | None
             ref=chapter_ref,
         )
 
+    # 从简介立主角草案（优先于兼容的 character_draft 展示形状）。
+    bootstrap = payload.get("character_bootstrap")
+    if (
+        kind_text == "text"
+        and isinstance(bootstrap, Mapping)
+        and (
+            _nonempty_text(bootstrap.get("name"))
+            or _nonempty_text(bootstrap.get("persona"))
+            or (
+                isinstance(bootstrap.get("cells"), list)
+                and len(bootstrap.get("cells") or []) > 0
+            )
+        )
+    ):
+        return ArtifactAdoptTarget(
+            flavor="character", target_key="character:bootstrap"
+        )
+
     # 角色草案（text，character_draft 对象带名字）。
     character = payload.get("character_draft")
     if (

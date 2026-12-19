@@ -122,13 +122,59 @@ async def test_cancelled_question_does_not_generate():
 
 def test_adapter_registry_is_explicit_and_rejects_duplicates():
     import assistant.tools_settings  # noqa: F401 - registers settings.intro
+    import assistant.tools_cards  # noqa: F401 - registers settings.arc/style
+    import assistant.tools  # noqa: F401 - registers settings.world
 
     from assistant.draft_flow import draft_adapter_ids, get_draft_adapter
 
-    assert "settings.intro" in draft_adapter_ids()
+    ids = set(draft_adapter_ids())
+    assert {
+        "settings.intro",
+        "settings.genre",
+        "settings.character",
+        "settings.world",
+        "settings.arc",
+        "settings.style",
+        "settings.genre.core_promise",
+        "settings.genre.forbidden_list",
+        "settings.genre.cost_ratio",
+        "settings.genre.battlefield",
+    } <= ids
     assert get_draft_adapter("settings.intro").spec.id == "settings.intro"
     with pytest.raises(ValueError):
         register_draft(get_draft_adapter("settings.intro"))
+
+
+@pytest.mark.asyncio
+async def test_oneshot_adapter_never_opens_empty_question_and_reports_stage():
+    from assistant.tools import ToolContext
+
+    class OneCtx:
+        def __init__(self):
+            self.scratch = {}
+            self.stages = []
+
+        def runtime_report_progress(self, label):
+            self.stages.append(label)
+
+        async def runtime_ask_user_question(self, payload):
+            raise AssertionError("zero-slot adapter must not open a question dock")
+
+    adapter = DraftAdapter(
+        id="test.oneshot",
+        spec=DraftSpec(id="test.oneshot", slots=()),
+        generate=_generate,
+        stage="正在准备单次候选…",
+    )
+    ctx = OneCtx()
+    result = await run_draft(ctx, adapter)
+    assert result.ok is True
+    assert context_result_meta(result) == {"answers": {}, "skipped": False}
+    assert ctx.stages == ["正在准备单次候选…"]
+
+
+def context_result_meta(result):
+    return result.meta
 
 
 @pytest.mark.asyncio

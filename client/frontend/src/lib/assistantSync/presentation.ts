@@ -207,10 +207,13 @@ export function presentationEffectForAdoptedArtifact(
     delete fields.conflict;
     return Object.keys(fields).length ? { target, value: fields, label, domain } : null;
   }
-  if (target === "character:draft") {
+  if (target.startsWith("character:")) {
+    const value = payload.character_bootstrap
+      ? payload.character_draft ?? payload.value
+      : payload.character_draft ?? payload.value;
     return {
       target,
-      value: payload.character_draft ?? payload.value,
+      value,
       label,
       domain,
     };

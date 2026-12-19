@@ -183,6 +183,12 @@ async def ask_slots(
     from assistant.tools import ToolResult
 
     clean = _supplied_answers(spec, supplied)
+    # A domain with no clarification slots is an explicit one-shot adapter:
+    # it must not create an empty question dock (normalize_questions rejects
+    # an empty batch). One-shot adapters still go through run_draft so the
+    # shared stage/generate pipeline stays the only entry.
+    if not spec.slots:
+        return AskResult(answers={}, skipped=bool(skipped))
     required = [slot for slot in spec.slots if slot.required]
     if skipped and not clean:
         if spec.skip_policy == "require_answers" or required:

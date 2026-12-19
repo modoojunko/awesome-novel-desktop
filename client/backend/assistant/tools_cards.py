@@ -28,10 +28,14 @@ from assistant.card_digest import (
 from assistant.prompt_text import layers
 from assistant.tools import Tool, ToolContext, ToolResult, _clip, report_tool_progress
 from assistant.draft_flow import (
+    DraftAdapter,
     DraftOption,
     DraftSlot,
     DraftSpec,
     ask_slots,
+    get_draft_adapter,
+    register_draft,
+    run_draft,
     run_choice,
 )
 
@@ -323,17 +327,18 @@ def _arc_digest(action: str, value) -> str:
     return digest_text(head, body, tail="（已出卡，还没写进书里；作家在卡上过目后填回主线面板）")
 
 
-async def _draft_arc(
+async def _arc_draft_generate(
     ctx: ToolContext,
-    action: str = "draft",
-    material: str = "",
-    constraints: str = "",
-    input: str = "",
+    inputs: dict[str, str],
+    skipped: bool = False,
 ) -> ToolResult:
-    """主线四能力（draft/calibrate/check/tone；draft/text 卡、check/report 卡）。
-
-    material＝故事素材；constraints＝写法约束（只影响怎么写，不是故事内容）；
-    input＝旧调用兼容别名（material 为空时回落）。"""
+    scratch = getattr(ctx, "scratch", None)
+    args = scratch.get("arc_draft_args") or {} if isinstance(scratch, dict) else {}
+    action = str(args.get("action") or "draft")
+    material = str(args.get("material") or "")
+    constraints = str(args.get("constraints") or "")
+    input = str(args.get("input") or "")
+    """主线四能力（DraftAdapter.generate(settings.arc)）。"""
     from assistant.caps.settings import CapabilityError, arc_ai_action
 
     action = str(action or "draft").strip()
@@ -357,17 +362,45 @@ async def _draft_arc(
         and action != "check"
         and isinstance(result.get("value"), dict)
     ):
-        # 卡面回显本次写法约束（作家核对「按哪条校准」）；只入 payload 显示，
-        # 不参与主线写回（主线卡本无采纳写回路径）
         value = dict(result["value"])
         value["constraints_used"] = _constraint_lines(constraints_text)
         result = {**result, "value": value}
     if action in ("draft", "calibrate") and isinstance(result.get("value"), dict):
-        # 主线草稿/校准卡可采纳（c-agent-settings-card-writeback）：payload 顶层带
-        # story.arc 写回位置与动作；前端据此 merge 结局三问/全景（校准不能覆盖全景）。
         result = {**result, "stype": "story", "field": "arc", "arc_action": action}
     kind = "report" if action == "check" else "text"
     return _tool_result_from_card(kind, result, _arc_digest(action, result.get("value")))
+
+
+async def _draft_arc(
+    ctx: ToolContext,
+    action: str = "draft",
+    material: str = "",
+    constraints: str = "",
+    input: str = "",
+) -> ToolResult:
+    """主线四能力薄入口：统一经 run_draft(settings.arc)（零槽位 one-shot）。"""
+    scratch = getattr(ctx, "scratch", None)
+    if isinstance(scratch, dict):
+        scratch["arc_draft_args"] = {
+            "action": action,
+            "material": material,
+            "constraints": constraints,
+            "input": input,
+        }
+    try:
+        return await run_draft(ctx, get_draft_adapter("settings.arc"))
+    finally:
+        if isinstance(scratch, dict):
+            scratch.pop("arc_draft_args", None)
+
+
+register_draft(
+    DraftAdapter(
+        id="settings.arc",
+        spec=DraftSpec(id="settings.arc", slots=()),
+        generate=_arc_draft_generate,
+    )
+)
 
 
 def _volume_check_rows(result: dict) -> list[dict[str, str]]:
@@ -481,6 +514,7 @@ async def _diverge_character_group(
         user_text = (
             f"大概剧情：{premise_line}\n\n现有名册（新角色不得撞名）：\n{cast.summary}"
         )
+    report_tool_progress(ctx, "正在发散角色组候选…")
     _project, client = await _project_and_client(ctx)
     parsed = await _ai_json(client, system, user_text)
     characters = (parsed or {}).get("characters") or []
@@ -529,6 +563,7 @@ async def _diverge_plot_branches(
             '{"branches": [{"title": str, "line": str, "origin_note": str}]}'
         )
         user_text = f"当前走向：{direction_text}"
+    report_tool_progress(ctx, "正在发散剧情支线候选…")
     _project, client = await _project_and_client(ctx)
     parsed = await _ai_json(client, system, user_text)
     branches = (parsed or {}).get("branches") or []

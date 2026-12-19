@@ -525,7 +525,7 @@ def build_tool_spec_map(
     return out
 
 
-# ── 策略矩阵（注册表 64 工具逐项映射；启动对拍/单测锁定 100% 覆盖）────────────
+# ── 策略矩阵（注册表 66 工具逐项映射；启动对拍/单测锁定 100% 覆盖）────────────
 
 TOOL_SPECS: tuple[ToolSpec, ...] = (
     # 共享读（跨页签）
@@ -568,6 +568,14 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec("kb_update_entry", "write", "ai-plan", ("set:",), "high", "confirm", requires_execute=True),
     ToolSpec("kb_search_craft", "read", "kb-official", "shared", "low", "never"),
     ToolSpec("draft_character", "generate", "settings-ai-fields", "shared", "low", "never"),
+    ToolSpec(
+        "settings_character_bootstrap",
+        "generate",
+        "settings-ai-fields",
+        ("set:",),
+        "high",
+        "never",
+    ),
     # 设定域
     ToolSpec("settings_og_fill", "generate", "settings-ai-fields", ("ch:og",), "low", "never"),
     ToolSpec("read_page_fields", "read", None, ("set:",), "high", "never"),

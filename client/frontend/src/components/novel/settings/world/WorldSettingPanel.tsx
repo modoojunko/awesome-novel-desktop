@@ -660,16 +660,16 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
 
   /** 体检项 → AI 补：关报告卡→开对应生成卡（结果落弹窗，采纳后自动回报告，D6）；账本类两项手动补 */
   const checkFixAi = (name: string) => {
-    const map: Record<string, () => Promise<void>> = {
-      "力量与上限": () => runRequest("power"),
-      "代价与边界": () => runRequest("cost"),
-      "铁律 × 简介": () => runRequest("constraints"),
-      "势力立场": () => runRequest("factions"),
+    const map: Record<string, "power" | "cost" | "constraints" | "factions"> = {
+      "力量与上限": "power",
+      "代价与边界": "cost",
+      "铁律 × 简介": "constraints",
+      "势力立场": "factions",
     };
     const fn = map[name];
     if (fn) {
       setCheckOpen(false); // 关报告卡再开生成卡（一次生成一个格，不并发）
-      void fn();
+      void runAi(fn);
     } else toast.info("该项需要你手动补充");
   };
 

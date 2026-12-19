@@ -246,13 +246,20 @@ async def _adopt_character(
     db: AsyncSession,
     *,
     artifact_id: str,
+    run_id: str,
     user_id: str,
     target: ArtifactAdoptTarget,
     payload: Mapping[str, Any],
 ) -> dict[str, Any]:
+    from assistant import agent_character_effect_adapter as character_adapter
+    from assistant import agent_write_effect_service as effects
     from settings import character_service as svc
 
+    bootstrap = payload.get("character_bootstrap")
     draft = payload.get("character_draft")
+    is_bootstrap = isinstance(bootstrap, Mapping)
+    if is_bootstrap:
+        draft = bootstrap
     if not isinstance(draft, Mapping):
         raise ArtifactAdoptError("这张卡没带角色草案。")
     name = str(draft.get("name") or "").strip()
@@ -264,36 +271,57 @@ async def _adopt_character(
     except Exception:  # noqa: BLE001 - 列表失败不挡建卡判定（按非空书处理）
         listing = {"items": [1]}
     role = "主角" if not (listing.get("items") or []) else "配角"
-    persona = str(draft.get("personality") or "").strip()
+    persona = str(
+        (draft.get("persona") if is_bootstrap else draft.get("personality")) or ""
+    ).strip()
+    aliases = draft.get("aliases")
+    dossier: dict[str, Any] | None = None
+    cog: dict[str, Any] | None = None
+    if is_bootstrap:
+        dossier = {}
+        cog = {}
+        for cell in draft.get("cells") or []:
+            if not isinstance(cell, Mapping):
+                continue
+            path = str(cell.get("path") or "").strip()
+            value = str(cell.get("value") or "").strip()
+            if not value or "." not in path:
+                continue
+            bucket, key = path.split(".", 1)
+            if bucket == "dossier":
+                dossier[key] = value
+            elif bucket == "cog":
+                cog[key] = value
     try:
-        ch = await svc.create_character(
+        return await character_adapter.create_character_with_effect(
             db,
-            await _novel_id_of_artifact(db, artifact_id),
-            name,
-            role,
+            run_id=run_id,
+            user_id=user_id,
+            name=name,
+            role=role,
             persona=persona,
-            commit=False,
+            aliases=aliases if isinstance(aliases, list) else None,
+            dossier=dossier,
+            cog=cog,
+            tool_call_id=f"adopt:{artifact_id}",
+            emit_events=True,
         )
+    except effects.WriteEffectValidationError as exc:
+        if "已有角色叫" in str(exc) or "name_taken" in str(exc):
+            raise ArtifactAdoptError(
+                "已有同名角色，不能重复建卡；可到角色页直接修改那位角色。",
+                code="artifact_character_conflict",
+                details={"detail": str(exc)},
+            ) from exc
+        raise ArtifactAdoptError(str(exc)) from exc
+    except effects.WriteEffectNotFoundError as exc:
+        raise ArtifactAdoptError(str(exc)) from exc
     except svc.Conflict as exc:
         raise ArtifactAdoptError(
             "已有同名角色，不能重复建卡；可到角色页直接修改那位角色。",
             code="artifact_character_conflict",
             details={"detail": str(exc)},
         ) from exc
-    except svc.Unprocessable as exc:
-        raise ArtifactAdoptError(str(exc)) from exc
-    return {
-        "ok": True,
-        "changed": True,
-        "entity_type": "character",
-        "entity_id": str(ch.id),
-        "fields": ["name", "role", "persona"] if persona else ["name", "role"],
-        "effects": [],
-        "message": (
-            f"新角色「{name}」已建卡（{role}）"
-            + ("：名字和人设写进去了。" if persona else "。")
-        ),
-    }
 
 
 async def _novel_id_of_artifact(db: AsyncSession, artifact_id: str) -> str:
@@ -312,21 +340,19 @@ async def _adopt_style(
     db: AsyncSession,
     *,
     artifact_id: str,
+    run_id: str,
     target: ArtifactAdoptTarget,
     payload: Mapping[str, Any],
     user_id: str,
 ) -> dict[str, Any]:
-    from filesystem.db_storage import read_yaml_in_session, write_yaml_in_session
+    from assistant import agent_style_effect_adapter as style_adapter
+    from assistant import agent_write_effect_service as effects
+    from filesystem.db_storage import read_yaml_in_session
     from filesystem.paths import KEY_TO_PATH
-    from settings.style_model import (
-        migrate_anti_ai_into_style_in_session,
-        put_style,
-        read_style,
-    )
+    from settings.style_model import migrate_anti_ai_into_style_in_session, read_style
 
     novel_id = await _novel_id_of_artifact(db, artifact_id)
     from models.project import Novel
-    from models.project_setting import ProjectSetting
 
     project = await db.get(Novel, novel_id)
     if project is None:
@@ -352,46 +378,46 @@ async def _adopt_style(
     style_path = KEY_TO_PATH["style"]
     raw = await read_yaml_in_session(db, project.root_path, style_path) or {}
     view = read_style(raw)
-    body = {**view}
+    fields: dict[str, Any] = {}
     if role and not keep.get("role"):
-        body["role"] = role
+        fields["role"] = role
     if rules and not keep.get("rules"):
-        body["rules"] = rules
+        fields["rules"] = rules
     if craft and not keep.get("craft"):
-        body["craft"] = craft
+        fields["craft"] = craft
     if banned:
-        existing = list(body.get("banned_words") or [])
+        existing = list(view.get("banned_words") or [])
         seen = set(existing)
-        body["banned_words"] = (existing + [x for x in banned if x not in seen])[:100]
+        fields["banned_words"] = (existing + [x for x in banned if x not in seen])[:100]
     if tics:
-        existing = list(body.get("tic_patterns") or [])
+        existing = list(view.get("tic_patterns") or [])
         seen = {str(t.get("pattern") or "").strip() for t in existing if isinstance(t, Mapping)}
         existing += [
             t for t in tics if str(t.get("pattern") or "").strip() not in seen
         ]
-        body["tic_patterns"] = existing[:20]
+        fields["tic_patterns"] = existing[:20]
     if samples:
-        existing = list(body.get("style_samples") or [])
+        existing = list(view.get("style_samples") or [])
         seen = set(existing)
-        body["style_samples"] = (existing + [x for x in samples if x not in seen])[:6]
-    merged = put_style(raw, body)
-    changed = merged != raw
-    row = await db.get(ProjectSetting, (project.root_path, "style"))
-    version_before = int(row.version or 0) if row is not None else 0
-    if changed:
-        row = await write_yaml_in_session(db, project.root_path, style_path, merged)
-    version_after = int(row.version or 0) if row is not None else version_before
-    return {
-        "ok": True,
-        "changed": changed,
-        "entity_type": "style",
-        "entity_id": novel_id,
-        "fields": [k for k in ("role", "rules", "craft", "banned_words", "tic_patterns", "style_samples") if k in body],
-        "effects": [],
-        "version_before": version_before,
-        "version_after": version_after,
-        "message": "已写进文风并保存。" if changed else "文风没有实际变化。",
-    }
+        fields["style_samples"] = (existing + [x for x in samples if x not in seen])[:6]
+    if not fields:
+        raise ArtifactAdoptError("这张文风卡没有可写入的字段。")
+    try:
+        out = await style_adapter.write_style_fields_with_effect(
+            db,
+            run_id=run_id,
+            user_id=user_id,
+            fields=fields,
+            tool_call_id=f"adopt:{artifact_id}",
+            emit_events=True,
+        )
+    except (effects.WriteEffectValidationError, effects.WriteEffectNotFoundError) as exc:
+        raise ArtifactAdoptError(str(exc)) from exc
+    out.setdefault(
+        "message",
+        "已写进文风并保存。" if out.get("changed") else "文风没有实际变化。",
+    )
+    return out
 
 
 async def apply_artifact_adoption(
@@ -437,6 +463,7 @@ async def apply_artifact_adoption(
         return await _adopt_character(
             db,
             artifact_id=artifact_id,
+            run_id=run_id,
             user_id=user_id,
             target=target,
             payload=payload,
@@ -445,6 +472,7 @@ async def apply_artifact_adoption(
         return await _adopt_style(
             db,
             artifact_id=artifact_id,
+            run_id=run_id,
             target=target,
             payload=payload,
             user_id=user_id,

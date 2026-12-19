@@ -217,6 +217,8 @@ _BUILTIN_ADAPTER_MODULES = (
     "assistant.agent_kb_effect_adapter",
     "assistant.agent_chapter_effect_adapter",
     "assistant.agent_setting_effect_adapter",
+    "assistant.agent_style_effect_adapter",
+    "assistant.agent_character_effect_adapter",
 )
 _builtins_loaded = False
 

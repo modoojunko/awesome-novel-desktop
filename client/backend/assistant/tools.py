@@ -1653,43 +1653,21 @@ async def _saved_world_current(ctx: ToolContext, topic: str) -> str:
     return _world_text(raw.get(key))
 
 
-async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: str = ""):
+async def _world_draft_generate(
+    ctx: ToolContext,
+    inputs: dict[str, str],
+    skipped: bool = False,
+) -> ToolResult:
+    """DraftAdapter.generate(settings.world): topic 已由共享面板收集，仅保留领域生成。"""
     from assistant.caps.world import draft_world_cap
 
-    topic_text = str(topic or "").strip()
+    topic_text = str(inputs.get("topic") or "").strip()
     if not topic_text:
-        from assistant.draft_flow import DraftOption, DraftSlot, DraftSpec, run_choice
-
-        topic_choice = await run_choice(
-            ctx,
-            DraftSpec(
-                id="world.topic",
-                slots=(
-                    DraftSlot(
-                        id="topic",
-                        header="世界观要素",
-                        question="这次想起草哪个世界观要素？",
-                        detail="选定后工具会按该要素的格式给出候选，过目后再采纳写入。",
-                        options=(
-                            DraftOption("力量体系"),
-                            DraftOption("代价"),
-                            DraftOption("世界舞台"),
-                            DraftOption("历史与旧账"),
-                            DraftOption("势力"),
-                            DraftOption("世界铁律"),
-                            DraftOption("更多世界细节"),
-                        ),
-                        allow_custom=False,
-                        multiple=False,
-                        required=True,
-                    ),
-                ),
-                skip_policy="require_answers",
-            ),
-        )
-        if topic_choice.failure is not None:
-            return topic_choice.failure
-        topic_text = topic_choice.label
+        return ToolResult(ok=False, summary="还没有选要起草的世界观要素，先不生成。")
+    scratch = getattr(ctx, "scratch", None)
+    opts = scratch.get("world_draft_options") or {} if isinstance(scratch, dict) else {}
+    shape = str(opts.get("shape") or "")
+    current = str(opts.get("current") or "")
     # 面板端点会把当前格作者底稿直传 current（未保存的半稿也算，AI 在其上补全
     # 不推翻）。agent 侧模型未必主动读页面——这里兜底读已保存的这格，防止
     # 「作者写了半截，AI 当没看见从零编」。
@@ -1712,7 +1690,6 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: s
             shape_text = "kv"
         else:
             shape_text = "text"
-    report_tool_progress(ctx, "正在起草世界观候选…")
     result = await draft_world_cap(
         ctx.novel_id, ctx.user_id,
         {"topic": topic_text, "shape": shape_text, "current": current_text},
@@ -1762,6 +1739,70 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: s
             },
         },
     )
+
+
+async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: str = ""):
+    """世界观起草薄入口：必填 topic 统一由已注册 DraftAdapter 收集。"""
+    from assistant.draft_flow import get_draft_adapter, run_draft
+
+    scratch = getattr(ctx, "scratch", None)
+    if isinstance(scratch, dict):
+        scratch["world_draft_options"] = {"shape": shape, "current": current}
+    supplied = {"topic": str(topic or "").strip()} if str(topic or "").strip() else None
+    try:
+        return await run_draft(
+            ctx,
+            get_draft_adapter("settings.world"),
+            supplied=supplied,
+        )
+    finally:
+        if isinstance(scratch, dict):
+            scratch.pop("world_draft_options", None)
+
+
+def _register_world_draft_adapter() -> None:
+    from assistant.draft_flow import (
+        DraftAdapter,
+        DraftOption,
+        DraftSlot,
+        DraftSpec,
+        register_draft,
+    )
+
+    register_draft(
+        DraftAdapter(
+            id="settings.world",
+            spec=DraftSpec(
+                id="world.topic",
+                slots=(
+                    DraftSlot(
+                        id="topic",
+                        header="世界观要素",
+                        question="这次想起草哪个世界观要素？",
+                        detail="选定后工具会按该要素的格式给出候选，过目后再采纳写入。",
+                        options=(
+                            DraftOption("力量体系"),
+                            DraftOption("代价"),
+                            DraftOption("世界舞台"),
+                            DraftOption("历史与旧账"),
+                            DraftOption("势力"),
+                            DraftOption("世界铁律"),
+                            DraftOption("更多世界细节"),
+                        ),
+                        allow_custom=False,
+                        multiple=False,
+                        required=True,
+                    ),
+                ),
+                skip_policy="require_answers",
+            ),
+            generate=_world_draft_generate,
+            stage="正在起草世界观候选…",
+        )
+    )
+
+
+_register_world_draft_adapter()
 
 
 def _world_check_rows(result: dict) -> list[dict[str, str]]:

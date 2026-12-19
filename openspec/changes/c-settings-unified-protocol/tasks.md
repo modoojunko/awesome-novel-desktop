@@ -9,20 +9,20 @@
 
 ## 1. DraftSpec / DraftAdapter 全覆盖（设定域）
 
-- [ ] 1.1 `DraftCoordinator`/`run_draft` 支持**零槽位 one-shot adapter**（不创建空问题 Dock，仍上报 adapter.stage 并调用 generate）；补单测覆盖无槽位不调用 `ask_user_question`、有槽位缺回答同一 run 阻塞、跳过/取消/必填补问语义不变。
-- [ ] 1.2 注册 `settings.world` adapter：缺 `topic` 时使用固定七选项 `DraftSpec`（`allow_custom=false`、`required`），`shape/current` 作为调用上下文传给 generate；删除 `tools.py:_draft_worldbuilding` 的内联 `DraftSpec/run_choice`。
-- [ ] 1.3 注册 `settings.arc`、`settings.style` 零槽位 adapter，以及题材四问 `settings.genre.core_promise` / `forbidden_list` / `cost_ratio` / `battlefield` 零槽位 adapter；工具只保留薄入口并转发已注册 adapter，不在工具函数内定义另一份 `DraftSpec`。
+- [x] 1.1 `DraftCoordinator`/`run_draft` 支持**零槽位 one-shot adapter**（不创建空问题 Dock，仍上报 adapter.stage 并调用 generate）；补单测覆盖无槽位不调用 `ask_user_question`、有槽位缺回答同一 run 阻塞、跳过/取消/必填补问语义不变。
+- [x] 1.2 注册 `settings.world` adapter：缺 `topic` 时使用固定七选项 `DraftSpec`（`allow_custom=false`、`required`），`shape/current` 作为调用上下文传给 generate；删除 `tools.py:_draft_worldbuilding` 的内联 `DraftSpec/run_choice`。
+- [x] 1.3 注册 `settings.arc`、`settings.style` 零槽位 adapter，以及题材四问 `settings.genre.core_promise` / `forbidden_list` / `cost_ratio` / `battlefield` 零槽位 adapter；工具只保留薄入口并转发已注册 adapter，不在工具函数内定义另一份 `DraftSpec`。
 - [ ] 1.4 更新 `scopes.py` 设置纪律为「调用对应薄工具/由共享问题面板收集」，不让模型自行询问应由 Spec 控制的槽位；补/更新 settings adapter registry、工具 scopes、无旧访谈文案回归。
-- [ ] 1.5 补 `draft_adapter_ids()`/重复注册/缺 adapter fail loud 契约测试，覆盖所有设定起草/四问/主线/文风入口；旧工具名与旧 answers 入参保持兼容并走同一 adapter。
+- [x] 1.5 补 `draft_adapter_ids()`/重复注册/缺 adapter fail loud 契约测试，覆盖所有设定起草/四问/主线/文风入口；旧工具名与旧 answers 入参保持兼容并走同一 adapter。
 
 ## 2. 共享阶段进度补齐
 
-- [ ] 2.1 给设定域所有模型调用路径补 `report_tool_progress` 真实阶段：重点补简介 `check`、`diverge_character_group`、题材四问（已有通用阶段者确认在真实模型调用前）、世界/主线/文风/角色发散与命名；纯校验/纯读取不上报假阶段。
+- [x] 2.1 给设定域所有模型调用路径补 `report_tool_progress` 真实阶段：重点补简介 `check`、`diverge_character_group`、题材四问（已有通用阶段者确认在真实模型调用前）、世界/主线/文风/角色发散与命名；纯校验/纯读取不上报假阶段。
 - [ ] 2.2 补后端 fake ctx 阶段回调测试与前端 `tool.progress` → reducer → 运行中 live 工具卡阶段/已等秒数测试；确认进度帧不触发 snapshot 轮询或重复工具卡。
 
 ## 3. 统一采纳、写 effect 与撤销
 
-- [ ] 3.1 **文风写 effect**：新增 style effect 适配器（或接入既有统一 effect 体系）覆盖 role/rules/craft/banned_words/tic_patterns/style_samples，版本来自 style 存储实体；`_adopt_style` 改为 effect-aware 写链，记录 before/after/版本/run/tool_call/回执，写失败回滚；撤销校验版本和当前值，冲突拒绝覆盖并给出可读错误。
+- [x] 3.1 **文风写 effect**：新增 style effect 适配器（或接入既有统一 effect 体系）覆盖 role/rules/craft/banned_words/tic_patterns/style_samples，版本来自 style 存储实体；`_adopt_style` 改为 effect-aware 写链，记录 before/after/版本/run/tool_call/回执，写失败回滚；撤销校验版本和当前值，冲突拒绝覆盖并给出可读错误。
 - [ ] 3.2 **角色写 effect**：为角色新建/字段补格实现 `WriteEffectAdapter`（新建角色记录可撤销新建标识及快照；更新角色记录逐字段 before/after 与版本），`_adopt_character`、`draft_character` 草案和 bootstrap 草案统一经 effect-aware 写链与回执；撤销建卡/恢复旧值与版本冲突测试；移除返回 `effects: []` 的裸写路径。
 - [ ] 3.3 设定产物 classifier / adopt service 全覆盖测试：简介 `choice_adopt`、题材目录/四问、世界、主线、文风、角色草案/bootstrap 均进入 `adopt_artifact`（或确认动作桥接）并产生 effect；同一 artifact 重复采纳/冲突/stale 不重复写、不覆盖新改动。
 - [ ] 3.4 只读/发散产物边界：命名、人物发散、世界观体检等无写回目标的结果保持 `read_only` Dock，不伪造采纳按钮；若某域新增可采纳目标，必须走同一 artifact+effect 链并补测试。

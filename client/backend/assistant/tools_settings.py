@@ -311,6 +311,7 @@ async def _settings_intro(
 
     from assistant.caps.settings import CapabilityError, intro_ai_action
 
+    report_tool_progress(ctx, "正在体检简介…")
     try:
         result = await intro_ai_action(ctx.novel_id, "check", ctx.user_id, body=body)
     except CapabilityError as e:
@@ -416,11 +417,44 @@ def _make_hooks_tool(action: str, desc: str) -> Tool:
 
 
 # 题材四问（generate_field 直调；genre field 白名单见 _GENRE_PROMPTS）
+_GENRE_FIELD_HEADS = {
+    "core_promise": "主要看什么",
+    "forbidden_list": "绝对禁止",
+    "cost_ratio": "吃苦指数",
+    "battlefield": "本小说斗什么",
+}
+
+
+def _register_genre_field_adapters() -> None:
+    """题材四问统一注册为零槽位 one-shot adapter。
+
+    四问没有必填澄清槽位，仍保留各自薄工具名作为模型入口；工具只负责转发
+    run_draft(settings.genre.<field>)，不再各自直调能力核。
+    """
+
+    def _adapter(field: str) -> DraftAdapter:
+        head = _GENRE_FIELD_HEADS[field]
+
+        async def _generate(
+            ctx: ToolContext,
+            inputs: dict[str, str],
+            skipped: bool = False,
+        ) -> ToolResult:
+            return await _settings_field(ctx, "genre", field, head)
+
+        return DraftAdapter(
+            id=f"settings.genre.{field}",
+            spec=DraftSpec(id=f"settings.genre.{field}", slots=()),
+            generate=_generate,
+        )
+
+    for _field in _GENRE_FIELD_HEADS:
+        register_draft(_adapter(_field))
+
+
 def _make_genre_tool(field: str, desc: str) -> Tool:
     async def _fn(ctx: ToolContext, **_model_extra: Any) -> ToolResult:
-        return await _settings_field(
-            ctx, "genre", field, desc.split("：")[0].replace("题材·", "")
-        )
+        return await run_draft(ctx, get_draft_adapter(f"settings.genre.{field}"))
 
     return Tool(
         name=f"settings_genre_{field}",
@@ -430,6 +464,9 @@ def _make_genre_tool(field: str, desc: str) -> Tool:
         description=desc,
         fn=_fn,
     )
+
+
+_register_genre_field_adapters()
 
 
 
@@ -945,8 +982,12 @@ def _style_draft_digest(result: dict) -> str:
     return "\n".join(lines)
 
 
-async def _draft_style(ctx: ToolContext) -> ToolResult:
-    """文风起草（助手卡）：书情＋知识库同题材条目 → 六组候选，产物卡过目采纳。
+async def _style_draft_generate(
+    ctx: ToolContext,
+    inputs: dict[str, str],
+    skipped: bool = False,
+) -> ToolResult:
+    """文风起草（DraftAdapter.generate）：只调用领域能力核并返回标准卡。
 
     三区有值只补空组（keep 标记随卡下发，采纳端不覆盖作家已写内容）；
     禁用词/句式/示范段取知识库原条目，模型只起草三区。免发提示词包
@@ -955,7 +996,6 @@ async def _draft_style(ctx: ToolContext) -> ToolResult:
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
     from settings.ai_router import draft_style_core
 
-    report_tool_progress(ctx, "正在起草文风三区…")
     try:
         async with async_session() as db:
             result = await draft_style_core(ctx.novel_id, {"id": ctx.user_id}, db)
@@ -976,6 +1016,21 @@ async def _draft_style(ctx: ToolContext) -> ToolResult:
     )
 
 
+register_draft(
+    DraftAdapter(
+        id="settings.style",
+        spec=DraftSpec(id="settings.style", slots=()),
+        generate=_style_draft_generate,
+        stage="正在起草文风三区…",
+    )
+)
+
+
+async def _draft_style(ctx: ToolContext) -> ToolResult:
+    """文风起草薄入口：统一走 run_draft(settings.style)，不在工具内另写流程。"""
+    return await run_draft(ctx, get_draft_adapter("settings.style"))
+
+
 DRAFT_STYLE_TOOL = Tool(
     name="draft_style",
     kind="card",
@@ -990,8 +1045,91 @@ DRAFT_STYLE_TOOL = Tool(
     fn=_draft_style,
 )
 
+
+async def _character_bootstrap_generate(
+    ctx: ToolContext,
+    inputs: dict[str, str],
+    skipped: bool = False,
+) -> ToolResult:
+    """DraftAdapter.generate(settings.character.bootstrap)：与面板端点共用能力核。"""
+    from fastapi import HTTPException
+
+    if not await _project_ok(ctx):
+        return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
+    from settings.characters_ai import bootstrap_protagonist_core
+
+    try:
+        async with async_session() as db:
+            result = await bootstrap_protagonist_core(
+                ctx.novel_id, {}, {"id": ctx.user_id}, db
+            )
+    except HTTPException as e:
+        return ToolResult(ok=False, summary=str(e.detail))
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, dict):
+        return ToolResult(ok=False, summary="立主角草案没有生成出来，可重试。")
+    name = str(data.get("name") or "").strip()
+    persona = str(data.get("persona") or "").strip()
+    cells = data.get("cells") if isinstance(data.get("cells"), list) else []
+    if not (name or persona or cells):
+        return ToolResult(ok=False, summary="AI 没给出可用的主角草案，可重试。")
+    parts: list[str] = []
+    if name:
+        parts.append(f"名字：{name}")
+    if persona:
+        parts.append(f"人设：{_clip(persona, 120)}")
+    if cells:
+        parts.append(f"补齐 {len(cells)} 格档案/认知")
+    summary = "从简介立主角草案已出（过目后在共享采纳面板确认建卡）：\n" + "\n".join(parts)
+    return ToolResult(
+        ok=True,
+        summary=summary,
+        card={
+            "kind": "text",
+            "payload": {
+                "label": "从简介立主角草案",
+                "character_bootstrap": data,
+                # 页面选择/填入表现兼容 shape；采纳仍以 character_bootstrap 为准。
+                "character_draft": {
+                    "name": name,
+                    "personality": persona,
+                    "aliases": data.get("aliases") or [],
+                },
+            },
+        },
+    )
+
+
+register_draft(
+    DraftAdapter(
+        id="settings.character.bootstrap",
+        spec=DraftSpec(id="settings.character.bootstrap", slots=()),
+        generate=_character_bootstrap_generate,
+        stage="正在从简介立主角…",
+    )
+)
+
+
+async def _settings_character_bootstrap(ctx: ToolContext) -> ToolResult:
+    return await run_draft(ctx, get_draft_adapter("settings.character.bootstrap"))
+
+
+CHARACTER_BOOTSTRAP_TOOL = Tool(
+    name="settings_character_bootstrap",
+    kind="card",
+    feature_key="settings-ai-fields",
+    parameters={"type": "object", "properties": {}, "required": []},
+    description=(
+        "从简介立主角：读取本书题材/简介/世界，出主角草案卡（名字、别名、人设、"
+        "档案与认知空格），作家过目后经共享采纳确认建卡。只在角色页作家明确要"
+        "「从简介立主角」时调用；已有角色卡时改用手动编辑或 draft_character 补新角色。"
+    ),
+    fn=_settings_character_bootstrap,
+)
+
 SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
     DRAFT_CHARACTER_TOOL,
+    CHARACTER_BOOTSTRAP_TOOL,
     OG_FILL_TOOL,
     Tool(
         name="read_page_fields",

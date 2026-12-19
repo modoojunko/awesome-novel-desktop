@@ -477,16 +477,12 @@ def _card_unnamed(ch: Character) -> bool:
     return not n.strip() or n.startswith("\u0000")
 
 
-@router.post("/ai/characters/bootstrap")
-@ai_feature("settings-ai-fields")
-async def bootstrap_protagonist(
+async def bootstrap_protagonist_core(
     project_id: str,
     body: dict,
-    user: dict = Depends(get_current_user),
-    _: bool = Depends(require_ai_access),
-    __: bool = Depends(require_novel_model),
-    db: AsyncSession = Depends(get_db),
-):
+    user: dict,
+    db: AsyncSession,
+) -> dict:
     """从简介立主角：只出稿不建卡，采纳由前端走 create 主角卡＋既有单格 PATCH。
 
     带 character_id（主角待立）时，名称/别名/人设/格位均以服务端此刻内容为
@@ -691,6 +687,20 @@ async def bootstrap_protagonist(
         "prompt": prompt,
     }}
 
+
+
+@router.post("/ai/characters/bootstrap")
+@ai_feature("settings-ai-fields")
+async def bootstrap_protagonist(
+    project_id: str,
+    body: dict,
+    user: dict = Depends(get_current_user),
+    _: bool = Depends(require_ai_access),
+    __: bool = Depends(require_novel_model),
+    db: AsyncSession = Depends(get_db),
+):
+    """兼容面板端点：与 Agent 工具共用同一 bootstrap 能力核。"""
+    return await bootstrap_protagonist_core(project_id, body, user, db)
 
 # ═══════════ 起草角色（c-chars-draft-all）：已确认设定＋名册＋本卡 ═══════════
 # 已确认设定只取题材/简介/世界/主线（settings-status.yaml 严格 True）；文风/伏笔不参与卡片起草。

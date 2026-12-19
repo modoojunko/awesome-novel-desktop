@@ -874,10 +874,29 @@ async def _adopt_character_scenario(factory, tmp_path):
         command_id="cmd-adopt-character",
     )
     assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["effects"], "角色建卡必须记录统一 write effect"
+    assert result["effects"][0]["entity_type"] == "character"
+    assert result["effects"][0]["field_path"] == "__created__"
+    assert result["effects"][0]["undoable"] is True
     async with factory() as db:
         row = (await db.scalars(select(Character).where(Character.name == "林舟"))).first()
         assert row is not None and row.role == "主角" and row.persona == "冷静克制"
         assert (await db.get(AgentArtifact, aid)).status == "adopted"
+        effect_id = result["effects"][0]["id"]
+        undo = await cmd.dispatch_command(
+            db,
+            command_id="cmd-undo-character",
+            user_id="u1",
+            command_type="undo_effect",
+            payload={"effect_id": effect_id},
+            now=_t(9),
+        )
+        await db.commit()
+        assert undo.result["outcome"] in ("undone", "already_undone")
+    async with factory() as db:
+        assert (
+            await db.scalars(select(Character).where(Character.name == "林舟"))
+        ).first() is None
 
 
 def test_adopt_character_draft_creates_character(tmp_path):
@@ -907,6 +926,10 @@ async def _adopt_style_scenario(factory, tmp_path):
         command_id="cmd-adopt-style",
     )
     assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["effects"], "文风采纳必须记录统一 write effect"
+    assert all(e["entity_type"] == "style" for e in result["effects"])
+    assert all(e["undoable"] is True for e in result["effects"])
+    rules_effect = next(e for e in result["effects"] if e["field_path"] == "rules")
     async with factory() as db:
         row = await db.get(ProjectSetting, (root, "style"))
         data = json.loads(row.content)
@@ -914,6 +937,21 @@ async def _adopt_style_scenario(factory, tmp_path):
         assert data["rules"] == ["少形容"] and data["craft"] == ["短句"]
         assert "旧词" in data["banned_words"] and "其实" in data["banned_words"]
         assert (await db.get(AgentArtifact, aid)).status == "adopted"
+        undo = await cmd.dispatch_command(
+            db,
+            command_id="cmd-undo-style-rules",
+            user_id="u1",
+            command_type="undo_effect",
+            payload={"effect_id": rules_effect["id"]},
+            now=_t(9),
+        )
+        await db.commit()
+        assert undo.result["outcome"] in ("undone", "already_undone")
+    async with factory() as db:
+        row = await db.get(ProjectSetting, (root, "style"))
+        data = json.loads(row.content)
+        assert data["rules"] == ["旧红线"]
+        assert row.version == int(rules_effect["version_after"]) + 1
 
 
 def test_adopt_style_draft_merges_keep_and_increments(tmp_path):

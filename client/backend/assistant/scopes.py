@@ -89,6 +89,7 @@ _DOMAIN_TOOLS: dict[str, dict[str, frozenset[str]]] = {
                 "draft_worldbuilding", "check_worldbuilding", "lore_suggest",
                 "settings_hooks_check",
                 "settings_intro",
+                "settings_character_bootstrap",
                 "draft_arc",
                 "draft_style",  # 文风起草卡（c-style-quant-retire-draft-style）
                 "check_consistency",

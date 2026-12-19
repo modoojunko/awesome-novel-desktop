@@ -455,11 +455,13 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
     runAi: async (key: string) => {
       // 收编前置（c-agent-panel-consolidate）：draftAll/check 走对话（产物卡回对话，
       // 角色卡「确认 · 建卡」写回走 dock 采纳）；bootstrap 从简介立主角保留面板流
-      if (onAskAssistant && (key === "draftAll" || key === "check")) {
+      if (onAskAssistant && (key === "draftAll" || key === "check" || key === "bootstrap")) {
         onAskAssistant(
-          key === "draftAll"
-            ? "按现有角色和主线，出一个新角色草案。"
-            : "给角色做一次一致性体检——对照设定和已写内容点名对不上。",
+          key === "bootstrap"
+            ? "从简介立主角：读当前已保存的简介、题材和世界，出一份主角草案。"
+            : key === "draftAll"
+              ? "按现有角色和主线，出一个新角色草案。"
+              : "给角色做一次一致性体检——对照设定和已写内容点名对不上。",
         );
         return;
       }
@@ -1148,7 +1150,15 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
                     className="btn btn-primary"
                     data-testid="char-bootstrap"
                     disabled={aiBusy}
-                    onClick={() => void runBootstrap()}
+                    onClick={() => {
+                      if (onAskAssistant) {
+                        onAskAssistant(
+                          "从简介立主角：读当前已保存的简介、题材和世界，出一份主角草案。",
+                        );
+                      } else {
+                        void runBootstrap();
+                      }
+                    }}
                   >
                     {aiBusy ? "AI 正在拟…" : "从简介立主角"}
                   </button>
