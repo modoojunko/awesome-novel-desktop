@@ -295,35 +295,16 @@ describe("SettingsChangelogPane 截至本章投影", () => {
           },
         };
       }
-      if (p.endsWith("/characters")) {
+      if (p.includes("/dossier/preview")) {
         return {
-          data: {
-            items: [
-              { id: "ch1", name: "林晚" },
-              { id: "ch2", name: "苏晚芜" },
-            ],
-          },
-        };
-      }
-      if (p.endsWith("/characters/graph")) {
-        return {
-          data: {
-            edges: [
+          domains: {
+            relations: [
               {
-                owner_id: "ch1",
-                other_id: "ch2",
+                owner: "林晚",
+                other: "苏晚芜",
                 rel_type: "同盟",
-                stance: "信任",
-                note: "交换过线索",
-                origin_chapter_id: "c1",
-              },
-              {
-                owner_id: "ch1",
-                other_id: "ch2",
-                rel_type: "敌对",
-                stance: "",
-                note: "未来关系不该出现",
-                origin_chapter_id: "c2",
+                change_note: "交换过线索",
+                ref: "vol-1-ch-1",
               },
             ],
           },
@@ -353,7 +334,7 @@ describe("SettingsChangelogPane 截至本章投影", () => {
     expect(screen.getByText("船帮")).toBeTruthy();
     expect(screen.queryByText("后事")).toBeNull();
     expect(screen.getByText("开书")).toBeTruthy();
-    expect(screen.getByText(/同盟 · 信任（交换过线索）/)).toBeTruthy();
-    expect(screen.queryByText(/未来关系不该出现/)).toBeNull();
+    expect(screen.getByText(/同盟（交换过线索）/)).toBeTruthy();
+    expect(screen.getByText(/林晚 ↔ 苏晚芜/)).toBeTruthy();
   });
 });
