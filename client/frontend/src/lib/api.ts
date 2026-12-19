@@ -303,10 +303,6 @@ export const api = {
   /** Write the story-arc card (whole-card overwrite; empty & 待定 are legal). */
   updateStoryArc: (novelId: string, arc: unknown): Promise<any> =>
     request(`/novels/${novelId}/story/arc`, { method: 'PUT', body: JSON.stringify(arc) }),
-  /** 主线 AI 四能力（storyline-settings-v2，member-gated；403 raises member-block）：
-   *  draft 起草主线 / calibrate 结局校准 / check 主线体检 / tone 行内基调建议 */
-  runArcAi: (novelId: string, action: "draft" | "calibrate" | "check" | "tone", body: { input?: string }): Promise<{ value: any }> =>
-    request(`/novels/${novelId}/settings/ai/arc/${action}`, { method: 'POST', body: JSON.stringify(body) }),
 };
 
 // ---------------------------------------------------------------------------

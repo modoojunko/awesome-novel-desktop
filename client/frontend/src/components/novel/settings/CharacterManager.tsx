@@ -8,9 +8,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import { flashField, streamText } from "@/lib/assistantFill";
 import {
   charactersApi,
-  BootstrapDraft,
   CharacterCard,
-  DraftAllResult,
 } from "@/lib/charactersApi";
 import {
   COG_FIELD_HINTS,
@@ -29,7 +27,6 @@ import { Ico } from "@/components/icons";
 import ImageThumb from "@/components/image/ImageThumb";
 import ImageWorkshopModal from "@/components/image/ImageWorkshopModal";
 import BatchAvatarModal from "@/components/image/BatchAvatarModal";
-import AiCardModal from "./AiCardModal";
 import BatchAddModal from "./BatchAddModal";
 import ImportFromLibraryModal from "@/components/library/ImportFromLibraryModal";
 import PrototypePickModal from "./PrototypePickModal";
@@ -118,20 +115,7 @@ export function gateHintOf(list: CharacterCard[], noProtagonist: boolean): CharG
 
 type SaveState = "saved" | "saving" | "dirty" | "failed";
 
-interface CheckResult {
-  items: { name: string; status: "ok" | "warn" | "conflict" | "miss"; note: string; goto?: string }[];
-  degraded: boolean;
-  degraded_reasons: string[];
-  verdict: string;
-}
-
 const GROUPS = ROLES;
-
-/** 出稿到采纳之间作者可能已手写——逐格以当前卡内容复查，只写空格（纯函数） */
-function cellStillEmpty(cardLike: CharacterCard, path: string): boolean {
-  const [bucket, key] = path.split(".") as ["dossier" | "cog", string];
-  return !String(cardLike[bucket]?.[key] ?? "").trim();
-}
 
 const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function CharacterManager(
   props,
@@ -164,30 +148,6 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
   const [cogOpen, setCogOpen] = useState<Record<string, boolean>>({});
   const [relForm, setRelForm] = useState(false);
   const [relDraft, setRelDraft] = useState({ other: "", rel_type: "\u540c\u76df", stance: "", note: "" });
-  /** 「从简介立主角」出稿（character-bootstrap-from-intro）：出稿过目，采纳才写入 */
-  const [bootstrapSink, setBootstrapSink] = useState<BootstrapDraft | null>(null);
-  /** 编辑流（c-char-prompt-view）：本次起草的提示词（服务端渲染稿，弹窗里可改后再生成） */
-  const [bootstrapPrompt, setBootstrapPrompt] = useState("");
-  /** 「起草角色」出稿（c-chars-draft-all）：有卡补空格 / 无卡新建；输入只读已确认设定＋名册＋本卡 */
-  const [draftSink, setDraftSink] = useState<DraftAllResult | null>(null);
-  const [draftPrompt, setDraftPrompt] = useState("");
-  const [draftSources, setDraftSources] = useState<string[]>([]);
-  /** 无卡新建时的角色（配角/反派）；有卡时恒取卡的角色 */
-  const [draftRole, setDraftRole] = useState<"配角" | "反派">("配角");
-  /** 迟到守卫：无卡新建没有卡 id 可比，用递增 token 丢弃过期响应 */
-  const draftTokenRef = useRef(0);
-  const [check, setCheck] = useState<CheckResult | null>(null);
-  // AI 出卡确认弹窗（c-settings-ai-confirm-modal）：出稿/体检统一进弹窗，内嵌预览块退役
-  const [cardAction, setCardAction] = useState<"bootstrap" | "draftAll" | "check" | null>(null);
-  const aiBusyRef = useRef(false); // ref 同步判定：同一 tick 连点不穿透
-  /** 采纳在途互斥：双击「采纳」不得重复建卡/重复写格（bootstrap/draftAll 共用） */
-  const adoptBusyRef = useRef(false);
-  /** 弹窗关闭序号：在途请求返回时若作者已关窗，只缓存结果、不再把弹窗顶回来 */
-  const modalCloseSeqRef = useRef(0);
-  const [versions, setVersions] = useState<Partial<Record<"bootstrap" | "draftAll" | "check", number>>>({});
-  const [cardOpen, setCardOpen] = useState(false);
-  const [cardCached, setCardCached] = useState(false);
-  const [aiBusy, setAiBusy] = useState(false);
   const [toast, setToast] = useState("");
   /** 删除/合并后的撤销句柄（后端 ops token），随下一次操作或刷新消失 */
   const [undoOp, setUndoOp] = useState<{ opId: string } | null>(null);
@@ -231,16 +191,6 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
     setSaveState("saved");
     clearDirty();
     onDirtyChange?.(false);
-    setCheck(null);
-    // 出稿槽随卡清：不清会把 A 卡的稿借给 B 卡当缓存（评审 P2）
-    setBootstrapSink(null);
-    setBootstrapPrompt(""); // 编辑流提示词随卡清：不把 A 卡的渲染稿借给 B 卡
-    setDraftSink(null);
-    setDraftPrompt("");
-    setDraftSources([]);
-    draftTokenRef.current += 1; // 换卡作废在途的起草响应
-    setCardOpen(false); // 换卡＝弹窗随结果一起清（D9 缓存面板级寿命）
-    setVersions({}); // 版数随卡复位：新卡首稿是「第 1 版」，不带上一张卡的计数
   }, [projectId, clearDirty, onDirtyChange]);
 
   // 右栏 AI 作用域随卡走：加载与每次字段编辑都重报（起草角色行门控吃 role/缺口，
@@ -439,87 +389,18 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
       return queueRef.current.length === 0 && saveState !== "failed";
     },
     applyCharacterDraft,
-    clearAi: () => {
-      setCheck(null);
-      setBootstrapSink(null);
-      setBootstrapPrompt("");
-      setDraftSink(null);
-      setDraftPrompt("");
-      setDraftSources([]);
-      draftTokenRef.current += 1;
-      modalCloseSeqRef.current += 1; // 清 AI＝作废在途响应，别把弹窗顶回来
-      setCardAction(null);
-      setCardOpen(false);
-      setVersions({});
-    },
+    clearAi: () => undefined,
     runAi: async (key: string) => {
-      // 收编前置（c-agent-panel-consolidate）：draftAll/check 走对话（产物卡回对话，
-      // 角色卡「确认 · 建卡」写回走 dock 采纳）；bootstrap 从简介立主角保留面板流
-      if (onAskAssistant && (key === "draftAll" || key === "check" || key === "bootstrap")) {
-        onAskAssistant(
-          key === "bootstrap"
-            ? "从简介立主角：读当前已保存的简介、题材和世界，出一份主角草案。"
-            : key === "draftAll"
-              ? "按现有角色和主线，出一个新角色草案。"
-              : "给角色做一次一致性体检——对照设定和已写内容点名对不上。",
-        );
-        return;
-      }
-      if (aiBusyRef.current) return;
-      if (key === "bootstrap") {
-        // 从简介立主角：允许无卡（空态）触发；主角待立时带当前卡 id（出稿只补空格）。
-        if (bootstrapSink) {
-          setCardCached(true); // 重开＝展示缓存，不重复生成（D9）
-          setCardAction("bootstrap");
-          setCardOpen(true);
-          return;
-        }
-        await runBootstrap();
-        return;
-      }
-      if (key === "draftAll") {
-        // 起草角色：有卡补空格 / 无卡新建（c-chars-draft-all）
-        if (draftSink) {
-          setCardCached(true);
-          setCardAction("draftAll");
-          setCardOpen(true);
-          return;
-        }
-        await runDraftAll();
-        return;
-      }
-      if (key !== "check") return;
-      if (check) {
-        setCardCached(true);
-        setCardAction("check");
-        setCardOpen(true);
-        return;
-      }
-      if (!card) return;
-      aiBusyRef.current = true;
-      setAiBusy(true);
-      setCardAction("check"); // 首跑先开弹窗给 loading 占位
-      setCardOpen(true);
-      const closeSeq = modalCloseSeqRef.current;
-      const cardId = card.id;
-      try {
-        const res = await charactersApi.aiCheck(projectId, cardId);
-        if (selectedIdRef.current === cardId) {
-          setCheck(res);
-          setCardCached(false);
-          setCardAction("check");
-          if (modalCloseSeqRef.current === closeSeq) setCardOpen(true);
-          setVersions((prev) => ({ ...prev, check: (prev.check ?? 0) + 1 }));
-        }
-      } catch (e) {
-        // 走到请求＝该能力无缓存：失败关门走 toast（对齐 world fail-close），
-        // 防空卡弹窗滞留（角色无 cardError 机制，弹窗内无错误体可显示）
-        setCardOpen(false);
-        showToast((e as Error).message || "AI \u751f\u6210\u5931\u8d25\uff0c\u53ef\u91cd\u8bd5");
-      } finally {
-        aiBusyRef.current = false;
-        setAiBusy(false);
-      }
+      // 旧弹窗/直调已退役：所有角色 AI 能力统一让助手办，产物在对话卡采纳。
+      const command =
+        key === "bootstrap"
+          ? "从简介立主角：读当前已保存的简介、题材和世界，出一份主角草案。"
+          : key === "draftAll"
+            ? "按现有角色和主线，出一个新角色草案。"
+            : key === "check"
+              ? "给角色做一次一致性体检——对照设定和已写内容点名对不上。"
+              : "";
+      if (command) onAskAssistant?.(command);
     },
   }));
 
@@ -533,7 +414,6 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
       setOpsPanel("");
       setRelForm(false);
       setCogOpen({});
-      setBootstrapSink(null);
       await loadCard(id);
     },
     [flushQueue, loadCard],
@@ -665,270 +545,6 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
     showToast("已撤销本次导入");
   }, [batchCreatedIds, projectId, reloadList, loadCard, showToast, onCtxChange]);
 
-  /** 采纳「从简介立主角」草稿：空态=建主角卡+逐格补写；主角待立=只补空格（含名字/别名/人设） */
-  const adoptBootstrap = useCallback(async () => {
-    if (!bootstrapSink) return;
-    if (adoptBusyRef.current) return; // 双击采纳：第二次直接丢弃（防空态重复建卡）
-    adoptBusyRef.current = true;
-    const draft = bootstrapSink;
-    try {
-      if (timerRef.current) window.clearTimeout(timerRef.current);
-      await flushQueue();
-      if (card) {
-        const steps: { path: string; value: unknown }[] = [];
-        if (!displayName(card.name) && draft.name) steps.push({ path: "name", value: draft.name });
-        if (!card.aliases.length && draft.aliases.length)
-          steps.push({ path: "aliases", value: draft.aliases });
-        if (!card.persona.trim() && draft.persona) steps.push({ path: "persona", value: draft.persona });
-        steps.push(...draft.cells.filter((c) => cellStillEmpty(card, c.path)));
-        for (const s of steps) {
-          await charactersApi.patch(projectId, card.id, s.path, s.value, revRef.current);
-          revRef.current += 1;
-        }
-        setBootstrapSink(null);
-        setCardOpen(false);
-        await loadCard(card.id);
-        await reloadList();
-      } else {
-        const created = await charactersApi.create(projectId, draft.name, { role: "主角" });
-        selectedIdRef.current = created.id;
-        setSelectedId(created.id);
-        setOpsPanel("");
-        setRelForm(false);
-        await loadCard(created.id);
-        const steps: { path: string; value: unknown }[] = [];
-        if (draft.aliases.length) steps.push({ path: "aliases", value: draft.aliases });
-        if (draft.persona) steps.push({ path: "persona", value: draft.persona });
-        steps.push(...draft.cells.filter((c) => cellStillEmpty(created, c.path)));
-        for (const s of steps) {
-          await charactersApi.patch(projectId, created.id, s.path, s.value, revRef.current);
-          revRef.current += 1;
-        }
-        setBootstrapSink(null);
-        setCardOpen(false);
-        await loadCard(created.id);
-        await reloadList();
-        // 空态立主角：明确落到卡上（用户现场「看不到写进哪」——不说清楚就像没生效）
-        showToast("主角已写入卡上，可继续补配角或点「确认完成」");
-        return;
-      }
-      showToast("\u5df2\u91c7\u7eb3\uff0c\u53ef\u7ee7\u7eed\u6539");
-    } catch (e) {
-      const err = e as Error & { status?: number; rev?: number };
-      if (err.status === 409 && err.rev !== undefined) {
-        // rev 冲突：同步到服务端 rev 并重取卡；草稿保留，可直接重试
-        revRef.current = err.rev;
-        if (card) await loadCard(card.id);
-      }
-      showToast((e as Error).message || "\u91c7\u7eb3\u5931\u8d25");
-    } finally {
-      adoptBusyRef.current = false;
-    }
-  }, [bootstrapSink, card, projectId, flushQueue, loadCard, reloadList, showToast]);
-
-  /** 空态引导卡入口与右栏行共用：门控（不 ready → onBlocked）后进编辑流第一步；
-      c-char-prompt-view：先取服务端渲染稿（不调 AI），弹窗给提示词可改，点「生成」才真跑 */
-  const runBootstrap = useCallback(async () => {
-    if (aiBusyRef.current) return; // ref 同步判定（与 runAi 同锁）
-    if (aiState && aiState !== "ready") {
-      onBlocked?.(aiState);
-      return;
-    }
-    aiBusyRef.current = true;
-    setAiBusy(true);
-    // 迟到守卫（与 runAi 的 selectedIdRef 判据同款）：预览途中切卡后返回的稿
-    // 不得在别的卡上下文开弹窗——label 取当前卡名、内容却是出稿卡素材，采纳即串卡
-    const targetId = card?.id || "";
-    const closeSeq = modalCloseSeqRef.current;
-    try {
-      const res = await charactersApi.bootstrapPreview(projectId, card?.id || undefined);
-      if (selectedIdRef.current !== targetId) return; // 已切卡：弃稿
-      setCheck(null);
-      setBootstrapSink(null); // 编辑流第一步永远回到提示词段，旧稿不留
-      setBootstrapPrompt(res.prompt);
-      setCardCached(false);
-      setCardAction("bootstrap");
-      if (modalCloseSeqRef.current === closeSeq) setCardOpen(true);
-    } catch (e) {
-      showToast((e as Error).message || "AI \u751f\u6210\u5931\u8d25\uff0c\u53ef\u91cd\u8bd5");
-    } finally {
-      aiBusyRef.current = false;
-      setAiBusy(false);
-    }
-  }, [aiBusy, aiState, onBlocked, card, projectId, showToast]);
-
-  /** 编辑流第二步（c-char-prompt-view）：以（可编辑后的）提示词真跑出稿；
-      「换一个」同款重跑——提示词保留在编辑态，改完再点生成即按新要求出稿 */
-  const generateBootstrap = useCallback(async () => {
-    if (aiBusyRef.current) return;
-    if (!bootstrapPrompt.trim()) return; // 空提示词不出手（生成钮已置灰，双保险）
-    aiBusyRef.current = true;
-    setAiBusy(true);
-    const targetId = card?.id || "";
-    const closeSeq = modalCloseSeqRef.current;
-    try {
-      const res = await charactersApi.bootstrapDraft(
-        projectId, card?.id || undefined, bootstrapPrompt,
-      );
-      if (selectedIdRef.current !== targetId) return; // 已切卡：弃稿
-      setCheck(null);
-      setBootstrapSink(res);
-      setCardCached(false);
-      setCardAction("bootstrap");
-      if (modalCloseSeqRef.current === closeSeq) setCardOpen(true);
-      setVersions((prev) => ({ ...prev, bootstrap: (prev.bootstrap ?? 0) + 1 }));
-    } catch (e) {
-      // 失败留在提示词段：稿子可改可重试，不空白弹窗滞留
-      showToast((e as Error).message || "AI \u751f\u6210\u5931\u8d25\uff0c\u53ef\u91cd\u8bd5");
-    } finally {
-      aiBusyRef.current = false;
-      setAiBusy(false);
-    }
-  }, [bootstrapPrompt, card, projectId, showToast]);
-
-  /** 起草角色第一步（c-chars-draft-all）：有卡补空格 / 无卡按角色新建；只出提示词不调 AI。 */
-  const runDraftAll = useCallback(async (role?: "配角" | "反派") => {
-    if (aiBusyRef.current) return;
-    if (aiState && aiState !== "ready") {
-      onBlocked?.(aiState);
-      return;
-    }
-    const nextRole = card ? undefined : (role ?? draftRole);
-    const token = ++draftTokenRef.current;
-    const targetId = card?.id || "";
-    const closeSeq = modalCloseSeqRef.current;
-    aiBusyRef.current = true;
-    setAiBusy(true);
-    try {
-      const res = await charactersApi.draftAllPreview(
-        projectId, card ? { characterId: card.id } : { role: nextRole },
-      );
-      if (token !== draftTokenRef.current || selectedIdRef.current !== targetId) return;
-      setCheck(null);
-      setDraftSink(null);
-      setDraftPrompt(res.prompt);
-      setDraftSources(res.sources);
-      if (!card && nextRole) setDraftRole(nextRole);
-      setCardCached(false);
-      setCardAction("draftAll");
-      if (modalCloseSeqRef.current === closeSeq) setCardOpen(true);
-    } catch (e) {
-      showToast((e as Error).message || "AI \u751f\u6210\u5931\u8d25\uff0c\u53ef\u91cd\u8bd5");
-    } finally {
-      aiBusyRef.current = false;
-      setAiBusy(false);
-    }
-  }, [aiState, onBlocked, card, projectId, showToast, draftRole]);
-
-  /** 起草角色第二步：以（可编辑后的）提示词真跑出稿；「换一个」同款重跑。 */
-  const generateDraftAll = useCallback(async () => {
-    if (aiBusyRef.current) return;
-    if (!draftPrompt.trim()) return;
-    const token = ++draftTokenRef.current;
-    const targetId = card?.id || "";
-    const closeSeq = modalCloseSeqRef.current;
-    aiBusyRef.current = true;
-    setAiBusy(true);
-    try {
-      const res = await charactersApi.draftAll(
-        projectId,
-        card
-          ? { characterId: card.id, promptOverride: draftPrompt }
-          : { role: draftRole, promptOverride: draftPrompt },
-      );
-      if (token !== draftTokenRef.current || selectedIdRef.current !== targetId) return;
-      setCheck(null);
-      setDraftSink(res);
-      setDraftSources(res.sources);
-      setCardCached(false);
-      setCardAction("draftAll");
-      if (modalCloseSeqRef.current === closeSeq) setCardOpen(true);
-      setVersions((prev) => ({ ...prev, draftAll: (prev.draftAll ?? 0) + 1 }));
-    } catch (e) {
-      showToast((e as Error).message || "AI \u751f\u6210\u5931\u8d25\uff0c\u53ef\u91cd\u8bd5");
-    } finally {
-      aiBusyRef.current = false;
-      setAiBusy(false);
-    }
-  }, [draftPrompt, card, projectId, showToast, draftRole]);
-
-  /** 采纳起草角色草稿：有卡只补空格；无卡 create(role)＋逐格补写（既有写路径）。 */
-  const adoptDraftAll = useCallback(async () => {
-    if (!draftSink) return;
-    if (adoptBusyRef.current) return; // 双击采纳：第二次直接丢弃（防重复建卡/重复写格）
-    adoptBusyRef.current = true;
-    const draft = draftSink;
-    try {
-      if (timerRef.current) window.clearTimeout(timerRef.current);
-      await flushQueue();
-      if (card) {
-        const steps: { path: string; value: unknown }[] = [];
-        if (!displayName(card.name) && draft.name) steps.push({ path: "name", value: draft.name });
-        if (!card.aliases.length && draft.aliases.length)
-          steps.push({ path: "aliases", value: draft.aliases });
-        if (!card.persona.trim() && draft.persona) steps.push({ path: "persona", value: draft.persona });
-        steps.push(...draft.cells.filter((c) => cellStillEmpty(card, c.path)));
-        // 逐格以服务端返回 rev 记账（本地 +1 会与真实版本脱钩）；单格 409 重同步后跳过续走
-        const skippedPaths: string[] = [];
-        for (const s of steps) {
-          try {
-            const { rev } = await charactersApi.patch(
-              projectId, card.id, s.path, s.value, revRef.current,
-            );
-            revRef.current = rev;
-          } catch (e) {
-            const err = e as Error & { status?: number; rev?: number };
-            if (err.status === 409 && err.rev !== undefined) {
-              revRef.current = err.rev;
-              skippedPaths.push(s.path);
-              continue;
-            }
-            throw e;
-          }
-        }
-        setDraftSink(null);
-        setCardOpen(false);
-        await loadCard(card.id);
-        await reloadList();
-        showToast(
-          skippedPaths.length
-            ? `已采纳；${skippedPaths.length} 格冲突跳过（请手动核对）`
-            : "已采纳，可继续改",
-        );
-      } else {
-        const role = draft.role || draftRole;
-        const created = await charactersApi.create(projectId, draft.name, { role });
-        selectedIdRef.current = created.id;
-        setSelectedId(created.id);
-        setOpsPanel("");
-        setRelForm(false);
-        await loadCard(created.id);
-        const steps: { path: string; value: unknown }[] = [];
-        if (draft.aliases.length) steps.push({ path: "aliases", value: draft.aliases });
-        if (draft.persona) steps.push({ path: "persona", value: draft.persona });
-        steps.push(...draft.cells.filter((c) => cellStillEmpty(created, c.path)));
-        for (const s of steps) {
-          await charactersApi.patch(projectId, created.id, s.path, s.value, revRef.current);
-          revRef.current += 1;
-        }
-        setDraftSink(null);
-        setCardOpen(false);
-        await loadCard(created.id);
-        await reloadList();
-        showToast(`${role}已起草并建卡，可继续改`);
-      }
-    } catch (e) {
-      const err = e as Error & { status?: number; rev?: number };
-      if (err.status === 409 && err.rev !== undefined) {
-        revRef.current = err.rev;
-        if (card) await loadCard(card.id);
-      }
-      showToast((e as Error).message || "采纳失败，请重试");
-    } finally {
-      adoptBusyRef.current = false;
-    }
-  }, [draftSink, card, projectId, flushQueue, loadCard, reloadList, showToast, draftRole]);
-
   const doDelete = useCallback(async () => {
     if (!card) return;
     try {
@@ -1007,26 +623,6 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
       id: c.id, name: displayName(c.name) || "未命名", hasAvatar: !!c.avatar,
     })),
     [list],
-  );
-
-  /** 出稿逐格行（弹窗卡体内渲染；内嵌预览块词汇已退役） */
-  const draftRows = (data: { cells: { path: string; value: string }[]; skipped?: { key: string; why: string }[] }) => (
-    <>
-      {data.cells.map((cell) => (
-        <div key={cell.path} style={{ display: "flex", gap: 8, margin: "5px 0", alignItems: "baseline" }}>
-          {/* 中文标签（与角色卡同源）：内部路径 dossier.gender / cog.w1 不给作者看 */}
-          <span style={{ flex: "none", width: 128, fontSize: 12, color: "var(--muted)" }}>
-            {characterFieldLabel(cell.path)}
-          </span>
-          <span style={{ minWidth: 0, fontSize: 12.5 }}>{cell.value}</span>
-        </div>
-      ))}
-      {data.skipped?.map((s, i) => (
-        <div key={`${s.key}-${i}`} className="opt">
-          跳过 {characterFieldLabel(s.key)}：{s.why}
-        </div>
-      ))}
-    </>
   );
 
   return (
@@ -1149,18 +745,13 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
                     type="button"
                     className="btn btn-primary"
                     data-testid="char-bootstrap"
-                    disabled={aiBusy}
                     onClick={() => {
-                      if (onAskAssistant) {
-                        onAskAssistant(
-                          "从简介立主角：读当前已保存的简介、题材和世界，出一份主角草案。",
-                        );
-                      } else {
-                        void runBootstrap();
-                      }
+                      onAskAssistant?.(
+                        "从简介立主角：读当前已保存的简介、题材和世界，出一份主角草案。",
+                      );
                     }}
                   >
-                    {aiBusy ? "AI 正在拟…" : "从简介立主角"}
+                    从简介立主角
                   </button>
                 )}
                 <button type="button" className="btn btn-secondary" onClick={() => void addCharacter()}>
@@ -1578,236 +1169,6 @@ const CharacterManager = forwardRef<CharacterSaveHandle, Props>(function Charact
         open={prototypeOpen}
         onClose={() => setPrototypeOpen(false)}
         onPick={(e) => void addFromPrototype(e)}
-      />
-
-      {/* AI 出卡确认弹窗：出稿（bootstrap/persona/dossier/cog）＋体检统一进卡，
-          关闭即弃；缓存重开免请求（D9）；「去改」＝关卡＋展开对应认知层 */}
-      <AiCardModal
-        open={cardOpen && cardAction !== null}
-        card={
-          cardAction === "bootstrap" && !bootstrapSink
-            ? {
-                /* 编辑流第一步（c-char-prompt-view）：先给渲染稿提示词，可改，点「生成」才真跑 */
-                label: "AI 起草 · 从简介立主角（提示词可改）",
-                kind: "struct",
-                adoptText: "生成",
-                canAdopt: !!bootstrapPrompt.trim(),
-                node: (
-                  <>
-                    <p style={{ margin: "0 0 6px", fontSize: 11.5, color: "var(--muted)" }}>
-                      这是本次起草用的提示词——想加要求（比如命名口味、出身限制）直接写进去，点「生成」出稿。
-                    </p>
-                    <textarea
-                      className="ac-prompt-edit"
-                      aria-label="本次提示词（可编辑）"
-                      data-testid="char-ai-prompt-edit"
-                      value={bootstrapPrompt}
-                      disabled={aiBusy}
-                      onChange={(e) => setBootstrapPrompt(e.target.value)}
-                    />
-                  </>
-                ),
-                adopt: () => void generateBootstrap(),
-              }
-            : cardAction === "bootstrap" && bootstrapSink
-            ? {
-                label: "AI 拟稿 · 从简介立主角（采纳才写入）",
-                kind: "struct",
-                adoptText: "采纳 · 写入",
-                cached: cardCached,
-                prompt: bootstrapSink.prompt,
-                node: (
-                  <>
-                    {bootstrapSink.name && (
-                      <p style={{ margin: "5px 0" }}><b>名称</b>：{bootstrapSink.name}</p>
-                    )}
-                    {bootstrapSink.aliases.length > 0 && (
-                      <p style={{ margin: "5px 0" }}><b>别名</b>：{bootstrapSink.aliases.join(" · ")}</p>
-                    )}
-                    {bootstrapSink.persona && (
-                      <p style={{ margin: "5px 0" }}><b>一句话人设</b>：{bootstrapSink.persona}</p>
-                    )}
-                    {draftRows(bootstrapSink)}
-                    <p style={{ margin: "8px 0 0", fontSize: 11.5, color: "var(--muted)" }}>
-                      只补空格——你写过的字一个不动；点右下角「采纳 · 写入」才会落到主角卡上。
-                    </p>
-                  </>
-                ),
-                adopt: () => void adoptBootstrap(),
-              }
-            : cardAction === "draftAll" && !draftSink
-            ? {
-                /* 起草角色第一步：先看本次输入与提示词，可改；无卡时可切配角/反派 */
-                label: card
-                  ? `AI 起草 · 补齐「${displayName(card.name) || "未命名"}」剩下的空格（提示词可改）`
-                  : "AI 起草 · 新建一张角色卡（提示词可改）",
-                kind: "struct",
-                adoptText: "生成",
-                canAdopt: !!draftPrompt.trim(),
-                node: (
-                  <>
-                    {draftSources.length > 0 && (
-                      <p
-                        style={{ margin: "0 0 8px", fontSize: 11.5, color: "var(--muted)" }}
-                        data-testid="char-draft-sources"
-                      >
-                        本次输入：{draftSources.join("、")}（只读已确认项）
-                      </p>
-                    )}
-                    {!card && (
-                      <div style={{ display: "flex", gap: 8, alignItems: "center", margin: "0 0 10px" }}>
-                        <span style={{ fontSize: 12, color: "var(--muted)" }}>角色</span>
-                        {(["配角", "反派"] as const).map((r) => (
-                          <button
-                            key={r}
-                            type="button"
-                            className={`chip${draftRole === r ? " on" : ""}`}
-                            data-testid={`char-draft-role-${r === "配角" ? "support" : "villain"}`}
-                            disabled={aiBusy}
-                            onClick={() => void runDraftAll(r)}
-                          >
-                            {r}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <p style={{ margin: "0 0 6px", fontSize: 11.5, color: "var(--muted)" }}>
-                      这是本次起草用的提示词——想加要求（比如这个角色该干什么、和谁有旧账）直接写进去，点「生成」出稿。
-                    </p>
-                    <textarea
-                      className="ac-prompt-edit"
-                      aria-label="本次提示词（可编辑）"
-                      data-testid="char-ai-prompt-edit"
-                      value={draftPrompt}
-                      disabled={aiBusy}
-                      onChange={(e) => setDraftPrompt(e.target.value)}
-                    />
-                  </>
-                ),
-                adopt: () => void generateDraftAll(),
-              }
-            : cardAction === "draftAll" && draftSink
-            ? {
-                label: card
-                  ? "AI 拟稿 · 起草角色（采纳才写入）"
-                  : "AI 拟稿 · 起草角色（采纳才建卡）",
-                kind: "struct",
-                adoptText: card ? "采纳 · 写入" : "采纳 · 建卡",
-                cached: cardCached,
-                prompt: draftSink.prompt,
-                node: (
-                  <>
-                    {draftSources.length > 0 && (
-                      <p
-                        style={{ margin: "0 0 8px", fontSize: 11.5, color: "var(--muted)" }}
-                        data-testid="char-draft-sources"
-                      >
-                        本次输入：{draftSources.join("、")}（只读已确认项）
-                      </p>
-                    )}
-                    {draftSink.name && (
-                      <p style={{ margin: "5px 0" }}><b>名称</b>：{draftSink.name}</p>
-                    )}
-                    {draftSink.aliases.length > 0 && (
-                      <p style={{ margin: "5px 0" }}><b>别名</b>：{draftSink.aliases.join(" · ")}</p>
-                    )}
-                    {draftSink.persona && (
-                      <p style={{ margin: "5px 0" }}><b>一句话人设</b>：{draftSink.persona}</p>
-                    )}
-                    {draftRows(draftSink)}
-                    <p style={{ margin: "8px 0 0", fontSize: 11.5, color: "var(--muted)" }}>
-                      {card
-                        ? "只补空格——你写过的字一个不动；点右下角「采纳 · 写入」才会落到这张卡上。"
-                        : `点右下角「采纳 · 建卡」才会新建一张${draftSink.role || draftRole}卡并落字。`}
-                    </p>
-                  </>
-                ),
-                adopt: () => void adoptDraftAll(),
-              }
-              : cardAction === "check" && check
-                ? {
-                    label: `AI 体检 · ${check.verdict || "角色 × 整体设定"}`,
-                    kind: "report",
-                    cached: cardCached,
-                    node: (
-                      <>
-                        {check.items.map((item) => (
-                          <div key={item.name} className="chk-row">
-                            <span className="chk-name">{item.name}</span>
-                            <span className={`chk-res ${item.status}`}>
-                              {item.status === "ok" ? "达标" : item.status === "warn" ? "风险" : item.status === "conflict" ? "矛盾" : "缺输入"}
-                            </span>
-                            <span className="chk-note">{item.note}</span>
-                            {item.goto?.startsWith("layer:") && (
-                              <button
-                                type="button"
-                                className="chk-go"
-                                onClick={() => {
-                                  setCardOpen(false); // 关卡再展开对应层（跳转优先于报告常驻）
-                                  setCogOpen((m) => ({ ...m, [item.goto!.split(":")[1]]: true }));
-                                }}
-                              >
-                                去改
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </>
-                    ),
-                  }
-                : null
-        }
-        running={aiBusy}
-        runningText={
-          cardAction === "bootstrap"
-            ? (bootstrapSink ? "正在生成新一版…" : "AI 正在按提示词起草…")
-            : cardAction === "draftAll"
-              ? (draftSink ? "正在生成新一版…" : "AI 正在按提示词起草…")
-              : undefined
-        }
-        version={
-          cardAction
-            ? (cardAction === "bootstrap" && !bootstrapSink) ||
-              (cardAction === "draftAll" && !draftSink)
-              ? undefined // 提示词编辑段＝还没出稿，不带「第 N 版」
-              : versions[cardAction]
-            : undefined
-        }
-        onRegenerate={
-          cardAction === "bootstrap" && bootstrapSink
-            ? () => void generateBootstrap()
-            : cardAction === "draftAll" && draftSink
-              ? () => void generateDraftAll()
-              : cardAction === "check"
-                ? () => {
-                    // 体检「重新检查」：报告卡在会话内可刷新（D2 报告卡骨架）
-                    if (!card) return;
-                    aiBusyRef.current = true;
-                    setAiBusy(true);
-                    void (async () => {
-                      try {
-                        const res = await charactersApi.aiCheck(projectId, card.id);
-                        if (selectedIdRef.current === card.id) {
-                          setCheck(res);
-                          setCardCached(false);
-                          setVersions((prev) => ({ ...prev, check: (prev.check ?? 0) + 1 }));
-                        }
-                      } catch (e) {
-                        showToast((e as Error).message || "AI \u751f\u6210\u5931\u8d25\uff0c\u53ef\u91cd\u8bd5");
-                      } finally {
-                        aiBusyRef.current = false;
-                        setAiBusy(false);
-                      }
-                    })();
-                  }
-                : undefined
-        }
-        onClose={() => {
-          // 记一次关窗：在途请求返回时据此只缓存结果，不把弹窗顶回来
-          modalCloseSeqRef.current += 1;
-          setCardOpen(false);
-        }}
-        data-testid="char-ai-card"
       />
 
       {avatarTarget && (

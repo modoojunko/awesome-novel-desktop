@@ -1,6 +1,6 @@
 import { getToken } from "./auth";
 import { getApiBaseUrl } from "./env";
-import { handleAuthExpiry, request } from "./api";
+import { handleAuthExpiry } from "./api";
 import type { ModelSelection } from "../types/api-config";
 
 const API_BASE = `${getApiBaseUrl()}/api`;
@@ -224,93 +224,17 @@ function doStreamFetch(
 // Non-streaming AI helpers
 // ---------------------------------------------------------------------------
 
-async function doJsonPost(
-  url: string,
-  body: Record<string, unknown>,
-): Promise<any> {
-  // c-fetch-unify：非流式 AI 请求改走中心栈 request()——401 统一踢出、503 全局
-  // 提示、member_required 广播不再各自实现（本函数保留仅为调用方少改）
-  const path = url.startsWith(API_BASE) ? url.slice(API_BASE.length) : url;
-  try {
-    return await request(path, { method: "POST", body: JSON.stringify(body) });
-  } catch (e) {
-    const err = e as { status?: number; message?: string };
-    // 网关层 5xx 且后端无可读 detail（request 回落「请求失败（HTTP xxx）」）时才换
-    // infra 文案；应用层 AI 失败带 JSON detail 的保留原文（introAi 502 契约）
-    const generic = !err.message || err.message.startsWith("请求失败（HTTP");
-    if ((err.status === 502 || err.status === 504) && generic) {
-      throw new Error("服务暂时不可用（可能正在重启），请稍后重试");
-    }
-    throw e;
-  }
-}
-/** 题材五行字段（01 口味胶囊不走 AI；promise_note 随 core_promise 出参）。 */
 export type GenreAiField =
   | "core_promise"
   | "forbidden_list"
   | "cost_ratio"
-  | "battlefield"; // track（剧情轨道）已随 2026-09-10 退役：与主线规划重复
-
-/** 按字段强类型出参（与后端归一化后契约一致）。 */
-export interface GenreAiResult {
-  /** core_promise → {value, note}；forbidden_list → [{tagId|text}]；
-   *  cost_ratio → 1-10 数字；battlefield → string[]；track → 文本。 */
-  value:
-    | { value: string; note: string }
-    | Array<{ tagId?: string; text?: string }>
-    | number
-    | string[]
-    | string;
-}
-
-/**
- * 题材字段 AI：POST /novels/{id}/settings/ai/genre/{field}
- * - 走既有 `{stype}/{field}` 通道（后端仅 genre 特判 field 级 prompt）
- * - 输入＝书名 + 简介 + 已填题材（后端自读），context 可传本格当前值
- */
-export async function genreAi(
-  field: GenreAiField,
-  payload: { title: string; context?: Record<string, unknown>; multiPoint?: boolean },
-  projectId: string,
-): Promise<GenreAiResult> {
-  return doJsonPost(
-    `${API_BASE}/novels/${projectId}/settings/ai/genre/${field}`,
-    {
-      title: payload.title,
-      context: payload.context ?? {},
-      // 02 的「多给几个看点」：后端据此把 {multi_point} 填 true，返回数组
-      multi_point: payload.multiPoint ? "true" : "false",
-    },
-  );
-}
+  | "battlefield";
 
 // ---------------------------------------------------------------------------
 // 简介 AI 四能力（体检/补缺失/润色沿 genre-signup-redesign；起草 c-intro-ai-draft）
 // ---------------------------------------------------------------------------
 
 export type IntroAiAction = "introspect" | "fill" | "polish" | "draft";
-
-/** 简介 AI 返回（体检为 six_segments/taboo/verdict；补缺失 missing/act；润色 original/polished/act；起草 original/draft/act）。 */
-export interface IntroAiResult {
-  six_segments?: Array<{ name: string; status: "ok" | "missing"; excerpt?: string; note?: string }>;
-  taboo?: { hits: Array<{ rule: string; excerpts: string[] }> };
-  verdict?: "strong" | "ok" | "weak";
-  /** 标题对照（D21）：书名与简介是否互相印证；缺字段＝模型没给，前端不渲染该行。 */
-  title_check?: {
-    fit: "ok" | "mismatch" | "generic";
-    note: string;
-    suggestions: string[];
-  };
-  missing?: Array<{ name: string; candidate: string }>;
-  original?: string;
-  polished?: string;
-  /** 起草稿（c-intro-ai-draft）：凭题材＋书名从零起的第一版，采纳才写入。 */
-  draft?: string;
-  /** 起草三候选（c-intro-draft-interview）：label＝≤10 字故事核标签，挑一条填入。 */
-  candidates?: Array<{ label: string; synopsis: string }>;
-  act?: "insert" | "replace";
-  [k: string]: unknown;
-}
 
 /** AI 前置失败的可分派原因（与后端 ai_state / detail.reason 同枚举）。 */
 export type AiBlockReason = "member_required" | "no_key" | "missing_model" | "invalid";
@@ -324,129 +248,14 @@ export function aiBlockReason(e: unknown): AiBlockReason | null {
   return null;
 }
 
-/**
- * 简介 AI：POST /novels/{id}/settings/ai/intro/{action}
- * - 入参 content ＝ 当前编辑框的 synopsis 草稿（不读存储旧文）、title ＝ 书名
- * - 例外：draft（起草）从零起稿，content 传空串合法
- * - 失败抛错，调用方按 aiBlockReason(e) 分派文案与跳转
- */
-export interface DraftAnswers {
-  /** 主角是谁、什么处境（三问可全部跳过）。 */
-  protagonist?: string;
-  /** 想要的味道 / 困境。 */
-  taste?: string;
-  /** 必须保留 / 必须避开。 */
-  musts?: string;
-}
-
-export async function introAi(
-  action: IntroAiAction,
-  payload: { title: string; content: string; missingSegments?: string[]; answers?: DraftAnswers },
-  projectId: string,
-): Promise<IntroAiResult> {
-  const body: Record<string, unknown> = { title: payload.title, content: payload.content };
-  if (action === "fill" && payload.missingSegments?.length) {
-    body.missing_segments = payload.missingSegments;
-  }
-  if (action === "draft" && payload.answers) {
-    body.answers = payload.answers;
-  }
-  return doJsonPost(`${API_BASE}/novels/${projectId}/settings/ai/intro/${action}`, body);
-}
-
-/** 面板 AI 简介采纳回执（服务端唯一写入口；同值重放 changed=false 且不推进版本）。 */
-export interface IntroAdoptResult {
-  ok: boolean;
-  /** 服务端规范化后的权威值（去首尾空白）。 */
-  value: string;
-  before: string;
-  version: number;
-  changed: boolean;
-}
-
-/**
- * 简介 AI 采纳：POST /novels/{id}/settings/ai/intro/adopt
- * - 服务端写 story.synopsis 并推进字段版本；前端只用返回的 value 呈现，不再保存。
- * - 失败（空值/超长/越权/网络）reject，调用方不得改动当前表单内容。
- */
-export async function adoptIntroSynopsis(
-  projectId: string,
-  value: string,
-  requestId?: string,
-): Promise<IntroAdoptResult> {
-  const body: Record<string, unknown> = { value };
-  if (requestId) body.request_id = requestId;
-  return doJsonPost(`${API_BASE}/novels/${projectId}/settings/ai/intro/adopt`, body);
-}
-
-
 // ---------------------------------------------------------------------------
-// 世界设定 v2（world-setting-v2）
+// 世界设定 v2（world-setting-v2）：只保留页面展示/校验用类型；AI 能力已统一到助手工具。
 // ---------------------------------------------------------------------------
 
 export type WorldAiField = string;
-
-export interface WorldCheckItem {
-  name: string;
-  status: "ok" | "warn" | "miss";
-  note: string;
-}
-
-export interface WorldCheckResult {
-  items: WorldCheckItem[];
-  degraded: boolean;
-  /** D7 降级原因（简介未填/题材未确认），degraded=false 时为空 */
-  degraded_reasons?: string[];
-  verdict: string;
-}
 
 export interface WorldFaction {
   name: string;
   note: string;
 }
 
-export interface WorldLoreSuggestion {
-  key: string;
-  value: string;
-  set: "history" | "extra" | "factions" | "constraints";
-}
-
-/** 起草落格形状：text=一段话（舞台/力量/代价）· kv=名目条目（铁律）· faction=势力行 */
-export type WorldDraftShape = "text" | "kv" | "faction";
-
-export type WorldDraftValue =
-  | string
-  | Array<{ key: string; value: string }>
-  | WorldFaction[];
-
-/** 通用按主题起草：topic 是任意世界要素名，后端动态构建 prompt。
- *  current=当前格作者底稿（页面文本，未保存的半稿也算）——AI 只在其上补全不推翻。 */
-export async function worldDraftTopic(
-  topic: string,
-  projectId: string,
-  shape: WorldDraftShape = "text",
-  current = "",
-): Promise<{ value: WorldDraftValue; topic: string }> {
-  return doJsonPost(
-    `${API_BASE}/novels/${projectId}/settings/ai/world/draft`,
-    { topic, shape, current },
-  );
-}
-
-/** 一致性体检：简介 × 题材 × 世界三方对照（缺失输入走降级，不 400） */
-export async function worldConsistencyCheck(
-  projectId: string,
-): Promise<WorldCheckResult> {
-  return doJsonPost(`${API_BASE}/novels/${projectId}/settings/ai/world/check`, {});
-}
-
-/** lore-apply：确认后的世界要素条目写入（origin 幂等） */
-export async function worldLoreApply(
-  projectId: string,
-  entries: Array<{ key: string; value: string; origin?: string; set: string }>,
-): Promise<unknown> {
-  return doJsonPost(
-    `${API_BASE}/novels/${projectId}/settings/world/lore-apply`,
-    { entries },
-  );
-}
