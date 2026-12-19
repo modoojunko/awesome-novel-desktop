@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  createPendingPresentationQueue,
   createPresentationRegistry,
   presentationDomainForArtifact,
   presentationEffectForAdoptedArtifact,
@@ -161,5 +162,60 @@ describe("语义目标 presentation 层", () => {
       role: "第三人称",
       rules: ["少形容"],
     });
+  });
+
+  it("隐藏页表现进入待播队列，页面可见后只补播一次且不重复", async () => {
+    let visible = false;
+    const play = vi.fn(async () => visible);
+    const queue = createPendingPresentationQueue(play, () => visible);
+    const effect = {
+      target: "story.arc",
+      value: { fullstory: "新主线" },
+      label: "主线草稿",
+      domain: "settings" as const,
+    };
+    expect(await queue.play(effect)).toBe(false);
+    expect(queue.pendingCount()).toBe(1);
+    await queue.replay(); // 仍隐藏：保留，不伪造
+    expect(play).toHaveBeenCalledTimes(1);
+    visible = true;
+    await queue.replay();
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(await queue.play(effect)).toBe(true);
+    expect(play).toHaveBeenCalledTimes(3);
+    expect(queue.pendingCount()).toBe(0);
+    await queue.replay();
+    expect(play).toHaveBeenCalledTimes(3);
+  });
+
+  it("目标可见但页面表现失败不缓存在队列里，也不重试冒充成功", async () => {
+    const play = vi.fn(async () => false);
+    const queue = createPendingPresentationQueue(play, () => true);
+    const effect = {
+      target: "world.stage",
+      value: "x",
+      domain: "settings" as const,
+    };
+    expect(await queue.play(effect)).toBe(false);
+    expect(queue.pendingCount()).toBe(0);
+    await queue.replay();
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("同目标重复失败只保留一条待播，避免返回时重复播放", async () => {
+    let visible = false;
+    const play = vi.fn(async () => false);
+    const queue = createPendingPresentationQueue(play, () => visible);
+    const effect = {
+      target: "style",
+      value: { role: "第一人称" },
+      domain: "settings" as const,
+    };
+    await queue.play(effect);
+    await queue.play(effect);
+    expect(queue.pendingCount()).toBe(1);
+    visible = true;
+    await queue.replay();
+    expect(play).toHaveBeenCalledTimes(3); // 两次初始失败 + 返回补播尝试一次
   });
 });

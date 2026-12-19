@@ -24,6 +24,7 @@ import {
   type AssistantPageEffect,
 } from "@/lib/assistantSync/assistantPageBridge";
 import {
+  createPendingPresentationQueue,
   createPresentationRegistry,
   type PresentationEffect,
 } from "@/lib/assistantSync/presentation";
@@ -525,7 +526,6 @@ export default function NovelWorkspace() {
     ],
   );
   // 采纳成功时目标页可能不在前台：不伪造成功也不丢；等该目标注册回来补播一次。
-  const pendingPresentationRef = useRef<PresentationEffect[]>([]);
   const isPresentationTargetVisible = useCallback(
     (target: string) => {
       const registry = visibleRegistryRef.current;
@@ -563,50 +563,28 @@ export default function NovelWorkspace() {
     },
     [projectId],
   );
-  const playPresentation = useCallback(
-    async (effect: PresentationEffect) => {
-      const played = await presentationRegistry.play(effect);
-      if (!played && !isPresentationTargetVisible(effect.target)) {
-        const pending = pendingPresentationRef.current;
-        if (!pending.some((item) => item.target === effect.target)) {
-          pending.push(effect);
-        }
-      }
-      return played;
-    },
+  const pendingPresentationQueue = useMemo(
+    () =>
+      createPendingPresentationQueue(
+        (effect) => presentationRegistry.play(effect),
+        isPresentationTargetVisible,
+      ),
     [presentationRegistry, isPresentationTargetVisible],
+  );
+  const playPresentation = useCallback(
+    (effect: PresentationEffect) => pendingPresentationQueue.play(effect),
+    [pendingPresentationQueue],
   );
   useEffect(() => {
     const registry = visibleRegistryRef.current;
     if (!registry.onChange) return;
-    let disposed = false;
-    let replaying = false;
-    const replay = async () => {
-      if (disposed || replaying || pendingPresentationRef.current.length === 0) return;
-      replaying = true;
-      try {
-        const rest: PresentationEffect[] = [];
-        for (const effect of pendingPresentationRef.current) {
-          if (!isPresentationTargetVisible(effect.target)) {
-            rest.push(effect);
-            continue;
-          }
-          const played = await presentationRegistry.play(effect).catch(() => false);
-          if (!played) rest.push(effect);
-        }
-        pendingPresentationRef.current = rest;
-      } finally {
-        replaying = false;
-      }
-    };
     const off = registry.onChange(() => {
-      void replay();
+      void pendingPresentationQueue.replay();
     });
     return () => {
-      disposed = true;
       off();
     };
-  }, [isPresentationTargetVisible, presentationRegistry]);
+  }, [pendingPresentationQueue]);
 
   const doProseStart = useCallback(() => {
     const pending = pendingStartRef.current;

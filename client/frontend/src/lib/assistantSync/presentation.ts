@@ -55,6 +55,57 @@ export interface PresentationRegistry {
   play(effect: PresentationEffect): Promise<boolean>;
 }
 
+/** 采纳成功但目标页暂时不可见时的待播队列；目标注册回来补播一次。 */
+export interface PendingPresentationQueue {
+  play(effect: PresentationEffect): Promise<boolean>;
+  replay(): Promise<void>;
+  pendingCount(): number;
+  clear(): void;
+}
+
+export function createPendingPresentationQueue(
+  play: (effect: PresentationEffect) => Promise<boolean>,
+  isVisible: (target: string) => boolean,
+): PendingPresentationQueue {
+  let pending: PresentationEffect[] = [];
+  let replaying = false;
+  return {
+    async play(effect) {
+      const played = await play(effect);
+      if (!played && !isVisible(effect.target)) {
+        if (!pending.some((item) => item.target === effect.target)) {
+          pending.push(effect);
+        }
+      }
+      return played;
+    },
+    async replay() {
+      if (replaying || pending.length === 0) return;
+      replaying = true;
+      try {
+        const rest: PresentationEffect[] = [];
+        for (const effect of pending) {
+          if (!isVisible(effect.target)) {
+            rest.push(effect);
+            continue;
+          }
+          const played = await play(effect).catch(() => false);
+          if (!played) rest.push(effect);
+        }
+        pending = rest;
+      } finally {
+        replaying = false;
+      }
+    },
+    pendingCount() {
+      return pending.length;
+    },
+    clear() {
+      pending = [];
+    },
+  };
+}
+
 const WORLD_TOPIC_TO_KEY: Record<string, string> = {
   世界舞台: "stage",
   力量体系: "power",

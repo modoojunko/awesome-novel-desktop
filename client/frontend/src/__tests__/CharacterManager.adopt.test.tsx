@@ -5,6 +5,10 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import CharacterManager, {
   type CharacterSaveHandle,
 } from "@/components/novel/settings/CharacterManager";
+import {
+  createVisibleFieldRegistry,
+  visibleTarget,
+} from "@/lib/visibleFieldRegistry";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -113,5 +117,23 @@ describe("角色面板统一协议", () => {
         expect.objectContaining({ role: "配角" }),
       ),
     );
+  });
+
+  it("chars.draft 可见写回：选中角色卡并把服务端人设填入页面", async () => {
+    const registry = createVisibleFieldRegistry();
+    render(<CharacterManager projectId="p1" visibleRegistry={registry} />);
+    await screen.findByText(/一句话人设/);
+    const target = visibleTarget("p1", "settings", "chars", "draft");
+    await waitFor(() => expect(registry.has(target)).toBe(true));
+    let receipt: string | null = null;
+    await act(async () => {
+      receipt = await registry.apply(target, {
+        name: "邵青梧",
+        personality: "被采纳的新人设",
+      });
+    });
+    expect(receipt).toContain("已建卡「邵青梧」");
+    const ta = document.querySelector('[data-ai-field="persona"]') as HTMLTextAreaElement | null;
+    await waitFor(() => expect(ta?.value).toBe("被采纳的新人设"));
   });
 });
