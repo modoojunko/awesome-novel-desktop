@@ -101,6 +101,30 @@
 - 命名/发散候选等没有可写目标的产物：只读结果（`read_only`），不伪造采纳按钮；若后续加分叉采纳目标，必须走同一 `adopt_artifact` + effect 协议；
 - `artifact.target_key`（`genre.*` / `story.*` / `world.*` / `style` / `character:*` 等）与 `presentation` domain 统一；Dock 标题使用人话，禁止将内部 `stype`（如 `style`/`story`）直接显示为标题。
 
+## Page Presentation After Adoption（填入/选择动画）
+
+采纳命令成功（服务端写 + effect 落库）后，页面表现层 SHALL 依据服务端返回的语义目标/权威值与 effect after 值播放可见反馈，且**每个域都至少有一个填入或选择动画**：
+
+| 域 | 语义 target / 入口 | 采纳成功后的页面动画 |
+|---|---|---|
+| 简介 | `story.synopsis`（`choice_adopt` 选中候选） | 选中的简介文本填入文本框并播放填入高亮/逐段显现；不是只更新 Dock |
+| 题材目录 | `genre.catalog` | 大类/子类字段填入，并在题材面板对应选择控件上播放选中态高亮 |
+| 题材四问 | `genre.core_promise` / `genre.forbidden_list` / `genre.cost_ratio` / `genre.battlefield` | 核心看点标签/主句填入高亮；红线/战场条目按服务端归一结果填入或追加并高亮选中行；吃苦指数填入数值/滑杆并闪烁目标控件 |
+| 世界观 | `world.<topic>` | 文本格（世界舞台/力量体系/代价）填入高亮；条目格（历史/势力/铁律/细节）按合并后的权威值追加/更新条目行并高亮新增/选中行；`no_power` 若可采纳则切换开关并反馈 |
+| 角色 | `character:draft` / bootstrap `character:<id>` / 补格 | 采纳建卡后把新卡/受影响卡在左侧角色列表选中，右侧详情填入名字、别名、人设与 cells，并高亮变化字段/卡行 |
+| 主线 | `story.arc`（draft 全景/结局；calibrate 三问；tone 基调） | 全景与结局三问（画面/主角终态/读后感觉）按动作合并后填入并高亮；校准不洗掉未涉及的全景，tone 仅填基调 |
+| 文风 | `style` | 三区（叙事身份/硬约束/描写手法）填入高亮；禁用词、句式规则、示范段追加到原列表并高亮新增项；保留既有条目不覆盖 |
+
+落地约束：
+
+- **只能采纳成功后播放**：`adopt_artifact` 命令成功且 artifact 状态转为 adopted 后才触发 presentation；授权拒绝、版本/值冲突、网络失败、stale artifact、先不采纳都不播放填入/选择动画，也不得把页面改成假成功值。
+- **服务端权威值**：动画使用服务端返回/effect after 的权威值（同写链校验结果），不得用 Dock 的原始 payload 重新推算值导致页面与库不一致；presentation 映射由 `target_key` 决定，不在各页面组件里按 payload 形状分类。
+- **采纳即呈现**：当前目标面板/字段在视图中时立即播放（渲染帧内目标可见即可）；页面组件通过既有 `visibleRegistry`/`useAssistantFieldFill` 记录本地 dirty 快照，采纳呈现不能静默覆盖作者未保存的手工修改，仍给“载入我的未保存草稿 / 撤销助手这次更新”出口。
+- **隐藏面板不丢失**：采纳发生在目标面板未挂载/不可见时，不伪造动画；保留采纳回执/权威结果，重新进入目标面板后页面显示服务端权威值，并基于最近一次未消费的采纳结果补播一次填入/选择动画（可重复进入不重复播放，除非再次采纳）。
+- **可观察验收钩子**：presentation 播放应能从 DOM/测试桩观察到目标字段值变化与选中/高亮状态（例如既有 `assistant-fill`/选中类、动画事件或 `presentation.play` 桩调用）；每个域至少覆盖一个正向采纳用例、一个失败/冲突不播放用例、一个先不采纳/刷新恢复保持状态用例。
+
+对应实现边界：`presentation.ts` 增加/补齐这些语义目标的 presenter 与 value 归一；`NovelWorkspace` 注册的 stream ports 覆盖 `settings:*`、`world.*`、`story.*`、`genre.*`、`style`、`character:*`；`Aui2Dock` 只传语义目标与权威值，不内嵌逐页动画分支；页面表单只消费呈现，不自行写库。
+
 ## Page & Legacy Migration
 
 ### 角色页 bootstrap

@@ -4,7 +4,7 @@
 
 ## 0. 前置与原型核对
 
-- [ ] 0.1 原型先行核对：检查 `docs/design-c/prototypes/character-settings.html`、`book.html`、`style-settings.html`、`settings-done-entry.html` 中「从简介立主角」及六页 AI 入口/弹窗；如路由迁移不改变视觉，只登记沿用既有 Dock/工具卡的说明；如需要可见标题/控件调整，先更新对应原型并登记 `ADJUSTMENTS.md`，再改实现。
+- [ ] 0.1 原型先行核对：检查 `docs/design-c/prototypes/character-settings.html`、`book.html`、`style-settings.html`、`settings-done-entry.html` 中「从简介立主角」、六页 AI 入口/弹窗及**采纳后填入/选择的可见反映**；逐域登记采用既有填入/选中高亮动画或先更新原型/`ADJUSTMENTS.md`，再改实现；不得自造页面私有动画。
 - [ ] 0.2 记录本 change 与 `c-agent-shared-draft-flow`/PR #1214 的关系：引用既有共享内核，不重开卷/章范围；确认当前分支与基线测试通过。
 
 ## 1. DraftSpec / DraftAdapter 全覆盖（设定域）
@@ -27,6 +27,16 @@
 - [ ] 3.3 设定产物 classifier / adopt service 全覆盖测试：简介 `choice_adopt`、题材目录/四问、世界、主线、文风、角色草案/bootstrap 均进入 `adopt_artifact`（或确认动作桥接）并产生 effect；同一 artifact 重复采纳/冲突/stale 不重复写、不覆盖新改动。
 - [ ] 3.4 只读/发散产物边界：命名、人物发散、世界观体检等无写回目标的结果保持 `read_only` Dock，不伪造采纳按钮；若某域新增可采纳目标，必须走同一 artifact+effect 链并补测试。
 - [ ] 3.5 共享 Dock / presentation 语义：为新增设定 artifact payload 与 target 补齐 classifier、`artifact.target_key`、presentation 语义目标与可见填入；Dock 标题使用人话（不得显示 `style`/`story` 等内部键）；补 `Aui2DockSyncV2`/presentation 回归（展示时隐藏内联重复卡、采纳/先不采纳/刷新/stale 行为一致）。
+- [ ] 3.6 **全设定域采纳后填入/选择动画补齐**（服务端权威值 + `target_key` → presentation registry，逐域验收）：
+  - [ ] 3.6a 简介：选中候选的正文填进简介文本框并播放填入高亮；多候选仅采纳选中的那条。
+  - [ ] 3.6b 题材目录：大类/子类字段填入并呈现选择控件高亮；未涉及的字段不动。
+  - [ ] 3.6c 题材四问：爽点标签/主句填入并高亮；红线/战场按归一值追加或选中并高亮行；吃苦指数数值/滑杆和目标格响应。
+  - [ ] 3.6d 世界观：文本格填入高亮；历史/势力/铁律/细节条目格按合并结果追加/更新行并高亮新增/选中行；现实向开关如可采纳则同步开关反馈。
+  - [ ] 3.6e 角色：采纳草案/bootstrap 建卡或补格成功后，在角色列表选中新卡/受影响卡，右侧名字、别名、人设和 cells 填入/高亮。
+  - [ ] 3.6f 主线：draft 填全景+结局三问并高亮；calibrate 只填入被校准三问且保留全景；tone 只填基调；均按权威合并结果呈现。
+  - [ ] 3.6g 文风：三区填入高亮；禁用词/句式规则/示范段以追加方式进入列表并高亮新增项，保留作者原条目。
+  - [ ] 3.6h 防抖与失败边界：失败/拒绝/冲突/stale/先不采纳不播放、不污染页面；目标面板不可见时不伪造，保留服务端权威值和采纳 pending presentation，重新进入时补播一次且不重复。
+  - [ ] 3.6i 补 presentation/visibleRegistry/`Aui2Dock` 自动化测试（每域成功动画、失败不播放、隐藏后返回补播、页面 dirty 快照保护与撤销出口）。
 
 ## 4. 页面入口迁移与旧协议退役
 
@@ -46,6 +56,6 @@
 
 - [ ] 5.1 后端回归：至少 `test_agent_draft_flow.py`、`test_tool_contracts.py`、`test_tool_protocol.py`、`test_agent_adopt_artifact.py`、`test_agent_page_ops.py`、`test_page_scopes.py`、`test_draft_style_tool.py`、`test_draft_character.py`、`test_characters_api.py`、`test_agent_write_effects*`；新增 style/character effect、DraftAdapter 全表、进度与淘汰端点测试通过。
 - [ ] 5.2 前端与设计门禁：`tsc --noEmit`、`vitest` 覆盖 `chatRegistry`、`Aui2DockSyncV2`、`presentation`、`rewriteFlow`、设定六页组件与旧 helper 移除后的类型/行为；无旧 API 请求与旧弹窗渲染；按 `openspec/config.yaml` 执行 `npm run design:lint`、`npm run design:check`（不触共享段则注明单端判定依据），在完成记录中写明实际输出。
-- [ ] 5.3 真实 dev app 验收：六页（题材/简介/世界/角色/主线/文风）逐页检查 chips、每个 AI 入口进入统一工具卡/Dock，无旧 `AiCardModal` 残留；角色「从简介立主角」走对话和采纳 Dock；验证风格/角色/既有 setting 采纳的可见写回、刷新、撤销、版本冲突；无工具卡/思考卡重复、空回复、参数错误或资源错误；保留证据截图与 run id。
+- [ ] 5.3 真实 dev app 验收：六页（题材/简介/世界/角色/主线/文风）逐页检查 chips、每个 AI 入口进入统一工具卡/Dock，无旧 `AiCardModal` 残留；角色「从简介立主角」走对话和采纳 Dock；**逐域确认采纳成功后页面有填入/选择动画（选中的候选/条目/角色卡可见高亮，文本/列表值实际更新，失败/冲突/先不采纳不播放，目标页不可见返回后补播）**；验证风格/角色/既有 setting 采纳的可见写回、刷新、撤销、版本冲突；无工具卡/思考卡重复、空回复、参数错误或资源错误；保留证据截图、动画见证与 run id。
 - [ ] 5.4 重新构建前端 + PyInstaller + dmg/sign/替换安装 dev app（打包前检查无活跃 run）；核对 `release.json` 指向本次提交并启动；提交并 push 到 `c-agent-harness-v2`（PR #1214），不 merge PR。
 - [ ] 5.5 更新文档与本 change 勾选：按实际完成项勾选；未完成项保留；与 `c-agent-shared-draft-flow` 共享内核任务关系在 PR 描述中说明；不改卷/章待办状态。

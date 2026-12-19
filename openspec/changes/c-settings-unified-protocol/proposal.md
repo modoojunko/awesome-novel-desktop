@@ -10,6 +10,7 @@
 - **阶段进度有缺口**：简介 `check`、角色发散 `diverge_character_group` 等设定路径未接 `report_tool_progress`，运行中只能显示通用状态。
 - **旧设定 AI REST / 前端 fallback 仍保留**：`/settings/ai/*` 路由、简介/主线/世界/题材面板的旧 `runRequest`/`AiCardModal`/`adoptIntroSynopsis` 路径仍在；其中部分靠 `onAskAssistant` 分流休眠，但代码与端点未下线，不能判定完成收编。
 - **产物契约仍有例外**：命名/发散类候选没有统一采纳目标，部分产物只能返回只读结果，与「发散产物采纳路径与生成类一致」的规范目标仍有差距。
+- **采纳后的页面反馈未逐域闭合**：本 change 明确要求题材、题材四问、简介、世界、角色、主线、文风的**所有可采纳产物**在作家采纳成功后，页面必须有对应字段/条目的填入或选择动画；不能只在 Dock 显示成功、或静默把值写进表单。当前 presentation 层只提供通用骨架，需逐域补目标与验收，不能漏掉角色选卡、条目行选中、题材子类选择和文风条目追加等「选择」型反馈。
 
 本轮只聚焦**设定六页**（题材、简介、世界、角色、主线、文风）。卷纲/章纲的迁移待办已记录在 `openspec/changes/c-agent-shared-draft-flow/tasks.md` 第 7 节；伏笔页签已迁出设定页，不纳入本 change 的页面收编验收。
 
@@ -36,7 +37,8 @@
 
 5. **统一产物 Dock 与表现层**
    - 简介/题材/世界/主线/文风/角色的可采纳草案统一由输入区上方 `ArtifactAdoptDock` 接管并隐藏内联重复卡；先不采纳、采纳后历史、刷新恢复、stale 状态保持一致。
-   - 采纳后页面可见填入走语义 presentation registry，不按 payload 形状在页面组件中分叉。
+   - **六域全部补齐采纳后的填入/选择动画**：简介选中文本填入文本框、题材目录命中大类/子类并切换选中态、题材四问逐格填入/勾选/滑杆值响应、世界文本填入与条目行选中/追加、角色选卡并填入卡面、主线全景/结局三问填入、文风三区与禁用词/句式/示范段追加，均由语义 presentation registry 驱动，不按 payload 形状在页面组件中分叉。
+   - 动画只在真实 `adopt_artifact`/确认动作成功后、依据服务端权威值播放；失败、拒绝、stale 或冲突不得抢先播放或保留半截填入。目标面板当时不可见时不得伪造动画，保留采纳回执，并在重新进入目标面板时按服务端权威值显示且可补播一次该呈现。
 
 6. **旧协议退出与完整验收**
    - 移除设定六页对旧 AI REST、`lib/ai.ts` 旧封装、`AiCardModal` 旧流程的引用；保留下来的兼容端点不得被当前页面调用，且必须同核/同 effect。
@@ -59,9 +61,9 @@
   - 题材、简介、世界、角色、主线、文风六个设定面板。
   - 共享 `QuestionComposer`（问题 Dock）、`ArtifactAdoptDock`（采纳 Dock）与运行中工具卡；
   - 移除/退役角色页「从简介立主角」旧 `AiCardModal`，简介/主线/世界/题材旧 `AiCardModal` 与页面 `runRequest` 路径。
-- **对象状态**：沿用既有 `draft/adopted/stale`、`pending/answered/skipped/cancelled`、`running/done/failed`、`write effect/undone` 语义；不新增状态色、语气档或新胶囊形态，不新增独立视觉族。
+- **对象状态**：沿用既有 `draft/adopted/stale`、`pending/answered/skipped/cancelled`、`running/done/failed`、`write effect/undone` 语义及既有填入/选中高亮视觉；不新增状态色、语气档或新胶囊形态，不新增独立视觉族。
 - **共享段**：不触碰 `base.css` 令牌及基础组件类；不新增通用 UI 组件。沿用现有 Dock、工具卡和页面表单可见填入动画。若实现中出现任何新视觉控件或布局偏差，先补原型并登记 `ADJUSTMENTS.md`；否则仅核对原型中的按钮/弹窗文案与交互说明，并在变更中登记「实现侧自查」。
-- **原型先行**：实现前核对 `docs/design-c/prototypes/character-settings.html`、`book.html`、`style-settings.html`、`settings-done-entry.html` 及 `ADJUSTMENTS.md`；如仅路由改走共享 Dock、不改变视觉和控件，登记「沿用既有 Dock/工具卡，无新视觉偏差」，不新增原型组件。
+- **原型先行**：实现前核对 `docs/design-c/prototypes/character-settings.html`、`book.html`、`style-settings.html`、`settings-done-entry.html` 及 `ADJUSTMENTS.md`；逐域登记「采纳后填入/选择」的可见动画落点与状态（包括角色选卡、世界条目行、题材选中态、文风列表项），若原型没有对应动效基线则先补原型/ADJUSTMENTS 或明确复用既有 `.assistant-fill`/选中高亮动画并登记依赖；实现侧不得自造逐页动画分支。
 
 ## Impact
 
