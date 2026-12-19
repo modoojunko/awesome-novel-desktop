@@ -1830,6 +1830,107 @@ describe("ConversationTimeline 稳定过程节点", () => {
   });
 });
 
+describe("transient thinking 与 durable 过程卡不重复", () => {
+  it("同一条最终消息已有 durable thinking 时不再叠加 live-thinking", () => {
+    const final = assistantMessage("m-final-thinking", 900, "完成。", "done");
+    final.run_id = "run-1";
+    final.attempt_id = "att-1";
+    final.payload = {
+      process: [
+        {
+          nodeId: "run-1:process:0",
+          orderKey: "000000",
+          kind: "thinking",
+          text: "同一份思考",
+        },
+      ],
+    };
+    let state = snapshotState();
+    state = {
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "s-current": {
+          ...state.sessions["s-current"]!,
+          messages: [...state.sessions["s-current"]!.messages, final],
+        },
+      },
+    };
+    const frame = {
+      ...transientFrame("assistant.thinking", 50, 0, "同一份思考"),
+      payload: {
+        text: "同一份思考",
+        nodeId: "run-1:process:0",
+        orderKey: "000000",
+      },
+    } as TransientFrame;
+    state = syncReducer(state, { type: "transient", frame }).state;
+    const view = buildChatSessionView(state, "s-current", { projectId: "n1" });
+    const message = view.messages.find((item) => item.id === "m-final-thinking")!;
+    const thinkingCards = (message.cards ?? []).filter(
+      (card) => card.code === "trace_thinking",
+    );
+    expect(thinkingCards).toHaveLength(1);
+  });
+
+  it("thinking 不挂到相同 attempt_id 的 tool_result，只挂回 assistant 消息", () => {
+    const call = assistantMessage("m-tool-call", 901, "", "done");
+    call.kind = "tool_call";
+    call.run_id = "run-1";
+    call.attempt_id = "att-1";
+    call.payload = {
+      tool_calls: [
+        {
+          id: "call-1",
+          function: { name: "read_page_fields", arguments: "{}" },
+        },
+      ],
+    };
+    const result: AgentMessage = {
+      ...assistantMessage("m-tool-result", 902, "读到了", "done"),
+      role: "tool",
+      kind: "tool_result",
+      run_id: "run-1",
+      attempt_id: "att-1",
+      tool_call_id: "call-1",
+      payload: { tool: "read_page_fields", ok: true, result: "读到了" },
+    };
+    let state = snapshotState();
+    state = {
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "s-current": {
+          ...state.sessions["s-current"]!,
+          messages: [
+            ...state.sessions["s-current"]!.messages,
+            call,
+            result,
+          ],
+        },
+      },
+    };
+    const frame = transientFrame(
+      "assistant.thinking",
+      51,
+      0,
+      "先读页面再回答",
+    );
+    state = syncReducer(state, { type: "transient", frame }).state;
+    const view = buildChatSessionView(state, "s-current", { projectId: "n1" });
+    const callMessage = view.messages.find((item) => item.id === "m-tool-call")!;
+    const resultMessage = view.messages.find(
+      (item) => item.id === "m-tool-result",
+    )!;
+    expect(
+      (callMessage.cards ?? []).some((card) => card.code === "trace_thinking"),
+    ).toBe(true);
+    expect(
+      (resultMessage.cards ?? []).some((card) => card.code === "trace_thinking"),
+    ).toBe(false);
+  });
+});
+
 describe("write effect 服务端 timeline_anchor", () => {
   it("显式 anchor.message_id 直接归位；不靠 adopt 前缀在消息里猜", () => {
     const response = clone(fixture.thread_snapshot);

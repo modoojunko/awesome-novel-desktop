@@ -205,6 +205,10 @@ def test_schema_driven_normalization_applies_to_every_tool_not_only_six_override
     kb = get_tool("kb_search_craft")
     assert normalize_args(kb, {"limit": "7"}) == {"limit": 7}
     assert normalize_args(kb, {"limit": "not-a-number"}) == {"limit": "not-a-number"}
+    read = get_tool("read_settings")
+    for alias in ("synopsis", "简介", "introduction"):
+        norm, errs = prepare_tool_args(read, {"area": alias})
+        assert errs == [] and norm["area"] == "intro"
 
 
 def test_model_visible_input_hint_is_safe_minimal_example_not_all_optional_fields():

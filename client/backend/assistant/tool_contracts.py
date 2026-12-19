@@ -210,6 +210,36 @@ def _normalize_settings_intro(args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _normalize_read_settings(args: dict[str, Any]) -> dict[str, Any]:
+    """read_settings.area 的栏目别名 → 五个正式枚举值。"""
+    out = dict(args)
+    raw = out.get("area")
+    if isinstance(raw, str):
+        key = raw.strip().lower()
+        aliases = {
+            "synopsis": "intro",
+            "story": "intro",
+            "introduction": "intro",
+            "intro_note": "intro",
+            "简介": "intro",
+            "主线前提": "premise",
+            "主线": "premise",
+            "premise_story": "premise",
+            "世界观": "world",
+            "worldbuilding": "world",
+            "world_view": "world",
+            "characters": "cast",
+            "character": "cast",
+            "角色": "cast",
+            "foreshadowing": "hooks",
+            "伏笔": "hooks",
+            "topic": "genre",
+            "题材": "genre",
+        }
+        out["area"] = aliases.get(key, raw)
+    return out
+
+
 def _normalize_volume_plan(args: dict[str, Any]) -> dict[str, Any]:
     out = dict(args)
     aliases = {
@@ -366,6 +396,7 @@ _ARG_NORMALIZERS = {
     "draft_worldbuilding": _normalize_world_draft,
     "draft_character": _normalize_draft_character,
     "settings_intro": _normalize_settings_intro,
+    "read_settings": _normalize_read_settings,
     "draft_volume_plan": _normalize_volume_plan,
     "draft_prose_plan": _normalize_prose_plan,
     "update_plan": _normalize_update_plan,

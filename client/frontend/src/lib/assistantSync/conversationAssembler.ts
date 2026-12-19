@@ -1328,7 +1328,12 @@ function buildViewWithCache(
   const unmatchedCandidates: TransientCandidate[] = [];
   const durableByAttempt = new Map<string, AgentMessage>();
   for (const m of session?.messages ?? []) {
-    if (m.attempt_id) durableByAttempt.set(m.attempt_id, m);
+    // attempt_id 同时写在 assistant tool_call 与 tool_result 上；暂态思考
+    // 只能挂回 assistant 消息，不能挂到 tool_result（否则每个工具结果后面
+    // 都会重复出现一次“思考过程”）。
+    if (m.attempt_id && m.role === "assistant") {
+      durableByAttempt.set(m.attempt_id, m);
+    }
   }
   for (const candidate of candidates.values()) {
     const match =
@@ -1427,7 +1432,8 @@ function buildViewWithCache(
         : []),
     ];
     const chatMessage = take(message.id, inputs, () => {
-      const cards: ChatCard[] = [...processCardsForMessage(message)];
+      const durableProcessCards = processCardsForMessage(message);
+      const cards: ChatCard[] = [...durableProcessCards];
       if (isToolLikeMessage(message)) cards.push(...toolMessageCards(message));
       for (const effect of writeEffects) {
         cards.push({
@@ -1436,7 +1442,12 @@ function buildViewWithCache(
           data: effectCardData(effect),
         });
       }
-      if (liveThinking) {
+      // durable 过程卡已包含 thinking 时不再叠加 live-thinking：同一条消息
+      // 同时命中 durable 与 transient 候选会把同一段思考显示两次。
+      const hasDurableThinking = durableProcessCards.some(
+        (card) => card.code === "trace_thinking",
+      );
+      if (liveThinking && !hasDurableThinking) {
         cards.push({
           code: "trace_thinking",
           id: "live-thinking",
