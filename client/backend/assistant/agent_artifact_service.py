@@ -351,7 +351,7 @@ async def current_target_version(
             ref = strip_suffix(key.split(":", 1)[1])
             row = await chapter_repo.get_by_ref(db, novel_id, ref)
             return int(row.version or 0) if row is not None else None
-        if key == "character:draft":
+        if key.startswith("character:"):
             return 0
         if key == "style":
             from models.project import Novel

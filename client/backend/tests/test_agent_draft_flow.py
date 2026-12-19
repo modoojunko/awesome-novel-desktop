@@ -132,6 +132,7 @@ def test_adapter_registry_is_explicit_and_rejects_duplicates():
         "settings.intro",
         "settings.genre",
         "settings.character",
+        "settings.character.bootstrap",
         "settings.world",
         "settings.arc",
         "settings.style",

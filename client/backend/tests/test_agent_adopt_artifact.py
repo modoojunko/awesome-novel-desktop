@@ -903,6 +903,48 @@ def test_adopt_character_draft_creates_character(tmp_path):
     _run(tmp_path, _adopt_character_scenario)
 
 
+async def _adopt_character_bootstrap_scenario(factory, tmp_path):
+    from models.character import Character
+
+    await _seed_book(factory, tmp_path)
+    run_id, session_id = await _seed_session_run(factory)
+    aid, result = await _make_and_adopt(
+        factory, run_id=run_id, session_id=session_id, card_id="character-bootstrap-1",
+        kind="text",
+        payload={
+            "character_bootstrap": {
+                "name": "许渡",
+                "aliases": ["小渡"],
+                "persona": "怕麻烦却先替人扛事的摆渡人",
+                "cells": [
+                    {"path": "dossier.background", "value": "旧码头的摆渡人"},
+                    {"path": "cog.s1", "value": "先看清水流再决定靠岸"},
+                ],
+                "skipped": [],
+            },
+            "character_draft": {
+                "name": "许渡",
+                "personality": "怕麻烦却先替人扛事的摆渡人",
+                "aliases": ["小渡"],
+            },
+        },
+        command_id="cmd-adopt-character-bootstrap",
+    )
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["effects"][0]["entity_type"] == "character"
+    assert result["effects"][0]["field_path"] == "__created__"
+    async with factory() as db:
+        row = (await db.scalars(select(Character).where(Character.name == "许渡"))).first()
+        assert row is not None and row.persona == "怕麻烦却先替人扛事的摆渡人"
+        assert "旧码头的摆渡人" in row.dossier
+        assert "先看清水流再决定靠岸" in row.cog
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+
+
+def test_adopt_character_bootstrap_writes_cells_with_effect(tmp_path):
+    _run(tmp_path, _adopt_character_bootstrap_scenario)
+
+
 async def _adopt_style_scenario(factory, tmp_path):
     root = await _seed_book(factory, tmp_path)
     await _seed_story_setting(factory, root, {"synopsis": "x"})
