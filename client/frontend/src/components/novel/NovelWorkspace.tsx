@@ -524,10 +524,89 @@ export default function NovelWorkspace() {
       streamVolumeFields,
     ],
   );
-  const playPresentation = useCallback(
-    (effect: PresentationEffect) => presentationRegistry.play(effect),
-    [presentationRegistry],
+  // 采纳成功时目标页可能不在前台：不伪造成功也不丢；等该目标注册回来补播一次。
+  const pendingPresentationRef = useRef<PresentationEffect[]>([]);
+  const isPresentationTargetVisible = useCallback(
+    (target: string) => {
+      const registry = visibleRegistryRef.current;
+      if (target === "style") {
+        return registry.has(visibleTarget(projectId, "settings", "style", "fields"));
+      }
+      if (target === "genre.catalog") {
+        return registry.has(visibleTarget(projectId, "settings", "genre", "theme"));
+      }
+      if (target.startsWith("character:")) {
+        return registry.has(visibleTarget(projectId, "settings", "chars", "draft"));
+      }
+      if (target.startsWith("chapter:")) {
+        return registry.has(
+          visibleTarget(projectId, "chapter", target.slice("chapter:".length), "fields"),
+        );
+      }
+      if (target.startsWith("volume:")) {
+        return registry.has(
+          visibleTarget(projectId, "volume", target.slice("volume:".length), "fields"),
+        );
+      }
+      const dot = target.indexOf(".");
+      if (dot > 0) {
+        return registry.has(
+          visibleTarget(
+            projectId,
+            "settings",
+            target.slice(0, dot),
+            target.slice(dot + 1),
+          ),
+        );
+      }
+      return false;
+    },
+    [projectId],
   );
+  const playPresentation = useCallback(
+    async (effect: PresentationEffect) => {
+      const played = await presentationRegistry.play(effect);
+      if (!played && !isPresentationTargetVisible(effect.target)) {
+        const pending = pendingPresentationRef.current;
+        if (!pending.some((item) => item.target === effect.target)) {
+          pending.push(effect);
+        }
+      }
+      return played;
+    },
+    [presentationRegistry, isPresentationTargetVisible],
+  );
+  useEffect(() => {
+    const registry = visibleRegistryRef.current;
+    if (!registry.onChange) return;
+    let disposed = false;
+    let replaying = false;
+    const replay = async () => {
+      if (disposed || replaying || pendingPresentationRef.current.length === 0) return;
+      replaying = true;
+      try {
+        const rest: PresentationEffect[] = [];
+        for (const effect of pendingPresentationRef.current) {
+          if (!isPresentationTargetVisible(effect.target)) {
+            rest.push(effect);
+            continue;
+          }
+          const played = await presentationRegistry.play(effect).catch(() => false);
+          if (!played) rest.push(effect);
+        }
+        pendingPresentationRef.current = rest;
+      } finally {
+        replaying = false;
+      }
+    };
+    const off = registry.onChange(() => {
+      void replay();
+    });
+    return () => {
+      disposed = true;
+      off();
+    };
+  }, [isPresentationTargetVisible, presentationRegistry]);
 
   const doProseStart = useCallback(() => {
     const pending = pendingStartRef.current;

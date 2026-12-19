@@ -23,15 +23,32 @@ export interface VisibleFieldRegistry {
   register(target: string, fn: VisibleApply): () => void;
   apply(target: string, value: unknown, meta?: { label?: string; action?: string; auto?: boolean }): Promise<string | null>;
   has(target: string): boolean;
-  clear(): void;}
+  clear(): void;
+  /** 页面注册/注销可见目标时通知宿主，供隐藏页采纳结果返回后补播。 */
+  onChange?(listener: () => void): () => void;
+}
 
 export function createVisibleFieldRegistry(): VisibleFieldRegistry {
   const map = new Map<string, VisibleApply>();
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // 一个订阅者失败不影响注册表与其它订阅者。
+      }
+    }
+  };
   return {
     register(target, fn) {
       map.set(target, fn);
+      notify();
       return () => {
-        if (map.get(target) === fn) map.delete(target);
+        if (map.get(target) === fn) {
+          map.delete(target);
+          notify();
+        }
       };
     },
     async apply(target, value, meta) {
@@ -44,6 +61,13 @@ export function createVisibleFieldRegistry(): VisibleFieldRegistry {
     },
     clear() {
       map.clear();
+      notify();
+    },
+    onChange(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }

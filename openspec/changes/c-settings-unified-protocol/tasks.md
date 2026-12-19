@@ -23,7 +23,7 @@
 ## 3. 统一采纳、写 effect 与撤销
 
 - [x] 3.1 **文风写 effect**：新增 style effect 适配器（或接入既有统一 effect 体系）覆盖 role/rules/craft/banned_words/tic_patterns/style_samples，版本来自 style 存储实体；`_adopt_style` 改为 effect-aware 写链，记录 before/after/版本/run/tool_call/回执，写失败回滚；撤销校验版本和当前值，冲突拒绝覆盖并给出可读错误。
-- [ ] 3.2 **角色写 effect**：为角色新建/字段补格实现 `WriteEffectAdapter`（新建角色记录可撤销新建标识及快照；更新角色记录逐字段 before/after 与版本），`_adopt_character`、`draft_character` 草案和 bootstrap 草案统一经 effect-aware 写链与回执；撤销建卡/恢复旧值与版本冲突测试；移除返回 `effects: []` 的裸写路径。
+- [x] 3.2 **角色写 effect**：为角色新建/字段补格实现 `WriteEffectAdapter`（新建角色记录可撤销新建标识及快照；更新角色记录逐字段 before/after 与版本），`_adopt_character`、`draft_character` 草案和 bootstrap 草案统一经 effect-aware 写链与回执；撤销建卡/恢复旧值与版本冲突测试；移除返回 `effects: []` 的裸写路径。
 - [ ] 3.3 设定产物 classifier / adopt service 全覆盖测试：简介 `choice_adopt`、题材目录/四问、世界、主线、文风、角色草案/bootstrap 均进入 `adopt_artifact`（或确认动作桥接）并产生 effect；同一 artifact 重复采纳/冲突/stale 不重复写、不覆盖新改动。
 - [ ] 3.4 只读/发散产物边界：命名、人物发散、世界观体检等无写回目标的结果保持 `read_only` Dock，不伪造采纳按钮；若某域新增可采纳目标，必须走同一 artifact+effect 链并补测试。
 - [ ] 3.5 共享 Dock / presentation 语义：为新增设定 artifact payload 与 target 补齐 classifier、`artifact.target_key`、presentation 语义目标与可见填入；Dock 标题使用人话（不得显示 `style`/`story` 等内部键）；补 `Aui2DockSyncV2`/presentation 回归（展示时隐藏内联重复卡、采纳/先不采纳/刷新/stale 行为一致）。
