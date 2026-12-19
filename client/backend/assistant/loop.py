@@ -1093,6 +1093,16 @@ class AgentLoop:
                 self.result.final_reply = action.reply
                 # degraded 遥测随动作透传（v2 纯文本兜底＝final 但协议未服从）
                 self.result.degraded = bool(action.degraded)
+                if not action.reply.strip():
+                    # 防御式守卫：parser 已把空 final 转 protocol_error；此处再
+                    # 拦一层，绝不让“空收口 + 上轮旁白”冒充 completed 回答。
+                    self.result.degraded = True
+                    yield {
+                        "type": "error",
+                        "message": "模型这一步没有返回可读内容。重试一次，或换一个更稳的模型。",
+                        "errorType": "EmptyModelOutput",
+                    }
+                    break
                 if action.reply:
                     # 扣尾/冻结窗补发（c-agent-narration-tail-loss）：stream_slice
                     # 的哨兵扣尾窗与 {/``` 冻结区不进 delta，而 dock 对整段

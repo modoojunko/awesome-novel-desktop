@@ -126,17 +126,6 @@ const REGISTRATIONS: ChatPageRegistration[] = [
     },
   },
   {
-    id: "settings.chars",
-    label: "初始设定 · 角色",
-    match: (s) => s.view === "advanced-settings" && s.settingPanel === "chars",
-    greeting: () =>
-      "这本书记录里的主线还差一句「主角最终变成什么样」。补上后起草的角色会更贴；现在也可以先起草，要我试试吗。",
-    chips: () => [
-      { key: "draft_arc", label: "起草主线", command: "帮我起草主线。", args: { action: "draft" } },
-      { key: "check_consistency", label: "一致性体检", command: "做一次一致性体检。" },
-    ],
-  },
-  {
     id: "workbench.chapter",
     label: "工作台 · 章节",
     match: (s) => s.view === "workbench" && !!s.chapterRef,

@@ -50,11 +50,24 @@ describe("chatRegistry 每页注册制", () => {
     ).toBe("workbench.chapter");
   });
 
-  it("设定·角色面板命中专属注册", () => {
+  it("设定·角色面板走统一设定注册，使用角色专属 chips", () => {
+    const scope: ChatPageScope = {
+      view: "advanced-settings",
+      chapterRef: null,
+      volumeSelId: null,
+      emptyBook: false,
+      settingPanel: "chars",
+    };
+    const reg = matchRegistration(scope);
     expect(
-      matchRegistration({ view: "advanced-settings", chapterRef: null, volumeSelId: null, emptyBook: false, settingPanel: "chars" })
-        ?.id,
-    ).toBe("settings.chars");
+      reg?.id,
+    ).toBe("settings.default");
+    expect(reg?.chips(scope).map((c) => c.key)).toEqual([
+      "draft_character",
+      "diverge_character_group",
+      "draft_names",
+      "check_consistency",
+    ]);
     expect(
       matchRegistration({ view: "advanced-settings", chapterRef: null, volumeSelId: null, emptyBook: false, settingPanel: "genre" })
         ?.id,
@@ -123,14 +136,19 @@ describe("chatRegistry 每页注册制", () => {
 describe("chatRegistry 补面（c-agent-decision-archive 覆盖债）", () => {
   const base = { chapterRef: null, volumeSelId: null, emptyBook: false };
 
-  it("settings.chars：开场白＋起草/体检 chips", () => {
+  it("settings.chars：角色面板不再误用主线注册，使用 SETTINGS_PANEL_CHIPS.chars", () => {
     const scope = { view: "advanced-settings" as const, ...base, settingPanel: "chars" };
     const reg = matchRegistration(scope)!;
-    expect(reg.id).toBe("settings.chars");
-    expect(reg.greeting(scope)).toContain("主角最终变成什么样");
+    expect(reg.id).toBe("settings.default");
+    expect(reg.greeting(scope)).toBeNull();
     const keys = reg.chips(scope).map((c) => c.key);
-    expect(keys).toContain("draft_arc");
-    expect(keys).toContain("check_consistency");
+    expect(keys).toEqual([
+      "draft_character",
+      "diverge_character_group",
+      "draft_names",
+      "check_consistency",
+    ]);
+    expect(keys).not.toContain("draft_arc");
   });
 
   it("archives.preview：预览页查知识库 chips；threadKeyOf=preview", () => {
@@ -295,7 +313,7 @@ describe("chatRegistry chips×工具必填参数护栏", () => {
 
   it("起草主线 chips 全带 action=draft；五颗现想型 chips 声明 no_prime", () => {
     const arcs = allCommandChips().filter(({ chip }) => chip.key === "draft_arc");
-    expect(arcs.length).toBeGreaterThanOrEqual(3); // chars 注册＋arc/default 面板（含单一源重复面）
+    expect(arcs.length).toBeGreaterThanOrEqual(2); // arc 面板＋default 面板
     for (const { chip, from } of arcs) {
       expect(chip.args, `draft_arc（${from}）`).toEqual({ action: "draft" });
     }

@@ -693,6 +693,39 @@ async def test_protocol_error_without_narration_uses_failure_copy():
 
 
 @pytest.mark.asyncio
+async def test_empty_final_retries_once_instead_of_completing_blank():
+    client = FakeClient(['{"thought": "收口", "action": "final", "reply": ""}', _final("实际回答。")])
+    loop = AgentLoop(
+        client=client,
+        system="sys",
+        transcript=[{"role": "user", "content": "主线这页现在填了什么？"}],
+        tool_ctx=None,
+        config=LoopConfig(),
+    )
+    events = [e async for e in loop.run("主线这页现在填了什么？")]
+    assert len(client.calls) == 2
+    assert loop.result.final_reply == "实际回答。"
+    assert any(e["type"] == "narration" and e["text"] == "实际回答。" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_empty_final_twice_never_completes_as_blank():
+    client = FakeClient(['{"action": "final"}', '{"action": "final"}'])
+    loop = AgentLoop(
+        client=client,
+        system="sys",
+        transcript=[{"role": "user", "content": "主线这页现在填了什么？"}],
+        tool_ctx=None,
+        config=LoopConfig(),
+    )
+    events = [e async for e in loop.run("主线这页现在填了什么？")]
+    assert len(client.calls) == 2
+    assert loop.result.final_reply == loop_mod._PROTOCOL_FAIL_REPLY
+    assert loop.result.degraded is True
+    assert any(e["type"] == "narration" and e.get("text") for e in events)
+
+
+@pytest.mark.asyncio
 async def test_action_slot_tool_name_repairs_and_executes(monkeypatch):
     async def fake_run_tool(ctx, name, args):
         assert name == "draft_arc"
