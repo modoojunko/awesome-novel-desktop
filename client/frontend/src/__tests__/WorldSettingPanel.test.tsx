@@ -4,6 +4,10 @@ import { createRef } from "react";
 import WorldSettingPanel, {
   type WorldPanelHandle,
 } from "@/components/novel/settings/world/WorldSettingPanel";
+import {
+  createVisibleFieldRegistry,
+  visibleTarget,
+} from "@/lib/visibleFieldRegistry";
 
 const apiGet = vi.fn();
 const apiPut = vi.fn();
@@ -150,6 +154,25 @@ describe("WorldSettingPanel", () => {
       "/novels/p1/settings/world",
       expect.objectContaining({ stage: "作者手写世界舞台" }),
     );
+  });
+
+  it("服务端采纳后可见写回：world.stage 填入并更新页面权威值", async () => {
+    const registry = createVisibleFieldRegistry();
+    render(<WorldSettingPanel projectId="p1" visibleRegistry={registry} />);
+    await screen.findByText("世界舞台");
+    let receipt: string | null = null;
+    await act(async () => {
+      receipt = await registry.apply(
+        visibleTarget("p1", "settings", "world", "stage"),
+        "被采纳的新世界舞台",
+        { label: "世界舞台" },
+      );
+    });
+    expect(receipt).toBeTruthy();
+    expect(
+      (document.querySelector('[data-ai-field="stage"]') as HTMLTextAreaElement).value,
+    ).toBe("被采纳的新世界舞台");
+    expect(registry.has(visibleTarget("p1", "settings", "world", "stage"))).toBe(true);
   });
 
 });
