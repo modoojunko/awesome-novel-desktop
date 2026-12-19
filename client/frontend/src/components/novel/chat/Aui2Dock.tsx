@@ -126,6 +126,12 @@ import { createSyncRequestId } from "@/lib/assistantSync/assistantSyncManager";
 import type { AgentArtifact, CommandReceipt, JsonObject, JsonValue } from "@/lib/assistantSync/protocol";
 import type { AssistantSyncCommandEnvelope } from "@/lib/assistantSync/assistantSyncTransport";
 import {
+  createPresentationRegistry,
+  presentationDomainForArtifact,
+  presentationEffectForAdoptedArtifact,
+  type PresentationEffect,
+} from "@/lib/assistantSync/presentation";
+import {
   INTERACTION_EDIT_HINT,
   INTERACTION_EVIDENCE_FOOTNOTE,
   PROFILE_PROPOSAL_FOOTNOTE,
@@ -243,6 +249,8 @@ const DockCtx = createContext<{
     fields: Record<string, unknown>,
     auto?: boolean,
   ) => Promise<string | null>;
+  /** semantic target presentation layer play entry (user-only, never Agent tools). */
+  playPresentation?: (effect: PresentationEffect) => Promise<boolean>;
   streamStyleFields?: (
     fields: Record<string, unknown>,
   ) => Promise<string | null>;
@@ -455,49 +463,6 @@ function IntroCandidatesBody({
   );
 }
 
-const WORLD_TOPIC_TO_KEY: Record<string, string> = {
-  世界舞台: "stage",
-  力量体系: "power",
-  力量的代价: "cost",
-  历史与旧账: "history",
-  势力: "factions",
-  世界铁律: "constraints",
-  更多世界细节: "extra",
-  舞台: "stage",
-  力量: "power",
-  代价: "cost",
-  历史: "history",
-  铁律: "constraints",
-  细节: "extra",
-  stage: "stage",
-  power: "power",
-  cost: "cost",
-  history: "history",
-  factions: "factions",
-  constraints: "constraints",
-  extra: "extra",
-};
-const WORLD_ENTRY_KEYS = new Set(["history", "factions", "constraints", "extra"]);
-
-/** style_draft 卡 → 可写字段集（有值不覆盖）；与 main 同口径。 */
-function collectStyleDraftFields(payload: Record<string, unknown>): Record<string, unknown> {
-  const keep = (payload.keep ?? {}) as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  const role = String(payload.role ?? "").trim();
-  if (!keep.role && role) out.role = role;
-  const rules = Array.isArray(payload.rules) ? (payload.rules as unknown[]).map(String).filter((x) => x.trim()) : [];
-  if (!keep.rules && rules.length) out.rules = rules;
-  const craft = Array.isArray(payload.craft) ? (payload.craft as unknown[]).map(String).filter((x) => x.trim()) : [];
-  if (!keep.craft && craft.length) out.craft = craft.slice(0, 8);
-  const banned = Array.isArray(payload.banned) ? (payload.banned as unknown[]).map(String).filter((x) => x.trim()) : [];
-  if (banned.length) out.banned = banned;
-  const tics = Array.isArray(payload.tics) ? payload.tics : [];
-  if (tics.length) out.tics = tics;
-  const samples = Array.isArray(payload.samples) ? (payload.samples as unknown[]).map(String).filter((x) => x.trim()) : [];
-  if (samples.length) out.styleSamples = samples;
-  return out;
-}
-
 type ArtifactCardViewData = ArtifactCardData & {
   readOnly?: boolean;
   artifactId?: string;
@@ -606,108 +571,27 @@ function isReviewableResultArtifact(artifact: AgentArtifact): boolean {
   );
 }
 
+function artifactPresentationSource(data: ArtifactCardViewData) {
+  return { kind: data.kind, payload: data.payload, targetKey: data.targetKey };
+}
+
 function artifactAdoptDomain(
   data: ArtifactCardViewData,
 ): "settings" | "chapters" | "volumes" {
-  const payload = artifactPayloadRecord(data);
-  const isVolumeDraft =
-    data.kind === "text" &&
-    typeof payload.draft === "object" &&
-    payload.draft !== null &&
-    payload.vol_no != null;
-  const isSettingsField =
-    payload.stype != null && payload.field != null && payload.value != null;
-  const isWorldCard =
-    data.kind === "text" &&
-    payload.topic != null &&
-    payload.draft != null &&
-    payload.vol_no == null;
-  const isStyleDraft = data.kind === "style_draft";
-  const isCharacterDraft = payload.character_draft != null;
-  return isVolumeDraft
-    ? "volumes"
-    : isSettingsField ||
-        isWorldCard ||
-        artifactIsIntroDraft(data) ||
-        isStyleDraft ||
-        isCharacterDraft
-      ? "settings"
-      : "chapters";
+  return presentationDomainForArtifact(artifactPresentationSource(data));
 }
 
-/** 采纳成功后的可见页面填入动画（不写库；未注册/不可见静默跳过）。 */
+/** 采纳成功后的可见页面表现（不写库；目标由页面 presentation registry 注册）。 */
 async function animateArtifactAdoptedToPage(
   ctx: React.ContextType<typeof DockCtx>,
   data: ArtifactCardViewData,
   introPick = 0,
 ): Promise<void> {
-  if (!ctx) return;
-  const payload = artifactPayloadRecord(data);
-  try {
-    if (artifactAdoptDomain(data) === "volumes" && data.kind === "text") {
-      const draft = (payload.draft ?? {}) as Record<string, unknown>;
-      const fields: Record<string, unknown> = {
-        ...draft,
-        title: draft.title ?? draft.name,
-        core_conflict: draft.core_conflict ?? draft.conflict,
-      };
-      delete fields.name;
-      delete fields.conflict;
-      if (ctx.streamVolumeFields) {
-        await ctx.streamVolumeFields(`vol-${String(payload.vol_no)}`, fields);
-      }
-    } else if (payload.stype != null && payload.field != null && payload.value != null) {
-      await ctx.streamSettingsField?.(
-        String(payload.stype),
-        String(payload.field),
-        payload.value,
-        String(payload.label ?? ""),
-      );
-    } else if (
-      data.kind === "text" &&
-      payload.topic != null &&
-      payload.draft != null &&
-      payload.vol_no == null
-    ) {
-      const topic = String(payload.topic ?? "");
-      const key = WORLD_TOPIC_TO_KEY[topic] ?? topic;
-      const value = WORLD_ENTRY_KEYS.has(key) ? payload.value : payload.draft;
-      await ctx.streamSettingsField?.("world", key, value, topic);
-    } else if (payload.character_draft != null) {
-      await ctx.streamSettingsField?.("chars", "draft", payload.character_draft, "");
-    } else if (artifactIsIntroDraft(data)) {
-      const candidates = (payload.candidates as Array<Record<string, unknown>>) ?? [];
-      const picked = candidates[introPick] ?? candidates[0];
-      const synopsis = String(picked?.synopsis ?? "").trim();
-      if (synopsis) {
-        await ctx.streamSettingsField?.(
-          "story",
-          "synopsis",
-          synopsis,
-          String(picked?.label ?? ""),
-        );
-      }
-    } else if (data.kind === "style_draft") {
-      const fields = collectStyleDraftFields(payload);
-      if (Object.keys(fields).length) await ctx.streamStyleFields?.(fields);
-    } else if (data.kind === "text" && payload.chapter_ref != null && payload.fills != null) {
-      const ref = String(payload.chapter_ref ?? "");
-      const fields: Record<string, unknown> = { ...((payload.fills ?? {}) as Record<string, unknown>) };
-      if ("changes" in fields) {
-        fields.required_changes = fields.changes;
-        delete fields.changes;
-      }
-      if ("mood" in fields) {
-        fields.primary_mood = fields.mood;
-        delete fields.mood;
-      }
-      if (ref && Object.keys(fields).length) {
-        await ctx.streamChapterFields?.(ref, fields);
-      }
-    }
-  } catch {
-    /* 动画失败不能把服务端已成功的采纳报成写入失败；随后仍按域刷新 */
-  }
+  const effect = presentationEffectForAdoptedArtifact(
+    artifactPresentationSource(data),
+    introPick,
+  );
+  if (effect && ctx?.playPresentation) await ctx.playPresentation(effect);
 }
 
 type ArtifactDockMode =
@@ -2803,6 +2687,23 @@ export function Aui2Dock({
     pageBridge?.presentation.streamChapterFields ?? streamChapterFieldsProp;
   const streamVolumeFields =
     pageBridge?.presentation.streamVolumeFields ?? streamVolumeFieldsProp;
+  const fallbackPresentation = useMemo(
+    () =>
+      createPresentationRegistry({
+        streamSettingsField,
+        streamStyleFields,
+        streamChapterFields,
+        streamVolumeFields,
+      }),
+    [
+      streamSettingsField,
+      streamStyleFields,
+      streamChapterFields,
+      streamVolumeFields,
+    ],
+  );
+  const playPresentation =
+    pageBridge?.presentation.play ?? fallbackPresentation.play;
   const threadKey = threadKeyOf(scope);
   // undefined = 沿用外部 assistantSyncSessionId；null = 显式回线程 current。
   const [syncHistoryViewSessionId, setSyncHistoryViewSessionId] = useState<
@@ -3398,6 +3299,7 @@ export function Aui2Dock({
       streamStyleFields,
       streamChapterFields,
       streamVolumeFields,
+      playPresentation,
       proseStart: onProsePlanStart,
       proseModel: {
         options: modelStatus.modelOptions,
@@ -3415,6 +3317,7 @@ export function Aui2Dock({
       streamStyleFields,
       streamChapterFields,
       streamVolumeFields,
+      playPresentation,
       onProsePlanStart,
       modelStatus.modelOptions,
       modelStatus.aiState,

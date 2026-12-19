@@ -116,6 +116,7 @@ import {
   AssistantPageBridgeProvider,
   type AssistantPageBridge,
 } from "@/lib/assistantSync/assistantPageBridge";
+import type { PresentationEffect } from "@/lib/assistantSync/presentation";
 import type { ChatPageScope } from "@/lib/chatRegistry";
 
 const SCOPE: ChatPageScope = {
@@ -2510,6 +2511,54 @@ describe("AssistantPageBridge 是 Aui2Dock 的页面输入入口", () => {
     expect(payload.text).toBe("只由桥触发");
     expect(payload.snapshot.page).toBe("桥接页面");
     expect(payload.snapshot.unsaved).toEqual(["桥接未保存"]);
+  });
+
+  it("采纳后只把语义目标交给 bridge presentation.play，不再由卡片按 payload 分支播放", async () => {
+    seedStore((r) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? ({
+              ...a,
+              kind: "text",
+              status: "draft",
+              adoptable: true,
+              target_key: "genre.core_promise",
+              target_version: "1",
+              payload: {
+                stype: "genre",
+                field: "core_promise",
+                value: { value: "以弱破强", note: "靠规矩赢" },
+              },
+            } as typeof a)
+          : a,
+      );
+    });
+    const play = vi.fn(async (_effect: PresentationEffect) => true);
+    const bridge: AssistantPageBridge = {
+      page: "桥接页面",
+      scope: {
+        view: "workbench",
+        chapterRef: null,
+        volumeSelId: null,
+        emptyBook: false,
+      },
+      readInputContext: () => ({}),
+      ask: vi.fn(),
+      openAction: vi.fn(),
+      presentation: { play },
+    };
+    render(
+      <AssistantPageBridgeProvider value={bridge}>
+        <Aui2Dock projectId="p1" />
+      </AssistantPageBridgeProvider>,
+    );
+    fireEvent.click(await waitFor(() => screen.getByTestId("chat-adopt")));
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+    expect(play.mock.calls[0]![0]).toMatchObject({
+      target: "genre.core_promise",
+      domain: "settings",
+      value: { value: "以弱破强", note: "靠规矩赢" },
+    });
   });
 });
 

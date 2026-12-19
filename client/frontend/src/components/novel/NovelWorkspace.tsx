@@ -23,6 +23,10 @@ import {
   type AssistantPageBridge,
   type AssistantPageEffect,
 } from "@/lib/assistantSync/assistantPageBridge";
+import {
+  createPresentationRegistry,
+  type PresentationEffect,
+} from "@/lib/assistantSync/presentation";
 import { WorkbenchBootProvider } from "@/components/novel/workbench/DataEnter";
 import { AuiErrorBoundary } from "@/components/novel/chat/AuiErrorBoundary";
 import { Component, type ReactNode, type PropsWithChildren } from "react";
@@ -504,6 +508,25 @@ export default function NovelWorkspace() {
       return await registry.apply(target, fields);
     },
     [projectId],
+  );
+  const presentationRegistry = useMemo(
+    () =>
+      createPresentationRegistry({
+        streamSettingsField,
+        streamStyleFields,
+        streamChapterFields,
+        streamVolumeFields,
+      }),
+    [
+      streamSettingsField,
+      streamStyleFields,
+      streamChapterFields,
+      streamVolumeFields,
+    ],
+  );
+  const playPresentation = useCallback(
+    (effect: PresentationEffect) => presentationRegistry.play(effect),
+    [presentationRegistry],
   );
 
   const doProseStart = useCallback(() => {
@@ -1357,6 +1380,7 @@ export default function NovelWorkspace() {
     onEffects: handleAssistantEffects,
     onEffect: handleAssistantEffect,
     presentation: {
+      play: playPresentation,
       streamSettingsField,
       streamStyleFields,
       streamChapterFields,

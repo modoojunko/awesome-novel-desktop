@@ -9,6 +9,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { ChatPageScope } from "../chatRegistry";
 import type { VisibleFieldRegistry } from "../visibleFieldRegistry";
+import type { PresentationEffect } from "./presentation";
 
 export interface AssistantPageEffect {
   action: string;
@@ -23,6 +24,8 @@ export interface AssistantPageInputContext {
 }
 
 export interface AssistantPresentationPorts {
+  /** 用户点击后由页面注册的语义目标 presenter 播放；不是 Agent 工具。 */
+  play?: (effect: PresentationEffect) => Promise<boolean>;
   streamSettingsField?: (
     stype: string,
     field: string,
