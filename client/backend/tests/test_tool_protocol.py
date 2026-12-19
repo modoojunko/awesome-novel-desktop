@@ -207,6 +207,44 @@ def test_schema_driven_normalization_applies_to_every_tool_not_only_six_override
     assert normalize_args(kb, {"limit": "not-a-number"}) == {"limit": "not-a-number"}
 
 
+def test_model_visible_input_hint_is_safe_minimal_example_not_all_optional_fields():
+    """调用示例不能与描述冲突：不自动塞 skipped=true/prompt/旧别名/空对象。"""
+    from assistant.tool_contracts import CONTRACTS
+
+    for name, contract in CONTRACTS.items():
+        assert json.loads(contract.input_hint) == contract.input_examples[0], name
+    intro_hint = json.loads(CONTRACTS["settings_intro"].input_hint)
+    assert intro_hint == {"action": "draft"}
+    assert "skipped" not in intro_hint and "answers" not in intro_hint
+    prose_hint = json.loads(CONTRACTS["draft_prose_plan"].input_hint)
+    assert prose_hint == {"chapter_ref": "vol-1-ch-7"}
+    assert "prompt" not in prose_hint and "mode" not in prose_hint
+    arc_hint = json.loads(CONTRACTS["draft_arc"].input_hint)
+    assert "input" not in arc_hint  # 旧兼容别名不再进调用示例
+    kb_hint = json.loads(CONTRACTS["kb_create_entry"].input_hint)
+    assert kb_hint["payload"]
+    chapter_hint = json.loads(CONTRACTS["write_chapter_fields"].input_hint)
+    assert chapter_hint["fields"]
+    ask_hint = json.loads(CONTRACTS["ask_user_question"].input_hint)
+    assert len(ask_hint["questions"]) == 1
+    assert ask_hint["questions"][0]["question"]
+
+
+def test_array_length_constraints_apply_to_examples_and_arguments():
+    from assistant.tool_contracts import validate_args
+
+    ask = get_tool("ask_user_question")
+    assert validate_args(ask, CONTRACTS["ask_user_question"].input_examples[0]) == []
+    errs = validate_args(ask, {"questions": []})
+    assert any("至少需要 1 项" in e for e in errs)
+    too_many = {
+        "questions": [
+            {"question": f"问题 {i}"} for i in range(9)
+        ]
+    }
+    assert any("最多允许 8 项" in e for e in validate_args(ask, too_many))
+
+
 def test_runtime_exception_is_classified_as_internal_not_bad_args(monkeypatch, caplog):
     tool = get_tool("read_progress")
     assert tool is not None and tool.fn is not None

@@ -839,6 +839,18 @@ _CONTRACT_OVERRIDES: dict[str, dict[str, Any]] = {
             {"theme": "都市"},
         ),
     },
+    "ask_user_question": {
+        "input_examples": (
+            {
+                "questions": [
+                    {
+                        "question": "想往哪个方向写？",
+                        "options": [{"label": "方向一"}, {"label": "方向二"}],
+                    }
+                ]
+            },
+        ),
+    },
 }
 
 
@@ -926,12 +938,18 @@ def _build() -> dict[str, ToolContract]:
     out: dict[str, ToolContract] = {}
     for tool in TOOL_REGISTRY:
         override = _CONTRACT_OVERRIDES.get(tool.name, {})
+        examples = override.get("input_examples") or _example_from_hint(tool)
         out[tool.name] = ToolContract(
             name=tool.name,
             input_schema=tool.parameters or {"type": "object", "properties": {}},
-            input_examples=override.get("input_examples")
-            or _example_from_hint(tool),
-            input_hint=tool.args_hint or "{}",
+            input_examples=examples,
+            # 模型可见的入参示例＝真实合法的首选示例（而非把所有可选项都塞进
+            # 提示：skipped=true / prompt / 旧别名 / 空 fields 会诱导错误调用）。
+            input_hint=json.dumps(
+                examples[0] if examples else {},
+                ensure_ascii=False,
+                separators=(", ", ": "),
+            ),
             output_shape=override.get("output_shape") or _output_shape(tool),
             output_example=override.get("output_example")
             or _output_example(tool),
@@ -1210,6 +1228,12 @@ def _validate(spec: dict[str, Any], value: Any, path: str, errs: list[str]) -> N
                 if key not in props:
                     errs.append(f"{path + '.' if path else ''}{key} 是未知参数")
     elif typ == "array" and isinstance(value, list):
+        min_items = spec.get("minItems")
+        max_items = spec.get("maxItems")
+        if isinstance(min_items, int) and len(value) < min_items:
+            errs.append(f"{path} 至少需要 {min_items} 项")
+        if isinstance(max_items, int) and len(value) > max_items:
+            errs.append(f"{path} 最多允许 {max_items} 项")
         items = spec.get("items")
         if isinstance(items, dict):
             for i, item in enumerate(value):
