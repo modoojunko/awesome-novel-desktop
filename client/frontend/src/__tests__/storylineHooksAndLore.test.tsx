@@ -295,8 +295,21 @@ describe("SettingsChangelogPane 截至本章投影", () => {
           },
         };
       }
-      if (p.endsWith("/characters")) return [{ id: "ch1", name: "林晚" }];
-      if (p.endsWith("/characters/relations")) return [];
+      if (p.includes("/dossier/preview")) {
+        return {
+          domains: {
+            relations: [
+              {
+                owner: "林晚",
+                other: "苏晚芜",
+                rel_type: "同盟",
+                change_note: "交换过线索",
+                ref: "vol-1-ch-1",
+              },
+            ],
+          },
+        };
+      }
       if (p.endsWith("/volumes")) return TREE;
       if (p.endsWith("/settings/world")) {
         return {
@@ -321,5 +334,7 @@ describe("SettingsChangelogPane 截至本章投影", () => {
     expect(screen.getByText("船帮")).toBeTruthy();
     expect(screen.queryByText("后事")).toBeNull();
     expect(screen.getByText("开书")).toBeTruthy();
+    expect(screen.getByText(/同盟（交换过线索）/)).toBeTruthy();
+    expect(screen.getByText(/林晚 ↔ 苏晚芜/)).toBeTruthy();
   });
 });

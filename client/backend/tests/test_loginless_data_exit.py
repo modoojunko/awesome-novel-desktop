@@ -60,6 +60,7 @@ def seeded(tmp_path, monkeypatch):
     return TestClient(app), data_root, out_dir, nid
 
 
+@pytest.mark.timeout(90)
 def test_l1_loginless_export_whole_library(seeded):
     """L1：无 Authorization 头调用 export/start → 全部书籍导出、无配置段。"""
     client, _data_root, out_dir, _nid = seeded
@@ -85,6 +86,7 @@ def test_l1_loginless_export_whole_library(seeded):
         assert not cfg_zips, "免登态不得产出配置包"
 
 
+@pytest.mark.timeout(90)
 def test_l2_loginless_include_config_forced_false(seeded):
     """L2：免登请求 include_config=true → 服务端强制 false，仍无配置包。"""
     client, _data_root, out_dir, _nid = seeded

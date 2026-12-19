@@ -8,6 +8,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -42,6 +43,11 @@ class Volume(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now()
+    )
+    # 助理写 effect / 版本保护撤销用的实体版本。每次 ORM UPDATE 自增（见模块末尾
+    # before_update 监听）；不改业务读写契约，只供版本比对，避免「同值改回」绕过保护。
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
     )
 
     # ── 卷纲字段（storyline 卷视图：卷基础信息 + 本卷剧情 + 伏笔与信息披露）──
@@ -92,4 +98,13 @@ class _VolumeChildMixin:
     )
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
+
+@event.listens_for(Volume, "before_update")
+def _bump_volume_version(_mapper, _connection, target) -> None:
+    """任何 ORM 更新都推进实体版本（含 UI/助手/章数维护写）。
+
+    版本保护撤销要求「实体未被后续修改」，仅比较字段值会被「改成别的再改回」绕过；
+    这里给每次 UPDATE 一个单调版本。核心写链用 ``flush()`` 后读取新版本记 effect。
+    """
+    target.version = int(getattr(target, "version", 0) or 0) + 1
 

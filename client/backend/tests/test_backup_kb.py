@@ -74,7 +74,7 @@ def test_配置包含knowledge_base段与预览摘要():
     zf = zipfile.ZipFile(io.BytesIO(data))
     cfg = yaml.safe_load(zf.read("config.yaml"))
     kb = cfg["knowledge_base"]
-    assert cfg["format_version"] == 9
+    assert cfg["format_version"] == 10
     assert len(kb["entries"]) == 1 and kb["entries"][0]["id"] == seed["entry_id"]
     assert len(kb["libraries"]) == 1
     assert len(kb["prefs"]) == 1

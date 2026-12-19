@@ -20,12 +20,13 @@ import {
 } from "@/lib/ai";
 import { toast } from "@/lib/toast";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
-import { useSerialSave } from "@/hooks/useSerialSave";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { SettingSaveHandle } from "../FormField";
 import { useChangeReceipt, type ChangeReceiptState } from "../ChangeReceipt";
 import AiCardModal from "../AiCardModal";
 import KvListEditor, { type KvRow } from "./KvListEditor";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 
 /** 契约 v2 形状（与后端 settings/world_model.py 逐字对应）。 */
 export interface WorldData {
@@ -182,6 +183,17 @@ const AI_CELL: Record<"stage" | "power" | "cost", string> = {
   cost: "力量的代价",
 };
 
+const WORLD_FIELD_LABEL: Record<string, string> = {
+  stage: "世界舞台",
+  power: "力量体系",
+  cost: "力量的代价",
+  no_power: "现实向",
+  history: "历史与旧账",
+  factions: "势力",
+  constraints: "世界铁律",
+  extra: "更多世界细节",
+};
+
 type WorldSinkKey = "stage" | "power" | "cost" | "factions" | "constraints";
 
 export interface WorldPanelProps {
@@ -194,23 +206,21 @@ export interface WorldPanelProps {
   onGotoPanel?: (panel: "intro" | "genre") => void;
   /** 现实向开关状态上报（右栏力量两行随之退场） */
   onNoPowerChange?: (noPower: boolean) => void;
+  /** 服务端写成功后，按当前可见面板播放字段填入动画（不再写库）。 */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 export interface WorldPanelHandle extends SettingSaveHandle {
   runAi: (key: WorldAiField | "check") => Promise<void>;
   clearAi: () => void;
-  /** 助手可见写回（c-agent-visible-page-fill）：只保存本次字段；未就绪/不可见返回 null。 */
-  applyAssistantField: (
-    field: string,
-    value: unknown,
-    meta?: { label?: string; auto?: boolean },
-  ) => Promise<string | null>;
 }
 
 const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function WorldSettingPanel(
-  { projectId, onAskAssistant, onDirtyChange, onReceiptChange, onGotoPanel, onNoPowerChange },
+  { projectId, onAskAssistant, onDirtyChange, onReceiptChange, onGotoPanel, onNoPowerChange, visibleRegistry: visibleRegistryProp },
   ref,
 ) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [world, setWorld] = useState<WorldData>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [theme, setTheme] = useState<{ theme: string; sub: string } | null>(null);
@@ -295,24 +305,6 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     setWorld((prev) => ({ ...prev, ...cast }));
   }, []);
 
-  /** 字段级保存：GET 当前世界 → 合并本次字段 → PUT；快照只合并本次字段。 */
-  const saveFieldPayload = useSerialSave(
-    useCallback(
-      async (fields: Record<string, unknown>) => {
-        const cur = (await api.get(
-          `/novels/${projectId}/settings/world`,
-        )) as Record<string, unknown> | null;
-        await api.put(`/novels/${projectId}/settings/world`, {
-          ...(cur ?? {}),
-          ...fields,
-        });
-        const snap = getSnapshot() as WorldData | null;
-        snapshotLoaded({ ...(snap ?? EMPTY), ...(fields as Partial<WorldData>) });
-      },
-      [projectId, getSnapshot, snapshotLoaded],
-    ),
-  );
-
   const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       stage: { kind: "text", maxLen: 800 },
@@ -326,8 +318,6 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     },
     read: () => ({ ...dataRef.current }),
     write: writeFields,
-    saveFields: saveFieldPayload,
-    record: (text, revert) => record(text, () => {}, revert),
     resetKey: projectId,
     isFieldDirty: (field) => {
       const snap = getSnapshot() as WorldData | null;
@@ -338,19 +328,8 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
 
-  const WORLD_FIELD_LABEL: Record<string, string> = {
-    stage: "世界舞台",
-    power: "力量体系",
-    cost: "力量的代价",
-    no_power: "现实向",
-    history: "历史与旧账",
-    factions: "势力",
-    constraints: "世界铁律",
-    extra: "更多世界细节",
-  };
-
   const applyAssistantField = useCallback(
-    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
+    async (field: string, value: unknown, meta?: { label?: string }) => {
       let next: Partial<WorldData> | null = null;
       if (field === "stage" || field === "power" || field === "cost") {
         const text = String(value ?? "");
@@ -374,21 +353,36 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
         return await applyPatchVisible(next as Record<string, unknown>, {
           label: meta?.label,
           receipt: `已写进「${label}」并保存。`,
-          recordText: `已写进「${label}」并保存。`,
           announce: `已写进${label}。`,
-          source: meta?.auto ? "auto" : "adopt",
         });
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;
-        if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-          return null;
-        }
         throw e;
       }
     },
     [applyPatchVisible],
   );
+
+  useEffect(() => {
+    if (!visibleRegistry) return;
+    const fields = [
+      "stage",
+      "power",
+      "cost",
+      "no_power",
+      "history",
+      "factions",
+      "constraints",
+      "extra",
+    ];
+    const offs = fields.map((field) =>
+      visibleRegistry.register(
+        visibleTarget(projectId, "settings", "world", field),
+        (value, meta) => applyAssistantField(field, value, meta),
+      ),
+    );
+    return () => offs.forEach((off) => off());
+  }, [visibleRegistry, projectId, applyAssistantField]);
 
   // ── 保存（gap3：确认前先落库；存草稿同一入口） ──────────────────────────
   const save = useCallback(async (): Promise<boolean> => {
@@ -622,7 +616,6 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     () => ({
       save,
       markDirty,
-      applyAssistantField,
       clearAi: () => {
         setCards({});
         setVersions({});
@@ -635,7 +628,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
       runAi: (key) => runAi(key),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [save, runAi, applyAssistantField],
+    [save, runAi],
   );
 
   const noPower = world.no_power;

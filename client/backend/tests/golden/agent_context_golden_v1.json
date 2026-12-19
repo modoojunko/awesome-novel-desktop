@@ -1,0 +1,205 @@
+{
+  "schema": 1,
+  "description": "c-agent-context-compaction 4.1 fixed context golden (prompt/system/tool/model versions + multi-turn canonical projection)",
+  "prompt_version": "golden-system-v1",
+  "model": "deepseek-chat",
+  "provider": "openai",
+  "vendor": "deepseek",
+  "system": "GOLDEN SYSTEM PROMPT v1\n身份：固定 golden 助手\n动作协议：只读。\n",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "read_progress",
+        "description": "读取进度",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  ],
+  "native": true,
+  "echo_reasoning": true,
+  "current_run_id": "r3",
+  "messages": [
+    {
+      "id": "m1",
+      "seq": 1,
+      "role": "user",
+      "kind": "text",
+      "content": "第一轮问题",
+      "payload_json": "{}",
+      "tool_call_id": null,
+      "run_id": "r1"
+    },
+    {
+      "id": "m2",
+      "seq": 2,
+      "role": "assistant",
+      "kind": "text",
+      "content": "第一轮回答",
+      "payload_json": "{}",
+      "tool_call_id": null,
+      "run_id": "r1"
+    },
+    {
+      "id": "m3",
+      "seq": 3,
+      "role": "user",
+      "kind": "text",
+      "content": "第二轮问题",
+      "payload_json": "{}",
+      "tool_call_id": null,
+      "run_id": "r2"
+    },
+    {
+      "id": "m4",
+      "seq": 4,
+      "role": "assistant",
+      "kind": "tool_call",
+      "content": "第二轮工具调用",
+      "payload_json": "{\"tool_calls\": [{\"id\": \"call_old\", \"type\": \"function\", \"function\": {\"name\": \"read_progress\", \"arguments\": \"{}\"}}], \"reasoning_content\": \"旧思考\"}",
+      "tool_call_id": null,
+      "run_id": "r2"
+    },
+    {
+      "id": "m5",
+      "seq": 5,
+      "role": "tool",
+      "kind": "tool_result",
+      "content": "第二轮工具结果",
+      "payload_json": "{}",
+      "tool_call_id": "call_old",
+      "run_id": "r2"
+    },
+    {
+      "id": "m6",
+      "seq": 6,
+      "role": "assistant",
+      "kind": "text",
+      "content": "第二轮结论",
+      "payload_json": "{}",
+      "tool_call_id": null,
+      "run_id": "r2"
+    },
+    {
+      "id": "m7",
+      "seq": 7,
+      "role": "user",
+      "kind": "text",
+      "content": "第三轮问题",
+      "payload_json": "{}",
+      "tool_call_id": null,
+      "run_id": "r3"
+    },
+    {
+      "id": "m8",
+      "seq": 8,
+      "role": "assistant",
+      "kind": "tool_call",
+      "content": "第三轮工具调用",
+      "payload_json": "{\"tool_calls\": [{\"id\": \"call_new\", \"type\": \"function\", \"function\": {\"name\": \"read_progress\", \"arguments\": \"{\\\"scope\\\":\\\"now\\\"}\"}}], \"reasoning_content\": \"第三轮思考\"}",
+      "tool_call_id": null,
+      "run_id": "r3"
+    },
+    {
+      "id": "m9",
+      "seq": 9,
+      "role": "tool",
+      "kind": "tool_result",
+      "content": "第三轮工具结果",
+      "payload_json": "{}",
+      "tool_call_id": "call_new",
+      "run_id": "r3"
+    },
+    {
+      "id": "m10",
+      "seq": 10,
+      "role": "assistant",
+      "kind": "text",
+      "content": "第三轮结论",
+      "payload_json": "{\"reasoning_content\": \"总结思考\"}",
+      "tool_call_id": null,
+      "run_id": "r3"
+    }
+  ],
+  "compactions": [
+    {
+      "id": "cp1",
+      "covered_through_seq": 6,
+      "summary_text": "第二轮摘要 SUMMARY-2",
+      "working_state": "{\"goal\":\"golden\"}",
+      "model": "deepseek-chat"
+    }
+  ],
+  "expected": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "<compacted-history>\nEarlier turns of this session were compacted. The summary below is your memory of them.\n\n第二轮摘要 SUMMARY-2\n\n{\"goal\":\"golden\"}\n\nContinue where you left off: pick up the current work and next step exactly as described. Do not re-ask answered questions, do not recap, do not mention that the context was compacted. If you need the contents of a file noted above, re-read it.\n</compacted-history>"
+      },
+      {
+        "role": "user",
+        "content": "第三轮问题"
+      },
+      {
+        "role": "assistant",
+        "content": "第三轮工具调用",
+        "tool_calls": [
+          {
+            "id": "call_new",
+            "type": "function",
+            "function": {
+              "name": "read_progress",
+              "arguments": "{\"scope\":\"now\"}"
+            }
+          }
+        ],
+        "reasoning_content": "第三轮思考"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_new",
+        "content": "第三轮工具结果"
+      },
+      {
+        "role": "assistant",
+        "content": "第三轮结论",
+        "reasoning_content": "总结思考"
+      }
+    ],
+    "system_prompt_hash": "66ed2b1cb123f70009ff46a5f1870b91b2aab96ebadde86c279a29252be8eae3",
+    "tool_manifest_hash": "8c529ad7dbbfb9497da8e3d2a701e4f79bcb09e5bc61aa3db1aeb32e1126f524",
+    "capacity": {
+      "estimated_tokens": 350,
+      "window": 128000,
+      "pct": 0.3,
+      "ratio": 0.002734375,
+      "should_compact": false,
+      "threshold_tokens": 102400,
+      "threshold_pct": 0.8,
+      "remaining_tokens": 127650,
+      "window_source": "model_table",
+      "window_matched": "deepseek",
+      "model": "deepseek-chat",
+      "provider": "openai",
+      "vendor": "deepseek",
+      "estimator": "chars/4",
+      "breakdown": {
+        "system": 40,
+        "tools": 56,
+        "messages": 254,
+        "dynamic": 0,
+        "total": 350
+      },
+      "max_output": null,
+      "cap_tokens": 250000
+    }
+  }
+}

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import AsyncIterator
 
 from sqlalchemy import func, select
@@ -110,6 +111,9 @@ async def stream_import_genre_knowledge(
                 if not group:
                     continue
                 for src in group:
+                    from kb.book_sync import source_snapshot_for
+
+                    snapshot = source_snapshot_for(src)
                     row = KbBookEntry(
                         novel_id=novel_id,
                         user_id=user_id,
@@ -120,6 +124,7 @@ async def stream_import_genre_knowledge(
                         payload_json=src.payload_json,
                         payload_version=src.payload_version,
                         instruction=src.instruction,
+                        definition=getattr(src, "definition", "") or "",
                         example=src.example,
                         negative_example=src.negative_example,
                         when_json=src.when_json,
@@ -129,6 +134,13 @@ async def stream_import_genre_knowledge(
                         src_kind="book_copy",
                         src_ref=novel_id,
                         src_key=src.id,
+                        source_version=int(snapshot["version"]),
+                        source_baseline_json=json.dumps(
+                            snapshot, ensure_ascii=False, sort_keys=True,
+                            separators=(",", ":"),
+                        ),
+                        local_modified=False,
+                        source_state="available",
                     )
                     db.add(row)
                     new_rows.append((row, src))

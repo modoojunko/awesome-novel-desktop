@@ -500,6 +500,24 @@ class KbBookEntry(Base):
     src_ref: Mapped[str] = mapped_column(String(80), nullable=False, default="")
     src_key: Mapped[str] = mapped_column(String(80), nullable=False, default="")
     src_novel_name: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    # ── 书级副本差异同步（c-agent-kb-memory；旧库缺列由 DDL server_default 补齐）──
+    # source_version=0/source_baseline_json='' 表示来源版本/基线未知：首次同步遇到
+    # 与当前源不同的内容时按保守冲突处理（列入「本地已修改」），不得自动覆盖/删除。
+    source_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    source_baseline_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=""
+    )
+    local_modified: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    # available | source_hidden | source_removed
+    source_state: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="available", server_default="available"
+    )
+    # 作者选择「保留本地」后记录的已解决来源版本；NULL＝尚未解决
+    resolved_source_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 

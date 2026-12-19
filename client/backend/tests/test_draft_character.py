@@ -112,3 +112,130 @@ def test_tool_registration_low_risk():
     assert DRAFT_CHARACTER_TOOL.name == "draft_character"
     assert DRAFT_CHARACTER_TOOL.risk_level == "low"
     assert DRAFT_CHARACTER_TOOL.kind == "card"
+
+
+def _tool_ctx(waiter=None) -> ToolContext:
+    return ToolContext(
+        novel_id="n-1",
+        root_path="/tmp/n-1",
+        user_id="u-1",
+        page="workbench",
+        runtime_ask_user_question=waiter,
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_asks_all_shared_slots_then_emits_confirm_card(monkeypatch):
+    from assistant.tools import ToolResult
+
+    _patch_cast(monkeypatch, ["林野"])
+    asked = {}
+
+    async def waiter(payload):
+        asked["questions"] = payload["questions"]
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [
+                        {"question_id": "name", "selected": [], "custom": "周伯"},
+                        {"question_id": "identity", "selected": [], "custom": "补给站账房先生"},
+                        {"question_id": "relation", "selected": [], "custom": "与林野是旧识"},
+                        {"question_id": "function", "selected": [], "custom": "握有撤离名单线索"},
+                    ],
+                }
+            },
+        )
+
+    res = await DRAFT_CHARACTER_TOOL.fn(_tool_ctx(waiter), fields={})
+    assert res.ok is True
+    assert [q["id"] for q in asked["questions"]] == [
+        "name", "gender_age", "identity", "relation", "function", "personality"
+    ]
+    payload = res.card["payload"]
+    assert payload["confirmed"] is False
+    assert payload["character_draft"]["name"] == "周伯"
+    assert payload["character_draft"]["function"] == "握有撤离名单线索"
+
+
+@pytest.mark.asyncio
+async def test_tool_partial_fields_asks_only_missing_required(monkeypatch):
+    from assistant.tools import ToolResult
+
+    _patch_cast(monkeypatch, [])
+    calls = []
+
+    async def waiter(payload):
+        ids = [q["id"] for q in payload["questions"]]
+        calls.append(ids)
+        if len(calls) == 1:
+            return ToolResult(
+                ok=True,
+                summary="用户已回答：",
+                meta={
+                    "user_question": {
+                        "status": "answered",
+                        "answers": [
+                            {"question_id": "relation", "selected": [], "custom": "主角的旧识"},
+                            {"question_id": "function", "selected": [], "custom": "提供线索"},
+                        ],
+                    }
+                },
+            )
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={
+                "user_question": {
+                    "status": "answered",
+                    "answers": [
+                        {"question_id": "identity", "selected": [], "custom": "账房先生"}
+                    ],
+                }
+            },
+        )
+
+    res = await DRAFT_CHARACTER_TOOL.fn(
+        _tool_ctx(waiter), fields={"name": "周伯", "gender_age": "男，六十来岁"}
+    )
+    assert calls == [["identity", "relation", "function"], ["identity"]]
+    assert res.ok is True
+    assert res.card["payload"]["character_draft"]["name"] == "周伯"
+    assert res.card["payload"]["character_draft"]["identity"] == "账房先生"
+
+
+@pytest.mark.asyncio
+async def test_tool_complete_fields_generate_without_question(monkeypatch):
+    _patch_cast(monkeypatch, [])
+    res = await DRAFT_CHARACTER_TOOL.fn(
+        _ctx(),
+        fields={
+            "name": "周伯",
+            "identity": "账房先生",
+            "relation": "主角旧识",
+            "function": "提供线索",
+        },
+    )
+    assert res.ok is True
+    assert res.card["payload"]["character_draft"]["name"] == "周伯"
+
+
+@pytest.mark.asyncio
+async def test_tool_skips_required_fields_fail_without_creating_card(monkeypatch):
+    from assistant.tools import ToolResult
+
+    _patch_cast(monkeypatch, [])
+
+    async def waiter(payload):
+        return ToolResult(
+            ok=True,
+            summary="用户已回答：",
+            meta={"user_question": {"status": "skipped", "answers": []}},
+        )
+
+    res = await DRAFT_CHARACTER_TOOL.fn(_tool_ctx(waiter), fields={})
+    assert res.ok is False
+    assert res.card is None
+    assert "跳过" in res.summary

@@ -119,10 +119,10 @@ def _client(nid: str, *, free: bool = False):
     return c
 
 
-def _post(nid: str, path: str, body: dict, *, free: bool = False):
+def _post(nid: str, path: str, body: dict, *, free: bool = False, ref: str = REF):
     c = _client(nid, free=free)
     try:
-        return c.post(f"/api/novels/{nid}/chapters/{REF}/{path}", json=body)
+        return c.post(f"/api/novels/{nid}/chapters/{ref}/{path}", json=body)
     finally:
         app.dependency_overrides.clear()
 
@@ -136,6 +136,20 @@ def _ops(nid: str) -> list[str]:
                 select(TokenLog).where(TokenLog.project_id == nid)
             )).all()
             return [x.operation for x in rows]
+
+    return asyncio.run(_q())
+
+
+def _chapter_state(nid: str, ref: str = REF) -> tuple[dict, int]:
+    """当前章装配态 + 版本（adopt 写后核对 DB 用）。"""
+    from chapters.store import assemble_chapter
+    from repositories import chapter_repo
+
+    async def _q():
+        async with async_session() as s:
+            row = await chapter_repo.get_by_ref(s, nid, ref)
+            assert row is not None
+            return assemble_chapter(row), int(row.version or 0)
 
     return asyncio.run(_q())
 
@@ -315,3 +329,156 @@ class TestFillGaps:
         r = _post(nid, "outline/fill-gaps", {"missing": ["summary"]})
         assert r.status_code == 502
         assert "outline_fill_gaps_fail" in _ops(nid)
+
+    def test_generation_endpoint_stays_read_only(self, monkeypatch):
+        """旧 /fill-gaps 只读生成（assistant 工具复用）：响应有 fills 但不写章。"""
+        _root, nid = asyncio.run(_seed())
+        reply = '{"fills": {"mood": "紧张", "changes": ["拿到货单"], "summary": "渡口夜谈"}}'
+        _patch(monkeypatch, "chapters.ai_draft", _FakeClient(reply))
+        r = _post(nid, "outline/fill-gaps", {"missing": ["summary", "mood", "changes"]})
+        assert r.status_code == 200, r.text
+        assert r.json()["fills"] == {
+            "mood": "紧张", "changes": ["拿到货单"], "summary": "渡口夜谈",
+        }
+        state, version = _chapter_state(nid)
+        assert state["outline"]["summary"] == ""
+        assert state["memo"]["required_changes"] == []
+        assert "primary_mood" not in (state.get("emotional_design") or {})
+        assert version == 1
+
+
+_ADOPT_FILLS = {
+    "summary": "渡口夜谈",
+    "characters": ["林晚", "老聋"],
+    "changes": ["拿到货单"],
+    "prohibitions": ["不许回头"],
+    "mood": "紧张",
+}
+_ADOPT_PAGE_FIELDS = {
+    "summary": "渡口夜谈",
+    "characters": ["林晚", "老聋"],
+    "required_changes": ["拿到货单"],
+    "prohibitions": ["不许回头"],
+    "primary_mood": "紧张",
+}
+
+
+class TestFillGapsAdopt:
+    """面板 AI 章纲「补缺失」采纳：服务端唯一写入、canonical→页面映射、幂等/校验/越权。"""
+
+    def _adopt(self, nid: str, fills, *, free: bool = False, ref: str = REF):
+        return _post(
+            nid, "outline/fill-gaps/adopt", {"fills": fills}, free=free, ref=ref
+        )
+
+    def test_adopt_writes_page_fields_once_without_model(self, monkeypatch):
+        _root, nid = asyncio.run(_seed())
+
+        async def _no_model(_novel_id):
+            raise AssertionError("adopt must not call the model")
+
+        monkeypatch.setattr("chapters.ai_draft.get_ai_client_for_novel", _no_model)
+        _, version_before = _chapter_state(nid)
+        r = self._adopt(nid, _ADOPT_FILLS)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["ok"] is True
+        assert body["fields"] == _ADOPT_PAGE_FIELDS
+        assert body["changed"] is True
+        assert body["version"] > version_before
+        state, version = _chapter_state(nid)
+        assert state["outline"]["summary"] == "渡口夜谈"
+        assert state["outline"]["characters"] == ["林晚", "老聋"]
+        assert state["memo"]["required_changes"] == ["拿到货单"]
+        assert state["memo"]["prohibitions"] == ["不许回头"]
+        assert state["emotional_design"]["primary_mood"] == "紧张"
+        assert version == body["version"]
+        assert _ops(nid) == []  # 无模型调用/无 AI 记账
+
+    def test_adopt_same_value_noop_then_partial_bumps_version(self):
+        _root, nid = asyncio.run(_seed())
+        _, version_before = _chapter_state(nid)
+        first = self._adopt(nid, _ADOPT_FILLS)
+        assert first.status_code == 200, first.text
+        first_version = first.json()["version"]
+        assert first.json()["changed"] is True and first_version > version_before
+
+        replay = self._adopt(nid, _ADOPT_FILLS)
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == {
+            "ok": True,
+            "fields": _ADOPT_PAGE_FIELDS,
+            "changed": False,
+            "version": first_version,
+        }
+        state, version = _chapter_state(nid)
+        assert version == first_version
+        assert state["outline"]["summary"] == "渡口夜谈"
+
+        partial = self._adopt(nid, {"mood": "安静"})
+        assert partial.status_code == 200, partial.text
+        assert partial.json() == {
+            "ok": True,
+            "fields": {"primary_mood": "安静"},
+            "changed": True,
+            "version": first_version + 1,
+        }
+        state, version = _chapter_state(nid)
+        assert state["emotional_design"]["primary_mood"] == "安静"
+        assert state["outline"]["summary"] == "渡口夜谈"  # 局部采纳不覆盖其它字段
+        assert state["memo"]["required_changes"] == ["拿到货单"]
+        assert version == first_version + 1
+
+    def test_adopt_empty_or_invalid_fills_400_without_writing(self):
+        _root, nid = asyncio.run(_seed())
+        payloads = [
+            {},
+            {"fills": {}},
+            {"fills": None},
+            {"fills": "summary"},
+            {"fills": {"bogus": "x"}},
+            {"fills": {"summary": "   "}},
+            {"fills": {"changes": "not-a-list"}},
+            {"fills": {"mood": 123}},
+            {"fills": {"summary": "字" * 301}},
+        ]
+        for payload in payloads:
+            r = _post(nid, "outline/fill-gaps/adopt", payload)
+            assert r.status_code == 400, (payload, r.text)
+        state, version = _chapter_state(nid)
+        assert state["outline"]["summary"] == ""
+        assert state["memo"]["required_changes"] == []
+        assert version == 1
+
+    def test_adopt_other_users_missing_chapter_and_free_gate(self):
+        _root, nid = asyncio.run(_seed())
+
+        async def _make_foreign() -> str:
+            async with async_session() as s:
+                novel = Novel(
+                    user_id="someone_else",
+                    name="别人的书",
+                    slug=f"foreign-{os.urandom(4).hex()}",
+                    root_path=tempfile.mkdtemp(prefix="test_aiassist_other_"),
+                    source="manual",
+                    current_phase="write",
+                )
+                s.add(novel)
+                await s.commit()
+                await s.refresh(novel)
+                return novel.id
+
+        foreign_id = asyncio.run(_make_foreign())
+        _UIDS[foreign_id] = _UIDS[nid]  # 当前用户不是 foreign 书的所有者 → 404
+        r = self._adopt(foreign_id, _ADOPT_FILLS)
+        assert r.status_code == 404, r.text
+
+        r = self._adopt(nid, _ADOPT_FILLS, ref="vol-1-ch-999")
+        assert r.status_code == 404, r.text
+
+        r = self._adopt(nid, _ADOPT_FILLS, free=True)
+        assert r.status_code == 403, r.text
+
+        state, version = _chapter_state(nid)
+        assert state["outline"]["summary"] == ""
+        assert version == 1

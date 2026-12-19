@@ -386,6 +386,13 @@ class TestScanChainAnnotationAndArchive:
         _write_db(root / "novel-v0.24.db", books=1)
         _write_db(root / "novel-dev.db", books=1)
         monkeypatch.setattr(router, "_archivable_names", lambda r, a: {"novel-v0.24.db"})
+        # This case covers the archive allowlist only.  Other tests in the same
+        # process leave old assistant JSONL in the shared DATA_ROOT; that must
+        # not leak into this unit and trip the (separately tested) assistant gate.
+        async def _assistant_gate_off():
+            return False
+
+        monkeypatch.setattr(router, "_assistant_blocks_cleanup", _assistant_gate_off)
         res = asyncio.run(router.archive(router.ArchiveBody(
             filenames=["novel-v0.24.db", "novel-dev.db",
                        f"{ARCHIVE_DIRNAME}/novel-v0.24.db", CUR])))

@@ -1,7 +1,8 @@
 /**
  * 文风 API 客户端（蒸馏退役后只剩知识库取数——c-style-quant-retire-draft-style）。
  *
- *  - GET /settings/style/kb-draft：按本书题材取知识库文风草稿（只读；采纳走表单保存）
+ *  - GET /settings/style/kb-draft：按本书题材取知识库文风草稿（只读）
+ *  - POST /settings/style/kb-adopt：按题材填文风采纳（服务端唯一写入口）
  *  - 原 style-quant 蒸馏/锁定/样本与 /ai/style 三区 AI 端点已随蒸馏退役
  */
 
@@ -37,9 +38,51 @@ export interface StyleKbDraft {
   };
 }
 
+/** 按题材填文风采纳 patch：页面键，只带本次勾选/合并后的字段。 */
+export type StyleKbAdoptTic = Omit<StyleKbTic, "severity"> & { severity: string };
+
+export interface StyleKbAdoptPatch {
+  role?: string;
+  rules?: string[];
+  craft?: string[];
+  banned?: string[];
+  tics?: StyleKbAdoptTic[];
+  styleSamples?: string[];
+}
+
+/** 服务端返回的文风页面字段权威值（put_style 归一/去重/截断之后）。 */
+export interface StyleKbStyle {
+  role: string;
+  rules: string[];
+  craft: string[];
+  banned: string[];
+  tics: StyleKbTic[];
+  styleSamples: string[];
+}
+
+export interface StyleKbAdoptResult {
+  ok: boolean;
+  changed: boolean;
+  version: number;
+  style: StyleKbStyle;
+}
+
 export const styleKbApi = {
   /** 按本书题材取知识库文风草稿（只读；没定题材时返回 theme=""＋空数组）。 */
   async draft(projectId: string): Promise<StyleKbDraft> {
     return api.get(`/novels/${projectId}/settings/style/kb-draft`);
   },
 };
+
+/**
+ * 按题材填文风采纳：POST /novels/{id}/settings/style/kb-adopt
+ * - 服务端写入并推进文风 KV 版本；前端只用返回的 style 权威值做可见呈现/回填，
+ *   不再 PUT /settings/style 二次保存。
+ * - 失败（非法字段/越权/网络）reject，调用方不得改动当前表单内容。
+ */
+export async function adoptStyleKb(
+  projectId: string,
+  patch: StyleKbAdoptPatch,
+): Promise<StyleKbAdoptResult> {
+  return api.post(`/novels/${projectId}/settings/style/kb-adopt`, patch);
+}

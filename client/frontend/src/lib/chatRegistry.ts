@@ -126,17 +126,6 @@ const REGISTRATIONS: ChatPageRegistration[] = [
     },
   },
   {
-    id: "settings.chars",
-    label: "初始设定 · 角色",
-    match: (s) => s.view === "advanced-settings" && s.settingPanel === "chars",
-    greeting: () =>
-      "这本书记录里的主线还差一句「主角最终变成什么样」。补上后起草的角色会更贴；现在也可以先起草，要我试试吗。",
-    chips: () => [
-      { key: "draft_arc", label: "起草主线", command: "帮我起草主线。", args: { action: "draft" } },
-      { key: "check_consistency", label: "一致性体检", command: "做一次一致性体检。" },
-    ],
-  },
-  {
     id: "workbench.chapter",
     label: "工作台 · 章节",
     match: (s) => s.view === "workbench" && !!s.chapterRef,
@@ -164,6 +153,12 @@ const REGISTRATIONS: ChatPageRegistration[] = [
                 label: "生成正文",
                 command: "生成本章正文。",
                 feature: "ai-generate",
+                // no_prime 必须开：key 是旧直开入口名（保留 data-testid/白名单），
+                // 后端没有 ai_write 工具。prime 会把 key 当 tool_hint 发出去 →
+                // 首步域校验打回「不在本页签的流程里」，模型跟着复读（12-14 真机
+                // 实锤：点「生成正文」得到一句拒绝，取材一步没走）。三段式首步
+                // 读什么、怎么写查询词都由模型按本章素材现想，不发 hint。
+                no_prime: true,
                 hint: "我先按本章剧情取材、匹配文风条目，出方案卡给你过目后再生成",
               }
             : { key: "ai_write", label: "生成正文", command: "", open: "ai_write", feature: "ai-generate" },

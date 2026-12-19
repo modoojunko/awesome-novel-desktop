@@ -581,6 +581,160 @@ async def call_server_api(
     return {"code": -1, "msg": last_err_msg}
 
 
+DELETED_SESSION_MESSAGE = "登录状态已失效（账号可能已注销）。你设备上的作品仍完好保留。"
+
+_LOGIN_CREDENTIAL_KEYS = (
+    "token",
+    "username",
+    "expires_at",
+    "last_login_at",
+    "entitlement_fetched_at",
+)
+
+
+def _clear_login_config_fields(cfg: dict) -> dict:
+    """清登录凭据字段（保留设备、AI 配置、作品等非登录配置）。
+
+    c-agent-runtime-sqlite 3.7：普通会话失效、配对失败与显式 deleted 都沿用
+    这同一组清理字段；新增的持久 deleted 信号绝不改写其它本地数据。
+    """
+    for key in _LOGIN_CREDENTIAL_KEYS:
+        cfg[key] = ""
+    cfg["tier"] = "none"
+    cfg["entitlement"] = None
+    cfg["tier_catalog"] = None
+    # 注销撤销期与显式 deleted 是两回事：只清登录态时一并去掉暂停标记（旧行为）。
+    cfg["deletion_pending"] = False
+    return cfg
+
+
+def clear_deleted_account_login_credentials(user_id: str) -> bool:
+    """显式 deleted 账号清理入口在信号落库后调用：仅清当前同账号的登录字段。
+
+    返回是否实际清理。配置写失败不让删除清理失败（信号已持久化，重启可续清）。
+    """
+    if not user_id:
+        return False
+    try:
+        cfg = get_local_config()
+        if not cfg or str(cfg.get("username") or "") != user_id:
+            return False
+        _clear_login_config_fields(cfg)
+        save_local_config(cfg)
+        return True
+    except Exception as exc:  # noqa: BLE001 — 凭据清理由信号/客户端兜底
+        logger.warning(
+            "event=session.credential_clear_failed user=%s error=%s",
+            user_id,
+            exc,
+        )
+        return False
+
+
+async def _read_persisted_deleted_account_state(user_id: str) -> dict | None:
+    """只读查询持久 deleted 信号（旧库缺新表时安全降级为 None）。"""
+    if not user_id:
+        return None
+    try:
+        from assistant import agent_account_service as account_service
+        from db import async_session
+
+        async with async_session() as session:
+            state = await account_service.get_account_state_view(session, user_id)
+    except Exception as exc:  # noqa: BLE001 — 旧库缺表/DB 不可用不得破坏登录检查
+        logger.warning(
+            "event=account_state.read_failed user=%s error=%s", user_id, exc
+        )
+        return None
+    if state is None or not state.deleted:
+        return None
+    return state.to_dict()
+
+
+async def _persist_deleted_account_signal(
+    user_id: str,
+    *,
+    source: str = "session_check",
+) -> dict | None:
+    """S端明确 ``deleted`` 时在清本地凭据前持久化账号删除信号。"""
+    if not user_id:
+        return None
+    try:
+        from assistant import agent_account_service as account_service
+        from db import async_session
+
+        async with async_session() as session:
+            view = await account_service.ensure_deleted_state(
+                session, user_id=user_id, source=source
+            )
+            await session.commit()
+            return view.to_dict()
+    except Exception as exc:  # noqa: BLE001 — 旧库缺表/DB 不可用保持原登录失效行为
+        logger.warning(
+            "event=account_state.persist_failed user=%s error=%s", user_id, exc
+        )
+        return None
+
+
+async def _read_deleted_state_needing_cleanup() -> dict | None:
+    """本地凭据已清后，登录检查仍能发现 pending/failed 的显式 deleted 状态。
+
+    只回放 ``needs_cleanup`` 的账号；已 done 的最小状态由账号状态查询接口
+    重放，不阻塞后续重新登录。旧库缺新表时同样静默降级为 None。
+    """
+    try:
+        from assistant import agent_account_service as account_service
+        from db import async_session
+
+        async with async_session() as session:
+            rows = await account_service.list_deleted_account_states(session)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("event=account_state.list_failed error=%s", exc)
+        return None
+    for view in rows:
+        if view.needs_cleanup:
+            return view.to_dict()
+    return None
+
+
+def _deleted_auth_response(state: dict) -> dict:
+    """登录/会话检查对持久 deleted 状态的结构化重放（与 S端 deleted 分支同形）。"""
+    return {
+        "code": 1,
+        "data": {
+            "session_invalid": True,
+            "deleted": True,
+            "user_id": state.get("user_id"),
+            "cleanup_status": state.get("cleanup_status"),
+            "cleanup_attempts": state.get("cleanup_attempts"),
+            "last_error": state.get("last_error"),
+            "signal_version": state.get("signal_version"),
+            "deleted_at": state.get("deleted_at"),
+            "cleanup_done": state.get("cleanup_done"),
+            "needs_cleanup": state.get("needs_cleanup"),
+            "account_state": state,
+            "message": DELETED_SESSION_MESSAGE,
+        },
+    }
+
+
+def _deleted_verify_response(state: dict) -> dict:
+    return {
+        "valid": False,
+        "deleted": True,
+        "user_id": state.get("user_id"),
+        "cleanup_status": state.get("cleanup_status"),
+        "cleanup_attempts": state.get("cleanup_attempts"),
+        "last_error": state.get("last_error"),
+        "signal_version": state.get("signal_version"),
+        "deleted_at": state.get("deleted_at"),
+        "cleanup_done": state.get("cleanup_done"),
+        "needs_cleanup": state.get("needs_cleanup"),
+        "account_state": state,
+        "msg": "账号已删除，请完成本机助手数据清理；作品仍保留在本机。",
+    }
+
+
 async def browser_auth(silent: bool = False) -> dict:
     """打开系统浏览器让用户在 S端 登录，后台轮询授权结果
 
@@ -588,6 +742,28 @@ async def browser_auth(silent: bool = False) -> dict:
     """
     cfg = load_or_create_config()
     pc_hash = cfg["pc_hash"]
+
+    # 本地已无当前身份（S端 deleted 分支会清 token/username）：仍可重放
+    # 尚未清理完的显式 deleted 状态；done 状态交给 /account/state 重放。
+    if not cfg.get("token") and not cfg.get("username"):
+        pending_deleted = await _read_deleted_state_needing_cleanup()
+        if pending_deleted is not None:
+            return _deleted_auth_response(pending_deleted)
+
+    # 当前 config 仍有账号标识时，本地显式 deleted 状态优先于 S端 check-auth：
+    # 不调用 S、不写回 token，直接重放清理态，避免旧账号被“重新登录”复活。
+    current_user = str(cfg.get("username") or "")
+    if current_user:
+        persisted_deleted = await _read_persisted_deleted_account_state(current_user)
+        if persisted_deleted is not None:
+            _clear_login_config_fields(cfg)
+            save_local_config(cfg)
+            logger.info(
+                "event=session.deleted_replay user=%s cleanup_status=%s",
+                current_user,
+                persisted_deleted.get("cleanup_status"),
+            )
+            return _deleted_auth_response(persisted_deleted)
 
     # 静默模式：只查一次，不打开浏览器
     if silent:
@@ -642,6 +818,22 @@ async def browser_auth(silent: bool = False) -> dict:
                         # 配对失败（本地无令牌：老安装包/密钥轮换后）或限流等可重试态：
                         # 不清本地数据，引导重新授权
                         return {"code": 1, "data": {"message": "请在桌面端重新登录以完成设备授权"}}
+            # 登录成功前先重放本地持久 deleted 信号：即便 S端 仍下发旧会话，
+            # 已显式删除的账号也不得写回登录态并重新进入助手数据。
+            authenticated_user = str(data.get("username") or cfg.get("username") or "")
+            if authenticated_user:
+                persisted_deleted = await _read_persisted_deleted_account_state(
+                    authenticated_user
+                )
+                if persisted_deleted is not None:
+                    _clear_login_config_fields(cfg)
+                    save_local_config(cfg)
+                    logger.info(
+                        "event=session.deleted_replay user=%s cleanup_status=%s",
+                        authenticated_user,
+                        persisted_deleted.get("cleanup_status"),
+                    )
+                    return _deleted_auth_response(persisted_deleted)
             cfg["token"] = data["token"]
             cfg["username"] = data.get("username", "")
             cfg["tier"] = data.get("tier", "none")
@@ -713,25 +905,53 @@ async def browser_auth(silent: bool = False) -> dict:
             # 服务端作废（典型=账号已注销/会话丢失）——清凭据并发结构化失效信号（design D6）。
             # 本地 SQLite 作品数据全程不触碰。
             if cfg.get("token"):
-                deleted = bool((result.get("data") or {}).get("deleted"))
-                stale_user = cfg.get("username", "")
-                for k in ("token", "username", "expires_at", "last_login_at",
-                          "entitlement_fetched_at"):
-                    cfg[k] = ""
-                cfg["tier"] = "none"
-                cfg["entitlement"] = None
-                cfg["tier_catalog"] = None
-                cfg["deletion_pending"] = False
+                stale_user = str(cfg.get("username") or "")
+                server_deleted = bool(
+                    (result.get("data") or {}).get("deleted")
+                )
+                # 普通 401/过期没有 deleted：绝不创建或改写 agent_account_states。
+                # 只有 S端 明确 deleted（或本地已有显式 deleted 信号）才重放清理态。
+                persisted = (
+                    await _read_persisted_deleted_account_state(stale_user)
+                    if stale_user
+                    else None
+                )
+                if server_deleted and stale_user:
+                    # 必须在清本地凭据之前落库；失败不阻塞原登录失效清理。
+                    persisted = (
+                        await _persist_deleted_account_signal(
+                            stale_user, source="session_check"
+                        )
+                        or persisted
+                    )
+                deleted = bool(server_deleted or persisted is not None)
+                _clear_login_config_fields(cfg)
                 save_local_config(cfg)
-                logger.info("event=session.invalidated user=%s deleted=%s", stale_user, deleted)
-                return {
-                    "code": 1,
-                    "data": {
-                        "session_invalid": True,
-                        "deleted": deleted,
-                        "message": "登录状态已失效（账号可能已注销）。你设备上的作品仍完好保留。",
-                    },
+                logger.info(
+                    "event=session.invalidated user=%s deleted=%s",
+                    stale_user,
+                    deleted,
+                )
+                data: dict = {
+                    "session_invalid": True,
+                    "deleted": deleted,
+                    "message": DELETED_SESSION_MESSAGE,
                 }
+                if persisted is not None:
+                    data.update(
+                        {
+                            "user_id": persisted.get("user_id"),
+                            "cleanup_status": persisted.get("cleanup_status"),
+                            "cleanup_attempts": persisted.get("cleanup_attempts"),
+                            "last_error": persisted.get("last_error"),
+                            "signal_version": persisted.get("signal_version"),
+                            "deleted_at": persisted.get("deleted_at"),
+                            "cleanup_done": persisted.get("cleanup_done"),
+                            "needs_cleanup": persisted.get("needs_cleanup"),
+                            "account_state": persisted,
+                        }
+                    )
+                return {"code": 1, "data": data}
             return {"code": 1, "data": {"message": "未登录"}}
         # 兜底：未知 code 按未登录处理（保持旧行为）
 
@@ -752,6 +972,19 @@ async def verify_session() -> dict:
     token = cfg.get("token", "")
     last_login = cfg.get("last_login_at", "")
     expires_at = cfg.get("expires_at", "")
+
+    # 持久 deleted 状态优先于普通会话有效性的展示：账号已被显式删除时，
+    # 会话检查只重放清理状态，不再把其当作普通登录用户。
+    username = str(cfg.get("username") or "")
+    if username:
+        persisted_deleted = await _read_persisted_deleted_account_state(username)
+        if persisted_deleted is not None:
+            return _deleted_verify_response(persisted_deleted)
+
+    if not token and not username:
+        pending_deleted = await _read_deleted_state_needing_cleanup()
+        if pending_deleted is not None:
+            return _deleted_verify_response(pending_deleted)
 
     if not token:
         return {"valid": False, "msg": "未登录"}

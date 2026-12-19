@@ -8,6 +8,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Modal from '@/components/design/Modal';
+import AssistantMigrationPanel from '@/components/AssistantMigrationPanel';
+import { ASSISTANT_MIGRATION_BOUNDARY } from '@/lib/assistantMigration';
 import { getToken } from '@/lib/auth';
 
 /** 迁移诊断包下载（c-migration-hardening）：报告＋日志尾，用户侧一键带回现场。 */
@@ -122,6 +124,7 @@ export default function LegacyMigrateModal({
   const [busy, setBusy] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const failCountRef = useRef(0);
+  const startingRef = useRef(false);
 
   const clearPoll = useCallback(() => {
     if (pollRef.current) {
@@ -149,15 +152,18 @@ export default function LegacyMigrateModal({
         } else if (d?.state === 'done') {
           clearPoll();
           const rep = d.report as MigrationReport;
+          startingRef.current = false;
           setResult(rep);
           setStep(rep?.status === 'ok' ? 'result' : 'error');
           if (rep?.status !== 'ok') setErrorMsg(rep?.reason || '迁移未完成');
         } else if (d?.state === 'error') {
           clearPoll();
+          startingRef.current = false;
           setStep('error');
           setErrorMsg(d.error?.message || '迁移过程中出现错误');
         } else if (d?.state === 'idle') {
           clearPoll();
+          startingRef.current = false;
           setStep('error');
           setErrorMsg('迁移可能未完成（应用曾重启），可重新执行——已迁移的部分不会重复。');
         }
@@ -178,6 +184,7 @@ export default function LegacyMigrateModal({
       clearPoll();
       setStep('detect'); setPreview(null); setProgress(null);
       setProgressPct(0); setResult(null); setErrorMsg(''); failCountRef.current = 0;
+      startingRef.current = false;
       setArchiveOpen(false); setConfirmingArchive(false);
       return;
     }
@@ -294,6 +301,8 @@ export default function LegacyMigrateModal({
   };
 
   const startMigrate = async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
     setErrorMsg('');
     setStep('working');
     setProgressPct(0);
@@ -309,6 +318,7 @@ export default function LegacyMigrateModal({
         startPolling();
         return;
       }
+      startingRef.current = false;
       const msg = e instanceof Error ? e.message : '';
       setErrorMsg(msg || '发起失败');
       setStep('detect');
@@ -370,7 +380,7 @@ export default function LegacyMigrateModal({
           )}
           {quarantinedList}
           <p style={{ fontSize: 12, color: 'var(--muted)', margin: '0 0 16px' }}>
-            迁移会把作品与模型配置复制进书架，原来的文件一个字都不会动（旧文件原位保留，可随时装回旧版本）。
+            迁移会把作品与模型配置复制进书架，原来的文件一个字都不会动；{ASSISTANT_MIGRATION_BOUNDARY}
           </p>
           {errorMsg && <p style={{ fontSize: 12.5, color: 'var(--err)', margin: '0 0 10px' }}>{errorMsg}</p>}
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -555,6 +565,12 @@ export default function LegacyMigrateModal({
           </div>
         </div>
       )}
+      <AssistantMigrationPanel
+        open={open}
+        refreshKey={step}
+        onRetry={() => void startMigrate()}
+        retryDisabled={step === 'working'}
+      />
     </Modal>
   );
 }

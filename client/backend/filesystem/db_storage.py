@@ -61,33 +61,47 @@ def _parse_content(root_path: str, key: str, content: object) -> dict:
     return _empty("yaml-non-dict")
 
 
+async def read_yaml_in_session(session, root_path: str, relative_path: str) -> dict:
+    """在调用方 session 内读 settings KV（不 commit；settings 写 effect 共用）。"""
+    key = route_relative_path(relative_path)
+    if key is None:
+        return {}
+    row = await session.get(ProjectSetting, (root_path, key))
+    if row is None:
+        return {}
+    return _parse_content(root_path, key, row.content)
+
+
+async def write_yaml_in_session(
+    session, root_path: str, relative_path: str, data: dict
+) -> ProjectSetting | None:
+    """在调用方 session 内写 settings KV（只 flush 不 commit，内容变更才推进版本）。"""
+    key = route_relative_path(relative_path)
+    if key is None:
+        return None
+    content = json.dumps(data, ensure_ascii=False)
+    row = await session.get(ProjectSetting, (root_path, key))
+    if row is None:
+        row = ProjectSetting(
+            root_path=root_path, key=key, content=content, version=1
+        )
+        session.add(row)
+    elif row.content != content:
+        # 同内容不写不推进版本，避免 no-op 把旧的版本保护 effect 失效。
+        row.content = content
+        row.version = int(row.version or 0) + 1
+    await session.flush()
+    return row
+
+
 class DatabaseFileBackend:
     async def read_yaml(self, root_path: str, relative_path: str) -> dict:
-        key = route_relative_path(relative_path)
-        if key is None:
-            return {}
         async with async_session() as session:
-            row = await session.get(ProjectSetting, (root_path, key))
-            if row is None:
-                return {}
-            return _parse_content(root_path, key, row.content)
+            return await read_yaml_in_session(session, root_path, relative_path)
 
     async def write_yaml(self, root_path: str, relative_path: str, data: dict) -> None:
-        key = route_relative_path(relative_path)
-        if key is None:
-            return
         async with async_session() as session:
-            row = await session.get(ProjectSetting, (root_path, key))
-            if row is None:
-                session.add(
-                    ProjectSetting(
-                        root_path=root_path,
-                        key=key,
-                        content=json.dumps(data, ensure_ascii=False),
-                    )
-                )
-            else:
-                row.content = json.dumps(data, ensure_ascii=False)
+            await write_yaml_in_session(session, root_path, relative_path, data)
             await session.commit()
 
     async def delete_file(self, root_path: str, relative_path: str) -> None:

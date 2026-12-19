@@ -77,6 +77,9 @@ class ImportParseBody(BaseModel):
 class ImportPersistBody(BaseModel):
     paths: list[str]
     include_config: bool = True        # 是否恢复配置包
+    # 作家画像是唯一可显式覆盖的助手数据：仅预览页显式选择并二次确认后传 True。
+    # 默认 False＝本机已有画像时保留本机画像（不覆盖）。
+    overwrite_writer_profile: bool = False
 
 
 def _mask_config_block(cfg: dict | None) -> dict | None:
@@ -177,11 +180,24 @@ async def export_config_preview(user: dict = Depends(get_current_user), db=Depen
 async def import_parse(
     body: ImportParseBody,
     user: dict = Depends(get_current_user),
+    db=Depends(get_db),
 ):
-    """恢复预览：解析包归并出作品块+配置块（密钥脱敏）+warnings，供确认弹层。"""
+    """恢复预览：解析包归并出作品块+配置块（密钥脱敏）+warnings，供确认弹层。
+
+    助手预览：旧备份/空段明确说明不含助手记录且不会清空本机助手数据；
+    v10 含助手记录说明只补充不删除；本机已有画像时给出显式覆盖选项文案。
+    """
     import zipfile
 
+    from backup.assistant_export import profile_has_content
+    from backup.assistant_restore import (
+        PREVIEW_PROFILE_CONFIRM,
+        PREVIEW_PROFILE_LABEL,
+        detect_local_assistant_present,
+        preview_assistant_message,
+    )
     from backup.importer import parse_package
+    from models.assistant import WriterProfile
 
     if not body.paths:
         raise HTTPException(422, "缺少恢复包路径")
@@ -191,6 +207,22 @@ async def import_parse(
         raise HTTPException(422, f"备份包无法识别：{e}")
     if not info["books"] and not info["config"]:
         raise HTTPException(422, "无法识别的备份包（未找到作品或配置内容）")
+
+    cfg = info.get("config") if isinstance(info.get("config"), dict) else {}
+    cfg_assistant = cfg.get("assistant") if isinstance(cfg.get("assistant"), dict) else {}
+    backup_profile = cfg_assistant.get("writer_profile")
+    backup_profile_present = isinstance(backup_profile, dict) and bool(backup_profile)
+    local_profile = await db.get(WriterProfile, user["id"])
+    local_profile_present = profile_has_content(local_profile)
+    local_assistant_present = await detect_local_assistant_present(db, user["id"])
+    assistant_present = bool(info.get("assistant_present"))
+    message = preview_assistant_message(
+        assistant_present=assistant_present,
+        local_assistant_present=local_assistant_present,
+        backup_profile_present=backup_profile_present,
+        local_profile_present=local_profile_present,
+    )
+    profile_option = bool(assistant_present and backup_profile_present and local_profile_present)
     return {
         "code": 0,
         "data": {
@@ -198,6 +230,22 @@ async def import_parse(
             "config": _mask_config_block(info["config"]),
             "warnings": info["warnings"],
             "schema_version": info["schema_version"],
+            "backup_origin_id": info.get("backup_origin_id"),
+            "assistant_present": assistant_present,
+            "local_assistant_present": local_assistant_present,
+            "assistant_message": message,
+            "assistant": {
+                "assistant_present": assistant_present,
+                "backup_assistant_present": assistant_present,
+                "local_assistant_present": local_assistant_present,
+                "writer_profile_present": backup_profile_present,
+                "local_writer_profile_present": local_profile_present,
+                "message": message,
+                "writer_profile_option_available": profile_option,
+                "writer_profile_option_label": PREVIEW_PROFILE_LABEL,
+                "writer_profile_confirm": PREVIEW_PROFILE_CONFIRM,
+                "overwrite_writer_profile_param": "overwrite_writer_profile",
+            },
         },
     }
 
@@ -211,14 +259,46 @@ async def import_persist(
     """恢复落库：逐书原子（单书 SAVEPOINT 全成全败）+ 配置恢复 + 智能挂回。"""
     import zipfile
 
+    from assistant import agent_fence_service as fence_service
     from backup.importer import persist_package
 
     if not body.paths:
         raise HTTPException(422, "缺少恢复包路径")
     try:
-        summary = await persist_package(
-            db, user["id"], body.paths, include_config=body.include_config
+        acquisition = await fence_service.acquire_fence(
+            db,
+            scope_type="user",
+            scope_id=user["id"],
+            kind=fence_service.FENCE_KIND_BACKUP_RESTORE,
+            owner="backup.router",
+            note="backup restore",
+            cancel_active_runs=True,
+            cancel_reason="backup_restore",
         )
-    except (zipfile.BadZipFile, KeyError, ValueError) as e:
-        raise HTTPException(422, f"恢复失败：{e}")
+        await db.commit()
+    except fence_service.MaintenanceFenceConflictError as exc:
+        await db.rollback()
+        raise HTTPException(
+            409,
+            {
+                "message": "有维护操作正在进行中，请稍后重试。",
+                "code": "fence_conflict",
+            },
+        ) from exc
+    try:
+        try:
+            summary = await persist_package(
+                db, user["id"], body.paths, include_config=body.include_config,
+                overwrite_writer_profile=bool(body.overwrite_writer_profile),
+            )
+        except (zipfile.BadZipFile, KeyError, ValueError) as e:
+            raise HTTPException(422, f"恢复失败：{e}") from e
+    except BaseException:
+        await db.rollback()
+        raise
+    finally:
+        await fence_service.release_fence(
+            db, fence_id=acquisition.fence.id, auto_dispatch=False
+        )
+        await db.commit()
     return {"code": 0, "data": summary}

@@ -280,8 +280,19 @@ async def get_volume(db, project, ref: str) -> dict | None:
     return data
 
 
-async def update_volume(db, project, ref: str, body: VolumeUpdate) -> dict:
-    """显式传入的键才写（fields_set 判定，显式 null/[] 即清空）；行集传入即整体替换。"""
+async def apply_volume_update(
+    db,
+    project,
+    ref: str,
+    body: VolumeUpdate,
+    *,
+    clear_goal: bool = True,
+):
+    """把验证过的 VolumeUpdate 应用到卷行；只 ``flush`` 不 ``commit``。
+
+    供既有 ``update_volume`` 与运行时写 effect adapters 共用同一条校验/写入链，
+    这样业务写入与 ``agent_write_effects`` 可以落在同一个事务里，失败一起回滚。
+    """
     vol_no = int(strip_suffix(ref).replace("vol-", ""))
     vol = await volume_repo.get_by_volume_no(db, project.id, vol_no)
     if vol is None:
@@ -290,7 +301,7 @@ async def update_volume(db, project, ref: str, body: VolumeUpdate) -> dict:
     fields_set = body.model_fields_set
     # goal 一次性固化（检视 P1-3）：读侧把旧 goal 并进 ending 尾句，作者改完保存时把派生值
     # 写回 ending → 若不清 goal，下一次 GET 会再拼一遍（每保存一次长一节）。清列即幂等。
-    if "ending" in fields_set and getattr(vol, "goal", None):
+    if clear_goal and "ending" in fields_set and getattr(vol, "goal", None):
         vol.goal = None
     for key in _DETAIL_SCALARS:
         if key in fields_set:
@@ -299,6 +310,13 @@ async def update_volume(db, project, ref: str, body: VolumeUpdate) -> dict:
         vol.title = body.title
     if body.summary is not None:
         vol.summary = body.summary
+    await db.flush()
+    return vol
+
+
+async def update_volume(db, project, ref: str, body: VolumeUpdate) -> dict:
+    """显式传入的键才写（fields_set 判定，显式 null/[] 即清空）；行集传入即整体替换。"""
+    await apply_volume_update(db, project, ref, body)
     await db.commit()
     return {"ok": True}
 

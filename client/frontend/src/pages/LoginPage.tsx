@@ -61,6 +61,13 @@ export default function LoginPage() {
         });
         return 'outdated' as const;
       }
+      if (res.code === 1 && res.data?.deleted === true) {
+        // 3.9：deleted 是显式清理信号，不是普通登录失效。由全局清理页的
+        // useAccountCleanup 重新查 /auth/account/state；这里只广播刷新，不写
+        // auth_notice、不本地推断清理。
+        window.dispatchEvent(new Event('account-cleanup-refresh'));
+        return false;
+      }
       if (res.code === 0 && res.data?.token && res.data.token !== 'dev-token') {
         localStorage.setItem('auth_token', res.data.token);
         if (res.data.username) localStorage.setItem('auth_username', res.data.username);

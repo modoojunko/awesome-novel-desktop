@@ -26,7 +26,14 @@ from assistant.card_digest import (
     one_line,
 )
 from assistant.prompt_text import layers
-from assistant.tools import Tool, ToolContext, ToolResult, _clip
+from assistant.tools import Tool, ToolContext, ToolResult, _clip, report_tool_progress
+from assistant.draft_flow import (
+    DraftOption,
+    DraftSlot,
+    DraftSpec,
+    ask_slots,
+    run_choice,
+)
 
 # 发散单次候选上限（评估纪要：发散频控，防刷屏）
 DIVERGE_MAX_CANDIDATES = 3
@@ -89,6 +96,7 @@ async def _draft_volume_plan(
         ending=ending or "",
         vol_no=vol_no,
     )
+    report_tool_progress(ctx, "正在生成三套本卷走法…")
     async with async_session() as db:
         project = await get_novel(db, ctx.novel_id, ctx.user_id)
         if project is None:
@@ -106,13 +114,41 @@ async def _draft_volume_plan(
     )
 
 
-async def _draft_volume_expand(ctx: ToolContext, line: str, vol_no: int | None = None) -> ToolResult:
-    """一句铺成本卷卷纲草稿（text 卡；不落库）。"""
+async def _draft_volume_expand(ctx: ToolContext, line: str = "", vol_no: int | None = None) -> ToolResult:
+    """一句铺成本卷卷纲草稿（text 卡；不落库）。缺这一句时用共享面板问作家。"""
+    line_text = str(line or "").strip()
+    if not line_text:
+        from assistant.draft_flow import DraftSlot, DraftSpec, ask_slots
+
+        asked = await ask_slots(
+            ctx,
+            DraftSpec(
+                id="volume.expand.line",
+                slots=(
+                    DraftSlot(
+                        id="line",
+                        header="这一卷想看什么",
+                        question="用一句话说说，这一卷你想看什么？",
+                        detail="走向由你定：谁、想要什么、遇到什么阻碍、到哪收住。",
+                        allow_custom=True,
+                        required=True,
+                    ),
+                ),
+                skip_policy="require_answers",
+            ),
+        )
+        if asked.failure is not None:
+            return asked.failure
+        line_text = str(asked.answers.get("line") or "").strip()
+        if not line_text:
+            return ToolResult(ok=False, summary="还没写这一卷想看什么，先不铺卷纲。")
+    line = line_text
     from db import async_session
     from novels.service import get_novel
     from volumes.ai_plan import ExpandBody, volume_expand_core
 
     body = ExpandBody(line=line or "", vol_no=vol_no)
+    report_tool_progress(ctx, "正在铺开本卷卷纲草稿…")
     async with async_session() as db:
         project = await get_novel(db, ctx.novel_id, ctx.user_id)
         if project is None:
@@ -135,6 +171,7 @@ async def _draft_chapter_split(ctx: ToolContext) -> ToolResult:
     from novels.service import get_novel
     from repositories import volume_repo
 
+    report_tool_progress(ctx, "正在生成下一章剧情方向…")
     async with async_session() as db:
         project = await get_novel(db, ctx.novel_id, ctx.user_id)
         if project is None:
@@ -304,6 +341,7 @@ async def _draft_arc(
         return ToolResult(ok=False, summary=f"未知主线动作：{action}")
     material_text = str(material or input or "")
     constraints_text = str(constraints or "")
+    report_tool_progress(ctx, "正在起草/校准主线…")
     try:
         result = await arc_ai_action(
             ctx.novel_id,
@@ -534,6 +572,7 @@ async def _draft_names(ctx: ToolContext, kind: str = "主角", context: str = ""
         )
         user_text = f"角色定位：{kind}。语境：{context or '（无）'}"
     _project, client = await _project_and_client(ctx)
+    report_tool_progress(ctx, "正在想角色名字候选…")
     parsed = await _ai_json(client, system, user_text, max_tokens=1024)
     candidates = (parsed or {}).get("candidates") or []
     candidates = candidates[:3]
@@ -560,6 +599,12 @@ async def _draft_names(ctx: ToolContext, kind: str = "主角", context: str = ""
 # 卡上提示词上限（服务端组装稿 3~6K 字＋增改余量，留到 20K 防长书素材误伤；
 # 超限＝基底被塞爆，回话精简。读侧 read_write_prompt 上限 24000 恒高于本值）
 _PROSE_PROMPT_MAX_CHARS = 20000
+
+# 作家本次增补要求上限：这是模型唯一需要自己写的长文本，正常一条要求一两句。
+# 2026-12-14 实锤：旧契约要求模型把整份 7000+ 字组装稿当 tool args 回传，
+# 输出撞 4096 token 上限被截断（llm.log 两次 tokens_out=4096），JSON 坏掉 →
+# 「参数不符合格式，未执行」。长文本一律服务端组装，模型只写短要求。
+_PROSE_EXTRA_MAX_CHARS = 2000
 
 # picks 形态归一上限（c-agent-prose-kb-picks）：模型可能把数组序列化成 JSON
 # 字符串传进来；超过此长度视为异常输入（正常 picks ≤10 条、每条一句理由）。
@@ -624,12 +669,13 @@ def _has_section_word_quota(prompt: str) -> bool:
     return False
 
 
-def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
-    """提示词字数线检查：返回 (冲突错误, 缺字数线告警)。
+def _word_target_check(prompt: str, target: int) -> tuple[str, str, int | None]:
+    """提示词字数线检查：返回 (冲突错误, 缺字数线告警, 低于下限的检测值)。
 
     冲突＝提示词里显式写的字数低于本章下限（目标 -10%）。系统硬要求不得被
     本次写法要求压低（2026-12-14 实锤：agent 自写「约 400～600 字」盖掉 2500）。
     没写任何字数线不拦（可能只改了剧情段），但回执告警让 agent 补回组装稿字数线。
+    ``low_line`` 非空时调用方走共享字数决策，而不是把“先问作家”丢回聊天。
     """
     from write.chapter_writer import word_target_floor
 
@@ -640,6 +686,7 @@ def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
                 "只给全章下限，每场写到自己收得住，体量由内容决定。"
             ),
             "",
+            None,
         )
     values: list[int] = []
     for m in _WORD_COUNT_RANGE_RE.finditer(prompt):
@@ -655,18 +702,128 @@ def _word_target_check(prompt: str, target: int) -> tuple[str, str]:
         return "", (
             f"（提示词未带字数线——正文模型看不到本章目标 {target} 字／下限 {floor} 字；"
             "建议保留组装稿的「字数：至少 … 字」）"
-        )
+        ), None
     low = min(values)
     if low < floor:
         return (
             (
                 f"提示词里的字数线最低 {low} 字，低于本章下限 {floor} 字（目标 {target}）"
-                "——系统字数硬要求不能被本次写法要求压低。请保留组装稿的字数线，"
-                "或先问作家是否改章目标字数。"
+                "——系统字数硬要求不能被本次写法要求压低。"
             ),
             "",
+            low,
         )
-    return "", ""
+    return "", "", None
+
+
+async def _resolve_prose_low_word_line(
+    ctx: ToolContext, chapter_ref: str, target: int, low: int
+) -> ToolResult:
+    """字数线低于下限时，用共享面板问作家保留目标还是改章目标字数。
+
+    真正改章目标仍走 write_chapter_fields（高风险写授权）；本工具只收集明确
+    决定与新目标，绝不直接写库，也不把“先问作家”留给普通聊天文字。
+    """
+    from write.chapter_writer import word_target_floor
+
+    floor = word_target_floor(target)
+    choice_spec = DraftSpec(
+        id="prose.word_choice",
+        slots=(
+            DraftSlot(
+                id="choice",
+                header="字数线冲突",
+                question=(
+                    f"提示词里的字数线（最低 {low} 字）低于本章下限 {floor} 字，"
+                    f"当前目标 {target} 字，想怎么处理？"
+                ),
+                detail=(
+                    "保留系统要求就需要把提示词里的字数线改回下限以上；"
+                    "如果确实要写得更少/更长，可改本章目标字数。"
+                ),
+                options=(
+                    DraftOption(
+                        f"保留本章目标（{target} 字）",
+                        f"不改目标；提示词字数线需不低于 {floor} 字。",
+                        id="keep_target",
+                    ),
+                    DraftOption(
+                        "改本章目标字数",
+                        "填写新的目标字数，经正常写授权写回章设置后再出方案。",
+                        id="change_target",
+                    ),
+                ),
+                allow_custom=False,
+                multiple=False,
+                required=True,
+            ),
+        ),
+        skip_policy="require_answers",
+    )
+    choice = await run_choice(ctx, choice_spec)
+    if choice.failure is not None:
+        return choice.failure
+    if choice.value == "keep_target":
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"作家选择保留本章目标 {target} 字：请把提示词里的字数线改回不少于下限 "
+                f"{floor} 字后，再重新调用 draft_prose_plan；系统字数硬要求不能压低。"
+            ),
+            meta={"prose_word_choice": "keep_target"},
+        )
+
+    from settings.book_prefs_model import (
+        CHAPTER_WORD_TARGET_MAX,
+        CHAPTER_WORD_TARGET_MIN,
+    )
+
+    target_spec = DraftSpec(
+        id="prose.word_target",
+        slots=(
+            DraftSlot(
+                id="word_target",
+                header="新的目标字数",
+                question=(
+                    f"本章目标字数改成多少字？（当前 {target} 字，"
+                    f"范围 {CHAPTER_WORD_TARGET_MIN}–{CHAPTER_WORD_TARGET_MAX}）"
+                ),
+                detail="填一个整数，例如 3000。",
+                allow_custom=True,
+                required=True,
+            ),
+        ),
+        skip_policy="require_answers",
+    )
+    outcome = await ask_slots(ctx, target_spec)
+    if outcome.failure is not None:
+        return outcome.failure
+    raw = str(outcome.answers.get("word_target") or "").strip()
+    try:
+        new_target = int(raw)
+    except (TypeError, ValueError):
+        return ToolResult(
+            ok=False,
+            summary=f"「{raw}」不是整数；本章目标字数仍是 {target} 字，先不修改。",
+        )
+    if not CHAPTER_WORD_TARGET_MIN <= new_target <= CHAPTER_WORD_TARGET_MAX:
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"本章目标字数需在 {CHAPTER_WORD_TARGET_MIN}–{CHAPTER_WORD_TARGET_MAX} 之间，"
+                f"「{new_target}」不合范围；仍是 {target} 字，先不修改。"
+            ),
+        )
+    return ToolResult(
+        ok=False,
+        summary=(
+            f"作家决定把本章目标字数从 {target} 字改为 {new_target} 字：请先调用 "
+            f"write_chapter_fields(chapter_ref='{chapter_ref}', "
+            f"fields={{'word_target': {new_target}}}) 经正常写授权写回；"
+            "成功后再按新目标重新调用 draft_prose_plan 出方案。不要直接压低提示词字数线。"
+        ),
+        meta={"prose_word_target_request": new_target},
+    )
 
 
 def _normalize_picks(picks: object) -> tuple[list | None, str]:
@@ -702,13 +859,23 @@ def _normalize_picks(picks: object) -> tuple[list | None, str]:
 
 
 async def _draft_prose_plan(
-    ctx: ToolContext, chapter_ref: str, prompt: str, picks: object = None
+    ctx: ToolContext,
+    chapter_ref: str,
+    prompt: str = "",
+    picks: object = None,
+    mode: str = "",
+    extra_requirements: str = "",
 ) -> ToolResult:
     """出「正文方案」结论卡：选中文笔/写法条目＋用户提示词全文（不生成正文）。
 
     生成由作家点卡上「开始生成」触发（宿主桥到写作链，上下文独立）——本工具
     只出卡。条目经 resolve_pick_entries 三域解析（与 write 链同源——卡上展示
     与实际注入永不漂移）；无效 id 如实回话不静默丢弃。
+
+    prompt 缺省＝服务端按本章素材现组（与 read_write_prompt 同一单源）——长文本
+    不进 tool args：2026-12-14 实锤模型回传整份 7000+ 字组装稿时输出撞 4096
+    token 上限被截断，JSON 坏掉连出「参数不符合格式」错误卡。作家本次的增补
+    要求走 extra_requirements（短文本），附在组装稿末尾。
 
     picks 接受数组或 JSON 字符串形态（c-agent-prose-kb-picks）；非法形态回
     ok=False，SHALL NOT 静默当空数组。"""
@@ -729,18 +896,9 @@ async def _draft_prose_plan(
 
     chapter_ref = str(chapter_ref or "").strip()
     prompt = str(prompt or "").strip()
+    extra = str(extra_requirements or "").strip()
     if not chapter_ref:
         return ToolResult(ok=False, summary="缺 chapter_ref——先确认要生成哪一章。")
-    if not prompt:
-        return ToolResult(
-            ok=False,
-            summary="缺 prompt——先调 read_write_prompt 取服务端组装稿作基底，再出方案卡。",
-        )
-    if len(prompt) > _PROSE_PROMPT_MAX_CHARS:
-        return ToolResult(
-            ok=False,
-            summary=f"提示词超长（{len(prompt)} 字，上限 {_PROSE_PROMPT_MAX_CHARS}）——精简后再出卡。",
-        )
     picks_norm, picks_err = _normalize_picks(picks)
     if picks_err:
         return ToolResult(ok=False, summary=picks_err)
@@ -755,6 +913,7 @@ async def _draft_prose_plan(
         seen.add(eid)
         norm.append((eid, " ".join(str(p.get("reason") or "").split())[:60]))
 
+    report_tool_progress(ctx, "正在准备正文方案…")
     async with async_session() as db:
         project = await get_novel(db, ctx.novel_id, ctx.user_id)
         if project is None:
@@ -784,11 +943,91 @@ async def _draft_prose_plan(
         resolved, invalid = await resolve_pick_entries(
             db, novel_id=ctx.novel_id, user_id=ctx.user_id, picks=norm
         )
+    server_assembled = not prompt
+    assembly_note = ""
+    if not prompt:
+        # 服务端组装（模型不再回传长文本）：与 read_write_prompt 同一单源。
+        # 放在会话外——assemble 内部自开读会话，SQLite 嵌套写会话会撞锁苗头。
+        from write.chapter_writer import assemble_write_prompt
+
+        data = await assemble_write_prompt(
+            project.root_path, chapter_ref, project.name,
+            novel_id=project.id, fresh=True,
+        )
+        prompt = str(data.get("prompt") or "").strip()
+        if not prompt:
+            return ToolResult(
+                ok=False,
+                summary="服务端组装稿为空（章纲可能还没拆）——先补章纲再出卡。",
+            )
+        # 与 read_write_prompt 同口径透出「空章纲」与组装告警（review P2）：
+        # 模型不必再为看这两个信号单独读一遍组装稿；回执按 400 字截尾，
+        # 故置顶拼进 summary（放在条目说明后面会被挤掉）。
+        if not data.get("has_outline"):
+            assembly_note = (
+                "注意：本章章纲还是空的（概要/剧情条目都没有）——先补章纲再出方案卡。"
+            )
+        warns = [str(w).strip() for w in (data.get("warnings") or []) if str(w).strip()]
+        if warns:
+            assembly_note += (
+                (" " if assembly_note else "")
+                + "组装告警：" + "；".join(warns[:3])
+            )
+    if len(extra) > _PROSE_EXTRA_MAX_CHARS:
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"extra_requirements 过长（{len(extra)} 字，上限 {_PROSE_EXTRA_MAX_CHARS}）"
+                "——只写作家本次的要求（写法/节奏/强调点），别把整份提示词塞进来。"
+            ),
+        )
     chapter_data = await load_chapter(ctx.root_path, chapter_ref) or {}
     has_prose = bool(str(chapter_data.get("prose") or "").strip())
-    conflict, word_warn = _word_target_check(prompt, target)
+    if has_prose:
+        supplied = {"scope": str(mode or "").strip()} if str(mode or "").strip() else None
+        scope_choice = await run_choice(
+            ctx, _PROSE_SCOPE_DECISION, supplied=supplied
+        )
+        if scope_choice.failure is not None:
+            return scope_choice.failure
+        if scope_choice.value == "continue":
+            return ToolResult(
+                ok=True,
+                summary=(
+                    "作家选择「只续写 / 补结尾」：保留本章已有正文，不出整章方案卡，"
+                    "也不清空重写。请让作家到正文区直接续写或补结尾；"
+                    "正文低于下限时用正文区「补足字数」（refill，append），"
+                    "已达标就让作家手动接着写。"
+                ),
+                meta={"prose_scope": "continue"},
+            )
+    # 字数线守卫只看服务端组装稿/自定义提示词本身；extra_requirements 是作家
+    # 自然语言增补（可能描述现有段落字数，如「第 1 段只有 300 字，扩写一下」），
+    # 拼进 prompt 后再扫会被逐节配额正则误拦。
+    conflict, word_warn, low_line = _word_target_check(prompt, target)
+    if low_line is not None:
+        return await _resolve_prose_low_word_line(ctx, chapter_ref, target, low_line)
     if conflict:
         return ToolResult(ok=False, summary=conflict)
+    if extra:
+        prompt = (
+            f"{prompt.rstrip()}\n\n"
+            f"## 本次写作要求（作家补充，按此调整写法；章级红线与字数照守）\n{extra}"
+        )
+    if len(prompt) > _PROSE_PROMPT_MAX_CHARS:
+        # 组装稿超长时模型无从「精简」——问题在素材本身，话术要指对地方
+        fix = (
+            "本章素材（章纲/设定/文风）过长，先精简素材"
+            if server_assembled
+            else "提示词过长，先精简提示词"
+        )
+        return ToolResult(
+            ok=False,
+            summary=(
+                f"提示词超长（{len(prompt)} 字，上限 {_PROSE_PROMPT_MAX_CHARS}）"
+                f"——{fix}，或缩短 extra_requirements 后再出卡。"
+            ),
+        )
     payload = {
         "chapter_ref": chapter_ref,
         "chapter_title": str(ch.title or ""),
@@ -832,8 +1071,44 @@ async def _draft_prose_plan(
     return _tool_result_from_card(
         "prose_plan",
         payload,
-        _clip(f"{head}{note}。作家过目提示词与条目，点卡上「开始生成」后才开始。", 400),
+        _clip(
+            f"{assembly_note + ' ' if assembly_note else ''}"
+            f"{head}{note}。作家过目提示词与条目，点卡上「开始生成」后才开始。",
+            400,
+        ),
     )
+
+
+_PROSE_SCOPE_DECISION = DraftSpec(
+    id="prose.scope",
+    slots=(
+        DraftSlot(
+            id="scope",
+            header="正文范围",
+            question="本章已经有正文了，这次想怎么处理？",
+            detail=(
+                "选「只续写 / 补结尾」不会出整章方案卡，也不会清空已有正文；"
+                "请到正文区继续写或补足字数。"
+            ),
+            options=(
+                DraftOption(
+                    "整章重写",
+                    "按方案清空重写本章；旧稿会先进版本历史。",
+                    id="rewrite",
+                ),
+                DraftOption(
+                    "只续写 / 补结尾",
+                    "保留已有正文，不出整章方案卡；到正文区续写或使用补足字数。",
+                    id="continue",
+                ),
+            ),
+            allow_custom=False,
+            multiple=False,
+            required=True,
+        ),
+    ),
+    skip_policy="require_answers",
+)
 
 
 CARD_TOOLS: tuple[Tool, ...] = (
@@ -861,12 +1136,16 @@ CARD_TOOLS: tuple[Tool, ...] = (
         parameters={
             "type": "object",
             "properties": {
-                "line": {"type": "string", "description": "这一卷的目标/重点事件"},
+                "line": {"type": "string", "description": "这一卷的目标/重点事件；可空——缺时会用统一问题面板问作家"},
                 "vol_no": {"type": "integer", "description": "卷号（可空＝当前卷）"},
             },
-            "required": ["line"],
+            "required": [],
         },
-        description="把一句目标铺成本卷卷纲草稿（不落库，过目采纳）。",
+        description=(
+            "把一句目标铺成本卷卷纲草稿（不落库，过目采纳）。"
+            "作家还没说这一卷想看什么时直接调用（line 留空），工具会用统一问题面板问作家，"
+            "拿到同一轮的回答后再铺卷纲；不要在普通聊天里先问。"
+        ),
         fn=_draft_volume_expand,
     ),
     Tool(
@@ -999,27 +1278,55 @@ CARD_TOOLS: tuple[Tool, ...] = (
             "type": "object",
             "properties": {
                 "chapter_ref": {"type": "string", "description": "章 ref（如 vol-1-ch-3）"},
-                "prompt": {"type": "string", "description": "用户提示词全文（以 read_write_prompt 的组装稿为基底增改）"},
+                "prompt": {
+                    "type": "string",
+                    "description": (
+                        "整份自定义提示词（通常不传：服务端自动组装，别回传全文）"
+                    ),
+                },
+                "extra_requirements": {
+                    "type": "string",
+                    "description": "作家本次的增补写作要求（短文本，≤2000 字，附在组装稿末尾）",
+                },
                 "picks": {
                     "type": "array",
                     "description": "选中的写法条目（来自 kb_search_craft）：[{entry_id, reason}]，reason=入选理由一句",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "entry_id": {"type": "string"},
-                            "reason": {"type": "string"},
+                            "entry_id": {
+                                "type": "string",
+                                "description": "选中的写法条目 entry_id（来自 kb_search_craft）",
+                            },
+                            "reason": {
+                                "type": "string",
+                                "description": "选中这条的理由（一句）",
+                            },
                         },
                         "required": ["entry_id"],
                     },
                 },
+                "mode": {
+                    "type": "string",
+                    "enum": ["rewrite", "continue"],
+                    "description": (
+                        "可选：作家已明确说整章重写就传 rewrite；明确说只续写/补结尾传 continue。"
+                        "本章已有正文但作家没明说时不要传——工具会先用统一单选框问作家。"
+                    ),
+                },
             },
-            "required": ["chapter_ref", "prompt"],
+            "required": ["chapter_ref"],
         },
         description=(
-            "出「正文方案」结论卡（不生成正文）：选中的写法条目（含理由）＋用户提示词全文，"
+            "出「正文方案」结论卡（不生成正文）：选中的写法条目（含理由）＋提示词全文，"
             "作家过目点「开始生成」后才在正文区流式生成。对话内容不会进正文模型调用。"
-            "流程：取材（read_chapter/kb_search_craft）→ read_write_prompt 拿提示词基底"
-            " → 本工具出卡。没命中写法条目就不带 picks，正文按本书文风设定生成。"
+            "流程：取材（read_chapter/kb_search_craft）→ 需要核对待发内容时才 read_write_prompt"
+            " → 本工具出卡。提示词由服务端按本章素材自动组装，只传 chapter_ref（＋picks）；"
+            "作家本次有额外要求就放 extra_requirements——别把提示词全文/组装稿回传进参数"
+            "（长文本会撞输出长度上限被截断，工具无法执行）。没命中写法条目就不带 picks，"
+            "正文按本书文风设定生成。"
+            "本章已有正文且未传 mode 时，本工具会用统一单选框先问作家「整章重写 / 只续写·补结尾」，"
+            "不要在聊天里直接文字问；选续写/补结尾不会出整章方案卡。"
         ),
         fn=_draft_prose_plan,
     ),

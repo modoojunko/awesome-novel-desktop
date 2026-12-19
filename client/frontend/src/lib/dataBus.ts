@@ -3,7 +3,7 @@
 // 取代三套并存的刷新机制：chapter:archived 特殊 window 事件、onEffects 域分支
 // 手写消费、seq counter 各处自转——新增数据源只加订阅，写侧零改动。
 
-export type DataDomain = "volumes" | "chapters" | "settings";
+export type DataDomain = "volumes" | "chapters" | "settings" | "kb";
 
 const EVENT = "app:data-changed";
 

@@ -1,0 +1,916 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>写作助手 · 提问选择框｜页面原型</title>
+  <style>
+    :root {
+      --bg: oklch(98% 0.004 240);
+      --surface: oklch(100% 0 0);
+      --fg: oklch(20% 0.02 240);
+      --muted: oklch(50% 0.018 240);
+      --border: oklch(90% 0.006 240);
+      --accent: oklch(48% 0.11 170);
+      --accent-strong: oklch(41% 0.10 170);
+      --accent-soft: color-mix(in oklch, var(--accent) 10%, transparent);
+      --ok: oklch(52% 0.11 155);
+      --ok-soft: color-mix(in oklch, var(--ok) 14%, transparent);
+      --shadow-card: 0 1px 2px color-mix(in oklch, var(--fg) 5%, transparent),
+        0 12px 32px -12px color-mix(in oklch, var(--fg) 14%, transparent);
+      --font-body: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+        'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-display: 'Noto Serif SC', 'Songti SC', 'STSong', 'Iowan Old Style', Georgia, serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { background: #eef3f0; }
+    body {
+      margin: 0;
+      color: var(--fg);
+      font-family: var(--font-body);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    button, input { font: inherit; }
+    button { color: inherit; }
+
+    .proto-page {
+      width: min(1180px, 100%);
+      margin: 0 auto;
+      padding: 30px 28px 46px;
+    }
+
+    .proto-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid rgba(39, 75, 64, 0.12);
+    }
+    .proto-eyebrow {
+      margin: 0 0 7px;
+      color: var(--accent-strong);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .16em;
+    }
+    .proto-head h1 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 30px;
+      font-weight: 600;
+      line-height: 1.2;
+      letter-spacing: .015em;
+    }
+    .proto-head p {
+      max-width: 740px;
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.7;
+    }
+    .proto-tag {
+      flex: none;
+      padding: 5px 11px;
+      border: 1px solid rgba(39, 75, 64, 0.15);
+      border-radius: 999px;
+      color: var(--accent-strong);
+      background: rgba(255, 255, 255, .58);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    .boards {
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 30px;
+      margin-top: 25px;
+    }
+    .board-col { width: 500px; }
+    .board-caption {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 31px;
+      margin-bottom: 10px;
+      padding: 0 4px;
+    }
+    .board-caption strong {
+      font-size: 13px;
+      font-weight: 650;
+      color: #30473f;
+    }
+    .board-caption span {
+      color: #7a8984;
+      font-size: 11.5px;
+    }
+
+    /* ── artboard / existing Aui2Dock shell ───────────────────────── */
+    .artboard {
+      position: relative;
+      width: 500px;
+      height: 980px;
+      overflow: hidden;
+      border: 1px solid #dbe5df;
+      border-radius: 22px;
+      background: var(--bg);
+      box-shadow:
+        0 1px 0 rgba(255, 255, 255, .8) inset,
+        0 22px 60px -34px rgba(20, 48, 39, .38),
+        0 3px 12px -7px rgba(20, 48, 39, .12);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .dock-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 20px 20px 16px;
+      flex: none;
+    }
+    .dock-avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      display: inline-grid;
+      place-items: center;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .dock-title {
+      margin: 0;
+      font-family: var(--font-body);
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: .01em;
+    }
+    .copy-btn {
+      margin-left: 12px;
+      padding: 7px 15px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      font-size: 12.5px;
+      line-height: 1.2;
+    }
+    .head-sep {
+      height: 1px;
+      margin: 0 16px;
+      background: var(--border);
+      flex: none;
+    }
+    .quick-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 14px 16px 10px;
+      flex: none;
+    }
+    .quick-chip {
+      padding: 6px 13px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: color-mix(in oklch, var(--surface) 70%, var(--bg));
+      color: #33413f;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+    .tier-hint {
+      padding: 0 18px 11px;
+      border-bottom: 1px solid var(--border);
+      color: #9aa5a2;
+      font-size: 12px;
+      flex: none;
+    }
+    .ctx-row {
+      padding: 10px 16px 10px;
+      text-align: center;
+      color: #8d9995;
+      font-size: 12px;
+      flex: none;
+    }
+    .ctx-row strong { color: #6f7d78; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    .conversation {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+      padding: 2px 16px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .conversation::after {
+      content: "";
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 26px;
+      background: linear-gradient(180deg, transparent, var(--bg));
+      pointer-events: none;
+    }
+    .msg { position: relative; z-index: 1; font-size: 13px; line-height: 1.65; }
+    .msg.user {
+      align-self: flex-end;
+      max-width: 84%;
+      padding: 10px 13px;
+      border: 1px solid color-mix(in oklch, var(--accent) 21%, transparent);
+      border-radius: 15px 15px 4px 15px;
+      background: color-mix(in oklch, var(--accent) 7%, transparent);
+      font-weight: 500;
+    }
+    .msg.assistant {
+      max-width: 96%;
+      padding: 3px 3px 0;
+      font-size: 14px;
+      line-height: 1.75;
+      color: #25302d;
+    }
+    .msg.assistant p { margin: 0; }
+    .msg.assistant + .msg.assistant { margin-top: -3px; }
+
+    .answer-bubble {
+      align-self: flex-end;
+      width: min(88%, 385px);
+      padding: 10px 13px 11px;
+      border: 1px solid color-mix(in oklch, var(--accent) 22%, transparent);
+      border-radius: 15px 15px 4px 15px;
+      background: color-mix(in oklch, var(--accent) 7%, transparent);
+      box-shadow: 0 1px 0 rgba(255,255,255,.5) inset;
+    }
+    .answer-bubble .ans-kicker {
+      margin-bottom: 6px;
+      color: var(--accent-strong);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: .09em;
+    }
+    .ans-row {
+      display: grid;
+      grid-template-columns: 74px minmax(0, 1fr);
+      gap: 8px;
+      align-items: baseline;
+      padding: 3px 0;
+    }
+    .ans-row .q { color: #82908a; font-size: 11.5px; }
+    .ans-row .a { color: #263b34; font-size: 12.5px; font-weight: 600; }
+    .ans-row + .ans-row { border-top: 1px solid color-mix(in oklch, var(--accent) 12%, transparent); margin-top: 2px; padding-top: 6px; }
+
+    .scroll-pill {
+      position: absolute;
+      right: 12px;
+      bottom: 116px;
+      z-index: 3;
+      width: 32px; height: 32px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #b8c7c0;
+      border-radius: 999px;
+      background: rgba(255,255,255,.96);
+      box-shadow: 0 3px 9px rgba(20, 48, 39, .08);
+      color: #2e443c;
+    }
+
+    /* ── bottom stack: question sits directly above the composer ─── */
+    .bottom-stack {
+      position: relative;
+      z-index: 2;
+      flex: none;
+      padding: 0 13px 13px;
+    }
+
+    .question-panel {
+      overflow: hidden;
+      margin-bottom: 8px;
+      border: 1px solid #cfdcd5;
+      border-radius: 17px;
+      background: var(--surface);
+      box-shadow:
+        0 18px 42px -28px rgba(17, 54, 43, .46),
+        0 2px 7px -3px rgba(17, 54, 43, .10);
+    }
+    .q-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px 9px 14px;
+      border-bottom: 1px solid color-mix(in oklch, var(--border) 82%, transparent);
+      background: color-mix(in oklch, var(--accent) 5.5%, transparent);
+    }
+    .q-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--accent-strong);
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: .05em;
+    }
+    .q-mark {
+      width: 17px; height: 17px;
+      display: inline-grid;
+      place-items: center;
+      border-radius: 999px;
+      background: var(--accent);
+      color: white;
+      font-family: Georgia, serif;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1;
+    }
+    .q-tools { display: flex; align-items: center; gap: 8px; }
+    .q-progress {
+      padding: 2px 8px;
+      border: 1px solid color-mix(in oklch, var(--accent) 16%, var(--border));
+      border-radius: 999px;
+      color: #6e8078;
+      background: rgba(255,255,255,.45);
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    .q-icon-btn {
+      width: 23px; height: 23px;
+      display: grid; place-items: center;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: #7e8e87;
+    }
+    .q-icon-btn:hover { background: var(--accent-soft); color: var(--accent-strong); }
+    .q-icon-btn svg { width: 14px; height: 14px; display: block; }
+
+    .q-body {
+      padding: 13px 14px 11px;
+    }
+    .q-body[hidden] { display: none; }
+    .question-panel.collapsed .q-body,
+    .question-panel.collapsed .q-foot { display: none; }
+    .q-title {
+      margin: 0;
+      color: #1f302b;
+      font-size: 15px;
+      font-weight: 650;
+      line-height: 1.45;
+      letter-spacing: .005em;
+    }
+    .q-sub {
+      margin: 4px 0 10px;
+      color: #7d8a85;
+      font-size: 11.5px;
+      line-height: 1.55;
+    }
+    .options {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .option {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #fff;
+      text-align: left;
+      transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
+    }
+    .option:hover {
+      border-color: color-mix(in oklch, var(--accent) 44%, var(--border));
+      background: color-mix(in oklch, var(--accent) 2.5%, transparent);
+    }
+    .option.selected {
+      border-color: color-mix(in oklch, var(--accent) 65%, var(--border));
+      background: color-mix(in oklch, var(--accent) 6%, transparent);
+      box-shadow: 0 0 0 1px color-mix(in oklch, var(--accent) 10%, transparent) inset;
+    }
+    .radio {
+      flex: none;
+      width: 15px; height: 15px;
+      margin-top: 2px;
+      border: 1.5px solid #b7c6bf;
+      border-radius: 999px;
+      background: #fff;
+      display: inline-grid;
+      place-items: center;
+    }
+    .option.selected .radio { border-color: var(--accent); }
+    .option.selected .radio::after {
+      content: "";
+      width: 7px; height: 7px;
+      border-radius: 999px;
+      background: var(--accent);
+    }
+    .option-text { min-width: 0; }
+    .option-title {
+      display: block;
+      color: #263a33;
+      font-size: 12.5px;
+      font-weight: 600;
+      line-height: 1.45;
+    }
+    .recommended {
+      display: inline-block;
+      margin-left: 5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent-strong);
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1.5;
+      vertical-align: 1px;
+    }
+    .option-desc {
+      display: block;
+      margin-top: 1px;
+      color: #7a8882;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    .other-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      height: 33px;
+      margin-top: 8px;
+      padding: 0 10px;
+      border: 1px dashed #cfdcd5;
+      border-radius: 10px;
+      color: #7d8d86;
+      background: #fcfdfc;
+      font-size: 11.5px;
+    }
+    .other-row span { flex: none; color: #63756d; font-weight: 600; }
+    .other-row input {
+      min-width: 0;
+      flex: 1;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: #32453e;
+      font-size: 11.5px;
+    }
+    .other-row input::placeholder { color: #a2ada9; }
+
+    .q-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 50px;
+      padding: 8px 12px 9px 14px;
+      border-top: 1px solid var(--border);
+      background: #fcfdfc;
+    }
+    .skip-btn {
+      border: 0;
+      background: transparent;
+      color: #88958f;
+      padding: 6px 4px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .skip-btn:hover { color: #516b61; }
+    .q-foot-right { display: flex; align-items: center; gap: 9px; }
+    .picked-note { color: #8b9892; font-size: 10.5px; }
+    .primary-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 7px 12px 7px 14px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--accent);
+      color: white;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.3;
+      box-shadow: 0 4px 10px -6px color-mix(in oklch, var(--accent) 75%, transparent);
+      cursor: pointer;
+    }
+    .primary-btn:hover { background: var(--accent-strong); }
+    .primary-btn:disabled {
+      cursor: default;
+      background: #b5c5bd;
+      box-shadow: none;
+    }
+    .primary-btn svg { width: 12px; height: 12px; }
+
+    .composer {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 12px 8px;
+      border: 1px solid #d8e2dd;
+      border-radius: 16px;
+      background: var(--surface);
+      box-shadow: 0 7px 20px -17px rgba(18, 53, 42, .38);
+    }
+    .composer.disabled {
+      border-color: #e1e8e5;
+      background: #fcfdfc;
+    }
+    .composer-input {
+      min-height: 23px;
+      padding: 1px 2px;
+      color: #718079;
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .composer.disabled .composer-input { color: #9aa8a1; }
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .composer-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 7px;
+      border: 1px solid #dce6e1;
+      border-radius: 999px;
+      color: #63766d;
+      background: #fbfdfc;
+      font-size: 10.5px;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+    .composer-pill .dot {
+      width: 6px; height: 6px;
+      border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 14%, transparent);
+    }
+    .composer.disabled .composer-pill { opacity: .55; }
+    .composer-bar .spacer { flex: 1; }
+    .send-btn {
+      width: 27px; height: 27px;
+      display: inline-grid;
+      place-items: center;
+      border: 0;
+      border-radius: 999px;
+      background: var(--accent);
+      color: white;
+      flex: none;
+    }
+    .send-btn svg { width: 14px; height: 14px; }
+    .send-btn.off { background: #dae4df; color: #98aaa1; }
+
+    .demo-toast {
+      position: absolute;
+      left: 50%;
+      bottom: 108px;
+      z-index: 9;
+      transform: translateX(-50%) translateY(6px);
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: rgba(32, 52, 44, .93);
+      color: white;
+      font-size: 11.5px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .18s ease, transform .18s ease;
+      white-space: nowrap;
+    }
+    .demo-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    .proto-foot {
+      display: flex;
+      justify-content: center;
+      gap: 22px;
+      margin-top: 22px;
+      color: #7c8e86;
+      font-size: 11.5px;
+    }
+    .proto-foot span::before {
+      content: "·";
+      margin-right: 8px;
+      color: #a6b5ae;
+    }
+    .proto-foot span:first-child::before { display: none; }
+
+    @media (max-width: 1080px) {
+      .boards { flex-direction: column; align-items: center; }
+      .proto-head { align-items: flex-start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <main class="proto-page">
+    <header class="proto-head">
+      <div>
+        <p class="proto-eyebrow">AI NOVEL · INTERACTION PROTOTYPE</p>
+        <h1>写作助手 · 提问选择框</h1>
+        <p>基于当前 Aui2Dock 版式与设计令牌。问题出现在输入框正上方，不进入消息流；选完以后面板收起，回答作为一条用户记录进入历史。</p>
+      </div>
+      <span class="proto-tag">页面原型 · 非正式实现</span>
+    </header>
+
+    <section class="boards" aria-label="两种状态的原型">
+      <!-- ───────────────────────── 01 等待回答 ───────────────────────── -->
+      <div class="board-col">
+        <div class="board-caption">
+          <strong>01 · 等待回答</strong>
+          <span>选择面板贴在输入区上方，原输入区暂时不可发送</span>
+        </div>
+
+        <div class="artboard" id="waiting-board">
+          <header class="dock-head">
+            <span class="dock-avatar">助</span>
+            <h2 class="dock-title">写作助手</h2>
+            <button class="copy-btn" type="button">复制对话</button>
+          </header>
+          <div class="head-sep"></div>
+          <div class="quick-row">
+            <span class="quick-chip">出爽点</span>
+            <span class="quick-chip">划红线</span>
+            <span class="quick-chip">掂掂代价</span>
+            <span class="quick-chip">定对手</span>
+          </div>
+          <div class="tier-hint">发散类需 MAX · 起草类需 PRO</div>
+          <div class="ctx-row">上下文 <strong>11711 / 128000</strong>（9.1%）</div>
+
+          <section class="conversation" aria-label="对话">
+            <div class="msg user">给我几个「主要看什么」的候选，顺便看看代价怎么定。</div>
+            <div class="msg assistant">
+              <p>先别急着出成品。我把几个候选收成了一个选择题，你选完方向，我再接着把候选展开。</p>
+            </div>
+          </section>
+
+          <div class="bottom-stack">
+            <section class="question-panel" id="question-panel" aria-label="需要你回答的问题">
+              <div class="q-head">
+                <span class="q-kicker"><span class="q-mark">?</span>需要你选一下</span>
+                <span class="q-tools">
+                  <span class="q-progress" id="q-progress">1 / 2</span>
+                  <button class="q-icon-btn" type="button" title="收起面板" aria-label="收起面板">
+                    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 5.8 8 10.3l4.5-4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                </span>
+              </div>
+
+              <div class="q-body" data-question="1">
+                <h3 class="q-title">「主要看什么」往哪个方向拉？</h3>
+                <p class="q-sub">选一个最想让读者追下去的点。下一题再确认「吃苦指数」。</p>
+                <div class="options" role="radiogroup" aria-label="主要看什么">
+                  <button class="option selected" type="button" aria-pressed="true" data-value="算无遗策的掌控感">
+                    <span class="radio" aria-hidden="true"></span>
+                    <span class="option-text">
+                      <span class="option-title">算无遗策的掌控感 <span class="recommended">推荐</span></span>
+                      <span class="option-desc">把信息、资源和规则都算进局里，每一步都赢得明白。</span>
+                    </span>
+                  </button>
+                  <button class="option" type="button" aria-pressed="false" data-value="逆境翻盘的爽感">
+                    <span class="radio" aria-hidden="true"></span>
+                    <span class="option-text">
+                      <span class="option-title">逆境翻盘的爽感</span>
+                      <span class="option-desc">先被压到谷底，再靠一次漂亮反击把局面掀回来。</span>
+                    </span>
+                  </button>
+                  <button class="option" type="button" aria-pressed="false" data-value="长线布局的耐心">
+                    <span class="radio" aria-hidden="true"></span>
+                    <span class="option-text">
+                      <span class="option-title">长线布局的耐心</span>
+                      <span class="option-desc">前期埋钩子，后期一点一点收线，爽在“原来如此”。</span>
+                    </span>
+                  </button>
+                  <button class="option" type="button" aria-pressed="false" data-value="有代价的算计">
+                    <span class="radio" aria-hidden="true"></span>
+                    <span class="option-text">
+                      <span class="option-title">有代价的算计</span>
+                      <span class="option-desc">每次出手都要付出代价，赢也赢得疼。</span>
+                    </span>
+                  </button>
+                </div>
+                <label class="other-row">
+                  <span>其他</span>
+                  <input type="text" placeholder="不在这些里？直接写一句你自己的方向" />
+                </label>
+              </div>
+
+              <div class="q-body" data-question="2" hidden>
+                <h3 class="q-title">主角得到好处，要付多大的代价？</h3>
+                <p class="q-sub">就是「吃苦指数」。数值越大，赢的时候越有分量。</p>
+                <div class="options" role="radiogroup" aria-label="吃苦指数">
+                  <button class="option" type="button" aria-pressed="false" data-value="5 分 · 留有余地">
+                    <span class="radio" aria-hidden="true"></span>
+                    <span class="option-text">
+                      <span class="option-title">5 分 · 留有余地</span>
+                      <span class="option-desc">有代价，但不必每次都拿命去换。</span>
+                    </span>
+                  </button>
+                  <button class="option" type="button" aria-pressed="false" data-value="6 分 · 稳步加码">
+                    <span class="radio" aria-hidden="true"></span>
+                    <span class="option-text">
+                      <span class="option-title">6 分 · 稳步加码</span>
+                      <span class="option-desc">每次往前一步，都要割舍一点已有的东西。</span>
+                    </span>
+                  </button>
+                  <button class="option selected" type="button" aria-pressed="true" data-value="7 分 · 折寿十年，换一次出手">
+                    <span class="radio" aria-hidden="true"></span>
+                    <span class="option-text">
+                      <span class="option-title">7 分 · 折寿十年，换一次出手 <span class="recommended">推荐</span></span>
+                      <span class="option-desc">代价够重，但还输得起。每一次选择都得先算清楚。</span>
+                    </span>
+                  </button>
+                  <button class="option" type="button" aria-pressed="false" data-value="8 分 · 每一步都在刀尖上">
+                    <span class="radio" aria-hidden="true"></span>
+                    <span class="option-text">
+                      <span class="option-title">8 分 · 每一步都在刀尖上</span>
+                      <span class="option-desc">走在刀尖上，赢一次也可能脱一层皮。</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="q-foot">
+                <button class="skip-btn" type="button">跳过本题</button>
+                <span class="q-foot-right">
+                  <span class="picked-note">已选 1 项</span>
+                  <button class="primary-btn" id="q-primary" type="button">
+                    <span id="q-primary-label">下一步</span>
+                    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8h9.1M8.3 4.1 12.3 8l-4 3.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                </span>
+              </div>
+            </section>
+
+            <div class="composer disabled" aria-label="输入框：等待回答中">
+              <div class="composer-input">请先回答上面的问题…</div>
+              <div class="composer-bar">
+                <span class="composer-pill">Kimi K3 · 写作助手</span>
+                <span class="composer-pill"><span class="dot"></span>深度思考</span>
+                <span class="spacer"></span>
+                <button class="send-btn off" type="button" aria-label="发送" disabled>
+                  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 12.5V3.5M4.2 7.2 8 3.4l3.8 3.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="demo-toast" id="demo-toast">原型演示：已提交回答，等待服务端确认</div>
+        </div>
+      </div>
+
+      <!-- ───────────────────────── 02 回答后 ───────────────────────── -->
+      <div class="board-col">
+        <div class="board-caption">
+          <strong>02 · 回答后</strong>
+          <span>回答进入对话历史，输入框恢复</span>
+        </div>
+
+        <div class="artboard" id="answered-board">
+          <header class="dock-head">
+            <span class="dock-avatar">助</span>
+            <h2 class="dock-title">写作助手</h2>
+            <button class="copy-btn" type="button">复制对话</button>
+          </header>
+          <div class="head-sep"></div>
+          <div class="quick-row">
+            <span class="quick-chip">出爽点</span>
+            <span class="quick-chip">划红线</span>
+            <span class="quick-chip">掂掂代价</span>
+            <span class="quick-chip">定对手</span>
+          </div>
+          <div class="tier-hint">发散类需 MAX · 起草类需 PRO</div>
+          <div class="ctx-row">上下文 <strong>11711 / 128000</strong>（9.1%）</div>
+
+          <section class="conversation" aria-label="回答后的对话">
+            <div class="msg user">给我几个「主要看什么」的候选，顺便看看代价怎么定。</div>
+            <div class="msg assistant">
+              <p>先别急着出成品。我把几个候选收成了一个选择题，你选完方向，我再接着把候选展开。</p>
+            </div>
+
+            <div class="answer-bubble" aria-label="你提交的回答">
+              <div class="ans-kicker">你的选择</div>
+              <div class="ans-row">
+                <span class="q">主要看什么</span>
+                <span class="a">算无遗策的掌控感</span>
+              </div>
+              <div class="ans-row">
+                <span class="q">吃苦指数</span>
+                <span class="a">7 分 · 折寿十年，换一次出手</span>
+              </div>
+            </div>
+
+            <div class="msg assistant">
+              <p>好，就按这个方向来。接下来我先把「主要看什么」写成一句可以直接放进设定页的起点，再把吃苦指数落成 7 分。</p>
+            </div>
+            <div class="msg assistant">
+              <p>如果这句起点不对味，你可以直接改一句，或者让我换一个方向。</p>
+            </div>
+          </section>
+
+          <div class="bottom-stack">
+            <div class="composer" aria-label="输入框：已恢复">
+              <div class="composer-input">继续和写作助手说…</div>
+              <div class="composer-bar">
+                <span class="composer-pill">Kimi K3 · 写作助手</span>
+                <span class="composer-pill"><span class="dot"></span>深度思考</span>
+                <span class="spacer"></span>
+                <button class="send-btn" type="button" aria-label="发送">
+                  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 12.5V3.5M4.2 7.2 8 3.4l3.8 3.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="scroll-pill" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3v9M4.2 8.2 8 12l3.8-3.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="proto-foot">
+      <span>面板在输入区正上方，不进入消息滚动流</span>
+      <span>单选 / 多选 / 自定义 / 跳过 / 分页</span>
+      <span>回答前输入框禁用，回答后恢复</span>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const board = document.getElementById('waiting-board');
+      const panel = document.getElementById('question-panel');
+      const progress = document.getElementById('q-progress');
+      const primary = document.getElementById('q-primary');
+      const primaryLabel = document.getElementById('q-primary-label');
+      const toast = document.getElementById('demo-toast');
+      const bodies = [...panel.querySelectorAll('.q-body')];
+      const picked = panel.querySelector('.picked-note');
+      const skip = panel.querySelector('.skip-btn');
+      let step = 0;
+
+      function currentBody() { return bodies[step]; }
+      function selection() { return currentBody().querySelectorAll('.option.selected'); }
+
+      function syncNotes() {
+        const n = selection().length;
+        picked.textContent = n ? `已选 ${n} 项` : '尚未选择';
+        primary.disabled = n === 0;
+      }
+
+      panel.addEventListener('click', (event) => {
+        const option = event.target.closest('.option');
+        if (option && panel.contains(option)) {
+          const group = option.closest('.options');
+          group.querySelectorAll('.option').forEach((el) => {
+            el.classList.toggle('selected', el === option);
+            el.setAttribute('aria-pressed', String(el === option));
+          });
+          syncNotes();
+        }
+      });
+
+      primary.addEventListener('click', () => {
+        if (selection().length === 0) return;
+        if (step === 0) {
+          step = 1;
+          bodies.forEach((el, i) => { el.hidden = i !== step; });
+          progress.textContent = '2 / 2';
+          primaryLabel.textContent = '提交回答';
+          syncNotes();
+          return;
+        }
+        toast.textContent = '原型演示：已提交回答，等待服务端确认';
+        toast.classList.add('show');
+        window.setTimeout(() => toast.classList.remove('show'), 1800);
+        document.getElementById('answered-board').animate(
+          [{ boxShadow: '0 0 0 0 rgba(44,128,104,.28)' }, { boxShadow: '0 0 0 5px rgba(44,128,104,0)' }],
+          { duration: 650, easing: 'ease-out' },
+        );
+      });
+
+      skip.addEventListener('click', () => {
+        toast.textContent = '原型演示：本题可跳过，助手不会写入这一项';
+        toast.classList.add('show');
+        window.setTimeout(() => {
+          toast.classList.remove('show');
+        }, 1600);
+      });
+
+      document.querySelectorAll('.q-icon-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const collapsed = panel.classList.toggle('collapsed');
+          btn.setAttribute('aria-label', collapsed ? '展开面板' : '收起面板');
+          btn.style.transform = collapsed ? 'rotate(180deg)' : '';
+        });
+      });
+      syncNotes();
+    })();
+  </script>
+</body>
+</html>

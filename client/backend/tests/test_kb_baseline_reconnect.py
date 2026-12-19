@@ -96,7 +96,9 @@ def _add_book_copy(src_key: str, *, user_id: str = "u1") -> None:
 
 
 _MY_KEYS = (rev.RETIRED_KEY, rev.MARKER_KEY, rev.VERSION_KEY,
-            rev.LAST_SYNC_KEY, rev.RECONNECT_DONE_KEY)
+            rev.LAST_SYNC_KEY, rev.RECONNECT_DONE_KEY,
+            "kb_baseline_highwater", "kb_baseline_install",
+            "kb_baseline_last_reject")
 
 
 def _cleanup() -> None:

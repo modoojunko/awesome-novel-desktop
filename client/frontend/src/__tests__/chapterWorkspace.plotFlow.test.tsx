@@ -35,6 +35,7 @@ import {
 const mockApi = api as unknown as {
   get: ReturnType<typeof vi.fn>;
   post: ReturnType<typeof vi.fn>;
+  put: ReturnType<typeof vi.fn>;
 };
 const mockReq = request as unknown as ReturnType<typeof vi.fn>;
 const mockToast = toast as unknown as Record<string, ReturnType<typeof vi.fn>>;
@@ -555,38 +556,118 @@ describe("抽卡携带表单字数（c-scene-density 联动）", () => {
 // 助手可见写回（c-agent-visible-page-fill）：默认查看态没有 wf-* 控件，
 // 写回必须先切编辑态并等一帧再解析，否则永远 FieldNotVisible。
 // ---------------------------------------------------------------------------
-describe("助手可见写回（章纲查看态）", () => {
-  it("查看态采纳：进编辑态、逐字落入并字段级保存", async () => {
-    vi.stubGlobal("matchMedia", (q: string) => ({
-      matches: q.includes("prefers-reduced-motion"),
-      media: q,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }));
-    try {
-      const registry = createVisibleFieldRegistry();
-      const { outline } = mount({ server: { ...FULL }, visibleRegistry: registry });
-      await waitFor(() => expect(screen.getByTestId("og-view")).toBeTruthy());
-      const target = visibleTarget("p1", "chapter", REF, "fields");
-      await waitFor(() => expect(registry.has(target)).toBe(true));
 
-      let receipt: string | null = null;
-      await act(async () => {
-        receipt = await registry.apply(target, { summary: "AI 新概要" }, {});
-      });
-      expect(receipt).not.toBeNull();
+describe("章纲补缺失：服务端唯一写入口（slice 2）", () => {
+  const FILLS_URL = `/novels/p1/chapters/${REF}/outline/fill-gaps`;
+  const ADOPT_URL = `${FILLS_URL}/adopt`;
+  const FILLS = { changes: ["拿到钥匙"], mood: "紧张" };
+  const PAGE_FIELDS = { required_changes: ["拿到钥匙"], primary_mood: "紧张" };
 
-      expect(outline.saveChapterPatch).toHaveBeenCalledWith(REF, {
-        outline: { summary: "AI 新概要" },
-      });
-      expect(screen.getByDisplayValue("AI 新概要")).toBeTruthy();
-      expect(screen.queryByTestId("og-view")).toBeNull();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  function mockGenerateThenAdopt(adopt?: () => Promise<unknown>) {
+    mockApi.post.mockImplementation(async (url: string) => {
+      if (url === FILLS_URL) return { ok: true, fills: FILLS };
+      if (url === ADOPT_URL) {
+        if (adopt) return adopt();
+        return { ok: true, fields: PAGE_FIELDS, changed: true, version: 2 };
+      }
+      throw new Error(`unexpected POST ${url}`);
+    });
+  }
+
+  async function openOutlineEditing() {
+    await enterOgEdit();
+    await waitFor(() =>
+      expect(document.getElementById("wf-summary")).toHaveValue("陆沉查舱段结构"),
+    );
+  }
+
+  function currentMood(): string {
+    const box = document.getElementById("wf-mood");
+    const select = box?.querySelector("select") as HTMLSelectElement | null;
+    if (select && select.value !== "__custom") return select.value;
+    return (box?.querySelector("input") as HTMLInputElement | null)?.value ?? "";
+  }
+
+  it("生成 fills → 调 adopt → 用服务端权威值呈现，不再 saveFields/PUT", async () => {
+    mockGenerateThenAdopt();
+    const { outline, railData } = mount({ server: { ...FULL } });
+    await waitFor(() => expect(railData()).not.toBeNull());
+    await openOutlineEditing();
+
+    await act(async () => {
+      await railData().onFillGaps();
+    });
+
+    await waitFor(() =>
+      expect(mockToast.success).toHaveBeenCalledWith("已补 2 项并保存"),
+    );
+    expect(mockApi.post).toHaveBeenNthCalledWith(1, FILLS_URL, {
+      missing: ["changes", "mood"],
+    });
+    expect(mockApi.post).toHaveBeenNthCalledWith(2, ADOPT_URL, { fills: FILLS });
+    await waitFor(() =>
+      expect((document.getElementById("wf-changes") as HTMLTextAreaElement).value).toBe(
+        "拿到钥匙",
+      ),
+    );
+    expect(currentMood()).toBe("紧张");
+    // 服务端已写：hook 不再 saveFields → 既不 saveChapterPatch 也不整表 saveChapter/PUT。
+    expect(outline.saveChapterPatch).not.toHaveBeenCalled();
+    expect(outline.saveChapter).not.toHaveBeenCalled();
+    expect(mockApi.put).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(mockToast.info).not.toHaveBeenCalledWith("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
+  });
+
+  it("章纲页不可见：仍服务端采纳，只把权威值回填表单，不发任何保存请求", async () => {
+    mockGenerateThenAdopt();
+    const { outline, railData } = mount({ server: { ...FULL } });
+    await waitFor(() => expect(railData()).not.toBeNull());
+    fireEvent.click(await screen.findByRole("tab", { name: /^正文/ }));
+    await waitFor(() => expect(railData().tab).toBe("prose"));
+
+    await act(async () => {
+      await railData().onFillGaps();
+    });
+
+    await waitFor(() =>
+      expect(mockToast.success).toHaveBeenCalledWith("已补 2 项并保存"),
+    );
+    expect(mockApi.post).toHaveBeenNthCalledWith(2, ADOPT_URL, { fills: FILLS });
+    expect(outline.saveChapterPatch).not.toHaveBeenCalled();
+    expect(outline.saveChapter).not.toHaveBeenCalled();
+    expect(mockApi.put).not.toHaveBeenCalled();
+
+    // 回填的是服务端返回的权威页面字段（不是本地拼的 fills）；切回章纲页签可见。
+    fireEvent.click(screen.getByRole("tab", { name: /^章纲/ }));
+    await waitFor(() =>
+      expect((document.getElementById("wf-changes") as HTMLTextAreaElement).value).toBe(
+        "拿到钥匙",
+      ),
+    );
+    expect(currentMood()).toBe("紧张");
+  });
+
+  it("adopt 失败：不覆盖原表单、不保存、报错不假成功", async () => {
+    mockGenerateThenAdopt(async () => {
+      throw new Error("服务端拒绝：章纲写入校验失败");
+    });
+    const { outline, railData } = mount({ server: { ...FULL } });
+    await waitFor(() => expect(railData()).not.toBeNull());
+    await openOutlineEditing();
+
+    await act(async () => {
+      await railData().onFillGaps();
+    });
+
+    await waitFor(() =>
+      expect(mockToast.error).toHaveBeenCalledWith("服务端拒绝：章纲写入校验失败"),
+    );
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect((document.getElementById("wf-changes") as HTMLTextAreaElement).value).toBe("");
+    expect(currentMood()).toBe("");
+    expect(outline.saveChapterPatch).not.toHaveBeenCalled();
+    expect(outline.saveChapter).not.toHaveBeenCalled();
+    expect(mockApi.put).not.toHaveBeenCalled();
   });
 });

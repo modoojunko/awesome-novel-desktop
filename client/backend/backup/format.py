@@ -14,9 +14,12 @@ c-cover-avatar：新增 images/ 段（current 封面/头像 full/thumb + 书/角
 c-knowledge-base：配置包新增 knowledge_base 段（账号 8 表；导入端跳过 tags、
 恢复后重建标签索引）；单书包新增 kb/kb-book.yaml 书内 3 表 → v9；v8 旧包
 缺段时正常跳过。
+c-agent-runtime-sqlite：完整备份新增助手历史段（逐书 agent/assistant.yaml +
+配置包 assistant 画像段）与 manifest backup_origin_id / has_assistant_records
+→ v10；v9 及更早包无助手私密段，照旧导入且不触碰本机助手数据。
 """
 
-FORMAT_VERSION = 9
+FORMAT_VERSION = 10
 
 
 # ── 产物归属单源（chapter-rewrite）─────────────────────────────────────────

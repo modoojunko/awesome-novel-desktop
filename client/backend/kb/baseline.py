@@ -31,6 +31,13 @@ logger = logging.getLogger(__name__)
 
 VERSION_KEY = "kb_baseline_version"
 LAST_SYNC_KEY = "kb_baseline_last_sync"
+# 版本单调性保护（c-agent-kb-memory 1.4）：普通同步只允许向前/同版本重放；
+# 高水位＝历史已验证安装过的最大内容包版本（显式恢复不降低它）；install 记录
+# 是最近一次验签通过并成功落层的版本/来源/哈希证据。
+HIGHWATER_KEY = "kb_baseline_highwater"
+INSTALL_KEY = "kb_baseline_install"
+LAST_REJECT_KEY = "kb_baseline_last_reject"
+META_KEYS = (VERSION_KEY, LAST_SYNC_KEY, HIGHWATER_KEY, INSTALL_KEY, LAST_REJECT_KEY)
 # 包里只有两个版本概念，别再增生：
 #   ① 内容包 version（第几版，单调递增，目录不可变）
 #   ② format_client＝「这份内容按哪一代客户端的结构写」（boss 拍板：格式随客户端版本走）
@@ -389,7 +396,9 @@ async def probe_latest() -> dict:
                 return {
                     "installed": installed,
                     "latest": latest,
-                    "update_available": bool(latest and latest != installed),
+                    "update_available": bool(
+                        latest and (installed <= 0 or latest > installed)
+                    ),
                 }
             if probe is not None:
                 verified_bad = True
@@ -414,6 +423,131 @@ async def sync_baseline(db: AsyncSession | None = None) -> dict:
         return {"status": "failed"}
     finally:
         _syncing = False
+
+
+async def restore_baseline_version(
+    target_version: int, *, db: AsyncSession | None = None, confirm: bool = False,
+) -> dict:
+    """显式恢复/回滚到指定基线版本（唯一的受控降级入口，独立于普通同步）。
+
+    普通 ``sync_baseline`` 对低于已装版本/高水位的已签名旧包一律拒绝；只有
+    这里在 ``confirm=True`` 时才会主动拉取 ``v{target_version}`` 的签名
+    manifest/entries（重新验签+哈希+格式闸，不信任本地缓存）并整层替换。
+    未确认时返回 ``confirmation_required`` 并给出会降级的版本信息，不写库。
+    成功记录 install 的 mode=restore 与来源版本；高水位保持历史最大值。
+    """
+    global _syncing
+    from kb.revocation import is_retired
+
+    try:
+        version = int(target_version or 0)
+    except (TypeError, ValueError):
+        version = 0
+    if version <= 0:
+        return {"status": "failed", "reason": "bad_target_version"}
+    current = await _installed_version(db)
+    highwater = await _highwater_version(db)
+    if not confirm:
+        return {
+            "status": "confirmation_required",
+            "reason": "downgrade_confirmation_required",
+            "target_version": version,
+            "installed": current,
+            "highwater": highwater,
+            "message": (
+                f"显式恢复会把官方知识包从 v{current} 降级到 v{version}"
+                f"（版本高水位 v{highwater}）；需要明确确认后才会执行。"
+            ),
+        }
+    if await is_retired(db):
+        return {"status": "skipped", "reason": "retired"}
+    if _syncing:
+        return {"status": "skipped", "reason": "syncing"}
+    _syncing = True
+    try:
+        return await _restore_impl(db, version, current)
+    except Exception:  # noqa: BLE001 —— 失败保持旧层，显式恢复可重试
+        logger.warning("event=kb_baseline_restore_failed", exc_info=True)
+        return {"status": "failed", "reason": "restore_failed", "target_version": version}
+    finally:
+        _syncing = False
+
+
+async def _restore_impl(
+    db: AsyncSession | None, version: int, previous_version: int,
+) -> dict:
+    import asyncio
+
+    import httpx
+
+    from manifest_crypto import verify_manifest
+
+    keys = _trust_keys()
+    if not keys:
+        return {"status": "skipped", "reason": "not_configured", "target_version": version}
+    async with httpx.AsyncClient() as client:
+        base = ""
+        manifest = None
+        for candidate in _cdn_bases():
+            manifest_url = _derive(candidate, f"v{version}/manifest.json")
+            ok, _verdict = await asyncio.to_thread(_validate_outbound, manifest_url)
+            if not ok:
+                continue
+            raw = await _fetch_bytes(client, manifest_url)
+            try:
+                candidate_manifest = json.loads(raw) if raw is not None else None
+            except ValueError:
+                candidate_manifest = None
+            if not isinstance(candidate_manifest, dict) or not verify_manifest(
+                candidate_manifest, keys
+            ):
+                continue
+            try:
+                manifest_version = int(candidate_manifest.get("version") or 0)
+            except (TypeError, ValueError):
+                manifest_version = 0
+            if manifest_version and manifest_version != version:
+                continue
+            base, manifest = candidate, candidate_manifest
+            break
+        if manifest is None:
+            return {
+                "status": "failed", "reason": "manifest_invalid",
+                "target_version": version,
+            }
+        if not _format_ok(manifest):
+            return {"status": "skipped", "reason": "format_newer", "version": version}
+
+        files = {f["path"]: f for f in manifest.get("files", []) if isinstance(f, dict)}
+        entries_bytes = await _fetch_bytes(
+            client, _derive(base, f"v{version}/entries.jsonl")
+        )
+        if entries_bytes is None or sha256_hex(entries_bytes) != files.get(
+            "entries.jsonl", {}
+        ).get("sha256"):
+            return {
+                "status": "failed", "reason": "entries_hash",
+                "target_version": version,
+            }
+        entries, skipped, rejected = _parse_entries(entries_bytes)
+        expected = manifest.get("entry_count")
+        if isinstance(expected, int) and expected > 0 and not entries:
+            return {
+                "status": "failed", "reason": "entry_count", "skipped": skipped,
+                "target_version": version,
+            }
+        if db is None:
+            from db import async_session as _session
+
+            async with _session() as session:
+                return await _replace_layer(
+                    session, version, entries, skipped, manifest, rejected,
+                    mode="restore", previous_version=previous_version,
+                )
+        return await _replace_layer(
+            db, version, entries, skipped, manifest, rejected,
+            mode="restore", previous_version=previous_version,
+        )
 
 
 async def _sync_impl(db: AsyncSession | None) -> dict:
@@ -453,9 +587,27 @@ async def _sync_impl(db: AsyncSession | None) -> dict:
             reason = "proxy_fake_ip" if "fakeip" in sync_verdicts and not verified_bad else "latest_invalid"
             return {"status": "failed", "reason": reason}
         version = int(latest.get("version") or 0)
-        current = await _current_version()
+        current = await _installed_version(db)
+        highwater = await _highwater_version(db)
         if version and version == current:
             return {"status": "current", "version": current}
+        # 1.4 单调性保护：普通同步只允许向前升级或同版本幂等重放；低于已装版本/
+        # 高水位的已签名旧包一律拒绝自动安装并留下可读原因（当前层原样）。
+        cause = _downgrade_cause(version, current, highwater) if version else ""
+        if cause:
+            message = (
+                f"拒绝安装旧版基线 v{version}：当前已安装 v{current}（版本高水位 v{highwater}）。"
+                "普通同步只允许向前升级或同版本重放；如需降级请走显式恢复。"
+            )
+            await _record_reject(
+                db, version=version, installed=current, highwater=highwater,
+                cause=cause, message=message,
+            )
+            return {
+                "status": "skipped", "reason": "downgrade_blocked",
+                "version": version, "installed": current, "highwater": highwater,
+                "cause": cause, "message": message,
+            }
 
         manifest_url = _derive(base, f"v{version}/manifest.json")
         manifest_ok, _v = await asyncio.to_thread(_validate_outbound, manifest_url)
@@ -495,14 +647,19 @@ async def _sync_impl(db: AsyncSession | None) -> dict:
 
             async with _session() as session:
                 return await _replace_layer(
-                    session, version, entries, skipped, manifest, rejected
+                    session, version, entries, skipped, manifest, rejected,
+                    mode="sync", previous_version=current,
                 )
-        return await _replace_layer(db, version, entries, skipped, manifest, rejected)
+        return await _replace_layer(
+            db, version, entries, skipped, manifest, rejected,
+            mode="sync", previous_version=current,
+        )
 
 
 async def _replace_layer(
     db: AsyncSession, version: int, entries: list[dict], skipped: int, manifest: dict,
-    rejected: set[str] | None = None,
+    rejected: set[str] | None = None, *, mode: str = "sync",
+    previous_version: int = 0,
 ) -> dict:
     from sqlalchemy import delete as _del
     from sqlalchemy import insert as _ins
@@ -602,6 +759,14 @@ async def _replace_layer(
         db.add(AppMeta(key=VERSION_KEY, value=str(version)))
     else:
         meta.value = str(version)
+    # 高水位＝已验证安装过的最大版本；显式恢复到旧版不降低它。
+    hw_meta = await db.get(AppMeta, HIGHWATER_KEY)
+    previous_highwater = _meta_int(hw_meta.value) if hw_meta else 0
+    highwater = max(version, previous_highwater)
+    if hw_meta is None:
+        db.add(AppMeta(key=HIGHWATER_KEY, value=str(highwater)))
+    else:
+        hw_meta.value = str(highwater)
     # 孤儿清理/提升只认「整包里真的没有」：carried（本端读不懂、沿用旧层）仍在架，
     # 不能当移除——否则用户副本会被误提升成「官方精选（已下架）」自有条目。
     new_keys = set(accepted_keys)
@@ -641,10 +806,28 @@ async def _replace_layer(
     await _hide_radded_promoted(db, readded)
     # 最近一次同步摘要（状态端点透出）：让「部分接受」可被看见，而不是只躺在日志里。
     # accepted＝入闸条目数（不含 carried），entries＋carried＋…对得上包 entry_count。
+    manifest_sha = hashlib.sha256(
+        json.dumps(manifest, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    install_record = {
+        "version": int(version),
+        "previous_version": int(previous_version),
+        "highwater": int(highwater),
+        "mode": mode,
+        "manifest_sha256": manifest_sha,
+        "accepted": len(entries),
+        "entries": len(rows),
+        "skipped": int(skipped),
+        "carried": carried,
+        "promoted": promoted,
+        "at": datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds"),
+    }
+    await _put_meta(db, INSTALL_KEY, json.dumps(install_record, ensure_ascii=False))
     summary = {
         "at": datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds"),
         "version": version, "accepted": len(entries),
         "skipped": skipped, "carried": carried, "promoted": promoted,
+        "mode": mode, "highwater": highwater, "previous_version": int(previous_version),
     }
     last = await db.get(AppMeta, LAST_SYNC_KEY)
     if last is None:
@@ -660,6 +843,8 @@ async def _replace_layer(
         "skipped": skipped,
         "carried": carried,
         "promoted": promoted,
+        "mode": mode, "highwater": highwater,
+        "previous_version": int(previous_version),
     }
 
 
@@ -803,6 +988,88 @@ async def promote_overlay_copy(
     if tag_rows:
         await db.execute(_ins(KbEntryTag), tag_rows)
     return True
+
+
+def _meta_int(raw) -> int:
+    try:
+        text = str(raw if raw is not None else "").strip()
+        return int(text) if text.isdigit() else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _installed_version(db: AsyncSession | None = None) -> int:
+    if db is not None:
+        meta = await db.get(AppMeta, VERSION_KEY)
+        return _meta_int(meta.value) if meta else 0
+    return await _current_version()
+
+
+async def _highwater_version(db: AsyncSession | None = None) -> int:
+    async def _read(session: AsyncSession) -> int:
+        meta = await session.get(AppMeta, HIGHWATER_KEY)
+        value = _meta_int(meta.value) if meta else 0
+        # 旧库只有 VERSION_KEY：以当前已装版本作为高水位起点；另行兼容 pack_version
+        # 最高的行（搬运/异常后 version 记账缺失时也不把已见版本忘掉）。
+        cur_meta = await session.get(AppMeta, VERSION_KEY)
+        current = _meta_int(cur_meta.value) if cur_meta else 0
+        packed = (await session.execute(select(KbBaselineEntry.pack_version))).scalars().all()
+        rows_max = max([int(v or 0) for v in packed] or [0])
+        return max(value, current, rows_max)
+
+    if db is not None:
+        return await _read(db)
+    from db import async_session
+    try:
+        async with async_session() as session:
+            return await _read(session)
+    except Exception:  # noqa: BLE001 —— 读取失败按未知高水位（仅靠 installed 比较）
+        return 0
+
+
+def _downgrade_cause(version: int, installed: int, highwater: int) -> str:
+    if installed and version < installed:
+        return "lower_than_installed"
+    if highwater and version < highwater:
+        return "below_highwatermark"
+    return ""
+
+
+async def _record_reject(
+    db: AsyncSession | None, *, version: int, installed: int, highwater: int,
+    cause: str, message: str,
+) -> None:
+    from db import async_session
+
+    record = {
+        "at": datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds"),
+        "version": int(version), "installed": int(installed),
+        "highwater": int(highwater), "cause": cause,
+        "reason": "downgrade_blocked", "message": message,
+        "status": "skipped",
+    }
+    try:
+        if db is not None:
+            await _put_meta(db, LAST_REJECT_KEY, json.dumps(record, ensure_ascii=False))
+            await db.commit()
+        else:
+            async with async_session() as session:
+                await _put_meta(session, LAST_REJECT_KEY, json.dumps(record, ensure_ascii=False))
+                await session.commit()
+    except Exception:  # noqa: BLE001 —— 留痕失败不掩盖可读的拒绝结果
+        logger.warning("event=kb_baseline_reject_record_failed", exc_info=True)
+    logger.warning(
+        "event=kb_baseline_blocked version=%s installed=%s highwater=%s cause=%s",
+        version, installed, highwater, cause,
+    )
+
+
+async def _put_meta(db: AsyncSession, key: str, value: str) -> None:
+    meta = await db.get(AppMeta, key)
+    if meta is None:
+        db.add(AppMeta(key=key, value=value))
+    else:
+        meta.value = value
 
 
 async def _current_version() -> int:

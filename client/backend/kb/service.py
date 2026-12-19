@@ -44,6 +44,7 @@ async def create_entry(
     definition: str = "",
     as_material: bool = False,
     as_knowledge: bool = False,
+    commit: bool = True,
 ) -> tuple[KbEntry | None, GateResult, dict | None]:
     """入库一条知识：闸门→payload 校验→标签物化→默认库生成。
     返回 (entry, gate_result, error_dict)。error_dict 非 None 表示入库失败。
@@ -84,7 +85,8 @@ async def create_entry(
         )
         db.add(entry)
         await db.flush()
-        await db.commit()
+        if commit:
+            await db.commit()
         return entry, GateResult(ok=True, errors={}), None
 
     # 概念推断（如果未指定）
@@ -173,7 +175,10 @@ async def create_entry(
     # 默认库生成
     await ensure_default_library(db, user_id, genre, concept)
 
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return entry, gate, None
 
 
@@ -303,6 +308,7 @@ async def update_entry(
     when_json: dict | None = None,
     genre: str | None = None,
     src_novel_name: str | None = None,
+    commit: bool = True,
 ) -> tuple[KbEntry | None, GateResult, dict | None]:
     """编辑条目（c-kb-character-migration 刀2a）：闸门复用＋乐观并发。
 
@@ -352,8 +358,11 @@ async def update_entry(
         e.src_novel_name = src_novel_name[:100]
     e.rev += 1
     await _materialize_tags(db, e, _json_of(e.payload_json), _json_of(e.when_json))
-    await db.commit()
-    await db.refresh(e)  # commit 后属性过期，router 读列需重载
+    if commit:
+        await db.commit()
+        await db.refresh(e)  # commit 后属性过期，router 读列需重载
+    else:
+        await db.flush()
     return e, gate, None
 
 
@@ -559,26 +568,51 @@ async def restore_knowledge(db: AsyncSession, *, user_id: str, entry_id: str) ->
     return True
 
 
-async def list_instances(db: AsyncSession, *, knowledge_id: str) -> list:
+async def list_instances(
+    db: AsyncSession, *, knowledge_id: str, user_id: str | None = None,
+) -> list:
+    """列出一个知识条目的实例。
+
+    ``user_id`` 给出时通过 JOIN kb_entries 校验所属条目的账号归属（c-agent-kb-memory
+    2.3）：非本账号/已归档直属条目一律查不到实例。路由入口必须传 user_id。
+    """
     from sqlalchemy import select
 
-    from models.kb import KbKnowledgeInstance
+    from models.kb import KbEntry, KbKnowledgeInstance
 
+    stmt = select(KbKnowledgeInstance).where(
+        KbKnowledgeInstance.knowledge_id == knowledge_id
+    )
+    if user_id is not None:
+        stmt = stmt.join(
+            KbEntry, KbEntry.id == KbKnowledgeInstance.knowledge_id
+        ).where(
+            KbEntry.user_id == user_id,
+            KbEntry.status == "active",
+        )
     return (await db.execute(
-        select(KbKnowledgeInstance)
-        .where(KbKnowledgeInstance.knowledge_id == knowledge_id)
-        .order_by(KbKnowledgeInstance.sort)
+        stmt.order_by(KbKnowledgeInstance.sort)
     )).scalars().all()
 
 
 async def add_instance(
     db: AsyncSession, *, knowledge_id: str,
+    user_id: str | None = None,
     text: str = "", source_kind: str = "拆书",
     source_novel: str = "", source_chapter: str = "",
     quote: str = "", sort: int = 0,
-) -> KbKnowledgeInstance:
+) -> KbKnowledgeInstance | None:
+    """给知识条目加实例；``user_id`` 给出时校验所属条目归属，失败返回 None。
+
+    归属由 kb_entries JOIN/主键查询同库完成（不信任路由参数）；无 user_id 的旧
+    内部调用（拆书/总结管道）保持原语义。
+    """
     from models.kb import KbKnowledgeInstance
 
+    if user_id is not None:
+        owner = await get_entry(db, user_id=user_id, entry_id=knowledge_id)
+        if owner is None:
+            return None
     inst = KbKnowledgeInstance(
         knowledge_id=knowledge_id, text=text,
         source_kind=source_kind, source_novel=source_novel,

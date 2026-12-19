@@ -65,8 +65,17 @@ export type ApiError = Error & {
  * （c-session-flip-stability）。
  */
 export function handleAuthExpiry() {
+  // 普通认证失效：只清本地登录凭据（含用户名），不进入 deleted 清理、不清任何
+  // 助手数据/队列/run；登录页只显示固定普通过期提示。
   localStorage.removeItem("auth_token");
+  localStorage.removeItem("auth_username");
   sessionStorage.setItem("last_auth_kick_at", String(Date.now()));
+  sessionStorage.setItem("auth_notice", "登录已过期，请重新登录。");
+  try {
+    window.dispatchEvent(new Event("auth-notice-updated"));
+  } catch {
+    /* ignore */
+  }
   window.location.href = "/#/login";
 }
 

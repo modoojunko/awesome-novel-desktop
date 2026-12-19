@@ -8,10 +8,25 @@ import OutlineTree from "@/components/novel/workbench/OutlineTree";
 import VolumeWorkspace, { type VolumeRailData } from "@/components/novel/workbench/VolumeWorkspace";
 import ChapterWorkspace from "@/components/novel/workbench/ChapterWorkspace";
 import SettingsView from "@/components/novel/workbench/SettingsView";
+import DraftCoveragePrompt from "@/components/novel/settings/DraftCoveragePrompt";
+import {
+  captureLocalDraftSnapshotsForRefresh,
+  clearAllLocalDraftSnapshots,
+} from "@/lib/localDraftSnapshots";
 import PreviewView from "@/components/novel/workbench/PreviewView";
 import ManuscriptDownloadModal from "@/components/novel/workbench/ManuscriptDownloadModal";
 import type { RailChapterData } from "@/components/novel/workbench/railData";
 import { Aui2Dock } from "@/components/novel/chat/Aui2Dock";
+import type { ChatPageScope } from "@/lib/chatRegistry";
+import {
+  AssistantPageBridgeProvider,
+  type AssistantPageBridge,
+  type AssistantPageEffect,
+} from "@/lib/assistantSync/assistantPageBridge";
+import {
+  createPresentationRegistry,
+  type PresentationEffect,
+} from "@/lib/assistantSync/presentation";
 import { WorkbenchBootProvider } from "@/components/novel/workbench/DataEnter";
 import { AuiErrorBoundary } from "@/components/novel/chat/AuiErrorBoundary";
 import { Component, type ReactNode, type PropsWithChildren } from "react";
@@ -103,6 +118,8 @@ export default function NovelWorkspace() {
   const navigate = useNavigate();
   // agent 写后的章树/章数据刷新信号（c-agent-page-ops：chapters 域 effect 消费）
   const [chatRefreshSeq, setChatRefreshSeq] = useState(0);
+  // 卷页/卷纲详情刷新信号（4.2：卷写入后重载详情，不是只刷树）
+  const [volumeWriteRefreshSeq, setVolumeWriteRefreshSeq] = useState(0);
   const settingsDirtyRef = useRef(false);
   // dirty 镜像 state（ref 供守卫读，state 供页面态上行 pageUnsaved）
   const [settingsDirty, setSettingsDirty] = useState(false);
@@ -120,11 +137,33 @@ export default function NovelWorkspace() {
         refreshCharStale();
         void outline.refetchTree();
       }
-      if (d === "volumes") void refresh();
-      if (d === "chapters") setChatRefreshSeq((n) => n + 1);
+      if (d === "volumes") {
+        void refresh();
+        setVolumeWriteRefreshSeq((n) => n + 1);
+      }
+      if (d === "chapters") {
+        setChatRefreshSeq((n) => n + 1);
+        setVolumeWriteRefreshSeq((n) => n + 1);
+      }
       if (d === "settings" && view === "advanced-settings") {
         if (settingsDirtyRef.current) {
-          setSettingsRefreshNote(true);
+          // 4.2：effect 驱动的刷新不再一刀切地挡 dirty 表单。刷新前按字段
+          // 深拷贝全部会被替换的本地 dirty 值到仅内存快照栈，并让 DataEnter
+          // 重挂；新 form hook 会接管 snapshot 的 restore（见 adopt...）。
+          const captured = captureLocalDraftSnapshotsForRefresh(
+            "设定",
+            projectId,
+          );
+          if (captured > 0) {
+            settingsDirtyRef.current = false;
+            setSettingsDirty(false);
+            setSettingsRefreshNote(false);
+            setSettingsRefreshSeq((n) => n + 1);
+          } else {
+            // 没有可快照的字段（非 useAssistantFieldFill 表单/强制脏等）：
+            // 沿用旧保护，不静默丢未覆盖数据。
+            setSettingsRefreshNote(true);
+          }
         } else {
           setSettingsRefreshSeq((n) => n + 1);
         }
@@ -227,6 +266,12 @@ export default function NovelWorkspace() {
   const [chatStreaming, setChatStreaming] = useState(false);
   const chatStreamingRef = useRef(false);
   const [settingsPanel, setSettingsPanel] = useState<string | undefined>(undefined);
+  // 4.2：本地 dirty 草稿只属于当前页面挂载期——切页/切书/离开工作台即丢，
+  // 不跨视图保留旧“载入我的未保存草稿”动作。各 hook 卸载时也会清自己的 owner。
+  useEffect(() => {
+    clearAllLocalDraftSnapshots();
+  }, [view, projectId, chapterRef, volumeSelId, settingsPanel]);
+  useEffect(() => () => clearAllLocalDraftSnapshots(), []);
   // 窄屏抽屉开关（步⑤：≤840px 时右栏变抽屉，FAB 唤出；桌面恒开）
   const [assistantOpen, setAssistantOpen] = useState(true); // 桌面恒开；窄屏由 sync 纠正
   const [assistantNarrow, setAssistantNarrow] = useState(false);
@@ -413,49 +458,48 @@ export default function NovelWorkspace() {
   // 才注册，离开即注销。未注册＝目标不可见/未加载——返回 null，由 dock 回落后台写回。
   const visibleRegistryRef = useRef<VisibleFieldRegistry>(createVisibleFieldRegistry());
   const streamChapterFields = useCallback(
-    async (ref: string, fields: Record<string, unknown>, auto?: boolean) => {
+    async (ref: string, fields: Record<string, unknown>) => {
       const registry = visibleRegistryRef.current;
       const target = visibleTarget(projectId, "chapter", ref, "fields");
       if (!registry.has(target)) return null;
-      return await registry.apply(target, fields, { auto });
+      return await registry.apply(target, fields);
     },
     [projectId],
   );
   const streamVolumeFields = useCallback(
-    async (ref: string, fields: Record<string, unknown>, auto?: boolean) => {
+    async (ref: string, fields: Record<string, unknown>) => {
       const registry = visibleRegistryRef.current;
       const target = visibleTarget(projectId, "volume", ref, "fields");
       if (!registry.has(target)) return null;
-      return await registry.apply(target, fields, { auto });
+      return await registry.apply(target, fields);
     },
     [projectId],
   );
   const streamSettingsField = useCallback(
-    async (stype: string, field: string, value: unknown, label?: string, auto?: boolean) => {
+    async (stype: string, field: string, value: unknown, label?: string) => {
       const registry = visibleRegistryRef.current;
-      // 01 题材目录卡＝theme+sub_genre 成对写；任一段不可见则整卡回落后台写回。
+      // 01 题材目录卡＝theme+sub_genre 成对写；两格都可见才整卡播放动画。
       if (stype === "genre" && field === "catalog") {
         const one = (value ?? {}) as { theme?: string; sub_genre?: string };
         const theme = String(one.theme ?? "").trim();
         const sub = String(one.sub_genre ?? "").trim();
         const themeTarget = visibleTarget(projectId, "settings", "genre", "theme");
         if (!theme || !registry.has(themeTarget)) return null;
-        await registry.apply(themeTarget, theme, { label, auto });
+        await registry.apply(themeTarget, theme, { label });
         if (sub) {
           const subTarget = visibleTarget(projectId, "settings", "genre", "sub_genre");
-          if (registry.has(subTarget)) await registry.apply(subTarget, sub, { label, auto });
+          if (registry.has(subTarget)) await registry.apply(subTarget, sub, { label });
         }
         return `已写进 01 题材：${theme}${sub ? ` / ${sub}` : ""}。`;
       }
       const target = visibleTarget(projectId, "settings", stype, field);
       if (!registry.has(target)) return null;
-      return await registry.apply(target, value, { label, auto });
+      return await registry.apply(target, value, { label });
     },
     [projectId],
   );
 
-  /** 文风批量可见写回（c-style-quant-retire-draft-style）：draft_style 卡采纳链。
-   *  文风面板开着＝目标已注册（逐组可见填入）；未开返回 null 回落后台写回。 */
+  /** 文风批量可见呈现（draft_style 卡采纳后）：面板开着＝目标已注册。 */
   const streamStyleFields = useCallback(
     async (fields: Record<string, unknown>) => {
       const registry = visibleRegistryRef.current;
@@ -464,6 +508,25 @@ export default function NovelWorkspace() {
       return await registry.apply(target, fields);
     },
     [projectId],
+  );
+  const presentationRegistry = useMemo(
+    () =>
+      createPresentationRegistry({
+        streamSettingsField,
+        streamStyleFields,
+        streamChapterFields,
+        streamVolumeFields,
+      }),
+    [
+      streamSettingsField,
+      streamStyleFields,
+      streamChapterFields,
+      streamVolumeFields,
+    ],
+  );
+  const playPresentation = useCallback(
+    (effect: PresentationEffect) => presentationRegistry.play(effect),
+    [presentationRegistry],
   );
 
   const doProseStart = useCallback(() => {
@@ -504,6 +567,52 @@ export default function NovelWorkspace() {
     [railData?.wordCount, chapterRef, doProseStart],
   );
 
+  // 正文方案卡「开始生成」宿主桥：提示词与选中写法来自方案 payload；
+  // 确认（已有正文时）与开流复用既有 beginProseWrite/doProseStart 链。
+  const handleProsePlanStart = useCallback(
+    (
+      payload: Record<string, unknown>,
+      onStarted?: () => void,
+      modelSelection?: ModelSelection,
+    ) => {
+      if (railData?.archived) {
+        toast.info("本章已归档 · 恢复编辑后可用");
+        return;
+      }
+      if (isForeignProsePlan(payload, chapterRef)) {
+        toast.info("这张方案卡是另一章的——先切回那一章再生成。");
+        return;
+      }
+      const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+      const picksRaw = Array.isArray(payload.picks) ? payload.picks : [];
+      const kbPicks = picksRaw
+        .filter(
+          (p): p is Record<string, unknown> => p != null && typeof p === "object",
+        )
+        .filter((p) => typeof p.entry_id === "string" && p.entry_id)
+        .map((p) => ({
+          entry_id: p.entry_id as string,
+          ...(typeof p.reason === "string" && p.reason ? { reason: p.reason } : {}),
+        }));
+      const modelSel =
+        modelSelection &&
+        typeof modelSelection.api_config_id === "string" &&
+        modelSelection.api_config_id &&
+        typeof modelSelection.model === "string" &&
+        modelSelection.model
+          ? modelSelection
+          : undefined;
+      beginProseWrite(
+        prompt || undefined,
+        { kbPicks },
+        modelSel,
+        onStarted,
+        payload.has_existing_prose === true,
+      );
+    },
+    [railData?.archived, chapterRef, beginProseWrite],
+  );
+
   const runAiAction = useCallback(
     (action: AiAction) => {
       if (action.kind === "write") {
@@ -524,56 +633,6 @@ export default function NovelWorkspace() {
       runAiAction(action);
     },
     [railData?.archived, runAiAction],
-  );
-
-  // 方案卡「开始生成」宿主桥（c-agent-dialog-prose）：卡上提示词全文＝发给正文
-  // 模型的 user 素材（所见即所发）；picks 随 body.kb_picks 下发（键存在＝agent
-  // 模式）；modelSelection＝卡上「生成模型」所选的按次模型对（c-prose-plan-model-select）
-  const handleProsePlanStart = useCallback(
-    (
-      payload: Record<string, unknown>,
-      onStarted?: () => void,
-      modelSelection?: ModelSelection,
-    ) => {
-      if (railData?.archived) {
-        toast.info("本章已归档 · 恢复编辑后可用");
-        return;
-      }
-      // 方案卡按章持久（ch:prose 线程跨章共享）——别的章的卡不得在本章开流
-      // （会清空重写当前章；review P1）
-      if (isForeignProsePlan(payload, chapterRef)) {
-        toast.info("这张方案卡是另一章的——先切回那一章再生成。");
-        return;
-      }
-      const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-      const picksRaw = Array.isArray(payload.picks) ? payload.picks : [];
-      const kbPicks = picksRaw
-        .filter(
-          (p): p is Record<string, unknown> => p != null && typeof p === "object",
-        )
-        .filter((p) => typeof p.entry_id === "string" && p.entry_id)
-        .map((p) => ({
-          entry_id: p.entry_id as string,
-          ...(typeof p.reason === "string" && p.reason ? { reason: p.reason } : {}),
-        }));
-      // 形状兜底：半对/空串不随行（后端仍会整对校验）
-      const modelSel =
-        modelSelection &&
-        typeof modelSelection.api_config_id === "string" &&
-        modelSelection.api_config_id &&
-        typeof modelSelection.model === "string" &&
-        modelSelection.model
-          ? modelSelection
-          : undefined;
-      beginProseWrite(
-        prompt || undefined,
-        { kbPicks },
-        modelSel,
-        onStarted,
-        payload.has_existing_prose === true,
-      );
-    },
-    [railData?.archived, chapterRef, beginProseWrite],
   );
 
   // PreviewView 挂载即调 onRefresh 且以它为 effect 依赖——内联箭头每次渲染都是
@@ -1206,7 +1265,131 @@ export default function NovelWorkspace() {
     </>
   ) : null;
 
+  // assistant-conversation-timeline：当前页面 -> 助手 host 的唯一页面桥。
+  // 设定 set:<panel>、写作 ch:<tab>、卷纲 vol 共用；页面回调/输入上下文/
+  // 呈现端口只在这里汇合，Aui2Dock 不再接收逐页 props。
+  const assistantScope: ChatPageScope = {
+    view,
+    chapterRef,
+    volumeSelId,
+    emptyBook: volumes.length === 0,
+    settingPanel: settingsPanel,
+    chapterTab: railData?.tab,
+  };
+  const handleAssistantOpenAction = (action: string) => {
+    // 富交互入口走既有链（spec：对话不吞弹窗）——与 ChatDock 同款分派
+    if (action === "ai_write") requestAi({ kind: "write" });
+    if (action === "zhuque" && chapterRef) void runZhuqueCheck(projectId, chapterRef);
+    const rd = railData;
+    if (action === "plot_draw") rd?.onPlotDraw?.();
+    if (action === "cast_review") rd?.onCastReview?.();
+    if (action === "simulate") rd?.onSimulate?.();
+    if (action === "fill_gaps") rd?.onFillGaps?.();
+    if (action === "conflict_check") rd?.onAiCheck?.("volume_conflict");
+    // c-hooks-out-of-settings：伏笔 AI 四行在 dock chips——h2/h4 直开维护区弹窗
+    if (action === "hooks_payoff") rd?.onHooksAi?.("h2");
+    if (action === "hooks_check") rd?.onHooksAi?.("h4");
+    if (action === "renwei") proseRef.current?.openRenweiCheck?.();
+    if (action === "seam") proseRef.current?.openSeamWizard?.();
+    if (action === "style_kb_fill") {
+      // 文风面板富交互入口（c-style-dock-chips）：知识库勾选卡是面板内
+      // 既有 UI——seq 信号下发 SettingsView，句柄 runAi 分发
+      setStyleAi((n) => ({ seq: n.seq + 1, key: "kb" }));
+    }
+  };
+  const handleAssistantEffects = (effects: AssistantPageEffect[]) => {
+    // agent 写操作后的前端刷新（c-volume-tree-refresh 统一总线）：写侧
+    // 只声明「哪类数据变了」，两套卷章树/章数据/设定面板/角色 stale
+    // 各自订阅自刷（见下方 onDataChanged 订阅）。
+    notifyDataChanged(effects.map((e) => e.domain as DataDomain));
+  };
+  const handleAssistantEffect = (ef: AssistantPageEffect) => {
+    // 圈字段（c-agent-field-point）：只有当前可见页面注册的 target 才闪。
+    if (ef.action === "focus_field" && ef.domain === "ui" && ef.target) {
+      const registry = visibleRegistryRef.current;
+      const field = String(ef.target);
+      const candidates = [
+        chapterRef ? visibleTarget(projectId, "chapter", chapterRef, "focus") : "",
+        volumeSelId ? visibleTarget(projectId, "volume", volumeSelId, "focus") : "",
+        visibleTarget(projectId, "settings", "genre", "focus"),
+        visibleTarget(projectId, "settings", "story", "focus"),
+        visibleTarget(projectId, "settings", "world", "focus"),
+      ];
+      const hit = candidates.find((t) => t && registry.has(t));
+      if (hit) void registry.apply(hit, field, { action: "focus" });
+      return;
+    }
+    if (ef.action !== "navigate" || ef.domain !== "ui" || !ef.target) return;
+    const target = String(ef.target);
+    const TAB_KEYS = new Set(["og", "prose", "settings", "relations", "hooks", "actions"]);
+    if (TAB_KEYS.has(target)) {
+      if (view !== "workbench" || !chapterRef) return;
+      setChatNav((n) => ({ seq: n.seq + 1, tab: target }));
+      return;
+    }
+    const parts = target.split(":").filter(Boolean);
+    const v = parts[0];
+    if (v === "novels") {
+      if (!guardedLeave()) return;
+      if (settingsDirtyRef.current) {
+        const ok = window.confirm(
+          "当前设定有未保存的修改，离开将丢失这些修改。确定继续吗？",
+        );
+        if (!ok) return;
+        settingsDirtyRef.current = false;
+        setSettingsDirty(false);
+      }
+      navigate("/novels");
+      return;
+    }
+    if (v === "settings") {
+      goTab("advanced-settings");
+      return;
+    }
+    if (v === "preview") {
+      goTab("archives");
+      return;
+    }
+    if (v === "workbench") {
+      const ref = parts[1];
+      const tab = parts[2];
+      if (ref) {
+        if (!guardedLeave()) return;
+        focusNode(ref);
+      } else if (view !== "workbench") {
+        goTab("workbench");
+      }
+      if (tab) setChatNav((n) => ({ seq: n.seq + 1, tab }));
+    }
+  };
+  const assistantPageBridge: AssistantPageBridge = {
+    page: dockPage,
+    scope: assistantScope,
+    readInputContext: () => ({
+      pageUnsaved: [
+        ...(settingsDirty && view === "advanced-settings" ? ["设定面板"] : []),
+        ...(volumeDirty ? ["卷纲"] : []),
+        ...(railData?.dirty ?? []),
+      ],
+      ...(view === "workbench" && chapterRef ? { proseText: getPageProse() } : {}),
+    }),
+    ask: askAssistant,
+    openAction: handleAssistantOpenAction,
+    autoAsk,
+    hostNotice: genNotice,
+    onEffects: handleAssistantEffects,
+    onEffect: handleAssistantEffect,
+    presentation: {
+      play: playPresentation,
+      streamSettingsField,
+      streamStyleFields,
+      streamChapterFields,
+      streamVolumeFields,
+    },
+    visibleRegistry: visibleRegistryRef.current,
+  };
   return (
+    <AssistantPageBridgeProvider value={assistantPageBridge}>
     <div className="wb">
       <WorkbenchBootProvider>
       {/* 应用栏（行头归一，storyline.html 口径）：logo 即返回 · 书名 · 题材 · 当前主线 · 账户 */}
@@ -1435,14 +1618,12 @@ export default function NovelWorkspace() {
               chatNavSeq={chatNav.seq}
               chatNavTab={chatNav.tab}
               onProseError={pushProseError}
-              visibleRegistry={visibleRegistryRef.current}
             />
           ) : volumeSelId ? (
             <VolumeWorkspace
               projectId={projectId}
               volumeRef={volumeSelId}
               wb={wb}
-              visibleRegistry={visibleRegistryRef.current}
               onGoChapter={handleChapterJump}
               onVolumeMutated={() => void refresh()}
               onDirtyChange={handleVolumeDirty}
@@ -1453,6 +1634,7 @@ export default function NovelWorkspace() {
               pacingJumpSeq={goPacingSeq}
               backfill={backfill}
               onSaved={handleVolumeSaved}
+              writeRefreshSeq={volumeWriteRefreshSeq}
             />
           ) : (
             <div className="col-panel">
@@ -1610,10 +1792,11 @@ export default function NovelWorkspace() {
           refreshSeq={settingsRefreshSeq}
           refreshNote={settingsRefreshNote}
           onRefreshNoteSeen={() => setSettingsRefreshNote(false)}
-          visibleRegistry={visibleRegistryRef.current}
           styleAi={styleAi}
+          onOpenWriterProfile={() => setShowProfile(true)}
         />
       )}
+      {view !== "advanced-settings" && <DraftCoveragePrompt />}
       {/* 预览：三栏阅读器（preview-reader，c-preview-reader） */}
       {view === "archives" && (
         <PreviewView
@@ -1634,137 +1817,14 @@ export default function NovelWorkspace() {
           <AuiErrorBoundary>
           <Aui2Dock
             projectId={projectId}
-            page={dockPage}
-            scope={{
-              view,
-              chapterRef,
-              volumeSelId,
-              emptyBook: volumes.length === 0,
-              settingPanel: settingsPanel,
-              chapterTab: railData?.tab,
-            }}
-                        pageUnsaved={[
-              ...(settingsDirty && view === "advanced-settings" ? ["设定面板"] : []),
-              ...(volumeDirty ? ["卷纲"] : []),
-              ...(railData?.dirty ?? []),
-            ]}
-            getPageProse={view === "workbench" && chapterRef ? getPageProse : undefined}
             onUpgrade={onUpgrade}
             onCloseDrawer={assistantNarrow ? () => setAssistantOpen(false) : undefined}
-            onOpenAction={(action) => {
-              // 富交互入口走既有链（spec：对话不吞弹窗）——与 ChatDock 同款分派
-              if (action === "ai_write") requestAi({ kind: "write" });
-              if (action === "zhuque" && chapterRef) void runZhuqueCheck(projectId, chapterRef);
-              const rd = railData;
-              if (action === "plot_draw") rd?.onPlotDraw?.();
-              if (action === "cast_review") rd?.onCastReview?.();
-              if (action === "simulate") rd?.onSimulate?.();
-              if (action === "fill_gaps") rd?.onFillGaps?.();
-              if (action === "conflict_check") rd?.onAiCheck?.("volume_conflict");
-              // c-hooks-out-of-settings：伏笔 AI 四行在 dock chips——h2/h4 直开维护区弹窗
-              if (action === "hooks_payoff") rd?.onHooksAi?.("h2");
-              if (action === "hooks_check") rd?.onHooksAi?.("h4");
-              if (action === "renwei") proseRef.current?.openRenweiCheck?.();
-              if (action === "seam") proseRef.current?.openSeamWizard?.();
-              if (action === "style_kb_fill") {
-                // 文风面板富交互入口（c-style-dock-chips）：知识库勾选卡是面板内
-                // 既有 UI——seq 信号下发 SettingsView，句柄 runAi 分发
-                setStyleAi((n) => ({ seq: n.seq + 1, key: "kb" }));
-              }
-            }}
             onProsePlanStart={handleProsePlanStart}
-            streamSettingsField={streamSettingsField}
-            streamStyleFields={streamStyleFields}
-            streamChapterFields={streamChapterFields}
-            streamVolumeFields={streamVolumeFields}
             onStreamingChange={(v) => {
               // 流式存活上抛（树锁定守卫；Aui2 契约与 ChatDock 同款）
               chatStreamingRef.current = v;
               setChatStreaming(v);
             }}
-            onEffects={(effects) => {
-              // agent 写操作后的前端刷新（c-volume-tree-refresh 统一总线）：写侧
-              // 只声明「哪类数据变了」，两套卷章树/章数据/设定面板/角色 stale
-              // 各自订阅自刷（见下方 onDataChanged 订阅）。
-              notifyDataChanged(effects.map((e) => e.domain as DataDomain));
-            }}
-            onEffect={(ef) => {
-              // 圈字段（c-agent-field-point）：滚动到该格红框闪动。target＝字段键
-              // （后端已按线程页面校过）；哪页开着由注册表裁决——三处 focus 目标
-              // 都只在该页可见时注册，全没注册（agent 指的是屏外页面）就静默不闪，
-              // agent 话术里的位置描述兜底。
-              if (ef.action === "focus_field" && ef.domain === "ui" && ef.target) {
-                const registry = visibleRegistryRef.current;
-                const field = String(ef.target);
-                const candidates = [
-                  chapterRef
-                    ? visibleTarget(projectId, "chapter", chapterRef, "focus")
-                    : "",
-                  volumeSelId
-                    ? visibleTarget(projectId, "volume", volumeSelId, "focus")
-                    : "",
-                  visibleTarget(projectId, "settings", "genre", "focus"),
-                  visibleTarget(projectId, "settings", "story", "focus"),
-                  visibleTarget(projectId, "settings", "world", "focus"),
-                ];
-                const hit = candidates.find((t) => t && registry.has(t));
-                if (hit) void registry.apply(hit, field, { action: "focus" });
-                return;
-              }
-              // agent 导航：switch_tab＝章内页签（c-agent-nav 既有口径，守卫＝
-              // 章节工作台内）；navigate＝跨视图/跨章（c-agent-page-ops）——
-              // target「view[:章ref[:页签]]」，dirty 守卫照手点同语义。
-              if (ef.action !== "navigate" || ef.domain !== "ui" || !ef.target) return;
-              const target = String(ef.target);
-              const TAB_KEYS = new Set([
-                "og", "prose", "settings", "relations", "hooks", "actions",
-              ]);
-              if (TAB_KEYS.has(target)) {
-                if (view !== "workbench" || !chapterRef) return;
-                setChatNav((n) => ({ seq: n.seq + 1, tab: target }));
-                return;
-              }
-              const parts = target.split(":").filter(Boolean);
-              const v = parts[0];
-              if (v === "novels") {
-                if (!guardedLeave()) return;
-                // 设定未保存守卫与手点 goTab 同口径（c-agent-page-ops review P2：
-                // 缺守卫＝agent 一句「回书架」静默丢设定未保存修改）
-                if (settingsDirtyRef.current) {
-                  const ok = window.confirm(
-                    "当前设定有未保存的修改，离开将丢失这些修改。确定继续吗？",
-                  );
-                  if (!ok) return;
-                  settingsDirtyRef.current = false;
-                  setSettingsDirty(false);
-                }
-                navigate("/novels");
-                return;
-              }
-              if (v === "settings") {
-                goTab("advanced-settings");
-                return;
-              }
-              if (v === "preview") {
-                goTab("archives");
-                return;
-              }
-              if (v === "workbench") {
-                const ref = parts[1];
-                const tab = parts[2];
-                if (ref) {
-                  if (!guardedLeave()) return;
-                  focusNode(ref);
-                } else if (view !== "workbench") {
-                  goTab("workbench");
-                }
-                if (tab) {
-                  setChatNav((n) => ({ seq: n.seq + 1, tab }));
-                }
-              }
-            }}
-            autoAsk={autoAsk}
-            hostNotice={genNotice}
           />
           </AuiErrorBoundary>
         </aside>
@@ -1882,6 +1942,7 @@ export default function NovelWorkspace() {
       />
       </WorkbenchBootProvider>
     </div>
+    </AssistantPageBridgeProvider>
   );
 }
 
@@ -1942,4 +2003,3 @@ function ProPhaseSurface({
     </>
   );
 }
-

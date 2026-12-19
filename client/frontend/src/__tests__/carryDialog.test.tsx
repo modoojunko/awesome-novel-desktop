@@ -463,3 +463,49 @@ describe("c-carry-retry-complete 结果卡", () => {
     expect(result.textContent).toContain("有内容没有完整迁入");
   });
 });
+
+describe("1.5 三块迁移卡旁的独立助手数据迁移区", () => {
+  it("三块卡原样保留，助手区独立固定展示；无第四复选框/第二立即迁移入口", async () => {
+    apiState.get.mockImplementation(async (path: string) => {
+      if (String(path).includes("/backup/db-migration/assistant")) {
+        return {
+          code: 0,
+          data: {
+            state: "not_migrated",
+            has_legacy_data: true,
+            has_records: false,
+            records: [],
+            latest: null,
+            retryable: false,
+          },
+        };
+      }
+      return { code: 0, data: {} };
+    });
+    renderDialog({
+      candidate: {
+        ...CAND,
+        manifest: { ...CAND.manifest!, library_total: 2 },
+      },
+    });
+    await screen.findByTestId("assistant-migration-region");
+    await waitFor(() =>
+      expect(screen.getByTestId("assistant-migration-headline").textContent).toBe(
+        "助手数据尚未迁移。",
+      ),
+    );
+    const card = screen.getByTestId("carry-card");
+    expect(card.textContent).toContain("作品");
+    expect(card.textContent).toContain("模型配置");
+    expect(card.textContent).toContain("角色卡");
+    expect(screen.getByTestId("assistant-migration-title").textContent).toBe("助手数据迁移");
+    expect(screen.getByTestId("assistant-migration-preface").textContent).toContain(
+      "这次迁移也会一并处理旧版助手对话、决策、记忆与画像",
+    );
+    expect(screen.getByTestId("assistant-migration-boundary").textContent).toContain(
+      "助手对话、决策、记忆与画像只保存在新版本",
+    );
+    expect(screen.getAllByRole("button", { name: "立即迁移" })).toHaveLength(1);
+    expect(screen.getByTestId("carry-card").querySelectorAll("input[type=checkbox]")).toHaveLength(0);
+  });
+});

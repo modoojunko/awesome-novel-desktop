@@ -24,7 +24,16 @@ from assistant.card_digest import (
     flatten_fields,
     one_line,
 )
-from assistant.tools import Tool, ToolContext, ToolResult
+from assistant.draft_flow import (
+    DraftAdapter,
+    DraftOption,
+    DraftSlot,
+    DraftSpec,
+    get_draft_adapter,
+    register_draft,
+    run_draft,
+)
+from assistant.tools import Tool, ToolContext, ToolResult, report_tool_progress
 from db import async_session
 from novels.service import get_novel
 
@@ -108,6 +117,7 @@ async def _settings_field(
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
     from assistant.caps.settings import CapabilityError, generate_settings_field
 
+    report_tool_progress(ctx, f"正在生成「{summary_head}」候选…")
     try:
         result = await generate_settings_field(
             ctx.novel_id,
@@ -179,24 +189,31 @@ def _intro_draft_digest(result: dict) -> str:
 
 _INTRO_ANSWER_KEYS = ("protagonist", "taste", "musts")
 
-# 起草前先问作家三问（面板 c-intro-draft-interview 同款）：agent 不许自己编主角和
-# 冲突，也不许拿下游设定（世界/角色/主线）当素材——那些排在简介后面，简介阶段
-# 本来就可能空着。没回答就不调生成核，把三问直接回给模型去问。
-_INTRO_INTERVIEW = (
-    "起草简介前，先用你的话问作家三件事（都可以跳过）："
-    "一、主角是谁、什么处境；二、想要什么味道、什么困境；"
-    "三、有什么必须保留、必须避开的。"
-    "这一步先别调工具，直接把三问问作家；作家回答后（或说跳过）再调 settings_intro："
-    "答了就把回答放进 answers，作家说跳过就传 skipped=true。"
-    "别自己替作家编主角和冲突，也别在对话里直接写简介。"
+# Shared DraftSpec：缺回答时由 DraftCoordinator 通过 agent_questions/QuestionComposer
+# 提问；不再返回一段“请先问作家三问”的页面专属文本。
+_SETTINGS_INTRO_SPEC = DraftSpec(
+    id="settings.intro",
+    slots=(
+        DraftSlot(
+            id="protagonist",
+            header="主角",
+            question="主角是谁、什么处境？",
+            detail="不用写完整人设，一两句就行。",
+        ),
+        DraftSlot(
+            id="taste",
+            header="想要什么味道",
+            question="想要什么味道、什么困境？",
+            detail="例如被压着打、慢慢翻盘，或一路遇到危险。",
+        ),
+        DraftSlot(
+            id="musts",
+            header="保留 / 避开",
+            question="有什么必须保留、必须避开的？",
+            detail="没有也可以跳过。",
+        ),
+    ),
 )
-
-
-def _intro_interview_text() -> str:
-    """访谈脚本优先读提示词包（assistant_interview_intro），缺包用内置稿。"""
-    from assistant.prompt_text import text
-
-    return text("assistant_interview_intro", _INTRO_INTERVIEW)
 
 
 def _truthy(value: Any) -> bool:
@@ -204,17 +221,6 @@ def _truthy(value: Any) -> bool:
     if isinstance(value, bool):
         return value
     return str(value or "").strip().lower() in ("1", "true", "yes", "skip", "skipped", "是", "跳过")
-
-
-def _intro_answers(raw: Any) -> dict[str, str]:
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, str] = {}
-    for key in _INTRO_ANSWER_KEYS:
-        value = str(raw.get(key) or "").strip()
-        if value:
-            out[key] = value[:200]
-    return out
 
 
 async def _saved_synopsis(ctx: ToolContext) -> str:
@@ -225,6 +231,45 @@ async def _saved_synopsis(ctx: ToolContext) -> str:
     return str(story.get("synopsis") or "").strip()
 
 
+async def _settings_intro_generate_draft(
+    ctx: ToolContext,
+    inputs: dict[str, str],
+    skipped: bool = False,
+) -> ToolResult:
+    """DraftAdapter generate: only the domain prompt/capability call lives here."""
+    project = await _load_project(ctx)
+    if project is None:
+        return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
+    clean = {
+        key: str(inputs.get(key) or "").strip()[:200]
+        for key in _INTRO_ANSWER_KEYS
+        if str(inputs.get(key) or "").strip()
+    }
+    body: dict[str, Any] = {
+        "title": str(getattr(project, "name", "") or ""),
+        "answers": clean,
+    }
+    from assistant.caps.settings import CapabilityError, intro_ai_action
+
+    try:
+        result = await intro_ai_action(ctx.novel_id, "draft", ctx.user_id, body=body)
+    except CapabilityError as e:
+        return ToolResult(ok=False, summary=e.message)
+    payload: dict[str, Any] = {"action": "draft", "result": result}
+    # 卡面可采纳（c-agent-intro-card-adopt）：把候选提到 payload 顶层并带写回位置。
+    payload["stype"] = "story"
+    payload["field"] = "synopsis"
+    payload["candidates"] = [
+        c for c in result.get("candidates") or []
+        if isinstance(c, dict) and str(c.get("synopsis") or "").strip()
+    ]
+    return ToolResult(
+        ok=True,
+        summary=_intro_draft_digest(result),
+        card={"kind": "text", "payload": payload},
+    )
+
+
 async def _settings_intro(
     ctx: ToolContext,
     action: str,
@@ -233,62 +278,61 @@ async def _settings_intro(
 ) -> ToolResult:
     """简介 AI 核（caps.settings.intro_ai_action——与面板端点同核）。
 
-    draft 走面板同款两段式：先问作家三问（可跳过），拿到回答再生成；没回答就
-    不调生成核，避免「只凭题材替作家编一本」。书名是生成核的输入（面板端点
-    同款），agent 侧此前没传，提示词里的书名行一直是空的。
+    draft 走共享 DraftCoordinator：缺主角/味道/保留避开时由统一问题面板
+    提问（同一 run 阻塞等待），拿到答案再调生成核；不再把三问作为页面专属
+    文本回给模型。
     """
+    action = str(action or "").strip()
+    if action == "draft":
+        return await run_draft(
+            ctx,
+            get_draft_adapter("settings.intro"),
+            supplied=answers,
+            skipped=_truthy(skipped),
+        )
+
     project = await _load_project(ctx)
     if project is None:
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
-
-    action = str(action or "").strip()
     title = str(getattr(project, "name", "") or "")
-    clean = _intro_answers(answers)
-    if action == "draft":
-        if not clean and not _truthy(skipped):
-            return ToolResult(ok=True, summary=_intro_interview_text())
-        body: dict[str, Any] = {"title": title, "answers": clean}
-    else:
-        # 体检吃简介正文：面板传当前编辑值；agent 侧读已保存值（未保存改动会提示）。
-        synopsis = await _saved_synopsis(ctx)
-        if not synopsis:
-            if "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
-                return ToolResult(
-                    ok=False,
-                    summary=(
-                        "读不到已保存的简介——本页还有没保存的改动，"
-                        "先把简介保存再体检；如果还没写，就先写两句。"
-                    ),
-                )
-            return ToolResult(ok=False, summary="简介还是空的——先写两句再体检。")
-        body = {"title": title, "content": synopsis}
+    # 体检吃简介正文：面板传当前编辑值；agent 侧读已保存值（未保存改动会提示）。
+    synopsis = await _saved_synopsis(ctx)
+    if not synopsis:
+        if "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
+            return ToolResult(
+                ok=False,
+                summary=(
+                    "读不到已保存的简介——本页还有没保存的改动，"
+                    "先把简介保存再体检；如果还没写，就先写两句。"
+                ),
+            )
+        return ToolResult(ok=False, summary="简介还是空的——先写两句再体检。")
+    body = {"title": title, "content": synopsis}
 
     from assistant.caps.settings import CapabilityError, intro_ai_action
 
     try:
-        result = await intro_ai_action(ctx.novel_id, action, ctx.user_id, body=body)
+        result = await intro_ai_action(ctx.novel_id, "check", ctx.user_id, body=body)
     except CapabilityError as e:
         return ToolResult(ok=False, summary=e.message)
-    payload = {"action": action, "result": result}
-    if action == "draft":
-        # 卡面可采纳（c-agent-intro-card-adopt）：把候选提到 payload 顶层并带写回位置，
-        # 前端 ArtifactCard 才能出「选一条 + 采纳 · 写入」。value 不预置——写哪条由
-        # 作家在卡上选，不能默认第一条。
-        payload["stype"] = "story"
-        payload["field"] = "synopsis"
-        payload["candidates"] = [
-            c for c in result.get("candidates") or []
-            if isinstance(c, dict) and str(c.get("synopsis") or "").strip()
-        ]
-    summary = _intro_check_digest(result) if action == "check" else _intro_draft_digest(result)
-    if action == "check" and "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
-        # 放首行：工具步折叠行/会话存档只留首行＋首个条目（assistant/loop.py:_step_note）
+    summary = _intro_check_digest(result)
+    if "设定面板" in (getattr(ctx, "page_unsaved", ()) or ()):
         summary = "（体检的是已保存的简介；本页还有没保存的改动，先保存再体检更准。）\n" + summary
     return ToolResult(
         ok=True,
         summary=summary,
-        card={"kind": "text", "payload": payload},
+        card={"kind": "text", "payload": {"action": "check", "result": result}},
     )
+
+
+register_draft(
+    DraftAdapter(
+        id="settings.intro",
+        spec=_SETTINGS_INTRO_SPEC,
+        generate=_settings_intro_generate_draft,
+        stage="正在生成简介候选…",
+    )
+)
 
 
 def _hooks_draft_lines(result: dict) -> list[str]:
@@ -330,6 +374,9 @@ def _make_hooks_tool(action: str, desc: str) -> Tool:
             return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
         from assistant.caps.settings import CapabilityError, hooks_ai_action
 
+        report_tool_progress(
+            ctx, "正在起草伏笔候选…" if action == "draft" else "正在检查伏笔埋设与回收…"
+        )
         try:
             result = await hooks_ai_action(ctx.novel_id, action, ctx.user_id)
         except CapabilityError as e:
@@ -416,27 +463,72 @@ async def _read_page_schema(ctx: ToolContext) -> ToolResult:
 # ── 01 题材目录（c-agent-genre-pick）──────────────────────────────────────
 # 「题材」有两层：01 目录（theme/sub_genre）与 02-05 四格。四问工具不能代替
 # 选题材——模型没有目录时只能拿 core_promise 顶替（2026-11-21 真机实锤）。
+# 缺故事描述时走共享 DraftSpec/DraftCoordinator（QuestionComposer 同 run 收答），
+# 不再返回页面专属的聊天访谈稿。
 
 
-_GENRE_INTERVIEW = (
-    "选题材前先问作家：想写个什么故事？一两句就行。"
-    "作家提到主角或某个人物时，顺着问两句：他是谁、什么处境、想要什么、什么脾气；"
-    "这些也是判断题材的依据，别把话岔回题材。"
-    "作家不知道，就用几个具体问题引导他说：主角是什么人、在什么世界、"
-    "最主要的矛盾或对手是什么、想写爽的还是虐的、有没有特别想写的桥段；"
-    "还是说不清，就举两三个方向（如都市异能/西式奇幻/现实职场）问他哪个更像想写的，再顺着追问。"
-    "这一步先别调工具，直接把问题问作家；拿到描述后再 read_genre_catalog，"
-    "按描述匹配大类+子类，调 settings_genre_pick 出卡（story 放描述，basis=description）。"
-    "作家明说「根据标题选」传 basis=title；说「你定/随便」传 basis=author。"
-    "别只凭书名猜题材。"
+_GENRE_SPEC = DraftSpec(
+    id="settings.genre",
+    slots=(
+        DraftSlot(
+            id="story",
+            header="题材",
+            question="想写个什么故事？一两句就行。",
+            detail=(
+                "可以说说主角是什么人、在什么世界、最主要的矛盾或对手，"
+                "或者有没有特别想写的桥段；说不清也可以直接点一个方向。"
+            ),
+            options=(
+                DraftOption("都市异能"),
+                DraftOption("西式奇幻"),
+                DraftOption("现实职场"),
+            ),
+            allow_custom=True,
+        ),
+    ),
+    skip_policy="use_defaults",
 )
 
 
-def _genre_interview_text() -> str:
-    """题材访谈脚本优先读提示词包（assistant_interview_genre），缺包用内置稿。"""
-    from assistant.prompt_text import text
+async def _genre_draft_generate(
+    ctx: ToolContext,
+    inputs: dict[str, str],
+    skipped: bool = False,
+) -> ToolResult:
+    """DraftAdapter generate: only hand the clarified story back to the model."""
+    story = str(inputs.get("story") or "").strip()
+    if skipped or not story:
+        return ToolResult(
+            ok=True,
+            summary=(
+                "作家跳过故事描述，让你按目录替他定题材：先 read_genre_catalog"
+                "（若还没读），再从目录选合适的大类/子类，调 settings_genre_pick"
+                "(theme=<大类>, sub_genre=<子类可空>, basis='author') 出卡；"
+                "不要在普通聊天里再追问。"
+            ),
+            meta={"genre_story": "", "genre_basis": "author"},
+        )
+    return ToolResult(
+        ok=True,
+        summary=(
+            f"作家描述的故事：「{story}」。先 read_genre_catalog（若还没读），"
+            "按描述从目录匹配大类/子类；再调 settings_genre_pick"
+            f"(theme=<大类>, sub_genre=<子类可空>, note=<一句匹配理由>, "
+            f"story='{story}', basis='description') 出卡；"
+            "story 原样放进调用，不要在普通聊天里再问一遍。"
+        ),
+        meta={"genre_story": story, "genre_basis": "description"},
+    )
 
-    return text("assistant_interview_genre", _GENRE_INTERVIEW)
+
+register_draft(
+    DraftAdapter(
+        id="settings.genre",
+        spec=_GENRE_SPEC,
+        generate=_genre_draft_generate,
+        stage="正在整理题材选择…",
+    )
+)
 
 
 def _genre_basis(value: Any) -> str:
@@ -467,7 +559,8 @@ async def _read_genre_catalog(ctx: ToolContext, **_model_extra: Any) -> ToolResu
             + "\n".join(lines)
             + "\n\n下一步：按作家描述的故事选一个最贴合的 theme（可带 sub_genre），"
             "调 settings_genre_pick 出采纳卡（story 放描述，basis=description）；"
-            "若还没问过作家想写什么，先问（不知道就引导描述），别只凭书名猜。"
+            "若作家还没说想写什么故事，直接调 settings_genre_pick()（theme 可空），"
+            "本工具会用统一问题面板问作家，不要自己在聊天里列问题；别只凭书名猜。"
             "给已有书判断题材时先看简介，把简介当 story 传；"
             "作家明说『根据标题选』才 basis=title，且不要先追问世界观。"
             "不要用题材四问代替选题材。"
@@ -485,8 +578,8 @@ async def _settings_genre_pick(
 ) -> ToolResult:
     """题材目录推荐卡：只产卡不写库；theme/sub_genre 按封闭目录校验。
 
-    选题材默认先访谈：story（作家描述的故事）为空且 basis=description 时不出卡，
-    把引导问题回给模型去问。作家明说按标题选/让你定才用 basis=title/author 跳过。
+    缺故事且 basis=description 时经共享 DraftCoordinator 在统一问题面板提问；
+    作家回答后同一 run 返回描述，再按目录匹配出卡。明说按标题选/让你定时跳过。
     """
     from genres.theme_catalog import THEMES, sub_type_entry, theme_entry
 
@@ -494,6 +587,8 @@ async def _settings_genre_pick(
     sub = str(sub_genre or "").strip()
     why = _clip(str(note or "").strip(), 400)
     basis_key = _genre_basis(basis)
+    if basis_key == "description" and not str(story or "").strip():
+        return await run_draft(ctx, get_draft_adapter("settings.genre"))
     entry = theme_entry(th)
     if entry is None:
         names = "、".join(t["name"] for t in THEMES)
@@ -513,8 +608,6 @@ async def _settings_genre_pick(
                 "也可以只定大类（sub_genre 留空）。"
             ),
         )
-    if basis_key == "description" and not str(story or "").strip():
-        return ToolResult(ok=True, summary=_genre_interview_text())
     label = f"{th} / {sub}" if sub else th
     tail = f"。{why}" if why else ""
     basis_note = {
@@ -703,9 +796,81 @@ async def _draft_character(
     )
 
 
+_CHARACTER_SPEC = DraftSpec(
+    id="settings.character",
+    slots=(
+        DraftSlot(
+            id="name",
+            header="名字",
+            question="这个角色叫什么名字？",
+            detail="还没想好可以跳过，草案先记「待定」。",
+            required=False,
+        ),
+        DraftSlot(
+            id="gender_age",
+            header="性别与年龄",
+            question="他/她的性别与年龄大概是什么样？",
+            detail="可不填，跳过即可。",
+            required=False,
+        ),
+        DraftSlot(
+            id="identity",
+            header="身份背景",
+            question="他/她是什么身份、什么背景？",
+            detail="一句话就够，比如职业、出身或经历。",
+            required=True,
+        ),
+        DraftSlot(
+            id="relation",
+            header="与现有角色的关系",
+            question="和书里已经有的角色是什么关系？",
+            detail="比如旧识、对手、亲人或陌生人；没有直接关系也可以说明。",
+            required=True,
+        ),
+        DraftSlot(
+            id="function",
+            header="剧情功能",
+            question="这个角色在故事里负责什么？",
+            detail="比如提供线索、阻碍主角、承担冲突或推动感情线。",
+            required=True,
+        ),
+        DraftSlot(
+            id="personality",
+            header="性格特质",
+            question="他/她是什么性格？",
+            detail="可不填，跳过即可。",
+            required=False,
+        ),
+    ),
+    skip_policy="require_answers",
+)
+
+
+async def _character_draft_generate(
+    ctx: ToolContext,
+    inputs: dict[str, str],
+    skipped: bool = False,
+) -> ToolResult:
+    return await _draft_character(ctx, dict(inputs))
+
+
+register_draft(
+    DraftAdapter(
+        id="settings.character",
+        spec=_CHARACTER_SPEC,
+        generate=_character_draft_generate,
+        stage="正在整理角色草案…",
+    )
+)
+
+
 def _make_draft_character_tool() -> Tool:
     async def _fn(ctx: ToolContext, fields: dict[str, Any] | None = None) -> ToolResult:
-        return await _draft_character(ctx, fields)
+        return await run_draft(
+            ctx,
+            get_draft_adapter("settings.character"),
+            supplied=fields,
+        )
 
     return Tool(
         name="draft_character",
@@ -727,12 +892,13 @@ def _make_draft_character_tool() -> Tool:
                     },
                 },
             },
-            "required": ["fields"],
+            "required": [],
         },
         description=(
-            "创建角色·评估与草案。作家想新建角色时调用：传入已收集的 fields，"
-            "工具评估必需要素（身份背景/与现有角色关系/剧情功能必填）——没拿齐会返回"
-            "追问清单（逐项问作家，别一次全问）；拿齐才出草案确认卡，作家点确认后才真正建卡。"
+            "创建角色·评估与草案。作家想新建角色时直接调用（fields 可空，已有信息可传）："
+            "缺必需要素（身份背景/与现有角色关系/剧情功能）时，工具会用统一问题面板逐项问作家"
+            "（可一页一页填，也可跳过可选项；必填漏了会再补问一次），同一轮拿到回答后出草案确认卡，"
+            "作家点确认后才真正建卡；不要在聊天里先列一长串问题让作家逐条回复。"
         ),
         fn=_fn,
         risk_level="low",  # 只出草案卡不落库——建卡执行在作家确认之后（前端采纳）
@@ -789,6 +955,7 @@ async def _draft_style(ctx: ToolContext) -> ToolResult:
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
     from settings.ai_router import draft_style_core
 
+    report_tool_progress(ctx, "正在起草文风三区…")
     try:
         async with async_session() as db:
             result = await draft_style_core(ctx.novel_id, {"id": ctx.user_id}, db)
@@ -859,8 +1026,9 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
         parameters={"type": "object", "properties": {}},
         description=(
             "读题材目录（36 个大类+子类，含每类的解读与案例）。作家要选题材/判断题材时："
-            "若还没问过，先问想写个什么故事（不知道就用具体问题引导描述），"
-            "拿到描述后再调本工具，按描述匹配并用 settings_genre_pick 出卡；"
+            "若作家还没说想写什么故事，直接调 settings_genre_pick()（theme 可空），"
+            "它会用统一问题面板问作家，不要在聊天里把问题写成文字；"
+            "拿到描述后再按目录匹配并用 settings_genre_pick 出卡。"
             "给已有书判断题材时先看简介/故事；只有作家明说「根据标题选」才直接从标题判断。"
             "不要用题材四问（爽点/红线/代价/斗什么）代替选题材。"
         ),
@@ -873,7 +1041,7 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
         parameters={
             "type": "object",
             "properties": {
-                "theme": {"type": "string", "description": "题材大类（必须来自 read_genre_catalog）"},
+                "theme": {"type": "string", "description": "题材大类（必须来自 read_genre_catalog；缺故事时可空以触发统一问题面板）"},
                 "sub_genre": {"type": "string", "description": "子类（可空；必须属于该大类）"},
                 "note": {"type": "string", "description": "推荐理由（一句话，给作家看；说清描述里哪点对上了）"},
                 "story": {"type": "string", "description": "作家描述的故事（一两句；匹配题材的依据）"},
@@ -886,15 +1054,16 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
                     ),
                 },
             },
-            "required": ["theme"],
+            "required": [],
         },
         description=(
             "把选定的 01 题材（大类+子类）做成采纳卡，作家点「采纳·写入」后落到题材面板。"
-            "先问作家想写个什么故事：有描述就按描述从目录匹配（story + basis=description）；"
-            "描述里带了主角/人物就一起用，note 说清主角/世界哪点对上了；"
-            "已有简介就把简介当 story 传；作家不知道就引导描述；"
-            "只有作家明说「根据标题选」（basis=title）或"
-            "「你定/随便」（basis=author）才跳过访谈。"
+            "作家说想选题材/定题材/推荐题材而作品故事还没说清时，直接调本工具"
+            "（theme 可空、story 留空、basis=description）：它用统一问题面板问「想写个什么故事」"
+            "（可点方向或自己写、也可跳过），同一轮等回答；不要在聊天里用文字访谈。"
+            "作家已经给了故事描述就放 story 并传 matching theme；已有简介就把简介当 story 传，"
+            "note 说清主角/世界哪点对上了。只有作家明说「根据标题选」（basis=title）或"
+            "「你定/随便」（basis=author，含问题面板跳过）才跳过故事直接出卡。"
             "只用于选题材；爽点/红线/吃苦/战场用对应的题材四问工具。"
         ),
         fn=_settings_genre_pick,
@@ -937,10 +1106,10 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
             "required": ["action"],
         },
         description=(
-            "简介 AI：draft 先问作家三问（主角/味道/保留避开，都可跳过），"
-            "拿到回答放进 answers 再出三条候选——工具自带书名＋题材目录＋五格，"
-            "不用先读设定；没带回答调 draft 会先把三问回给你，不会直接生成；"
-            "作家说跳过才传 skipped=true。check 体检简介是否只有设定没钩子。"
+            "简介 AI：draft 直接调用即可——缺主角/味道/保留避开时工具会用统一问题面板"
+            "弹三问（都可跳过），同一轮等作家回答后再出三条候选，不要在对话里直接把三问"
+            "写成文字；作家已给回答就放 answers，明确说跳过才传 skipped=true。"
+            "工具自带书名＋题材目录＋五格，不用先读设定。check 体检简介是否只有设定没钩子。"
             "draft 出卡后作家可在卡上选一条，点「采纳 · 写入」；"
             "作家在对话里说「采纳第 N 条」时，先看摘要里那一条："
             "末尾标着「…（本条续在卡上）」，说明这条在摘要里没给全——"

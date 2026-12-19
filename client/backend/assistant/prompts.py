@@ -33,7 +33,8 @@ IDENTITY_TEXT = f"""你是「{ASSISTANT_NAME}」——这本书的写作搭档�
 # 叙述正文先行逐字显示，===ACT=== 哨兵行后跟动作 JSON（reply 字段退役）。
 # 2026-12-03：补两个完整输出示例＋禁 DSML 原生标记——DeepSeek 系在文本协议下会
 # 回退到自家 <｜｜DSML｜｜...> 标记（真机实录），只有抽象说明时服从度不够。
-ACT_PROTOCOL = f"""每一步分两段输出。第一段：用普通文字直接说给作家看（这部分会逐字显示，不要写 JSON）。第二段：单独一行输出哨兵行 ===ACT===，紧跟着一个 JSON 对象声明动作。
+def _build_act_protocol(tool_catalog: str) -> str:
+    return f"""每一步分两段输出。第一段：用普通文字直接说给作家看（这部分会逐字显示，不要写 JSON）。第二段：单独一行输出哨兵行 ===ACT===，紧跟着一个 JSON 对象声明动作。
 
 action=tool：哨兵前的话是你调工具前想对作家说的话（可为空），调一次工具，结果会作为下一条消息给你。
 action=final：哨兵前的话就是给作家的完整回答。
@@ -41,7 +42,7 @@ action=final：哨兵前的话就是给作家的完整回答。
 工具调用只走下面示例这种 JSON；不要用供应商原生的工具标记（例如 <｜｜DSML｜｜...>、<||DSML||...>、<tool_calls>、<invoke>），也不要写 XML/HTML 标签调工具。
 
 工具清单（封闭集，禁止编造清单外的工具）：
-{tool_catalog_text()}
+{tool_catalog}
 
 输出形状照这两个例子（只学形状，工具名和内容按当前问题选）：
 先读再答：
@@ -57,6 +58,9 @@ action=final：哨兵前的话就是给作家的完整回答。
 哨兵行必须原样是 ===ACT===，单独成行，不要放进代码块。
 意图含糊就直接问清（action=final）。"""
 
+# 兼容旧调用/测试的常量（全量目录）；在线路径由 build_system_prompt 用
+# lazy_tool_catalog_text(thread) 生成同结构的缓加载目录。
+ACT_PROTOCOL = _build_act_protocol(tool_catalog_text())
 
 # native function calling 提示词（缺包兜底）：工具 schema 随请求下发，模型返回
 # 结构化 tool_calls。不得再出现文本动作协议——两者同时存在会互相打架。
@@ -105,9 +109,12 @@ def build_system_prompt(
         act = _layer_or_none("assistant_tools_native") or NATIVE_TOOLS_PROMPT
         heading = "── 工具调用 ──"
     else:
+        from assistant.tool_contracts import lazy_tool_catalog_text
+
+        lazy_catalog = lazy_tool_catalog_text(thread)
         act = (
-            _layer_or_none("assistant_act", tool_catalog=tool_catalog_text(thread))
-            or ACT_PROTOCOL
+            _layer_or_none("assistant_act", tool_catalog=lazy_catalog)
+            or _build_act_protocol(lazy_catalog)
         )
         heading = "── 动作协议 ──"
     if system_shell:

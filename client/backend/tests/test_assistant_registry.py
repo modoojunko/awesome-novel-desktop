@@ -8,7 +8,7 @@
      写类只允许白名单实体域（书内卷字段/知识库条目）。
 """
 
-from assistant.tools import TOOL_REGISTRY, get_tool
+from assistant.tools import TOOL_REGISTRY, tool_catalog_text, get_tool
 
 
 def test_names_unique():
@@ -151,6 +151,39 @@ def test_args_hint_derived_from_schema():
         assert t.args_hint.startswith("{") and t.args_hint.endswith("}"), t.name
         for key in props:
             assert f'"{key}"' in t.args_hint, f"{t.name} args_hint 缺属性 {key}：{t.args_hint}"
+
+
+def test_args_hint_preserves_array_and_object_json_types():
+    """args_hint 是「入参示例」，数组必须是数组，不能再把 schema 描述塞成字符串。
+
+    回归：update_plan.items 的提示曾是 ``"items": "任务项列表（一件一行）"``，
+    模型第一次照抄就参数类型失败，重试才成功。
+    """
+    import json
+
+    for t in TOOL_REGISTRY:
+        props = _schema_props(t.parameters)
+        if not props:
+            continue
+        hint = json.loads(t.args_hint)
+        for key, spec in props.items():
+            typ = spec.get("type")
+            if typ == "array" or "items" in spec:
+                assert isinstance(hint.get(key), list), (
+                    f"{t.name}.{key} 的入参示例应为 JSON 数组：{t.args_hint}"
+                )
+            elif typ == "object" or "properties" in spec:
+                assert isinstance(hint.get(key), dict), (
+                    f"{t.name}.{key} 的入参示例应为 JSON 对象：{t.args_hint}"
+                )
+
+    plan = next(t for t in TOOL_REGISTRY if t.name == "update_plan")
+    plan_hint = json.loads(plan.args_hint)
+    assert isinstance(plan_hint["items"], list)
+    assert isinstance(plan_hint["items"][0], dict)
+    assert "title" in plan_hint["items"][0]
+    assert "update_plan" in tool_catalog_text()
+    assert '"items": [' in tool_catalog_text()
 
 
 def test_openai_spec_shape():

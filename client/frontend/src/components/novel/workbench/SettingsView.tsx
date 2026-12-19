@@ -16,20 +16,21 @@ import ImportNotice from "./ImportNotice";
 import { DataEnter } from "./DataEnter";
 import { toast } from "@/lib/toast";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { AutoWriteSkippedError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
-import { useSerialSave } from "@/hooks/useSerialSave";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { FillAbortedError } from "@/lib/assistantFill";
 import {
   visibleTarget,
   type VisibleFieldRegistry,
 } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 import { revealAndFlashField } from "@/lib/fieldFocus";
 import { type SettingSaveHandle } from "@/components/novel/settings/FormField";
 import WorldSettingPanel from "@/components/novel/settings/world/WorldSettingPanel";
 import type { WorldPanelHandle } from "@/components/novel/settings/world/WorldSettingPanel";
 import StyleSettingForm, { type StylePanelHandle } from "@/components/novel/settings/StyleSettingForm";
-import BookScopeStrip from "@/components/novel/settings/BookScopeStrip";
 import ImportChoiceModal from "@/components/novel/settings/ImportChoiceModal";
 import { kbApi } from "@/lib/kbApi";
+import { clearAllLocalDraftSnapshots } from "@/lib/localDraftSnapshots";
 import KbSourceStrip from "@/components/novel/settings/KbSourceStrip";
 import { type CharAiCtx } from "@/lib/characterModel";
 import CharacterManager, { type CharGateHint } from "@/components/novel/settings/CharacterManager";
@@ -50,10 +51,15 @@ import AiCardModal, { type AiCardState } from "@/components/novel/settings/AiCar
 import {
   ChangeReceiptBar,
   RestoreHint,
-  useChangeReceipt,
   type ChangeReceiptState,
 } from "@/components/novel/settings/ChangeReceipt";
-import { introAi, aiBlockReason, type IntroAiAction, type DraftAnswers } from "@/lib/ai";
+import {
+  adoptIntroSynopsis,
+  introAi,
+  aiBlockReason,
+  type IntroAiAction,
+  type DraftAnswers,
+} from "@/lib/ai";
 
 // ── 面板注册表（顺序/命名与原型 navItems 一致；settingsKey 对后端口径）──
 // 顺序＝用户 2026-10-26 拍板「作家写小说，先定题材，才想如何写简介」：00 模型设定
@@ -130,6 +136,8 @@ export interface SettingsViewProps {
   /** 文风面板 AI 分发（c-style-dock-chips）：dock open 芯片 → 面板句柄 runAi。
    *  seq 变更即派发一次（homeSeq 同款信号协议）；面板不在文风时空操作。 */
   styleAi?: { seq: number; key: string };
+  /** 写作记忆面板里打开控制中心 › 作家画像（画像管理弹窗）。 */
+  onOpenWriterProfile?: () => void;
 }
 
 /** 旧面板键 → 新面板键（外部 jump 载荷兼容）；默认＝设定首项「题材」（c-genre-first-order） */
@@ -145,12 +153,19 @@ function normalizePanel(v: string | undefined): string {
 export default function SettingsView({
   projectId, initialPanel, homeSeq, settingsStatus, confirmedStatus, charStale, confirmSetting,
   onRefreshConfirmState, onDirtyChange, onGoWrite, novelName, onPanelChange,
-  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry, styleAi,
+  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry: visibleRegistryProp, styleAi,
+  onOpenWriterProfile,
 }: SettingsViewProps) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [panel, setPanel] = useState(() => normalizePanel(initialPanel));
   useEffect(() => {
     onPanelChange?.(panel);
   }, [panel, onPanelChange]);
+
+  // 4.2：settings 卸载（切视图/关闭）时，挂载期草稿动作与快速刷新 detached
+  // snapshot 一并丢弃；不写任何持久存储、不在刷新后假恢复。
+  useEffect(() => () => clearAllLocalDraftSnapshots(), []);
   /** 改动回执（用户 2026-09-10）：三面板里"一键改变内容"的动作在脚部留一条 + 一步撤销。 */
   const [receipt, setReceipt] = useState<ChangeReceiptState | null>(null);
   const handleReceiptChange = useCallback((r: ChangeReceiptState | null) => setReceipt(r), []);
@@ -218,45 +233,6 @@ export default function SettingsView({
   const genreRef = useRef<GenreHandle>(null);
   const introRef = useRef<IntroHandle>(null);
   const worldRef = useRef<WorldPanelHandle>(null);
-  // 可见写回注册（c-agent-visible-page-fill）：只在简介面板注册 story:synopsis；
-  // applier 再查 isReady（加载完成且无加载错误），未就绪返回 null 让 dock 回落后台写。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "intro") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "story", "synopsis"),
-      async (value, meta) => {
-        const h = introRef.current;
-        if (!h || !h.isReady()) return null;
-        return await h.streamSynopsis(String(value ?? ""), meta?.label, undefined, meta?.auto);
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 题材面板：七个字段分别注册；applier 内再查面板可达（不可见返回 null 回落后台写）。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "genre") return;
-    const fields = [
-      "theme",
-      "sub_genre",
-      "core_promise",
-      "promise_note",
-      "forbidden_list",
-      "cost_ratio",
-      "battlefield",
-    ];
-    const offs = fields.map((field) =>
-      visibleRegistry.register(
-        visibleTarget(projectId, "settings", "genre", field),
-        async (value, meta) => {
-          const h = genreRef.current;
-          if (!h) return null;
-          return await h.applyAssistantField(field, value, meta);
-        },
-      ),
-    );
-    return () => offs.forEach((off) => off());
-  }, [panel, projectId, visibleRegistry]);
-
   // 圈字段（c-agent-field-point）：作家问「哪个没填/在哪」时 agent 调
   // point_page_field，focus_field effect 按面板落到这里——滚动红框闪动。
   // 面板没开（未注册）不闪，agent 话术兜底位置。sub_genre 与大类共用级联
@@ -273,50 +249,6 @@ export default function SettingsView({
         return revealAndFlashField(el) ? "ok" : null;
       },
     );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 角色面板：草案卡（draft_character）注册 target，面板可见时建卡/选中/逐字人设。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "chars") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "chars", "draft"),
-      async (value, meta) => {
-        const h = formRef.current as unknown as {
-          applyCharacterDraft?: (
-            draft: Record<string, unknown>,
-            meta?: { label?: string; auto?: boolean },
-          ) => Promise<string | null>;
-        } | null;
-        if (!h?.applyCharacterDraft) return null;
-        return await h.applyCharacterDraft((value as Record<string, unknown>) ?? {}, meta);
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 世界面板：八个字段分别注册；条目合并/上限由面板 applier 负责。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "world") return;
-    const fields = [
-      "stage",
-      "power",
-      "cost",
-      "no_power",
-      "history",
-      "factions",
-      "constraints",
-      "extra",
-    ];
-    const offs = fields.map((field) =>
-      visibleRegistry.register(
-        visibleTarget(projectId, "settings", "world", field),
-        async (value, meta) => {
-          const h = worldRef.current;
-          if (!h) return null;
-          return await h.applyAssistantField(field, value, meta);
-        },
-      ),
-    );
-    return () => offs.forEach((off) => off());
   }, [panel, projectId, visibleRegistry]);
 
   // 圈字段：世界面板八格都有 data-ai-field，直接查询（与可见写回同解析）。
@@ -342,33 +274,6 @@ export default function SettingsView({
         if (!h || !h.isReady()) return null;
         const el = document.querySelector('[data-ai-field="synopsis"]');
         return revealAndFlashField(el) ? "ok" : null;
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 主线面板：arc 卡（起草/校准共用）注册 story:arc；applier 只应用卡里出现的字段。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "arc") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "story", "arc"),
-      async (value, meta) => {
-        const h = arcFormRef.current;
-        if (!h) return null;
-        return await h.applyAssistantField("arc", value, meta);
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-  // 文风可见写回注册（c-style-quant-retire-draft-style）：只在文风面板注册
-  // settings:style:fields 聚合目标（draft_style 卡采纳链）——applyAssistantFields
-  // 内做「有值不覆盖」裁决与护栏合并，面板不可见不注册（dock 回落后台写回）。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "style") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "style", "fields"),
-      async (value) => {
-        const h = styleFormRef.current;
-        if (!h?.applyAssistantFields) return null;
-        return await h.applyAssistantFields(value as Record<string, unknown>);
       },
     );
   }, [panel, projectId, visibleRegistry]);
@@ -644,7 +549,7 @@ export default function SettingsView({
       <aside className="col-tree">
         <div className="tree-head">
           <span className="t">
-            设定 · <b>{SETTINGS_ITEMS.length}</b> 项 + 1 工具
+            设定 · <b>{SETTINGS_ITEMS.length}</b> 项 + 3 工具
           </span>
         </div>
         <div className="settings-progress">
@@ -756,8 +661,6 @@ export default function SettingsView({
           >
             {panel === "genre" && (
               <>
-                {/* 书级知识副本补平入口（c-kb-book-scope 批D）：题材命中未导入时给一键导入 */}
-                <BookScopeStrip key={kbNewCount} projectId={projectId} />
                 <GenreSettingForm
                 ref={genreRef}
                 projectId={projectId}
@@ -780,7 +683,6 @@ export default function SettingsView({
                 novelName={novelName}
                 projectId={projectId}
                 onDirtyChange={handleDirtyChange}
-                onReceiptChange={handleReceiptChange}
               />
             )}
             {panel === "arc" && (
@@ -824,7 +726,6 @@ export default function SettingsView({
                   projectId={projectId}
                   settingKey="style"
                   onDirtyChange={handleDirtyChange}
-                  onReceiptChange={handleReceiptChange}
                 />
               </>
             )}
@@ -1079,14 +980,12 @@ export interface IntroHandle extends SettingSaveHandle {
   runAi: (action: IntroAiAction) => Promise<void>;
   /** 是否已体检（补缺失的前置守卫，D14/O-3）。 */
   hasIntrospected: () => boolean;
-  /** 采纳卡流式写回（c-intro-stream-adopt）：正文逐字填进输入框，填完调保存接口；
-   *  resolve＝落库回执（不可见/自动写跳过返回 null），reject＝保存失败（内容已填在框里）。 */
+  /** 采纳卡写回（c-intro-stream-adopt）：先走服务端唯一写入口，成功后把服务端
+   *  权威值逐字填入输入框；reject＝服务端写失败（表单原内容不动）。 */
   streamSynopsis: (
     text: string,
     label?: string,
-    recordText?: string,
-    auto?: boolean,
-  ) => Promise<string | null>;
+  ) => Promise<string>;
   /** 面板数据已加载且无加载错误（可见写回注册门禁）。 */
   isReady: () => boolean;
 }
@@ -1098,23 +997,24 @@ const TITLE_FIT_LABEL: Record<"ok" | "mismatch" | "generic", string> = {
   generic: "标题对照：标题无信息",
 };
 
-const IntroPanel = forwardRef<
+export const IntroPanel = forwardRef<
   IntroHandle,
   {
     projectId: string;
     novelName?: string;
     onDirtyChange?: (dirty: boolean) => void;
-    onReceiptChange?: (r: ChangeReceiptState | null) => void;
+    /** 服务端写成功后，按当前可见面板播放填入动画（不再写库）。 */
+    visibleRegistry?: VisibleFieldRegistry;
   }
->(function IntroPanel({ projectId, novelName, onDirtyChange, onReceiptChange }, ref) {
+>(function IntroPanel({ projectId, novelName, onDirtyChange, visibleRegistry: visibleRegistryProp }, ref) {
+    const visibleRegistry =
+      useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
     const [synopsis, setSynopsis] = useState("");
     const [saving, setSaving] = useState(false);
     const taRef = useRef<HTMLTextAreaElement>(null);
     // P3-4：用户已手动输入时，晚到的挂载 fetch 不得覆盖输入
     const editedRef = useRef(false);
     const { snapshotLoaded, markSaved, markDirty, getSnapshot } = useDirtyState(synopsis, onDirtyChange);
-    // 改动回执（用户 2026-09-10）：AI 采纳＝一键覆盖整段 → 脚部回执 + 一步撤销
-    const { record: recordChange } = useChangeReceipt(onReceiptChange);
     /** 简介的「打开时原值」：自己敲的字 → 失焦后给「恢复到打开时的原文」。 */
     const baseTextRef = useRef("");
     const [textHint, setTextHint] = useState(false);
@@ -1123,36 +1023,19 @@ const IntroPanel = forwardRef<
     useLayoutEffect(() => {
       synopsisRef.current = synopsis;
     });
-    // 简介采纳流式写回（c-agent-visible-page-fill）：共享 hook 负责逐字/保存/回执撤销；
-    // 这里只补「加载完成门禁」与「填入中只读」。
+    // 简介采纳可见呈现（c-agent-visible-page-fill）：服务端已写，共享 hook 只负责
+    // 逐字动画/4.2·4.4 草稿快照；不再经 saveFields 二次保存、不登记会写回的撤销回执。
     const [filling, setFilling] = useState(false);
     const loadedRef = useRef(false);
     const loadErrorRef = useRef(false);
     // 前置守卫（O-3）：补缺失必须先体检拿到缺失段
     const introspectedRef = useRef(false);
 
-    /** 字段级保存：只提交 synopsis；快照用保存的 payload（不用 await 后的 state）。
-     *  串行队列：与手点「存草稿/确认完成」共用，避免旧请求覆盖新值。 */
-    const saveSynopsis = useSerialSave(
-      useCallback(
-        async (fields: Record<string, unknown>) => {
-          const text = String(fields.synopsis ?? "").slice(0, INTRO_MAX_LEN);
-          await api.updateStory(projectId, text);
-          baseTextRef.current = text;
-          setSynopsis(text);
-          snapshotLoaded(text);
-        },
-        [projectId, snapshotLoaded],
-      ),
-    );
-
     const streamSynopsisRef = useRef<
       | ((
           text: string,
           label?: string,
-          recordText?: string,
-          auto?: boolean,
-        ) => Promise<string | null>)
+        ) => Promise<string>)
       | null
     >(null);
 
@@ -1165,8 +1048,6 @@ const IntroPanel = forwardRef<
         setSynopsis(String(patch.synopsis ?? ""));
         setTextHint(false);
       },
-      saveFields: saveSynopsis,
-      record: (text, revert) => recordChange(text, () => {}, revert),
       resolveElement: () => taRef.current,
       resetKey: projectId,
       isFieldDirty: () => {
@@ -1423,11 +1304,7 @@ const IntroPanel = forwardRef<
                       const next = (base ? `${base}。${add}` : add).slice(0, INTRO_MAX_LEN);
                       closeCard();
                       void streamSynopsisRef
-                        .current?.(
-                          next,
-                          "补缺失",
-                          `已采纳「补全缺失」，简介 ${synopsisRef.current.length} 字 → ${next.length} 字`,
-                        )
+                        .current?.(next, "补缺失")
                         .then(() => {
                           toast.success(
                             next.length >= INTRO_MAX_LEN
@@ -1473,11 +1350,7 @@ const IntroPanel = forwardRef<
                       const next = polished.slice(0, INTRO_MAX_LEN);
                       closeCard();
                       void streamSynopsisRef
-                        .current?.(
-                          next,
-                          "润色",
-                          `已采纳「润色」，简介 ${synopsisRef.current.length} 字 → ${next.length} 字`,
-                        )
+                        .current?.(next, "润色")
                         .then(() => toast.success("已写进简介并保存，可随时改"))
                         .catch((e) => {
                           toast.error(
@@ -1555,41 +1428,128 @@ const IntroPanel = forwardRef<
       [synopsis, cards, openCached, runRequest, openDraftForm, showDraftResults],
     );
 
-    /** 采纳卡写回：共享 hook 逐字填空 → 字段级保存 → 回执撤销。 */
+    /** 面板 AI 采纳串行链：服务端写 + 可见呈现按点击顺序完成，防并发写后画面倒挂。 */
+    const adoptChainRef = useRef<Promise<unknown>>(Promise.resolve());
+    /** 切书/卸载代次：已发出的服务端写照常完成，但不得把旧书值呈现到新页面。 */
+    const adoptGenRef = useRef(0);
+    useEffect(
+      () => () => {
+        adoptGenRef.current += 1;
+      },
+      [projectId],
+    );
+
+    /** 采纳写回：先走服务端唯一写入口（写 story.synopsis），成功后把服务端返回的
+     *  权威值交给共享 hook 只做可见填入（无 saveFields：不再保存、不登记旧撤销）；
+     *  4.2/4.4 草稿快照仍由 hook 在应用服务端值前捕获。服务端写失败直接 reject，
+     *  表单原内容与基线均不动。 */
     const streamSynopsis = useCallback(
-      async (text: string, label?: string, recordText?: string, auto?: boolean) => {
+      async (text: string, label?: string) => {
         const full = String(text ?? "").slice(0, INTRO_MAX_LEN);
         if (!full.trim()) throw new Error("这条候选是空的，没法写进简介");
-        const prev = synopsisRef.current;
-        setFilling(true);
-        try {
-          return await applyPatchVisible(
-            { synopsis: full },
-            {
-              label,
-              receipt: "已写进简介并保存。",
-              recordText:
-                recordText ??
-                `已采纳「AI 起草${label ? ` · ${label}` : ""}」，简介 ${prev.length} 字 → ${full.length} 字`,
-              announce: "已写进简介。",
-              source: auto ? "auto" : "adopt",
-            },
-          );
-        } catch (e) {
-          if (e instanceof AutoWriteSkippedError) {
-            toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-            return null;
+        const gen = adoptGenRef.current;
+        const run = adoptChainRef.current.then(async () => {
+          const r = await adoptIntroSynopsis(projectId, full);
+          const value = String(r.value ?? full);
+          if (gen !== adoptGenRef.current) return "已写进简介并保存。";
+          setFilling(true);
+          try {
+            let receipt: string;
+            try {
+              receipt = await applyPatchVisible(
+                { synopsis: value },
+                {
+                  label,
+                  receipt: "已写进简介并保存。",
+                  announce: "已写进简介。",
+                        },
+              );
+            } catch (e) {
+              if (e instanceof FieldNotVisibleError || e instanceof FillAbortedError) {
+                // 服务端已写成功；只是本次可见呈现被取消（切页/控件隐藏），
+                // 不能把成功报成保存失败。仍在本页才直接应用权威值。
+                if (gen === adoptGenRef.current) {
+                  editedRef.current = true;
+                  setSynopsis(value);
+                  setTextHint(false);
+                  baseTextRef.current = value;
+                  snapshotLoaded(value);
+                }
+                return "已写进简介并保存。";
+              }
+              throw e;
+            }
+            if (gen === adoptGenRef.current) {
+              // 服务端值＝新的已保存基线；本地草稿快照留在页面挂载期供恢复。
+              baseTextRef.current = value;
+              setTextHint(false);
+              snapshotLoaded(value);
+            }
+            return receipt;
+          } finally {
+            setFilling(false);
           }
-          throw e;
-        } finally {
-          setFilling(false);
-        }
+        });
+        adoptChainRef.current = run.catch(() => undefined);
+        return await run;
       },
-      [applyPatchVisible],
+      [projectId, applyPatchVisible, snapshotLoaded],
     );
     useEffect(() => {
       streamSynopsisRef.current = streamSynopsis;
     }, [streamSynopsis]);
+
+    /** v2 adopt 服务端已写：只把权威正文逐字呈现进简介输入框（不重复写库）。 */
+    const presentSynopsis = useCallback(
+      async (text: string, label?: string) => {
+        const full = String(text ?? "").slice(0, INTRO_MAX_LEN);
+        if (!full.trim()) return null;
+        const gen = adoptGenRef.current;
+        setFilling(true);
+        try {
+          let receipt: string;
+          try {
+            receipt = await applyPatchVisible(
+              { synopsis: full },
+              {
+                label,
+                receipt: "已写进简介并保存。",
+                announce: "已写进简介。",
+              },
+            );
+          } catch (e) {
+            if (e instanceof FieldNotVisibleError || e instanceof FillAbortedError) {
+              if (gen === adoptGenRef.current) {
+                editedRef.current = true;
+                setSynopsis(full);
+                setTextHint(false);
+                baseTextRef.current = full;
+                snapshotLoaded(full);
+              }
+              return "已写进简介并保存。";
+            }
+            throw e;
+          }
+          if (gen === adoptGenRef.current) {
+            baseTextRef.current = full;
+            setTextHint(false);
+            snapshotLoaded(full);
+          }
+          return receipt;
+        } finally {
+          setFilling(false);
+        }
+      },
+      [applyPatchVisible, snapshotLoaded],
+    );
+
+    useEffect(() => {
+      if (!visibleRegistry) return;
+      return visibleRegistry.register(
+        visibleTarget(projectId, "settings", "story", "synopsis"),
+        (value, meta) => presentSynopsis(String(value ?? ""), meta?.label),
+      );
+    }, [visibleRegistry, projectId, presentSynopsis]);
 
     useImperativeHandle(
       ref,

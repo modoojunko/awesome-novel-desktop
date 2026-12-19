@@ -107,10 +107,17 @@ def inspect_schema(db_path: Path) -> dict[str, list[str]] | None:
     try:
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3)
         try:
+            # 统一排除登记（旧助手表 / FTS5 虚表+shadow / 内部元数据）——
+            # 所有读源表清单的消费者都不得把排除项当普通表。
+            from migration.exclusions import inspect_exclusions
+
+            excluded = set(inspect_exclusions(con).get("tables") or [])
             schema = {}
             for (name,) in con.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ):
+                if name in excluded:
+                    continue
                 schema[name] = [r[1] for r in con.execute(f"PRAGMA table_info('{name}')")]
             return schema
         finally:
@@ -177,8 +184,15 @@ def migration_probe(db_path: Path) -> dict:
         失败（如老库 `novels` 没有 `root_path` 列）不得被误判成整库不可读（会连带把
         precheck 打成 source_unreadable）。"""
         nonlocal tables, roots, book_count
-        tables = {r[0] for r in con.execute(
+        raw_tables = {r[0] for r in con.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
+        try:
+            from migration.exclusions import inspect_exclusions
+
+            excluded = set(inspect_exclusions(con).get("tables") or [])
+        except Exception:  # noqa: BLE001 —— 体检降级：读取失败不把源判成不可读
+            excluded = set()
+        tables = raw_tables - excluded
         if "novels" in tables:
             try:
                 book_count = con.execute("SELECT COUNT(*) FROM novels").fetchone()[0]

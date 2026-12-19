@@ -2,33 +2,9 @@
 
 ## Purpose
 
-书级项目决策的分层记忆：决策以 append-only 档案文件全量留痕（永不截断），系统提示词分层注入（最近全文→更早索引→尾注计数），agent 经 recall_decisions 按需召回——半年前作家的决定近期不被遗忘。
+书级项目决策作为带来源、版本与时间戳的上下文源进入助手对话：预算内注入当前 user 消息尾部，超预算按「最近全文→更早索引→尾注计数」降级并保留 recall_decisions 按需召回；决策不自动进入正文生成，只有作者显式提升并确认的写作规矩才作用于正文。
 
 ## Requirements
-
-### Requirement: 决策档案文件契约
-
-本书项目决策 SHALL 以 JSONL append-only 持久化于 `DATA_ROOT/decisions/<novel_id>.jsonl`，每行一条（id/decision/reason/created_at），全量留档永不截断。追加 SHALL 为单行 append；删除（删书级联）SHALL 移除整个档案文件。决策写入与读取 SHALL 走文件，DB book_decisions 表 SHALL 停止读写（存量迁移后归档）。
-
-#### Scenario: 决定落盘可直读
-- **WHEN** 作家拍板「主角不能飞」，agent 调 remember_decision 留痕
-- **THEN** `decisions/<novel_id>.jsonl` 追加一行含 decision/reason/日期，文本编辑器可直接读
-
-#### Scenario: 删书级联
-- **WHEN** 作家删除一本书
-- **THEN** 该书决策档案文件一并移除（零孤儿）
-
-### Requirement: 分层注入
-
-系统提示词的决策段 SHALL 分层：注入预算内的最近决策保留全文；超预算的更早决策 SHALL 降级为「日期＋一句话」索引行（索引自身设预算上限）；仍有更早者 SHALL 以尾注告知在档总条数与召回途径。SHALL NOT 静默丢弃超出预算的决策（现截断行为退役）。书级写作规矩段（800 字层）维持现状。
-
-#### Scenario: 老决定降级为索引
-- **WHEN** 决策全文超出注入预算
-- **THEN** 最近决策全文注入，更早决策以「[日期] 一句话」索引行注入，尾注告知「另有 N 条在档」
-
-#### Scenario: 半年前的决定有索引可查
-- **WHEN** 半年前的一条决定已不在全文预算内
-- **THEN** 其索引行仍在注入段中（日期＋一句话），agent 据此可召回全文
 
 ### Requirement: 按需召回工具
 
@@ -42,10 +18,39 @@ agent SHALL 提供 recall_decisions 工具（read 类免授权）：按关键词
 - **WHEN** 本书还没有任何决策时调用
 - **THEN** 返回如实的空提示（不编造）
 
-### Requirement: 存量迁移
+### Requirement: 决策上下文源注入
 
-启动迁移 SHALL 把 DB book_decisions 表存量按同契约追加写入决策档案（幂等：同 id 已在档即跳过）；DB 行 SHALL 保留归档（代码不再读写）；迁移失败 SHALL NOT 阻塞启动。
+书级决策 SHALL 作为带来源、版本、时间戳的上下文源进入助手对话，由统一上下文装配器按预算注入当前 user 消息尾部或对应作用域；超预算 SHALL 按“最近全文→更早索引→尾注计数”降级，并保留按需召回入口。决策 SHALL NOT 自动进入正文生成；只有作者明确提升为 `writing_rule` 并确认后才可作用于正文。旧“决策写进系统提示词/写作规矩 800 字层维持现状”不再作为契约。
 
-#### Scenario: 老决定进档案
-- **WHEN** 带存量决策的旧库启动新版
-- **THEN** 决策档案包含全部存量决策，注入与召回可见；重复启动不重复写入
+#### Scenario: 决策注入与召回
+
+- **WHEN** 作家在对话中需要想起半年前的决定
+- **THEN** 当前上下文含可回看的注入来源/版本；超预算部分可用召回工具读取，不静默丢失
+
+#### Scenario: 决策不自动进正文
+
+- **WHEN** 书里有一条项目决策但未被提升为写作规矩
+- **THEN** 助手对话可见，章节正文生成不自动携带；作者显式提升并确认后才生效
+
+### Requirement: 决策档案 SQLite 契约
+
+本书项目决策 SHALL 以 SQLite 表持久化（`book_decisions`），每行至少含 id、novel_id、decision、reason、created_at；追加语义、不静默截断，删除书籍时级联清理。读取/注入/召回 SHALL 只读写数据库，SHALL NOT 读写 `DATA_ROOT/decisions` 文件。决策写入 SHALL 经服务层与幂等/归属校验。
+
+#### Scenario: 决策入库可召回
+
+- **WHEN** 作家拍板「主角不能飞」，助手调用决策写入
+- **THEN** 决策在 SQLite 中追加一条；后续对话注入与 recall 工具按同一数据源读取，不依赖文件
+
+#### Scenario: 删书级联
+
+- **WHEN** 作家删除一本书
+- **THEN** 该书全部决策行随助手数据清理，零孤儿
+
+### Requirement: 决策档案存量导入
+
+旧 `decisions/*.jsonl` 与 DB 存量决策 SHALL 在迁移时合并导入 SQLite，按 id 幂等去重；旧 files 校验通过后下线。迁移失败 SHALL NOT 阻塞应用主流程，但源数据 SHALL 保留重试。
+
+#### Scenario: 旧决策迁入
+
+- **WHEN** 旧目录存在多本书的决策 JSONL
+- **THEN** 迁移后 SQLite 中存在对应决策行，id/时间/理由不丢；旧文件可按迁移结果清理

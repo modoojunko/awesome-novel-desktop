@@ -48,8 +48,9 @@ describe("SettingsChangelogPane stale 呈现", () => {
       if (p.includes("/chapters/")) {
         return { stale: true, outline: { characters: [] } };
       }
-      if (p.endsWith("/characters")) return [];
-      if (p.endsWith("/characters/relations")) return [];
+      if (p.includes("/dossier/preview")) {
+        return { domains: { relations: [] } };
+      }
       if (p.endsWith("/volumes")) return [];
       if (p.endsWith("/settings/world")) return {};
       throw new Error("unexpected " + p);

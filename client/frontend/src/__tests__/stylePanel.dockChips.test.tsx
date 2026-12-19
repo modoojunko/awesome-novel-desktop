@@ -1,12 +1,10 @@
-// c-style-quant-retire-draft-style：文风面板 chips 终态（起草文风＋按题材填文风）与
-// style_draft 卡采纳链。蒸馏/量化已退役——本测钉住「不再出现主线回落 chips」与
-// 「draft_style 产物卡 → 可见写回（有值不覆盖）/后台写回（GET 合并 PUT）」。
+// c-style-quant-retire-draft-style：文风面板 chips 终态（起草文风＋按题材填文风）。
+// 蒸馏/量化已退役——本测钉住「不再出现主线回落 chips」与 styleAi 信号协议。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { configure, render, screen, waitFor } from "@testing-library/react";
 configure({ testIdAttribute: "data-od-id" });
 import SettingsView from "@/components/novel/workbench/SettingsView";
 import { matchRegistration } from "@/lib/chatRegistry";
-import { collectStyleDraftFields, writeBackStyleFields } from "@/lib/dockWriteBack";
 
 const apiState = vi.hoisted(() => ({
   get: vi.fn(),
@@ -102,47 +100,5 @@ describe("文风面板 chips 终态（c-style-quant-retire-draft-style）", () =
     rerender(view({ seq: 0, key: "kb" }));
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText("按题材填文风 · 悬疑")).toBeNull();
-  });
-});
-
-describe("style_draft 卡采纳链（有值不覆盖＋后台写回合并）", () => {
-  it("collectStyleDraftFields：keep 组滤掉、护栏组恒为增量", () => {
-    const fields = collectStyleDraftFields({
-      role: "新的身份",
-      rules: ["规则一"],
-      craft: ["手法一"],
-      banned: ["与此同时"],
-      tics: [{ pattern: "不是[^，。]{1,10}而是", threshold: 3 }],
-      samples: ["示范段一"],
-      keep: { role: true, rules: false, craft: true },
-    });
-    expect(fields.role).toBeUndefined();
-    expect(fields.rules).toEqual(["规则一"]);
-    expect(fields.craft).toBeUndefined();
-    expect(fields.banned).toEqual(["与此同时"]);
-    expect(Array.isArray(fields.tics)).toBe(true);
-    expect(fields.styleSamples).toEqual(["示范段一"]);
-  });
-
-  it("writeBackStyleFields：GET 现值合并（禁用词去重、示范段截 6）后 PUT", async () => {
-    apiState.get.mockResolvedValue({
-      role: "已有身份",
-      rules: [],
-      craft: [],
-      banned_words: ["与此同时"],
-      tic_patterns: [],
-      style_samples: [],
-    });
-    apiState.put.mockResolvedValue({});
-    const receipt = await writeBackStyleFields("p1", {
-      banned: ["与此同时", "本章讲述了"],
-      styleSamples: ["段一", "段二", "段三", "段四", "段五", "段六", "段七"],
-    });
-    expect(receipt).toContain("已写进文风");
-    const put = apiState.put.mock.calls[0];
-    expect(put[0]).toBe("/novels/p1/settings/style");
-    expect(put[1].banned_words).toEqual(["与此同时", "本章讲述了"]);
-    expect(put[1].style_samples).toHaveLength(6);
-    expect(put[1].role).toBe("已有身份"); // 未写组保留现值
   });
 });

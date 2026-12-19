@@ -201,9 +201,10 @@ def sync_env(monkeypatch):
                 await db.execute(delete(_T))
                 await db.execute(delete(_E))
                 await db.execute(delete(_O))
-                meta = await db.get(AppMeta, bl.VERSION_KEY)
-                if meta:
-                    await db.delete(meta)
+                for key in bl.META_KEYS:
+                    meta = await db.get(AppMeta, key)
+                    if meta:
+                        await db.delete(meta)
                 await db.commit()
 
         _run(_go())
@@ -510,9 +511,24 @@ def test_升级演练_双哈希_孤儿hide_重同步_回退(sync_env):
     assert not [s for s in stmts if s.lstrip().upper().startswith(("DELETE", "INSERT", "UPDATE"))]
     assert _overlays(a["src_key"])[uid].content == "用户改写的交手心法。"
 
-    # 回退到 v1（允许回退）：旧版原文透明，副本仍遮蔽
+    # 1.4：普通同步绝不自动回退到低版本；旧包被拒且当前层原样
     _publish(1, [a, b])
-    assert _sync(bl)["status"] == "synced"
+    blocked = _sync(bl)
+    assert blocked["status"] == "skipped"
+    assert blocked["reason"] == "downgrade_blocked"
+    assert blocked["installed"] == 2 and blocked["highwater"] == 2
+    rows, _, ver = _layer_state()
+    assert ver == 2 and set(rows) == {a2["src_key"], c2["src_key"]}
+    assert rows[a2["src_key"]].instruction == a2["instruction"]
+
+    # 显式恢复（独立路径 + confirm）：旧版原文透明，副本仍遮蔽
+    async def _restore():
+        async with async_session() as db:
+            return await bl.restore_baseline_version(1, db=db, confirm=True)
+
+    restored = _run(_restore())
+    assert restored["status"] == "synced" and restored["version"] == 1
+    assert restored["mode"] == "restore" and restored["highwater"] == 2
     rows, _, ver = _layer_state()
     assert rows[a["src_key"]].instruction == a["instruction"] and ver == 1
     assert _overlays(a["src_key"])[uid].action == "edit"
@@ -949,3 +965,145 @@ def test_fakeip环境验签失败不误记proxy_fake_ip(sync_env, monkeypatch):
     monkeypatch.setattr(bl, "_fetch_json", _fetch_unsigned)
     r = _run(bl.sync_baseline())
     assert r["status"] == "failed" and r["reason"] == "latest_invalid"
+
+
+# ── c-agent-kb-memory 1.4：版本单调性 / 显式恢复 ───────────────────────────
+
+
+def _meta_text(key: str):
+    async def _go():
+        async with async_session() as db:
+            meta = await db.get(AppMeta, key)
+            return meta.value if meta else None
+
+    return _run(_go())
+
+
+def test_低版本包不静默安装_留可读原因_当前层不变(sync_env):
+    bl = sync_env
+    v3 = _entry("baseline:玄幻:mono-a", "v3 内容")
+    _publish(3, [v3])
+    assert _sync(bl)["status"] == "synced"
+    assert _meta_text(bl.HIGHWATER_KEY) == "3"
+    install = json.loads(_meta_text(bl.INSTALL_KEY))
+    assert install["version"] == 3 and install["mode"] == "sync"
+    assert install["highwater"] == 3
+
+    v2 = _entry("baseline:玄幻:mono-old", "v2 旧内容")
+    _publish(2, [v2])
+    r = _sync(bl)
+    assert r["status"] == "skipped" and r["reason"] == "downgrade_blocked"
+    assert r["installed"] == 3 and r["highwater"] == 3
+    assert "降级" in r["message"] and "显式恢复" in r["message"]
+
+    rows, _, ver = _layer_state()
+    assert ver == 3 and set(rows) == {v3["src_key"]}
+    assert rows[v3["src_key"]].instruction == v3["instruction"]
+    reject = json.loads(_meta_text(bl.LAST_REJECT_KEY))
+    assert reject["reason"] == "downgrade_blocked"
+    assert reject["version"] == 2 and reject["installed"] == 3
+    assert _meta_text(bl.HIGHWATER_KEY) == "3"
+    assert json.loads(_meta_text(bl.INSTALL_KEY))["version"] == 3
+
+    # 被拒后当前层仍可正常向前升级
+    v4 = _entry("baseline:玄幻:mono-b", "v4 新内容")
+    _publish(4, [v4])
+    assert _sync(bl)["status"] == "synced"
+    rows, _, ver = _layer_state()
+    assert ver == 4 and set(rows) == {v4["src_key"]}
+
+
+def test_高水位拦住回退后再装中间版本(sync_env):
+    bl = sync_env
+    _publish(3, [_entry("baseline:玄幻:mono-h", "v3 内容")])
+    assert _sync(bl)["status"] == "synced"
+
+    async def _restore():
+        async with async_session() as db:
+            return await bl.restore_baseline_version(1, db=db, confirm=True)
+
+    # 先显式恢复到 v1，高水位仍为 3
+    _publish(1, [_entry("baseline:玄幻:mono-l", "v1 内容")])
+    assert _run(_restore())["status"] == "synced"
+    assert _meta_text(bl.VERSION_KEY) == "1"
+    assert _meta_text(bl.HIGHWATER_KEY) == "3"
+
+    # v2 > installed 但 < highwater：普通同步仍拒绝（高水位防旧版重放/降级）
+    _publish(2, [_entry("baseline:玄幻:mono-m", "v2 内容")])
+    blocked = _sync(bl)
+    assert blocked["status"] == "skipped"
+    assert blocked["reason"] == "downgrade_blocked"
+    assert blocked["cause"] == "below_highwatermark"
+    assert _layer_state()[2] == 1
+
+    # 回到高水位版本才放行
+    _publish(3, [_entry("baseline:玄幻:mono-h", "v3 内容")])
+    assert _sync(bl)["status"] == "synced"
+    assert _layer_state()[2] == 3
+
+
+def test_显式恢复需确认_成功更新来源版本记录(sync_env):
+    bl = sync_env
+    a1 = _entry("baseline:玄幻:restore-a", "v1 旧内容")
+    a2 = _entry("baseline:玄幻:restore-a", "v2 新内容")
+    _publish(2, [a2])
+    assert _sync(bl)["status"] == "synced"
+
+    async def _restore(confirm: bool):
+        async with async_session() as db:
+            return await bl.restore_baseline_version(1, db=db, confirm=confirm)
+
+    _publish(1, [a1])
+    # 未确认：只返回风险/目标版本，不写库
+    r, stmts = _capture(lambda: _run(_restore(False)))
+    assert r["status"] == "confirmation_required"
+    assert r["reason"] == "downgrade_confirmation_required"
+    assert r["installed"] == 2 and r["highwater"] == 2 and r["target_version"] == 1
+    assert "降级" in r["message"]
+    writes = [s for s in stmts if s.lstrip().upper().startswith(("DELETE", "INSERT", "UPDATE"))]
+    assert writes == []
+    assert _layer_state()[2] == 2
+    assert _layer_state()[0][a2["src_key"]].instruction == a2["instruction"]
+
+    # 确认后走独立恢复路径：验签+哈希后整层替换；高水位保持最大已装版本
+    restored = _run(_restore(True))
+    assert restored["status"] == "synced" and restored["version"] == 1
+    assert restored["mode"] == "restore" and restored["highwater"] == 2
+    rows, _, ver = _layer_state()
+    assert ver == 1 and rows[a1["src_key"]].instruction == a1["instruction"]
+    install = json.loads(_meta_text(bl.INSTALL_KEY))
+    assert install["mode"] == "restore" and install["version"] == 1
+    assert install["previous_version"] == 2 and install["highwater"] == 2
+    assert _meta_text(bl.HIGHWATER_KEY) == "2"
+
+    # 恢复后普通同步仍可向前回到 v2
+    _publish(2, [a2])
+    assert _sync(bl)["status"] == "synced"
+    assert _layer_state()[2] == 2
+
+
+def test_显式恢复失败保旧层且版本记录不动(sync_env):
+    bl = sync_env
+    a2 = _entry("baseline:玄幻:restore-fail", "v2 新内容")
+    _publish(2, [a2])
+    assert _sync(bl)["status"] == "synced"
+
+    # 旧版包哈希非法：显式恢复也必须失败保旧层
+    _publish(1, [_entry("baseline:玄幻:restore-fail", "v1 内容")], bad_hash=True)
+
+    async def _restore():
+        async with async_session() as db:
+            return await bl.restore_baseline_version(1, db=db, confirm=True)
+
+    r = _run(_restore())
+    assert r["status"] == "failed" and r["reason"] == "entries_hash"
+    rows, _, ver = _layer_state()
+    assert ver == 2 and set(rows) == {a2["src_key"]}
+    assert rows[a2["src_key"]].instruction == a2["instruction"]
+    assert _meta_text(bl.HIGHWATER_KEY) == "2"
+    install = json.loads(_meta_text(bl.INSTALL_KEY))
+    assert install["version"] == 2 and install["mode"] == "sync"
+
+    # 非法目标版本不落层
+    assert _run(bl.restore_baseline_version(0, confirm=True))["reason"] == "bad_target_version"
+    assert _layer_state()[2] == 2

@@ -243,6 +243,9 @@ os.environ.setdefault("KB_BASELINE_SYNC", "0")
 # c-kb-tree-cdn：知识树同步同理——TestClient lifespan 不许真联网拉树；
 # 要同步的用例直接调 sync_tree()（fake CDN 由该用例自备）
 os.environ.setdefault("KB_TREE_SYNC", "0")
+# c-agent-runtime-sqlite：TestClient 的 lifespan 会启动 v2 worker 并清理共享测试库
+# 状态，抢跑/污染其它用例；默认关，专门的 lifespan 接线用例自行打开并 mock。
+os.environ.setdefault("AGENT_RUNTIME_BOOTSTRAP", "0")
 # c-kb-tree-cdn：树是 CDN 数据不是包内资产——包内已无 taxonomy；测试用夹具树
 # （=内容仓 taxonomy/taxonomy.json 同一份）经 KB_TAXONOMY_PATH 播种真实加载器，
 # 内容依赖测试（summarize/refine/tree 装配）保持原断言不变

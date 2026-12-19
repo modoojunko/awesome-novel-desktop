@@ -1,26 +1,24 @@
-"""会话历史自动压缩（compact，c-writing-agent 批A 1.7）。
+"""会话历史摘要与 token 估算（v2 SQLite runtime 与工具共享的纯函数）。
 
-移植自 OpenWorker（MIT License，Copyright 2024 Andrew Ng）
-`coworker/compaction.py`——原样保留全部纯函数与阈值常量，仅两处适配：
-  1. `summarize_span` 的 provider 依赖改为注入 `complete_fn(system, user_text) -> str`
-     （宿主用 `AIClient.chat` 非流式调用，AI 客户端层按本书绑定构造）；
-  2. 工具记录适配文本协议：本 agent 的转写不产原生 tool_calls 角色，工具步以
-     消息级 `_tool` 元数据（{"name","args","result"}）附带，`_iter_tool_calls`
-     增加该形态的读取分支；机械抽取（working_state）口径不变。
+v1 的「轮内转写 + boundary_index」压缩状态机（CompactionState / build_state /
+trim_state / apply_to_outbound / remap_boundary）已随旧 router 退役；v2 压缩由
+agent_compaction_service 以 covered_through_seq + summary 持久化。
 
-原模块头注（设计口径不变）：当外发历史逼近模型上下文上限时，外发视图中较旧的
-部分被替换为 (a) LLM 结构化摘要 ＋ (b) 代码机械抽取的状态——最近轮次与全部用户
-消息存活；持久化转写永不修改，只有发给模型的内容被压缩。
-本模块是纯函数＋一个 dataclass；引擎只管「何时」（运行循环）与「用什么模型」
-（注入）。这让每条策略都能脱离供应商测试。
+本模块保留：
+  - token 估算/阈值（estimate_tokens / trigger_tokens / should_compact）；
+  - summarizer 消息装配（summarizer_messages / summarize_span / 提示词包回落）；
+  - 机械抽取 working state（extract_working_state / _iter_tool_calls）；
+  - 摘要块渲染（compacted_block_from_parts）与 context-overflow 识别。
+
+原模块来自 OpenWorker（MIT License, Copyright 2024 Andrew Ng）
+`coworker/compaction.py`；本 agent 的文本协议工具步以消息级 `_tool` 元数据
+附带，_iter_tool_calls 增加该形态读取分支。
 """
 
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
 from typing import Any
 
 # Trigger: min(threshold_pct × context_window, cap_tokens). The cap exists so 1M-context
@@ -29,22 +27,12 @@ DEFAULT_THRESHOLD_PCT = 0.8
 DEFAULT_CAP_TOKENS = 250_000
 # Models without a verified context_window entry in the matrix.
 DEFAULT_CONTEXT_WINDOW = 128_000
-# The newest slice kept verbatim, as a fraction of the trigger (a token budget, not a
-# turn count — one huge tool loop shouldn't starve the working set).
-KEEP_RECENT_FRACTION = 0.25
 # The summarizer call itself: tools off, modest ceiling.
 SUMMARY_MAX_TOKENS = 3_000
 # Per-message clip when rendering the span for the summarizer; tool results are the
 # first casualty (huge and mostly stale — a file read 40 turns ago is better re-read).
 _SPAN_TOOL_RESULT_CLIP = 400
 _SPAN_BUDGET_CHARS = 400_000
-# User messages preserved mechanically in the compacted block ("trimmed of pasted bulk").
-# The list is capped to the newest N across repeated compactions — otherwise it appends
-# forever and the block slowly reclaims the window it freed. Dropped ones stay counted
-# (their intent lives in the summary, which is asked to list user messages too).
-_USER_MESSAGE_CLIP = 600
-_USER_MESSAGES_MAX = 40
-_TRIM_FRACTION = 0.10
 
 
 # -- token math ---------------------------------------------------------------
@@ -82,101 +70,6 @@ def should_compact(
     return signal >= trigger_tokens(
         context_window, threshold_pct=threshold_pct, cap_tokens=cap_tokens
     )
-
-
-# -- state --------------------------------------------------------------------
-
-
-@dataclass
-class CompactionState:
-    """One compaction point. `boundary_index` is an index into the CANONICAL message list:
-    messages before it are represented by the compacted block in the outbound view; messages
-    from it on are sent verbatim. Persisted with the session so reloads keep the view."""
-
-    boundary_index: int
-    summary_text: str
-    working_state: str
-    user_messages: list[str] = field(default_factory=list)
-    # How many older user messages were dropped by the _USER_MESSAGES_MAX cap, across
-    # all compactions of this session — keeps the block's "N earlier omitted" honest.
-    user_messages_dropped: int = 0
-    created_at: float = 0.0
-    model_used: str = ""
-    trimmed: bool = False  # True when this state came from the no-summary trim fallback
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "boundary_index": self.boundary_index,
-            "summary_text": self.summary_text,
-            "working_state": self.working_state,
-            "user_messages": list(self.user_messages),
-            "user_messages_dropped": self.user_messages_dropped,
-            "created_at": self.created_at,
-            "model_used": self.model_used,
-            "trimmed": self.trimmed,
-        }
-
-    @classmethod
-    def from_dict(cls, raw: Any) -> CompactionState | None:
-        if not isinstance(raw, dict) or "boundary_index" not in raw:
-            return None
-        return cls(
-            boundary_index=int(raw.get("boundary_index", 0)),
-            summary_text=str(raw.get("summary_text", "")),
-            working_state=str(raw.get("working_state", "")),
-            user_messages=[str(u) for u in raw.get("user_messages") or []],
-            user_messages_dropped=int(raw.get("user_messages_dropped", 0)),
-            created_at=float(raw.get("created_at", 0.0)),
-            model_used=str(raw.get("model_used", "")),
-            trimmed=bool(raw.get("trimmed", False)),
-        )
-
-
-# -- boundary -----------------------------------------------------------------
-
-
-def _turn_starts(messages: list[dict[str, Any]], *, start: int) -> tuple[list[int], list[int]]:
-    """Candidate boundary indexes past `start`: user-message indexes (turn starts,
-    preferred) and assistant indexes (iteration starts — legal suffix heads; a `tool`
-    message must never head the outbound view)."""
-    users, assistants = [], []
-    for i in range(start, len(messages)):
-        role = messages[i].get("role")
-        if role == "user":
-            users.append(i)
-        elif role == "assistant":
-            assistants.append(i)
-    return users, assistants
-
-
-def pick_boundary(messages: list[dict[str, Any]], *, keep_tokens: int) -> int | None:
-    """The canonical index where the verbatim tail begins: the earliest turn start whose
-    suffix fits the keep budget. Prefers user-message boundaries; falls back to iteration
-    (assistant) boundaries when the newest turn alone exceeds the budget (a giant tool
-    loop). None when there is nothing meaningful to summarize."""
-    start = 1 if messages and messages[0].get("role") == "system" else 0
-    users, assistants = _turn_starts(messages, start=start)
-
-    def _fit(candidates: list[int]) -> int | None:
-        for i in candidates:  # earliest-first: keep as much verbatim as fits
-            if estimate_tokens(messages[i:]) <= keep_tokens:
-                return i
-        return None
-
-    boundary = _fit(users)
-    if boundary is None and users:
-        # The newest user turn alone blows the budget — cut inside it at an iteration
-        # boundary, keeping at least the most recent assistant step.
-        inside = [i for i in assistants if i > users[-1]]
-        boundary = _fit(inside)
-        if boundary is None:
-            boundary = inside[-1] if inside else users[-1]
-    if boundary is None:
-        boundary = _fit(assistants) or (assistants[-1] if assistants else None)
-    # A boundary at (or before) the first real message summarizes nothing — skip.
-    if boundary is None or boundary <= start:
-        return None
-    return boundary
 
 
 # -- mechanical extraction (no LLM — zero hallucination risk) -----------------
@@ -297,32 +190,6 @@ def _text_of(content: Any) -> str:
     return "" if content is None else str(content)
 
 
-def extract_user_messages(
-    span: list[dict[str, Any]], *, clip: int = _USER_MESSAGE_CLIP
-) -> list[str]:
-    """Every user message in the span, chronological, trimmed of pasted bulk. Preserved
-    mechanically — the summarizer is also asked to list them, but user words are the
-    ground truth of intent and must not depend on an LLM remembering to include them."""
-    out: list[str] = []
-    for msg in span:
-        if msg.get("role") != "user":
-            continue
-        text = " ".join(_text_of(msg.get("content")).split())
-        if not text:
-            continue
-        out.append(text[: clip - 1] + "…" if len(text) > clip else text)
-    return out
-
-
-def _cap_user_messages(
-    messages: list[str], *, prior_dropped: int, limit: int = _USER_MESSAGES_MAX
-) -> tuple[list[str], int]:
-    """Newest-`limit` slice plus the running total of everything ever dropped."""
-    if len(messages) <= limit:
-        return messages, prior_dropped
-    return messages[-limit:], prior_dropped + (len(messages) - limit)
-
-
 # -- summarizer ---------------------------------------------------------------
 
 SUMMARY_SYSTEM_PROMPT = """You are compacting an AI coworker's session history so the coworker can continue working in a smaller context. Write a structured summary of the conversation below. It is the coworker's ONLY memory of these turns, so preserve everything load-bearing.
@@ -440,94 +307,19 @@ async def summarize_span(
     return text
 
 
-# -- building + applying a compaction -----------------------------------------
-
-
-async def build_state(
-    messages: list[dict[str, Any]],
+def compacted_block_from_parts(
     *,
-    complete_fn: Callable[[str, str], Awaitable[str]],
-    keep_tokens: int,
-    prior: CompactionState | None = None,
-    model_used: str = "",
-) -> CompactionState | None:
-    """Summarize everything older than the picked boundary into a new CompactionState.
-    On repeated compaction the prior summary heads the new span. Returns None when there
-    is nothing to compact; raises when the summarizer fails (caller applies policy)."""
-    boundary = pick_boundary(messages, keep_tokens=keep_tokens)
-    if boundary is None or (prior is not None and boundary <= prior.boundary_index):
-        return None
-    span_start = prior.boundary_index if prior is not None else 0
-    span = messages[span_start:boundary]
-    prior_users = list(prior.user_messages) if prior is not None else []
-    summary = await summarize_span(
-        complete_fn,
-        span,
-        prior_summary=prior.summary_text if prior is not None else "",
-    )
-    users, dropped = _cap_user_messages(
-        prior_users + extract_user_messages(span),
-        prior_dropped=prior.user_messages_dropped if prior is not None else 0,
-    )
-    return CompactionState(
-        boundary_index=boundary,
-        summary_text=summary,
-        working_state=extract_working_state(span),
-        user_messages=users,
-        user_messages_dropped=dropped,
-        created_at=time.time(),
-        model_used=model_used,
-    )
+    summary_text: str,
+    working_state: str = "",
+    user_messages: list[str] | None = None,
+    user_messages_dropped: int = 0,
+) -> str:
+    """Render the compacted-history block without requiring a legacy boundary.
 
-
-def trim_state(
-    messages: list[dict[str, Any]],
-    *,
-    prior: CompactionState | None = None,
-    fraction: float = _TRIM_FRACTION,
-) -> CompactionState | None:
-    """The no-LLM fallback: advance the boundary past ~`fraction` of the outbound
-    messages. No summary — but the mechanical block and the user-message list (never
-    trimmed away, per spec) are free, so the model still gets deterministic state."""
-    start = prior.boundary_index if prior is not None else 0
-    remaining = len(messages) - start
-    if remaining <= 2:
-        return None
-    step = max(1, int(remaining * fraction))
-    target = start + step
-    # Land on a legal suffix head at or after the target (never a tool message).
-    boundary = None
-    for i in range(target, len(messages)):
-        if messages[i].get("role") in ("user", "assistant"):
-            boundary = i
-            break
-    if boundary is None or boundary <= start or boundary >= len(messages):
-        return None
-    span = messages[start:boundary]
-    prior_users = list(prior.user_messages) if prior is not None else []
-    summary = (
-        (prior.summary_text + "\n\n" if prior is not None and prior.summary_text else "")
-        + "(Older turns were trimmed to fit the context window; no summary is available "
-        "for them. Re-read files and re-run commands if earlier results are needed.)"
-    )
-    users, dropped = _cap_user_messages(
-        prior_users + extract_user_messages(span),
-        prior_dropped=prior.user_messages_dropped if prior is not None else 0,
-    )
-    return CompactionState(
-        boundary_index=boundary,
-        summary_text=summary,
-        working_state=extract_working_state(span),
-        user_messages=users,
-        user_messages_dropped=dropped,
-        created_at=time.time(),
-        model_used="",
-        trimmed=True,
-    )
-
-
-def compacted_block(state: CompactionState) -> str:
-    """The single outbound message standing in for everything before the boundary."""
+    New runtime projections carry ``covered_through_seq`` / summary text, not the
+    legacy ``boundary_index``; they use this entry point.
+    """
+    users = list(user_messages or [])
     parts = [
         "<compacted-history>",
         (
@@ -535,97 +327,22 @@ def compacted_block(state: CompactionState) -> str:
             "memory of them."
         ),
         "",
-        state.summary_text,
+        summary_text,
     ]
-    if state.working_state:
-        parts += ["", state.working_state]
-    if state.user_messages:
+    if working_state:
+        parts += ["", working_state]
+    if users:
         parts += ["", "## User messages in the compacted span (verbatim, chronological)"]
-        if state.user_messages_dropped:
+        if user_messages_dropped:
             parts += [
                 (
-                    f"({state.user_messages_dropped} earlier user messages omitted — "
+                    f"({user_messages_dropped} earlier user messages omitted — "
                     "their intent is covered by the summary above)"
                 )
             ]
-        parts += [f"- {u}" for u in state.user_messages]
+        parts += [f"- {u}" for u in users]
     parts += ["", _continuation_contract(), "</compacted-history>"]
     return "\n".join(parts)
-
-
-def apply_to_outbound(
-    messages: list[dict[str, Any]], state: CompactionState | None
-) -> list[dict[str, Any]]:
-    """The outbound view: [system?] + the compacted block (as a user message) + the
-    verbatim tail. Canonical history is untouched; provider-private sidecars in the
-    summarized span vanish with it (replay chains legally restart after a compaction
-    point). No-op when state is absent or stale."""
-    if state is None:
-        return messages
-    boundary = state.boundary_index
-    if boundary <= 0 or boundary >= len(messages):
-        return messages
-    head: list[dict[str, Any]] = []
-    if messages and messages[0].get("role") == "system":
-        head.append(messages[0])
-    head.append({"role": "user", "content": compacted_block(state)})
-    return head + messages[boundary:]
-
-
-def _norm(text: Any) -> str:
-    return " ".join(str(text or "").split())
-
-
-def remap_boundary(
-    state: CompactionState | None, messages: list[dict[str, Any]]
-) -> CompactionState | None:
-    """跨轮重映射（review 判例 2026-11-14：boundary_index 是「轮内转写」的索引，而
-    下一轮转写由 assistant_messages 重建——原始动作 JSON 行与 [tool result] 观察行
-    不落库，列表构成不同，裸索引会切在任意语义点或越界静默失效）。
-
-    定位锚＝span 内最后一条 user 消息（state.user_messages 最新条；用户消息逐字
-    落库、永不改写）：在新列表中找它的最后一次出现，边界挪到其后那条 assistant
-    回复之后（该回复可能不在 span 内——保守多留，绝不泄漏已摘要内容到 verbatim 尾
-    之外）。找不到锚（转写重置等）→ 返回 None 作废状态，compaction 会在下个判定点
-    重建（代价一次 summarizer，正确性恢复）。轮内追加只发生在列表尾部，索引稳定。
-    """
-    if state is None:
-        return None
-    if not state.user_messages or not messages:
-        return None
-    anchors = [_norm(u) for u in state.user_messages if _norm(u)]
-    if not anchors:
-        return None
-    positions: dict[str, int] = {}
-    for i, m in enumerate(messages):
-        if m.get("role") == "user":
-            positions[_norm(m.get("content"))] = i
-    hit = -1
-    for anchor in reversed(anchors):
-        if anchor in positions:
-            hit = positions[anchor]
-            break
-    if hit < 0:
-        return None
-    # 边界＝锚 user 消息其后那条 assistant 回复之后（没有回复行则贴列表尾）
-    boundary = min(hit + 2, len(messages))
-    if boundary <= 0:
-        return None
-    # native 形态护栏（c-agent-harness 4.2）：assistant(tool_calls) 与其 role=tool
-    # 结果行同生共死——边界落在 tool 行上＝尾段开头是孤儿 tool 消息（API 400）。
-    # 推进到最近的非 tool 行（多调用批次逐行越过）。
-    while boundary < len(messages) and messages[boundary].get("role") == "tool":
-        boundary += 1
-    return CompactionState(
-        boundary_index=boundary,
-        summary_text=state.summary_text,
-        working_state=state.working_state,
-        user_messages=list(state.user_messages),
-        user_messages_dropped=state.user_messages_dropped,
-        created_at=state.created_at,
-        model_used=state.model_used,
-        trimmed=state.trimmed,
-    )
 
 
 # -- overflow detection -------------------------------------------------------

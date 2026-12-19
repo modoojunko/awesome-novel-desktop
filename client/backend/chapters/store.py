@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import time
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 
@@ -629,7 +630,13 @@ async def save_chapter(root_path: str, chapter_ref: str, data: dict) -> list[str
         if (prose_in or "").strip() and status == "outline":
             status = "writing"
         row.status = status
+        version_before = int(row.version or 0)
         _prose, _status, warnings = await apply_chapter_data(session, row, data)
+        # 2.5：写 effect 版本保护。父行 ORM UPDATE 已由 before_update 监听推进；
+        # 子表-only 修改（characters/payoff 等）父行没 UPDATE 时，touch updated_at
+        # 触发同一次监听，保证只推进一次版本。
+        if int(row.version or 0) == version_before:
+            row.updated_at = datetime.now(UTC).replace(tzinfo=None)
         # chapter-rewrite：本章内容有写（正文/章纲/重写归档）＝作者已接管，
         # 「基于旧设定」角标在单写入口统一清除
         if row.stale:

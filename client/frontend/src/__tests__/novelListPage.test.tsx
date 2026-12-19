@@ -7,7 +7,7 @@ import { fireEvent } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import NovelListPage from "@/pages/NovelListPage";
+import NovelListPage, { novelDeleteDescription } from "@/pages/NovelListPage";
 import { getLastProbe, resetPackProbeSlotForTests } from "@/lib/packProbe";
 import { SHELF_PAGE_SIZE } from "@/lib/shelfSort";
 import { toast } from "@/lib/toast";
@@ -1576,5 +1576,18 @@ describe("封面删除提示", () => {
     fireEvent.click(screen.getByText("删除"));
     expect(screen.getByTestId("delete-modal")).toBeTruthy();
     await waitFor(() => expect(screen.getByText(/当前封面也会一并删除/)).toBeTruthy());
+  });
+});
+
+describe("删书确认 · 助手数据清单（runtime-sqlite 4.3）", () => {
+  it("有/无封面都列出会同时删除该书的助手对话、书级记忆与决策（不可恢复）", () => {
+    const withCover = novelDeleteDescription(true);
+    expect(withCover).toContain("当前封面也会一并删除");
+    expect(withCover).toContain("助手对话、书级记忆与决策");
+    expect(withCover).toContain("无法恢复");
+    const noCover = novelDeleteDescription(false);
+    expect(noCover).not.toContain("当前封面");
+    expect(noCover).toContain("助手对话、书级记忆与决策");
+    expect(noCover).toContain("无法恢复");
   });
 });

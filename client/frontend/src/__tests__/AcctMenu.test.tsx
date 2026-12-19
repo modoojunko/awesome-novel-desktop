@@ -9,6 +9,8 @@ import { queryKeys } from "@/lib/queryKeys";
 const logoutMock = vi.fn((..._a: unknown[]) => {
   /* 原实现写 hash 回落地页；此处只断言调用 */
 });
+const accountExitMock = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => ({ ok: true })));
+const resetAssistantSyncMock = vi.hoisted(() => vi.fn());
 
 // useLegacyDb 可配置桩：默认无候选（既有用例口径），带回专项用例按需写入 status
 const legacyState = vi.hoisted(() => ({
@@ -62,6 +64,18 @@ vi.mock("@/components/LegacyMigrateModal", () => ({
 }));
 
 vi.mock("@/hooks/useTier");
+vi.mock("@/lib/accountLifecycle", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    requestAccountExit: accountExitMock,
+    stableAccountExitCommandId: () => "logout-command-stable",
+    clearStableAccountExitCommandId: vi.fn(),
+  };
+});
+vi.mock("@/lib/assistantSync/assistantSyncManager", () => ({
+  resetAssistantSyncRuntimes: resetAssistantSyncMock,
+}));
 vi.mock("@/lib/auth", () => ({
   getUsername: vi.fn(() => "writer01"),
   isLoggedIn: vi.fn(() => true),
@@ -116,6 +130,9 @@ function mount(ui: ReactNode, entry: string = "/novels") {
 
 beforeEach(() => {
   logoutMock.mockClear();
+  accountExitMock.mockClear();
+  accountExitMock.mockResolvedValue({ ok: true });
+  resetAssistantSyncMock.mockClear();
 });
 
 describe("AcctMenu（控制中心面板）", () => {
@@ -167,7 +184,37 @@ describe("AcctMenu（控制中心面板）", () => {
     expect(logoutBtn.textContent).toContain("确认退出？");
     expect(logoutMock).not.toHaveBeenCalled();
     fireEvent.click(logoutBtn);
-    expect(logoutMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(logoutMock).toHaveBeenCalledTimes(1));
+    expect(accountExitMock).toHaveBeenCalledWith("logout", "logout-command-stable");
+    expect(resetAssistantSyncMock).toHaveBeenCalledTimes(1);
+    expect(toastState.success).toHaveBeenCalledWith(
+      "已退出账号；助手历史仍保留，待处理消息已暂挂。",
+    );
+  });
+
+  it("退出登录先调 account/logout：失败不提前清凭据，重试复用同一稳定 command id，成功才 logout+reset", async () => {
+    const { default: AcctMenu } = await import("@/components/AcctMenu");
+    const { useTier } = await import("@/hooks/useTier");
+    vi.mocked(useTier).mockReturnValue(tierState());
+    accountExitMock.mockRejectedValueOnce(new Error("网络连接失败，请重试"));
+    mount(<AcctMenu />);
+    fireEvent.click(document.querySelector('[data-od-id="acct-trigger"]') as HTMLElement);
+    const logoutBtn = document.querySelector('[data-od-id="acct-menu-logout"]') as HTMLElement;
+    fireEvent.click(logoutBtn); // confirm
+    fireEvent.click(logoutBtn); // execute
+    await waitFor(() => expect(toastState.error).toHaveBeenCalled());
+    expect(logoutMock).not.toHaveBeenCalled();
+    expect(resetAssistantSyncMock).not.toHaveBeenCalled();
+    expect(accountExitMock).toHaveBeenCalledTimes(1);
+
+    accountExitMock.mockResolvedValue({ ok: true });
+    await waitFor(() => expect((logoutBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(logoutBtn); // retry
+    await waitFor(() => expect(logoutMock).toHaveBeenCalledTimes(1));
+    expect(accountExitMock).toHaveBeenCalledTimes(2);
+    expect(accountExitMock.mock.calls[0]![1]).toBe("logout-command-stable");
+    expect(accountExitMock.mock.calls[1]![1]).toBe("logout-command-stable");
+    expect(resetAssistantSyncMock).toHaveBeenCalledTimes(1);
   });
 
   it("工作台语境注入 onBookPrefs：面板含「本书偏好」项且触发回调", async () => {

@@ -43,7 +43,7 @@ async def test_memory_scoped_by_novel():
 
 @pytest.mark.asyncio
 async def test_decision_append_and_recency_order():
-    # 决策走文件档案（c-agent-decision-archive）——不再需要 DB 会话
+    # 决策走 SQLite book_decisions（c-agent-decision-archive）——自开短会话
     d1 = await memory_mod.add_decision("n_dec", "否决主角黑化", reason="调子不符")
     d2 = await memory_mod.add_decision("n_dec", "定了海边收尾")
     assert d1.reason == "调子不符" and d2.decision == "定了海边收尾"
@@ -111,8 +111,17 @@ async def test_delete_book_memory_cascades_zero_orphans():
         await memory_mod.delete_book_memory(db, "n_del")
         assert await memory_mod.list_memories(db, "n_del") == []
         assert await memory_mod.list_decisions("n_del") == []
-        # 决策档案文件一并移除（零孤儿——c-agent-decision-archive）
-        assert not memory_mod._decisions_path("n_del").exists()
+        # 决策行一并移除（零孤儿——c-agent-decision-archive）
+        from sqlalchemy import func, select
+
+        from models.assistant import BookDecision
+
+        count = await db.scalar(
+            select(func.count()).select_from(BookDecision).where(
+                BookDecision.novel_id == "n_del"
+            )
+        )
+        assert count == 0
 
 
 # ── 记忆工具（批4.5：run_tool 全链＋免授权结构＋透明话术） ──────────────

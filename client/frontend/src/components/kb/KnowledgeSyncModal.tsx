@@ -183,6 +183,9 @@ export default function KnowledgeSyncModal() {
 
   return (
     <Modal open={open} onClose={close} title={title} footer={footer} locked={stage === "running"}>
+      <p className="pm-note" data-testid="kb-sync-account-scope">
+        账号级 · 全部书共用的官方基线；更新不会自动改动任何已开的书。
+      </p>
       {stage === "running" && (
         <p className="pm-note" data-testid="kb-sync-running-note">
           正在获取最新一版官方知识，很快就好；网络较慢时可能需要一会儿。
