@@ -11,6 +11,7 @@
 - **旧设定 AI REST / 前端 fallback 仍保留**：`/settings/ai/*` 路由、简介/主线/世界/题材面板的旧 `runRequest`/`AiCardModal`/`adoptIntroSynopsis` 路径仍在；其中部分靠 `onAskAssistant` 分流休眠，但代码与端点未下线，不能判定完成收编。
 - **产物契约仍有例外**：命名/发散类候选没有统一采纳目标，部分产物只能返回只读结果，与「发散产物采纳路径与生成类一致」的规范目标仍有差距。
 - **采纳后的页面反馈未逐域闭合**：本 change 明确要求题材、题材四问、简介、世界、角色、主线、文风的**所有可采纳产物**在作家采纳成功后，页面必须有对应字段/条目的填入或选择动画；不能只在 Dock 显示成功、或静默把值写进表单。当前 presentation 层只提供通用骨架，需逐域补目标与验收，不能漏掉角色选卡、条目行选中、题材子类选择和文风条目追加等「选择」型反馈。
+- **必须保留双通道**：收口旧 AI 入口时**不得误删作家的直接界面操作**（手填、选择、保存、确认、手动建卡、增删条目等）。设定页必须同时保留人工 UI 操作与 Agent 操作两条入口，且二者共享同一服务端数据和校验；Agent 不是替代页面表单的聊天壳。
 
 本轮只聚焦**设定六页**（题材、简介、世界、角色、主线、文风）。卷纲/章纲的迁移待办已记录在 `openspec/changes/c-agent-shared-draft-flow/tasks.md` 第 7 节；伏笔页签已迁出设定页，不纳入本 change 的页面收编验收。
 
@@ -20,6 +21,7 @@
    - 六页所有生成、起草、体检、发散动作只经页面 `onAskAssistant` → Agent 工具/命令 → 统一事件/快照/产物链。
    - 角色页「从简介立主角」新增薄 Agent 工具包装现有 bootstrap 能力核，产出标准 artifact；按钮只发对话指令，不再直连旧 REST、不再用页面 `AiCardModal` 自行创建卡。
    - 移除简介、主线、世界、题材及角色面板的旧 `runRequest` / `runAi` fallback 和旧 AI 弹窗路径；旧 `/settings/ai/*` 消费者从当前客户端下线。
+   - **只清旧 AI 协议，不删人工操作**：保留六页所有人工控件与直接操作（表单手填/选择、全部字段保存与确认、手动建卡、增删改条目、手动选卡、风格列表编辑等）；Agent 对同一能力提供等价工具/命令，不强迫作家改用对话，也不在 Agent 操作后锁死人工修改。
 
 2. **设定域 DraftSpec / DraftAdapter 全覆盖**
    - 所有会产出设定候选/草稿的域都注册 `DraftAdapter`：既有简介、题材目录、角色，加世界观（topic 固定选择进入 Spec）、主线、文风、题材四问；无必填澄清槽位的域使用显式零槽位 one-shot adapter 或经共享内核判定的等价契约，不在工具函数里内联另一套 `DraftSpec`。
@@ -42,6 +44,7 @@
 
 6. **旧协议退出与完整验收**
    - 移除设定六页对旧 AI REST、`lib/ai.ts` 旧封装、`AiCardModal` 旧流程的引用；保留下来的兼容端点不得被当前页面调用，且必须同核/同 effect。
+   - 建立六域「人工 UI 操作 ↔ Agent 操作」双通道能力矩阵：人工操作继续走既有页面表单与保存链；Agent 操作覆盖同等字段编辑、选择、确认与生成采纳，并用同一后端写核校验；两种入口可交替使用，任何一方都不能把另一方的入口隐藏或替换掉。
    - 补契约、阶段进度、effect/撤销、页面不直连旧接口的测试，并在真实开发 app 的六页复测。
 
 ## Capabilities
@@ -64,6 +67,7 @@
 - **对象状态**：沿用既有 `draft/adopted/stale`、`pending/answered/skipped/cancelled`、`running/done/failed`、`write effect/undone` 语义及既有填入/选中高亮视觉；不新增状态色、语气档或新胶囊形态，不新增独立视觉族。
 - **共享段**：不触碰 `base.css` 令牌及基础组件类；不新增通用 UI 组件。沿用现有 Dock、工具卡和页面表单可见填入动画。若实现中出现任何新视觉控件或布局偏差，先补原型并登记 `ADJUSTMENTS.md`；否则仅核对原型中的按钮/弹窗文案与交互说明，并在变更中登记「实现侧自查」。
 - **原型先行**：实现前核对 `docs/design-c/prototypes/character-settings.html`、`book.html`、`style-settings.html`、`settings-done-entry.html` 及 `ADJUSTMENTS.md`；逐域登记「采纳后填入/选择」的可见动画落点与状态（包括角色选卡、世界条目行、题材选中态、文风列表项），若原型没有对应动效基线则先补原型/ADJUSTMENTS 或明确复用既有 `.assistant-fill`/选中高亮动画并登记依赖；实现侧不得自造逐页动画分支。
+- **双通道保留**：人工编辑/选择/保存/确认/手动建卡等既有 UI 与 REST 保存链原样保留；只移除页面直调旧 AI 的弹窗和 helper。Agent 工具对设定能力提供等价操作，写入后仍通过页面填入/选择动画反馈，作家可随时回到表单手改。
 
 ## Impact
 
@@ -71,3 +75,4 @@
 - **前端**：`workbench/SettingsView.tsx`、`settings/CharacterManager.tsx`、`settings/GenreSettingForm.tsx`、`settings/StoryArcForm.tsx`、`settings/world/WorldSettingPanel.tsx`、`settings/StyleSettingForm.tsx`；`lib/ai.ts` 旧封装与相关 API helpers；复用 `Aui2Dock` / `ArtifactAdoptDock` / `presentation.ts`，不新增页面私有 AI 面板。
 - **测试**：后端 DraftAdapter registry/one-shot/进度/effect+undo/旧端点不受页面调用；前端 `chatRegistry`、`Aui2DockSyncV2`、`presentation`、六页组件测试；真实 dev app 六页 Playwright/手工走查与打包安装回归。
 - **非目标**：卷纲/章纲/拆章及其 AI 路由（另见 `c-agent-shared-draft-flow` 第 7 节）；伏笔页签（已迁出设定页）；修改模型 provider 或通用 `assistant-draft-flow` 内核语义；重排设定字段或做新视觉设计。
+- **双通道边界**：不把人工表单改成 Agent-only，也不把正常人工 REST 表单保存误判为旧 AI 接口而删除；Agent 不可用时人工编辑、保存与确认仍应可用。

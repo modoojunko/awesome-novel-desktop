@@ -35,6 +35,27 @@
 - 采纳链绕过 `WriteEffectAdapter` 直接写 YAML/实体；
 - 为了没有写回目标的只读/发散结果伪造「采纳」按钮。
 
+## 双通道：人工直接操作 + Agent 操作
+
+设定页同时支持两条一等通道，**任何收口都不能删掉人工操作，也不能只提供人工而缺少 Agent 操作**：
+
+| 域 | 作家直接界面操作（必须保留） | Agent 操作（必须可替代同能力） |
+|---|---|---|
+| 题材 | 手选大类/子类、填主句/标签、勾选或新增禁忌/战场项、调吃苦指数、保存确认 | `read_page_fields`/`read_page_schema`、`settings_genre_pick`、`settings_genre_*`、`write_settings_field`、共享采纳 artifact |
+| 简介 | 直接编辑文本框、保存、确认 | `settings_intro`（draft/check）、`write_settings_field(story.synopsis)`、shared choice adopt |
+| 世界观 | 手改八格、现实向开关、增删改历史/势力/铁律/细节条目、保存确认 | `draft_worldbuilding`、`check_worldbuilding`、`lore_suggest`、`write_settings_field(world.*)`、shared world artifact |
+| 角色 | 手动建主角/添加角色、选卡、编辑名字/人设/格位、删改、确认 | `draft_character`、新增 bootstrap 薄工具、角色写 effect 的等价建卡/补格工具、`read_settings(cast)`、shared confirm_action artifact |
+| 主线 | 手填全景与结局三问、保存确认 | `draft_arc`（draft/calibrate/check/tone）、等价的字段/整卡写工具走 effect、shared adopt |
+| 文风 | 直接编辑三区与禁用词/句式/示范段列表、保存确认、按题材知识库勾选人工采纳 | `draft_style`、等价的 style 字段写工具走 effect、shared style adopt；知识库勾选保持人工可用 |
+
+双通道约束：
+
+1. **同一能力、同一事实源**：人工 UI 与 Agent 调用映射同一服务端能力核/校验与持久化数据；任一通道保存后另一通道刷新读取最新已保存值，禁止页面私有副本状态成为第二事实源。
+2. **人工入口不因 Agent 到场而消失**：助手运行中、采纳 Dock 打开时、Agent 采纳完成后，原表单字段、选择控件、列表编辑器、手动建卡/删除/确认按钮仍可用，不禁用、不替换成对话代理。
+3. **Agent 操作不等于旧 AI 弹窗**：Agent 通过统一工具/命令与 effect/回执工作；旧页面 AI 弹窗/直调 `lib/ai.ts`、`charactersApi` bootstrap 等只保留为 retire 对象，人工表单的普通 REST 保存链保留。
+4. **冲突/未保存保护双向生效**：作者手改处于 dirty 时，Agent 采纳写入先快照本地草稿并给「载入未保存草稿/撤销本次更新」，不静默覆盖；作者手改保存后，Agent 下一次读取/操作以最新服务端值为准；Agent 生成草案被页面手改后不能拿旧草稿静默覆盖（authoritative after / rev 校验）。
+5. **表现一致**：人工操作走既有页面即时反馈；Agent 采纳走同一字段/控件视觉目标（填入/选择动画），不能用 Agent-only 的模态弹窗或纯文字回执代替页面选择态。
+
 ## DraftAdapter Coverage
 
 注册表是唯一可发现入口。目标覆盖：

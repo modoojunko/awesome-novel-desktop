@@ -23,6 +23,30 @@
 - **WHEN** 设定生成被取消、模型失败或问题跳过
 - **THEN** 结果 SHALL 沿统一工具/问题/产物生命周期的 skipped/cancelled/failed 语义收口，页面 SHALL NOT 用本地状态伪造完成或写回
 
+### Requirement: 设定页人工直接操作与 Agent 操作双通道并存
+
+设定六页 SHALL 同时保留作家直接界面操作与 Agent 操作两条一等通道。人工通道的表单字段、选择控件、列表编辑器、手动建卡、删改、保存、确认及普通表单 REST 保存链 SHALL 原样保留，不得因旧 AI 弹窗退役而删除，也不得在助手运行/采纳 Dock 打开/Agent 采纳后隐藏或禁用；Agent 通道 SHALL 通过统一工具/命令对同一能力提供等价操作（读当前字段、生成/修改设定字段、选择或采纳候选、建卡/填格、确认动作），并经同一服务端校验、授权与 effect/回执链落库。两条通道 SHALL 共享同一服务端事实源：任一方保存后另一方下次读取/操作 SHALL 看到最新已保存值；作者未保存手改 SHALL 继续受 dirty 快照保护，Agent 写入不得静默覆盖；Agent 的旧草案在页面手改/版本变化后 SHALL 失效或拒绝覆盖。仅页面直调旧 AI 协议的按钮/弹窗/helper 属于退役对象，人工直接操作与 Agent 等价能力均不属于。
+
+#### Scenario: 收编后人工编辑仍可用
+
+- **WHEN** 设定六页完成旧 AI 弹窗与直调清理后，作家不打开助手、直接用人工 UI 编辑任一设定字段或选择项并保存/确认
+- **THEN** 该人工编辑、选择、保存、确认、手动建卡与删改流程 SHALL 与收编前一致可用；不得出现「只能通过对话编辑」的 Agent-only 页面
+
+#### Scenario: 人工与 Agent 交替操作同一字段
+
+- **WHEN** 作家先手改并保存某设定字段，随后让 Agent 修改/采纳同一字段；或先由 Agent 采纳写入，作家再直接手改
+- **THEN** 两通道先后看到同一服务端最新值；手改未保存时不被 Agent 静默覆盖，Agent 采纳后的页面填入/选择动画呈现服务端权威值，人工控件立即可继续编辑或撤销
+
+#### Scenario: Agent 可操作同等人选能力
+
+- **WHEN** 作家要求 Agent 完成任一设定页上可人工完成的字段编辑、选择、建卡/补格、保存确认或知识库勾选等价操作
+- **THEN** Agent SHALL 有对应的薄工具/命令路径（必要时新增 write effect 支持），使用同一能力核/校验与权限，不要求在页面点按钮才能生效
+
+#### Scenario: 只退役旧 AI 协议，不误删人工入口
+
+- **WHEN** 实现下线 `/settings/ai/*`、`AiCardModal` 旧 AI 流程与 `lib/ai.ts`/`charactersApi` 旧 AI helper
+- **THEN** 只移除页面调用旧 AI 协议的代码与端点；正常人工表单修改、手动建卡、手工列表编辑等控件和 REST 保存端点 SHALL 保留并有回归测试
+
 ### Requirement: 设定域全部注册声明式 DraftSpec 与 DraftAdapter
 
 所有会产出设定候选或草稿的域（简介、题材目录、题材四问、世界观、角色、主线、文风）SHALL 通过统一注册表声明 `DraftSpec` 与 `DraftAdapter`。有必填澄清槽位的域 SHALL 经共享 Coordinator 在同一 run 内在 `QuestionComposer` 收集回答；没有必填槽位的域 SHALL 使用显式零槽位 one-shot adapter 直接生成，SHALL NOT 创建空问题 Dock。工具函数 SHALL 只做薄入口与调用上下文转交，SHALL NOT 内联另一份 `DraftSpec`、在普通回复中让模型自由访谈、或绕过 `run_draft` 的跳过/取消/必填补问语义。
