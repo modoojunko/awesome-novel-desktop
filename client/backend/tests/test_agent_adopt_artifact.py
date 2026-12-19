@@ -531,6 +531,15 @@ def test_classification_covers_old_dock_artifact_kinds():
     assert artifacts.classify_adopt_target(text, {"stype": "story", "field": "synopsis"}) is None
     assert artifacts.classify_adopt_target("report", {"title": "报告"}) is None
     assert artifacts.classify_adopt_target(text, {"chapter_ref": "ch-1", "fills": {"bogus": "x"}}) is None
+    # 发散/命名/体检类结果没有写回目标，保持只读（不给假采纳按钮）。
+    for payload in (
+        {"branches": [{"title": "支线一"}]},
+        {"directions": [{"title": "方向一"}]},
+        {"names": [{"name": "林舟"}]},
+        {"checks": [{"name": "自检", "status": "warn"}]},
+        {"items": [{"name": "一致性", "status": "miss"}]},
+    ):
+        assert artifacts.classify_adopt_target(text, payload) is None, payload
 
 
 async def _seed_story_setting(factory, root, content, *, version=1):

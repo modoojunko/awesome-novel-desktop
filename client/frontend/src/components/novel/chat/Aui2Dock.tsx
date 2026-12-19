@@ -694,6 +694,16 @@ function resolveArtifactDockModel(data: ArtifactCardViewData): ArtifactDockModel
     const candidate = payload.label ?? payload.title ?? payload.name ?? payload.topic ?? payload.stype;
     if (typeof candidate === "string" && candidate.trim()) topic = candidate.trim();
   }
+  // 服务端 stype 是内部键，不得直接作为 Dock 标题给作者看。
+  const INTERNAL_STYPE_TITLES: Record<string, string> = {
+    style: "文风草案",
+    story: "主线草案",
+    genre: "题材草案",
+    world: "世界草案",
+    chars: "角色草案",
+  };
+  if (data.kind === "style_draft") topic = "文风草案";
+  else if (INTERNAL_STYPE_TITLES[topic]) topic = INTERNAL_STYPE_TITLES[topic];
   if (!topic) topic = data.kind === "prose_plan" ? "正文方案" : "产物";
   return {
     mode: "direct_adopt",

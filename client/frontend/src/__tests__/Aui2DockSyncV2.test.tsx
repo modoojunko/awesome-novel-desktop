@@ -2795,6 +2795,33 @@ describe("产物采纳复用问答 composer dock", () => {
     expect(document.querySelector('[data-artifact-id="art-draft"]')).toBeNull();
   });
 
+  it("文风产物 Dock 标题用人话，不把内部 stype 键露给作者", async () => {
+    seedStore((r) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? ({
+              ...a,
+              kind: "style_draft",
+              status: "draft",
+              adoptable: true,
+              target_key: "style",
+              target_version: "1",
+              payload: {
+                stype: "style",
+                role: "第三人称限知",
+                rules: ["少形容词"],
+                craft: ["短句推进"],
+              },
+            } as typeof a)
+          : a,
+      );
+    });
+    render(<Aui2Dock projectId="p1" page="工作台 · 章纲" scope={SCOPE} />);
+    const dock = await screen.findByTestId("artifact-adopt-dock");
+    expect(within(dock).getByText("文风草案")).toBeTruthy();
+    expect(dock.textContent).not.toMatch(/\bstyle\b/i);
+  });
+
   it("正文方案停靠输入区 Dock：显示提示词卡、生成模型选择，点开始生成复用宿主开流桥", async () => {
     syncRuntimeMock.modelOptions = [
       {

@@ -4,29 +4,29 @@
 
 ## 0. 前置与原型核对
 
-- [ ] 0.1 原型先行核对：检查 `docs/design-c/prototypes/character-settings.html`、`book.html`、`style-settings.html`、`settings-done-entry.html` 中「从简介立主角」、六页 AI 入口/弹窗及**采纳后填入/选择的可见反映**；逐域登记采用既有填入/选中高亮动画或先更新原型/`ADJUSTMENTS.md`，再改实现；不得自造页面私有动画。
-- [ ] 0.2 记录本 change 与 `c-agent-shared-draft-flow`/PR #1214 的关系：引用既有共享内核，不重开卷/章范围；确认当前分支与基线测试通过。
+- [x] 0.1 原型先行核对：检查 `docs/design-c/prototypes/character-settings.html`、`book.html`、`style-settings.html`、`settings-done-entry.html` 中「从简介立主角」、六页 AI 入口/弹窗及**采纳后填入/选择的可见反映**；逐域登记采用既有填入/选中高亮动画或先更新原型/`ADJUSTMENTS.md`，再改实现；不得自造页面私有动画。
+- [x] 0.2 记录本 change 与 `c-agent-shared-draft-flow`/PR #1214 的关系：引用既有共享内核，不重开卷/章范围；确认当前分支与基线测试通过。
 
 ## 1. DraftSpec / DraftAdapter 全覆盖（设定域）
 
 - [x] 1.1 `DraftCoordinator`/`run_draft` 支持**零槽位 one-shot adapter**（不创建空问题 Dock，仍上报 adapter.stage 并调用 generate）；补单测覆盖无槽位不调用 `ask_user_question`、有槽位缺回答同一 run 阻塞、跳过/取消/必填补问语义不变。
 - [x] 1.2 注册 `settings.world` adapter：缺 `topic` 时使用固定七选项 `DraftSpec`（`allow_custom=false`、`required`），`shape/current` 作为调用上下文传给 generate；删除 `tools.py:_draft_worldbuilding` 的内联 `DraftSpec/run_choice`。
 - [x] 1.3 注册 `settings.arc`、`settings.style` 零槽位 adapter，以及题材四问 `settings.genre.core_promise` / `forbidden_list` / `cost_ratio` / `battlefield` 零槽位 adapter；工具只保留薄入口并转发已注册 adapter，不在工具函数内定义另一份 `DraftSpec`。
-- [ ] 1.4 更新 `scopes.py` 设置纪律为「调用对应薄工具/由共享问题面板收集」，不让模型自行询问应由 Spec 控制的槽位；补/更新 settings adapter registry、工具 scopes、无旧访谈文案回归。
+- [x] 1.4 更新 `scopes.py` 设置纪律为「调用对应薄工具/由共享问题面板收集」，不让模型自行询问应由 Spec 控制的槽位；补/更新 settings adapter registry、工具 scopes、无旧访谈文案回归。
 - [x] 1.5 补 `draft_adapter_ids()`/重复注册/缺 adapter fail loud 契约测试，覆盖所有设定起草/四问/主线/文风入口；旧工具名与旧 answers 入参保持兼容并走同一 adapter。
 
 ## 2. 共享阶段进度补齐
 
 - [x] 2.1 给设定域所有模型调用路径补 `report_tool_progress` 真实阶段：重点补简介 `check`、`diverge_character_group`、题材四问（已有通用阶段者确认在真实模型调用前）、世界/主线/文风/角色发散与命名；纯校验/纯读取不上报假阶段。
-- [ ] 2.2 补后端 fake ctx 阶段回调测试与前端 `tool.progress` → reducer → 运行中 live 工具卡阶段/已等秒数测试；确认进度帧不触发 snapshot 轮询或重复工具卡。
+- [x] 2.2 补后端 fake ctx 阶段回调测试与前端 `tool.progress` → reducer → 运行中 live 工具卡阶段/已等秒数测试；确认进度帧不触发 snapshot 轮询或重复工具卡。
 
 ## 3. 统一采纳、写 effect 与撤销
 
 - [x] 3.1 **文风写 effect**：新增 style effect 适配器（或接入既有统一 effect 体系）覆盖 role/rules/craft/banned_words/tic_patterns/style_samples，版本来自 style 存储实体；`_adopt_style` 改为 effect-aware 写链，记录 before/after/版本/run/tool_call/回执，写失败回滚；撤销校验版本和当前值，冲突拒绝覆盖并给出可读错误。
 - [x] 3.2 **角色写 effect**：为角色新建/字段补格实现 `WriteEffectAdapter`（新建角色记录可撤销新建标识及快照；更新角色记录逐字段 before/after 与版本），`_adopt_character`、`draft_character` 草案和 bootstrap 草案统一经 effect-aware 写链与回执；撤销建卡/恢复旧值与版本冲突测试；移除返回 `effects: []` 的裸写路径。
-- [ ] 3.3 设定产物 classifier / adopt service 全覆盖测试：简介 `choice_adopt`、题材目录/四问、世界、主线、文风、角色草案/bootstrap 均进入 `adopt_artifact`（或确认动作桥接）并产生 effect；同一 artifact 重复采纳/冲突/stale 不重复写、不覆盖新改动。
-- [ ] 3.4 只读/发散产物边界：命名、人物发散、世界观体检等无写回目标的结果保持 `read_only` Dock，不伪造采纳按钮；若某域新增可采纳目标，必须走同一 artifact+effect 链并补测试。
-- [ ] 3.5 共享 Dock / presentation 语义：为新增设定 artifact payload 与 target 补齐 classifier、`artifact.target_key`、presentation 语义目标与可见填入；Dock 标题使用人话（不得显示 `style`/`story` 等内部键）；补 `Aui2DockSyncV2`/presentation 回归（展示时隐藏内联重复卡、采纳/先不采纳/刷新/stale 行为一致）。
+- [x] 3.3 设定产物 classifier / adopt service 全覆盖测试：简介 `choice_adopt`、题材目录/四问、世界、主线、文风、角色草案/bootstrap 均进入 `adopt_artifact`（或确认动作桥接）并产生 effect；同一 artifact 重复采纳/冲突/stale 不重复写、不覆盖新改动。
+- [x] 3.4 只读/发散产物边界：命名、人物发散、世界观体检等无写回目标的结果保持 `read_only` Dock，不伪造采纳按钮；若某域新增可采纳目标，必须走同一 artifact+effect 链并补测试。
+- [x] 3.5 共享 Dock / presentation 语义：为新增设定 artifact payload 与 target 补齐 classifier、`artifact.target_key`、presentation 语义目标与可见填入；Dock 标题使用人话（不得显示 `style`/`story` 等内部键）；补 `Aui2DockSyncV2`/presentation 回归（展示时隐藏内联重复卡、采纳/先不采纳/刷新/stale 行为一致）。
 - [ ] 3.6 **全设定域采纳后填入/选择动画补齐**（服务端权威值 + `target_key` → presentation registry，逐域验收）：
   - [ ] 3.6a 简介：选中候选的正文填进简介文本框并播放填入高亮；多候选仅采纳选中的那条。
   - [ ] 3.6b 题材目录：大类/子类字段填入并呈现选择控件高亮；未涉及的字段不动。
@@ -40,9 +40,9 @@
 
 ## 4. 页面入口迁移与旧协议退役
 
-- [ ] 4.0 **双通道能力矩阵与防误删基线**：按题材、简介、世界、角色、主线、文风列出「人工 UI 控件/保存链 ↔ Agent 工具/确认动作」矩阵；标出 Agent 侧缺失的等价操作（至少核对主线/文风/角色的字段级写、角色建卡/补格、题材/世界人工选择）；先补人工通道回归测试证明现有直接编辑/选择/保存/手动建卡可用，后续改动不得移除人工控件或正常表单 REST 保存链。
+- [x] 4.0 **双通道能力矩阵与防误删基线**：按题材、简介、世界、角色、主线、文风列出「人工 UI 控件/保存链 ↔ Agent 工具/确认动作」矩阵；标出 Agent 侧缺失的等价操作（至少核对主线/文风/角色的字段级写、角色建卡/补格、题材/世界人工选择）；先补人工通道回归测试证明现有直接编辑/选择/保存/手动建卡可用，后续改动不得移除人工控件或正常表单 REST 保存链。
 - [x] 4.0a **补齐 Agent 等价操作**：为矩阵缺口补薄工具/写 effect（主线/文风/角色字段写入、角色建卡/补格等）并接 scope/tool contract；Agent 操作与人工 UI 使用同一能力核、校验、权限与持久化事实源，人工保存后 Agent 读最新值。
-- [ ] 4.0b **双通道并发与 dirty 保护**：人工未保存手改遇 Agent 采纳先快照并给载入草稿/撤销出口；Agent 草案遇人工改值/版本变化后 stale/冲突拒绝覆盖；助手运行、Dock 展示与采纳后人工表单/选择器/列表编辑/手动建卡均保持可用；补组件/状态测试。
+- [x] 4.0b **双通道并发与 dirty 保护**：人工未保存手改遇 Agent 采纳先快照并给载入草稿/撤销出口；Agent 草案遇人工改值/版本变化后 stale/冲突拒绝覆盖；助手运行、Dock 展示与采纳后人工表单/选择器/列表编辑/手动建卡均保持可用；补组件/状态测试。
 - [x] 4.1 **从简介立主角迁入统一工具**：将 `settings/characters_ai.py` bootstrap 逻辑抽到共享能力核（端点/工具同核）；新增薄 Agent 工具包装 bootstrap 并返回标准可采纳草案 artifact；`CharacterManager` 按钮改为经 `onAskAssistant` 发指令，共享 `ArtifactAdoptDock` 确认建卡，采纳走 `adopt_artifact` + 角色 effect 写链；删除设置页直调 `charactersApi.bootstrapPreview/bootstrapDraft`。
 - [x] 4.2 **移除六页旧 fallback/modal**：
   - `SettingsView.tsx`：删除 `introAi`/`adoptIntroSynopsis` 旧 `runAi` 路径、旧 `AiCardModal`/`runRequest`；
