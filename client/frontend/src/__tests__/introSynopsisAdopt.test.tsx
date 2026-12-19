@@ -1,5 +1,5 @@
-// 面板 AI 简介采纳（slice 1）：服务端唯一写入口；前端只呈现服务端返回的权威值，
-// 不再次 PUT/保存，不提供会写 PUT 的旧本地撤销；失败不覆盖表单。
+// 简介面板统一协议：AI 入口只分派共享助手；可见填入只呈现服务端已写权威值；
+// 人工编辑与正常 REST 保存链保持可用。
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
@@ -10,6 +10,10 @@ import {
 } from "@/components/novel/workbench/SettingsView";
 import DraftCoveragePrompt from "@/components/novel/settings/DraftCoveragePrompt";
 import { clearAllLocalDraftSnapshots } from "@/lib/localDraftSnapshots";
+import {
+  createVisibleFieldRegistry,
+  visibleTarget,
+} from "@/lib/visibleFieldRegistry";
 
 const apiState = vi.hoisted(() => ({
   get: vi.fn(),
@@ -49,13 +53,21 @@ function stubReducedMotion() {
 
 function renderIntro() {
   const ref = createRef<IntroHandle>();
+  const registry = createVisibleFieldRegistry();
+  const asks: string[] = [];
   render(
     <>
-      <IntroPanel ref={ref} projectId="p1" novelName="测试小说" />
+      <IntroPanel
+        ref={ref}
+        projectId="p1"
+        novelName="测试小说"
+        visibleRegistry={registry}
+        onAskAssistant={(m) => asks.push(m)}
+      />
       <DraftCoveragePrompt />
     </>,
   );
-  return ref;
+  return { ref, registry, asks };
 }
 
 async function loadedTextarea(): Promise<HTMLTextAreaElement> {
@@ -71,6 +83,7 @@ beforeEach(() => {
   stubReducedMotion();
   apiState.get.mockResolvedValue({});
   apiState.fetchStory.mockResolvedValue({ synopsis: "旧简介" });
+  apiState.updateStory.mockResolvedValue({ synopsis: "手改后保存的简介" });
 });
 
 afterEach(() => {
@@ -79,86 +92,56 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("简介面板 AI 采纳：服务端唯一写入口", () => {
-  it("只发一次 adopt；用服务端返回的 value 更新表单，不再 PUT/保存、不登记旧撤销", async () => {
-    const ref = renderIntro();
-    const ta = await loadedTextarea();
-    aiState.adoptIntroSynopsis.mockResolvedValue({
-      ok: true,
-      value: "服务端规范化后的简介",
-      before: "旧简介",
-      version: 2,
-      changed: true,
-    });
-
-    let receipt = "";
-    await act(async () => {
-      receipt = await ref.current!.streamSynopsis("AI 候选原文", "候选一");
-    });
-
-    expect(aiState.adoptIntroSynopsis).toHaveBeenCalledTimes(1);
-    expect(aiState.adoptIntroSynopsis).toHaveBeenCalledWith("p1", "AI 候选原文");
-    expect(receipt).toBe("已写进简介并保存。");
-    await waitFor(() => expect(ta.value).toBe("服务端规范化后的简介"));
+describe("简介面板统一协议", () => {
+  it("AI 四动作统一转发 onAskAssistant，不直调旧 introAi/adopt helper", async () => {
+    const { ref, asks } = renderIntro();
+    await loadedTextarea();
+    for (const action of ["introspect", "fill", "polish", "draft"] as const) {
+      await act(async () => { await ref.current!.runAi(action); });
+    }
+    expect(asks).toHaveLength(4);
+    expect(asks[0]).toContain("体检");
+    expect(asks[1]).toContain("补齐");
+    expect(asks[2]).toContain("润色");
+    expect(asks[3]).toContain("起草");
     expect(aiState.introAi).not.toHaveBeenCalled();
+    expect(aiState.adoptIntroSynopsis).not.toHaveBeenCalled();
     expect(apiState.updateStory).not.toHaveBeenCalled();
-    expect(apiState.put).not.toHaveBeenCalled();
-    expect(apiState.request).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: /撤销/ })).toBeNull();
-    expect(screen.queryByTestId("panel-receipt")).toBeNull();
-    expect(toastState.success).not.toHaveBeenCalled();
-    expect(toastState.error).not.toHaveBeenCalled();
   });
 
-  it("服务端采纳失败：reject、原表单内容不被覆盖、不发任何保存请求", async () => {
-    const ref = renderIntro();
-    const ta = await loadedTextarea();
-    aiState.adoptIntroSynopsis.mockRejectedValue(
-      new Error("简介最多 500 字，这次给了 501 字，写不进去。"),
-    );
-
-    await act(async () => {
-      await expect(ref.current!.streamSynopsis("AI 候选原文", "候选一")).rejects.toThrow(
-        "简介最多 500 字",
-      );
-    });
-
-    expect(aiState.adoptIntroSynopsis).toHaveBeenCalledTimes(1);
-    expect(ta.value).toBe("旧简介");
-    expect(apiState.updateStory).not.toHaveBeenCalled();
-    expect(apiState.put).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("panel-receipt")).toBeNull();
-    expect(screen.queryByTestId("draft-coverage-prompt")).toBeNull();
-  });
-
-  it("有未保存草稿：先保留内存快照并提示；载入草稿只回表单、不再写服务端", async () => {
-    const ref = renderIntro();
+  it("服务端已采纳后只呈现权威简介并保留未保存草稿恢复出口，不再写库", async () => {
+    const { ref, registry } = renderIntro();
     const ta = await loadedTextarea();
     fireEvent.change(ta, { target: { value: "我的未保存草稿" } });
     expect(ta.value).toBe("我的未保存草稿");
-    aiState.adoptIntroSynopsis.mockResolvedValue({
-      ok: true,
-      value: "服务端新简介",
-      before: "旧简介",
-      version: 2,
-      changed: true,
-    });
 
+    let receipt: string | null = null;
     await act(async () => {
-      await ref.current!.streamSynopsis("AI 候选原文", "候选一");
+      receipt = await registry.apply(
+        visibleTarget("p1", "settings", "story", "synopsis"),
+        "服务端新简介",
+        { label: "候选一" },
+      );
     });
-
+    expect(receipt).toBe("已写进简介并保存。");
     await waitFor(() => expect(ta.value).toBe("服务端新简介"));
-    expect(await screen.findByTestId("draft-coverage-prompt")).toBeTruthy();
-    expect(
-      screen.getByText("助手已更新「候选一」。你没保存的草稿已在本页保留。"),
-    ).toBeTruthy();
+    expect(apiState.updateStory).not.toHaveBeenCalled();
+    expect(aiState.adoptIntroSynopsis).not.toHaveBeenCalled();
 
+    expect(await screen.findByTestId("draft-coverage-prompt")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "载入我的未保存草稿" }));
     await waitFor(() => expect(ta.value).toBe("我的未保存草稿"));
-    expect(aiState.adoptIntroSynopsis).toHaveBeenCalledTimes(1);
-    expect(apiState.updateStory).not.toHaveBeenCalled();
-    expect(apiState.put).not.toHaveBeenCalled();
-    expect(localStorage.length).toBe(0);
+    expect(ref.current!.isEmpty()).toBe(false);
+  });
+
+  it("人工编辑与正常 REST 保存仍可用", async () => {
+    const { ref } = renderIntro();
+    const ta = await loadedTextarea();
+    fireEvent.change(ta, { target: { value: "作者手改简介" } });
+    let ok = false;
+    await act(async () => { ok = await ref.current!.save(); });
+    expect(ok).toBe(true);
+    expect(apiState.updateStory).toHaveBeenCalledWith("p1", "作者手改简介");
+    await waitFor(() => expect(ta.value).toBe("手改后保存的简介"));
   });
 });
