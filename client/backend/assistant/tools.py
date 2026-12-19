@@ -851,7 +851,11 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
         parameters={
             "type": "object",
             "properties": {
-                "scope": {"type": "string", "enum": ["volume", "chapter"]},
+                "scope": {
+                    "type": "string",
+                    "enum": ["volume", "chapter"],
+                    "description": "读卷纲传 volume；读章纲传 chapter",
+                },
                 "ref": {"type": "string", "description": "卷号或章 ref（可空）"},
             },
             "required": ["scope"],
@@ -869,6 +873,7 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
                 "area": {
                     "type": "string",
                     "enum": ["premise", "world", "cast", "hooks", "genre", "intro"],
+                    "description": "设定分区：premise 主线前提 / world 世界 / cast 角色 / hooks 伏笔 / genre 题材 / intro 简介",
                 },
             },
             "required": ["area"],
@@ -934,13 +939,28 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
                     "type": "object",
                     "description": "要改的字段与值（可写字段见描述）",
                     "properties": {
-                        "title": {"type": "string"},
-                        "summary": {"type": "string"},
-                        "core_conflict": {"type": "string"},
-                        "ending": {"type": "string"},
-                        "chapter_target": {"type": "integer"},
-                        "antagonist_type": {"type": "string"},
-                        "antagonist_line": {"type": "string"},
+                        "title": {"type": "string", "description": "卷名/标题"},
+                        "summary": {"type": "string", "description": "本卷主旨概述"},
+                        "core_conflict": {
+                            "type": "string",
+                            "description": "本卷主要冲突",
+                        },
+                        "ending": {
+                            "type": "string",
+                            "description": "卷末收束方向/结局落点",
+                        },
+                        "chapter_target": {
+                            "type": "integer",
+                            "description": "本卷目标章数（正整数）",
+                        },
+                        "antagonist_type": {
+                            "type": "string",
+                            "description": "本卷坎的类型/对手类型",
+                        },
+                        "antagonist_line": {
+                            "type": "string",
+                            "description": "本卷坎的一句话概括",
+                        },
                     },
                 },
             },
@@ -1011,8 +1031,15 @@ PROFILE_TOOLS: tuple[Tool, ...] = (
                     "type": "object",
                     "description": "要记住的画像字段与值（pet_peeves 雷点/naming 命名口味/节奏/文风等）",
                     "properties": {
-                        "pet_peeves": {"type": "array", "items": {"type": "string"}},
-                        "naming": {"type": "object"},
+                        "pet_peeves": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "作家明确表达过的雷点/禁忌列表",
+                        },
+                        "naming": {
+                            "type": "object",
+                            "description": "作家的命名口味（自由键值对象）",
+                        },
                     },
                 },
             },

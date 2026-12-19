@@ -76,9 +76,18 @@ ASK_USER_QUESTION_TOOL = Tool(
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "label": {"type": "string"},
-                                    "description": {"type": "string"},
-                                    "recommended": {"type": "boolean"},
+                                    "label": {
+                                        "type": "string",
+                                        "description": "选项短标签（给用户看）",
+                                    },
+                                    "description": {
+                                        "type": "string",
+                                        "description": "选项补充说明（可选）",
+                                    },
+                                    "recommended": {
+                                        "type": "boolean",
+                                        "description": "是否为推荐项（默认 false）",
+                                    },
                                 },
                                 "required": ["label"],
                             },

@@ -1113,12 +1113,21 @@ KB_TOOLS: tuple[Tool, ...] = (
                     "type": "object",
                     "description": "要改的字段",
                     "properties": {
-                        "title": {"type": "string"},
-                        "instruction": {"type": "string"},
-                        "payload": {"type": "object"},
-                        "example": {"type": "string"},
-                        "negative_example": {"type": "string"},
-                        "genre": {"type": "string"},
+                        "title": {"type": "string", "description": "新标题"},
+                        "instruction": {
+                            "type": "string",
+                            "description": "条目正文/写作指令",
+                        },
+                        "payload": {
+                            "type": "object",
+                            "description": "结构化的条目内容对象",
+                        },
+                        "example": {"type": "string", "description": "正例"},
+                        "negative_example": {
+                            "type": "string",
+                            "description": "反例",
+                        },
+                        "genre": {"type": "string", "description": "所属题材"},
                     },
                 },
                 "rev": {"type": "integer", "description": "条目当前 rev（来自 kb_read；可空＝使用刚读到的 rev 做 CAS）"},

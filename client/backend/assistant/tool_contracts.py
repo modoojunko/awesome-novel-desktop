@@ -8,7 +8,8 @@
 - 校验在 harness 执行前/结果后调用；模型参数不合声明时不执行工具，回喂具体
   错误＋该工具示例，由调用方做有限重试。
 
-示例只在**校验失败时**回喂，不进系统前缀——61 个工具的案例不占常驻 token。
+示例只在**校验失败时**回喂，不进系统前缀——工具契约统一进入轻量索引，
+按需经 `load_tool_contract` 加载。
 """
 
 from __future__ import annotations
@@ -371,12 +372,76 @@ _ARG_NORMALIZERS = {
 }
 
 
+def _normalize_schema_value(schema: dict[str, Any], value: Any) -> Any:
+    """全工具通用的 schema 驱动入口归一化（不猜业务语义，不绕过校验）。
+
+    - object/array 的 JSON 字符串解包为真实容器；
+    - integer/number/boolean 字符串转真实类型；
+    - enum 去首尾空白并做大小写规范化；
+    - 递归处理已声明字段（未知字段原样留给 validate_args 报错）。
+    """
+    if not isinstance(schema, dict):
+        return value
+    typ = schema.get("type")
+    if isinstance(typ, list):
+        typ = next((item for item in typ if item != "null"), typ[0] if typ else None)
+    if isinstance(value, str):
+        if typ == "object":
+            parsed = _json_object_if_string(value)
+            if isinstance(parsed, dict):
+                value = parsed
+        elif typ == "array":
+            parsed = _json_object_if_string(value)
+            if isinstance(parsed, list):
+                value = parsed
+        elif typ == "integer":
+            stripped = value.strip()
+            if re.fullmatch(r"[+-]?\d+", stripped):
+                value = int(stripped)
+        elif typ == "number":
+            stripped = value.strip()
+            if re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", stripped):
+                value = float(stripped) if any(ch in stripped for ch in ".eE") else int(stripped)
+        elif typ == "boolean":
+            stripped = value.strip().lower()
+            if stripped in ("true", "false"):
+                value = stripped == "true"
+    enum = schema.get("enum")
+    if isinstance(enum, list) and value not in enum and isinstance(value, str):
+        stripped = value.strip()
+        matches = [
+            item
+            for item in enum
+            if isinstance(item, str) and item.lower() == stripped.lower()
+        ]
+        if len(matches) == 1:
+            value = matches[0]
+    if isinstance(value, dict):
+        props = schema.get("properties")
+        if isinstance(props, dict) and props:
+            out = dict(value)
+            for key, sub in props.items():
+                if key in out and isinstance(sub, dict):
+                    out[key] = _normalize_schema_value(sub, out[key])
+            return out
+    elif isinstance(value, list):
+        items = schema.get("items")
+        if isinstance(items, dict):
+            return [_normalize_schema_value(items, item) for item in value]
+    return value
+
+
 def normalize_args(tool: Tool, args: Any) -> Any:
-    """按 contract 做入口归一化（别名/默认/JSON 字符串/同义值），不替代校验。"""
+    """按 contract 做入口归一化（通用 schema 驱动＋专项别名/默认），不替代校验。"""
     if not isinstance(args, dict):
         return args
+    base: Any = dict(args)
+    if isinstance(tool.parameters, dict):
+        base = _normalize_schema_value(tool.parameters, base)
+        if not isinstance(base, dict):
+            return base
     normalizer = _ARG_NORMALIZERS.get(tool.name)
-    return normalizer(dict(args)) if normalizer is not None else dict(args)
+    return normalizer(dict(base)) if normalizer is not None else dict(base)
 
 
 def prepare_tool_args(tool: Tool, args: Any) -> tuple[Any, list[str]]:
@@ -933,11 +998,12 @@ def manifest_for_thread(
 
 
 def validate_tool_contracts() -> list[str]:
-    """启动校验：注册表与契约双向对拍；缺契约/孤儿/空字段都算错。
+    """协议门禁：注册表/契约双向对拍＋全量字段/示例/输出格式校验。
 
     由 app lifespan 显式调用（不在 import 时抛，避免把校验变成导入副作用）。
     """
     names = {t.name for t in TOOL_REGISTRY}
+    tools = {t.name: t for t in TOOL_REGISTRY}
     errs: list[str] = []
     missing = sorted(names - set(CONTRACTS))
     orphan = sorted(set(CONTRACTS) - names)
@@ -945,12 +1011,145 @@ def validate_tool_contracts() -> list[str]:
         errs.append(f"缺工具契约：{missing}")
     if orphan:
         errs.append(f"孤儿工具契约：{orphan}")
+
+    def check_schema(node: Any, path: str, name: str) -> None:
+        if not isinstance(node, dict):
+            errs.append(f"{name}: {path or '<root>'} schema 必须是对象")
+            return
+        typ = node.get("type")
+        if typ is None:
+            # 协议允许“任意值”字段（例如 write_settings_field.value 依 field
+            # 决定数组/数字/布尔/文本），但必须写清 description 约束。
+            if str(node.get("description") or "").strip():
+                return
+            errs.append(f"{name}: {path or '<root>'} 缺少 type 且无 description")
+            return
+        if typ not in (
+            "object",
+            "array",
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+        ):
+            errs.append(f"{name}: {path or '<root>'} 缺少合法 type")
+            return
+        enum = node.get("enum")
+        if enum is not None and (
+            not isinstance(enum, list) or len(enum) == 0
+        ):
+            errs.append(f"{name}: {path or '<root>'} enum 必须是非空数组")
+        if typ == "object":
+            props = node.get("properties")
+            if props is None:
+                # 自由对象允许无子 properties，但必须用 description 说明内容，
+                # 供模型按说明传对象（如章纲 fields / 画像 naming）。
+                if not str(node.get("description") or "").strip():
+                    errs.append(
+                        f"{name}: {path or '<root>'} 自由对象缺少 description"
+                    )
+                return
+            if not isinstance(props, dict):
+                errs.append(f"{name}: {path or '<root>'} properties 必须是对象")
+                return
+            required = node.get("required")
+            if required is not None:
+                if not isinstance(required, list):
+                    errs.append(f"{name}: {path or '<root>'} required 必须是数组")
+                else:
+                    for key in required:
+                        if key not in props:
+                            errs.append(
+                                f"{name}: {path or '<root>'} required 字段 {key} 不在 properties"
+                            )
+            for key, sub in props.items():
+                sub_path = f"{path}.{key}" if path else str(key)
+                if not isinstance(sub, dict):
+                    errs.append(f"{name}: {sub_path} schema 必须是对象")
+                    continue
+                if not str(sub.get("description") or "").strip():
+                    errs.append(f"{name}: {sub_path} 缺少 description")
+                check_schema(sub, sub_path, name)
+        elif typ == "array":
+            items = node.get("items")
+            if not isinstance(items, dict):
+                errs.append(f"{name}: {path or '<root>'} 数组缺少 items schema")
+            else:
+                check_schema(items, f"{path}[]", name)
+
     for name in sorted(names & set(CONTRACTS)):
         c = CONTRACTS[name]
+        tool = tools[name]
+        if not c.description.strip():
+            errs.append(f"{name}: description 为空")
+        if c.kind not in ("read", "card", "write"):
+            errs.append(f"{name}: kind 非法：{c.kind!r}")
+        if c.risk_level not in ("low", "medium", "high"):
+            errs.append(f"{name}: risk_level 非法：{c.risk_level!r}")
+        if c.description != (tool.description or ""):
+            errs.append(f"{name}: description 与注册表不同源")
+        if c.kind != (tool.kind or ""):
+            errs.append(f"{name}: kind 与注册表不同源")
+        if c.risk_level != (tool.risk_level or ""):
+            errs.append(f"{name}: risk_level 与注册表不同源")
+        if c.input_schema != (
+            tool.parameters or {"type": "object", "properties": {}}
+        ):
+            errs.append(f"{name}: input_schema 与注册表不同源")
+        if c.input_schema.get("type") != "object":
+            errs.append(f"{name}: 入参根 schema 必须是 object")
+        if not isinstance(c.input_schema.get("properties"), dict):
+            errs.append(f"{name}: 入参根 schema 缺少 properties 对象")
+        check_schema(c.input_schema, "", name)
         if not c.input_examples:
             errs.append(f"{name}: input_examples 为空")
+        for idx, example in enumerate(c.input_examples):
+            if not isinstance(example, dict):
+                errs.append(f"{name}: input_examples[{idx}] 必须是对象")
+                continue
+            verrs = validate_args(tool, example)
+            if verrs:
+                errs.append(
+                    f"{name}: input_examples[{idx}] 不合法：{'；'.join(verrs)}"
+                )
+        if not c.input_hint.strip():
+            errs.append(f"{name}: input_hint 为空")
+        else:
+            try:
+                hint = json.loads(c.input_hint)
+            except (TypeError, ValueError) as exc:
+                errs.append(f"{name}: input_hint 不是合法 JSON：{exc}")
+            else:
+                if not isinstance(hint, dict):
+                    errs.append(f"{name}: input_hint 必须是 JSON 对象")
+                else:
+                    herrs = validate_args(tool, hint)
+                    if herrs:
+                        errs.append(
+                            f"{name}: input_hint 不符合 schema：{'；'.join(herrs)}"
+                        )
         if not c.output_shape or not c.output_example:
             errs.append(f"{name}: output 契约为空")
+        else:
+            if not c.output_shape.strip():
+                errs.append(f"{name}: output_shape 为空")
+            try:
+                sample = json.loads(c.output_example)
+            except (TypeError, ValueError) as exc:
+                errs.append(f"{name}: output_example 不是合法 JSON：{exc}")
+            else:
+                if not isinstance(sample, dict):
+                    errs.append(f"{name}: output_example 必须是 JSON 对象")
+                else:
+                    if not isinstance(sample.get("ok"), bool):
+                        errs.append(f"{name}: output_example.ok 必须是布尔")
+                    if not isinstance(sample.get("summary"), str):
+                        errs.append(f"{name}: output_example.summary 必须是字符串")
+                    if c.kind == "card" and not isinstance(sample.get("card"), dict):
+                        errs.append(
+                            f"{name}: card 工具的 output_example 必须含 card 对象"
+                        )
     return errs
 
 

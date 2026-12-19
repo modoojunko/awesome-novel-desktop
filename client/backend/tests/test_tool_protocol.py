@@ -1,6 +1,9 @@
 """共享工具协议层：contract 生成多方言清单、入口归一化、内部错误分类。"""
 
 import asyncio
+import copy
+import json
+from dataclasses import replace
 
 import pytest
 
@@ -151,6 +154,57 @@ def test_normalization_does_not_hide_real_validation_errors():
     character = get_tool("draft_character")
     _, errs = prepare_tool_args(character, {"fields": "不是 JSON"})
     assert any("fields" in e for e in errs)
+
+
+def test_all_tools_follow_unified_protocol_shape_and_runtime_accept_own_examples():
+    """协议门禁覆盖全部注册工具，且每个工具都接受自己的示例/hint。"""
+    from assistant.tool_contracts import validate_tool_contracts
+
+    assert validate_tool_contracts() == []
+    assert len(TOOL_REGISTRY) == len(CONTRACTS) == 65
+    for tool in TOOL_REGISTRY:
+        contract = CONTRACTS[tool.name]
+        assert contract.description.strip()
+        assert contract.kind in ("read", "card", "write")
+        assert contract.risk_level in ("low", "medium", "high")
+        assert contract.input_schema["type"] == "object"
+        assert isinstance(contract.input_schema["properties"], dict)
+        assert contract.input_examples
+        assert contract.output_shape.strip()
+        out = json.loads(contract.output_example)
+        assert isinstance(out["ok"], bool) and isinstance(out["summary"], str)
+        if contract.kind == "card":
+            assert isinstance(out["card"], dict)
+        return_val, errs = prepare_tool_args(tool, json.loads(contract.input_hint))
+        assert errs == [], (tool.name, return_val, errs)
+        for example in contract.input_examples:
+            _, ex_errs = prepare_tool_args(tool, example)
+            assert ex_errs == [], (tool.name, example, ex_errs)
+
+
+def test_protocol_gate_catches_missing_nested_property_description(monkeypatch):
+    from assistant import tool_contracts as tc
+
+    contract = tc.CONTRACTS["read_settings"]
+    bad_schema = copy.deepcopy(contract.input_schema)
+    del bad_schema["properties"]["area"]["description"]
+    monkeypatch.setitem(
+        tc.CONTRACTS,
+        "read_settings",
+        replace(contract, input_schema=bad_schema),
+    )
+    errs = tc.validate_tool_contracts()
+    assert any("read_settings: area 缺少 description" in e for e in errs)
+
+
+def test_schema_driven_normalization_applies_to_every_tool_not_only_six_overrides():
+    from assistant.tool_contracts import normalize_args
+
+    read = get_tool("read_settings")
+    assert normalize_args(read, {"area": " PREMISE "}) == {"area": "premise"}
+    kb = get_tool("kb_search_craft")
+    assert normalize_args(kb, {"limit": "7"}) == {"limit": 7}
+    assert normalize_args(kb, {"limit": "not-a-number"}) == {"limit": "not-a-number"}
 
 
 def test_runtime_exception_is_classified_as_internal_not_bad_args(monkeypatch, caplog):

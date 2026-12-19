@@ -1294,8 +1294,14 @@ CARD_TOOLS: tuple[Tool, ...] = (
                     "items": {
                         "type": "object",
                         "properties": {
-                            "entry_id": {"type": "string"},
-                            "reason": {"type": "string"},
+                            "entry_id": {
+                                "type": "string",
+                                "description": "选中的写法条目 entry_id（来自 kb_search_craft）",
+                            },
+                            "reason": {
+                                "type": "string",
+                                "description": "选中这条的理由（一句）",
+                            },
                         },
                         "required": ["entry_id"],
                     },
