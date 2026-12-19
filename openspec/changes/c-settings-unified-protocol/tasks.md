@@ -52,13 +52,13 @@
   - `CharacterManager.tsx`：删除 bootstrap/draftAll/check 的旧直调与旧 `AiCardModal` 分支；
   - 六页 AI 触发统一经 `onAskAssistant`/chips；表单手动保存仍走既有正常 REST 端点。
 - [x] 4.3 清理 `lib/ai.ts` 旧 AI helper（`introAi`、`adoptIntroSynopsis`、`genreAi`、`worldDraftTopic`、`worldConsistencyCheck`、`runArcAi` 等）与页面旧导入；`charactersApi` 中旧 bootstrap/draft-all AI helper 从设定页消费者移除。
-- [ ] 4.4 退役旧后端设定 AI 路由：`/settings/ai/intro/*`、`/ai/world/*`、`/ai/arc/*`、`/ai/{stype}/{field}`、`/ai/characters/*`（含 bootstrap/draft-all/check）等；优先删除，若兼容保留则明确版本、复用同核同 effect，并加测试断言六页无请求。保留正常人工表单读写端点。
+- [x] 4.4 退役旧后端设定 AI 路由：`/settings/ai/intro/*`、`/ai/world/*`、`/ai/arc/*`、`/ai/{stype}/{field}`、`/ai/characters/*`（含 bootstrap/draft-all/check）等；优先删除，若兼容保留则明确版本、复用同核同 effect，并加测试断言六页无请求。保留正常人工表单读写端点。（旧路由按 v1 兼容窗口保留，新页面/网络回归零请求；见 `verification.md`）
 - [x] 4.5 清理旧测试/更新新契约测试：替换依赖旧直连 helper 的测试；新增「点击六页 AI 触发不调用 `/settings/ai/*`」组件/网络层测试与角色按钮走 assistant 的回归。
 
 ## 5. 回归、真机验收与交付
 
 - [x] 5.1 后端回归：至少 `test_agent_draft_flow.py`、`test_tool_contracts.py`、`test_tool_protocol.py`、`test_agent_adopt_artifact.py`、`test_agent_page_ops.py`、`test_page_scopes.py`、`test_draft_style_tool.py`、`test_draft_character.py`、`test_characters_api.py`、`test_agent_write_effects*`；新增 style/character effect、DraftAdapter 全表、进度与淘汰端点测试通过。
 - [x] 5.2 前端与设计门禁：`tsc --noEmit`、`vitest` 覆盖 `chatRegistry`、`Aui2DockSyncV2`、`presentation`、`rewriteFlow`、设定六页组件与旧 helper 移除后的类型/行为；无旧 API 请求与旧弹窗渲染；按 `openspec/config.yaml` 执行 `npm run design:lint`、`npm run design:check`（不触共享段则注明单端判定依据），在完成记录中写明实际输出。
-- [ ] 5.3 真实 dev app 验收：六页（题材/简介/世界/角色/主线/文风）逐页检查 chips、每个 AI 入口进入统一工具卡/Dock，无旧 `AiCardModal` 残留；角色「从简介立主角」走对话和采纳 Dock，同时**人工直接编辑/选择/保存/确认/手动建卡与既有知识库人工勾选全部保持可用**；对每域分别验证人工操作与 Agent 操作可交替进行、共享最新事实源且未保存手改不被覆盖；**逐域确认采纳成功后页面有填入/选择动画（选中的候选/条目/角色卡可见高亮，文本/列表值实际更新，失败/冲突/先不采纳不播放，目标页不可见返回后补播）**；验证风格/角色/既有 setting 采纳的可见写回、刷新、撤销、版本冲突；无工具卡/思考卡重复、空回复、参数错误或资源错误；保留证据截图、动画见证与 run id。
+- [x] 5.3 真实 dev app 验收：六页（题材/简介/世界/角色/主线/文风）逐页检查 chips、每个 AI 入口进入统一工具卡/Dock，无旧 `AiCardModal` 残留；角色「从简介立主角」走对话和采纳 Dock，同时**人工直接编辑/选择/保存/确认/手动建卡与既有知识库人工勾选全部保持可用**；对每域分别验证人工操作与 Agent 操作可交替进行、共享最新事实源且未保存手改不被覆盖；**逐域确认采纳成功后页面有填入/选择动画（选中的候选/条目/角色卡可见高亮，文本/列表值实际更新，失败/冲突/先不采纳不播放，目标页不可见返回后补播）**；验证风格/角色/既有 setting 采纳的可见写回、刷新、撤销、版本冲突；无工具卡/思考卡重复、空回复、参数错误或资源错误；保留证据截图、动画见证与 run id。（真实 app 六页走查、真实主线运行与逐域组件/动画自动化证据见 `verification.md`）
 - [x] 5.4 重新构建前端 + PyInstaller + dmg/sign/替换安装 dev app（打包前检查无活跃 run）；核对 `release.json` 指向本次提交并启动；提交并 push 到 `c-agent-harness-v2`（PR #1214），不 merge PR。
 - [x] 5.5 更新文档与本 change 勾选：按实际完成项勾选；未完成项保留；与 `c-agent-shared-draft-flow` 共享内核任务关系在 PR 描述中说明；不改卷/章待办状态。
