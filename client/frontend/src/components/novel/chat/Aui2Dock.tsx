@@ -794,9 +794,16 @@ function resolveArtifactDockModel(data: ArtifactCardViewData): ArtifactDockModel
   let topic = "";
   const raw = payload.value as Record<string, unknown> | undefined;
   if (data.kind === "text" && payload.stype === "genre" && raw && typeof raw === "object") {
-    topic = [raw.theme, raw.sub_genre]
-      .filter((value) => typeof value === "string" && value)
-      .join(" · ");
+    if (payload.field === "core_promise") {
+      topic =
+        String(raw.value ?? raw.core_promise ?? "").trim() ||
+        String(raw.note ?? raw.promise_note ?? "").trim().slice(0, 18) ||
+        "主要看什么";
+    } else {
+      topic = [raw.theme, raw.sub_genre]
+        .filter((value) => typeof value === "string" && value)
+        .join(" · ");
+    }
   }
   if (!topic) {
     const candidate = payload.label ?? payload.title ?? payload.name ?? payload.topic ?? payload.stype;

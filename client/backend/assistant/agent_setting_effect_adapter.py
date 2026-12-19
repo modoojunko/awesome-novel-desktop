@@ -29,6 +29,7 @@ from assistant.caps.settings import (
     SETTINGS_FIELD_WRITE,
     SETTINGS_PANEL_ZH,
     CapabilityError,
+    _core_promise_fields,
     agent_write_error,
     build_world_field_patch,
     settings_field_overlong,
@@ -52,7 +53,10 @@ SETTING_EFFECT_FIELDS: dict[str, frozenset[str]] = {
 # 与主线（story_arc 整卡）。它们仍走同一 effect/版本保护，供产物采纳与撤销。
 SETTING_EFFECT_FIELDS["genre"] = SETTING_EFFECT_FIELDS["genre"] | {"catalog"}
 SETTING_EFFECT_FIELDS["story"] = SETTING_EFFECT_FIELDS["story"] | {"arc"}
-_EXTRA_EFFECT_FIELDS = frozenset({("genre", "catalog"), ("story", "arc")})
+SETTING_EFFECT_FIELDS["genre"] = SETTING_EFFECT_FIELDS["genre"] | {"core_promise"}
+_EXTRA_EFFECT_FIELDS = frozenset(
+    {("genre", "catalog"), ("genre", "core_promise"), ("story", "arc")}
+)
 _ARC_ENDING_FIELDS = ("scene", "hero", "tone")
 _STORY_PATH = KEY_TO_PATH["story"]
 _WORLD_PATH = KEY_TO_PATH["world"]
@@ -78,6 +82,11 @@ def _same_value(left: Any, right: Any) -> bool:
 
 def _genre_canonical(field: str, value: Any) -> Any:
     """规整到 ``get_novel_genre`` 的读侧形状（forbidden_list 不带 None 兄弟键）。"""
+    if field == "core_promise" and isinstance(value, Mapping):
+        return {
+            "core_promise": str(value.get("core_promise") or ""),
+            "promise_note": str(value.get("promise_note") or ""),
+        }
     if field == "forbidden_list":
         out: list[dict[str, str]] = []
         for item in value or []:
@@ -162,6 +171,13 @@ async def _read_state(
         row = await db.get(NovelGenre, project.id)
         version = int(row.version or 0) if row is not None else 0
         card = await get_novel_genre(db, project.id)
+        if field == "core_promise":
+            # core_promise 采纳会同时写标签（core_promise）与主句
+            # （promise_note）两栏；effect 以两栏组合快照比较/撤销。
+            return {
+                "core_promise": str(card.get("core_promise") or ""),
+                "promise_note": str(card.get("promise_note") or ""),
+            }, version
         return card.get(field), version
     if stype == "story":
         raw = await read_yaml_in_session(db, project.root_path, _STORY_PATH)
@@ -239,6 +255,52 @@ async def _apply_setting_write(
             "changed": True,
         }
     if stype == "genre":
+        if field == "core_promise":
+            fields = _core_promise_fields(value)
+            card = await get_novel_genre(db, project.id)
+            payload = card
+            for part in ("core_promise", "promise_note"):
+                if part not in fields:
+                    continue
+                part_value = str(fields.get(part) or "")
+                over = settings_field_overlong(stype, part, part_value)
+                if over is not None:
+                    limit, length = over
+                    label = SETTINGS_FIELD_WRITE["genre"][part]
+                    raise effects.WriteEffectValidationError(
+                        f"「{label}」最多 {limit} 字，这次给了 {length} 字，写不进去。"
+                    )
+                try:
+                    payload = validate_genre_card_patch(payload, part, part_value)
+                except CapabilityError as exc:
+                    raise effects.WriteEffectValidationError(str(exc.message)) from exc
+            before_c = _genre_canonical(field, before)
+            after_c = {
+                "core_promise": str(payload.get("core_promise") or ""),
+                "promise_note": str(payload.get("promise_note") or ""),
+            }
+            if _same_value(before_c, after_c):
+                return {
+                    "before": before,
+                    "after": before,
+                    "version_before": version_before,
+                    "version_after": version_before,
+                    "changed": False,
+                }
+            await put_novel_genre(db, project.id, payload, commit=False)
+            await db.flush()
+            row = await db.get(NovelGenre, project.id)
+            card_after = await get_novel_genre(db, project.id)
+            return {
+                "before": before,
+                "after": {
+                    "core_promise": str(card_after.get("core_promise") or ""),
+                    "promise_note": str(card_after.get("promise_note") or ""),
+                },
+                "version_before": version_before,
+                "version_after": int(row.version or 0) if row is not None else 0,
+                "changed": True,
+            }
         over = settings_field_overlong(stype, field, value)
         if over is not None:
             limit, length = over
@@ -626,6 +688,25 @@ class SettingEffectAdapter(effects.WriteEffectAdapter):
             row = await write_yaml_in_session(
                 db, project.root_path, _STORY_PATH, raw
             )
+            new_version = int(row.version or 0) if row is not None else 0
+        elif stype == "genre" and field == "core_promise":
+            old = before if isinstance(before, Mapping) else {}
+            card = await get_novel_genre(db, project.id)
+            try:
+                payload = validate_genre_card_patch(
+                    card, "core_promise", str(old.get("core_promise") or "")
+                )
+                payload = validate_genre_card_patch(
+                    payload, "promise_note", str(old.get("promise_note") or "")
+                )
+            except CapabilityError as exc:
+                raise effects.WriteEffectConflictError(
+                    "写入前的旧值不再通过当前设定校验，不能自动撤销。",
+                    details={"reason": "before_invalid"},
+                ) from exc
+            await put_novel_genre(db, project.id, payload, commit=False)
+            await db.flush()
+            row = await db.get(NovelGenre, project.id)
             new_version = int(row.version or 0) if row is not None else 0
         elif stype == "genre":
             card = await get_novel_genre(db, project.id)

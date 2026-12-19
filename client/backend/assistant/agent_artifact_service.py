@@ -197,10 +197,32 @@ def classify_adopt_target(kind: str, payload: Any) -> ArtifactAdoptTarget | None
                     return ArtifactAdoptTarget(
                         flavor="setting", target_key="story.arc", stype="story", field="arc"
                     )
-        elif field in SETTINGS_FIELD_AGENT_WRITE.get(stype, {}):
+        elif field in SETTINGS_FIELD_AGENT_WRITE.get(stype, {}) or (
+            stype == "genre" and field == "core_promise"
+        ):
             # 空候选不写（旧前端同口径），避免把已有禁区/战场清空。
             if field in ("forbidden_list", "battlefield"):
                 usable = isinstance(value, list) and len(value) > 0
+            elif stype == "genre" and field == "core_promise":
+                # 采纳白名单与「Agent 字段写工具」白名单分开：core_promise
+                # 只能经采纳卡写入，卡值可是 {value,note}/候选数组/短文本。
+                if isinstance(value, Mapping):
+                    usable = bool(
+                        _nonempty_text(value.get("value"))
+                        or _nonempty_text(value.get("note"))
+                        or _nonempty_text(value.get("core_promise"))
+                    )
+                elif isinstance(value, list):
+                    usable = any(
+                        isinstance(item, Mapping)
+                        and (
+                            _nonempty_text(item.get("value"))
+                            or _nonempty_text(item.get("note"))
+                        )
+                        for item in value
+                    )
+                else:
+                    usable = bool(_nonempty_text(value))
             else:
                 usable = value is not None and not (
                     isinstance(value, str) and not value.strip()
@@ -436,6 +458,55 @@ def artifact_is_adoptable(artifact: AgentArtifact) -> bool:
     )
 
 
+async def repair_core_promise_readonly_artifacts() -> int:
+    """一次性修复历史误判：core_promise 采纳卡曾被排除出 adopt 白名单而落 read_only。
+
+    只修复仍为 read_only、数据形状完整（genre/core_promise + 可用 value）的
+    text 产物；重新绑定当前版本供 stale 判定。其它只读结果不动，幂等可重跑。
+    """
+    from sqlalchemy import select
+
+    from db import async_session
+    from models.agent_runtime import AgentSession
+
+    repaired = 0
+    async with async_session() as db:
+        rows = (
+            await db.scalars(
+                select(AgentArtifact).where(
+                    AgentArtifact.status == ARTIFACT_STATUS_READ_ONLY,
+                    AgentArtifact.kind == ARTIFACT_KIND_TEXT,
+                )
+            )
+        ).all()
+        for artifact in rows:
+            payload = decode_payload(artifact.payload_json)
+            if not isinstance(payload, Mapping):
+                continue
+            stype = str(payload.get("stype") or "")
+            field = str(payload.get("field") or "")
+            if stype != "genre" or field != "core_promise":
+                continue
+            target = classify_adopt_target(artifact.kind, payload)
+            if target is None:
+                continue
+            session = await db.get(AgentSession, artifact.session_id)
+            if session is None:
+                continue
+            version = await current_target_version(
+                db, novel_id=session.novel_id, target_key=target.target_key
+            )
+            if version is None:
+                continue
+            artifact.status = ARTIFACT_STATUS_DRAFT
+            artifact.target_key = target.target_key
+            artifact.target_version = str(version)
+            repaired += 1
+        if repaired:
+            await db.commit()
+    return repaired
+
+
 def artifact_event_payload(
     artifact: AgentArtifact,
     *,
@@ -486,6 +557,7 @@ __all__ = [
     "WorldDraftTarget",
     "artifact_event_payload",
     "artifact_is_adoptable",
+    "repair_core_promise_readonly_artifacts",
     "artifact_view_state",
     "classify_adopt_target",
     "classify_world_draft",

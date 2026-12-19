@@ -521,6 +521,7 @@ def test_classification_covers_old_dock_artifact_kinds():
         "character": (text, {"character_draft": {"name": "林舟", "personality": "冷静"}}),
         "style": ("style_draft", {"role": "第三人称", "rules": ["少用形容词"]}),
         "genre_catalog": (text, {"stype": "genre", "field": "catalog", "value": {"theme": "都市", "sub_genre": "都市职场"}}),
+        "genre_core_promise": (text, {"stype": "genre", "field": "core_promise", "value": {"value": "以弱破强的痛快", "note": "读者要看到弱者翻盘"}}),
         "arc": (text, {"stype": "story", "field": "arc", "arc_action": "draft", "value": {"fullstory": "新主线", "ending": {}}}),
         "intro": (text, {"stype": "story", "field": "synopsis", "candidates": [{"synopsis": "候选"}]}),
     }
@@ -637,6 +638,141 @@ async def _adopt_catalog_scenario(factory, tmp_path):
 
 def test_adopt_genre_catalog_writes_theme_with_effect_and_undo(tmp_path):
     _run(tmp_path, _adopt_catalog_scenario)
+
+
+async def _adopt_core_promise_scenario(factory, tmp_path):
+    from models.novel_genre import NovelGenre
+
+    await _seed_book(factory, tmp_path)
+    async with factory() as db:
+        db.add(
+            NovelGenre(
+                novel_id="n1",
+                core_promise="旧标签",
+                promise_note="旧主句",
+                version=1,
+            )
+        )
+        await db.commit()
+    run_id, session_id = await _seed_session_run(factory)
+    payload = {
+        "stype": "genre",
+        "field": "core_promise",
+        "value": {
+            "value": "以弱破强的痛快",
+            "note": "读者要看到手无缚鸡之力的教书先生，靠规矩和脑子压过拳头。",
+        },
+    }
+    async with factory() as db:
+        artifact = await artifacts.upsert_tool_artifact(
+            db,
+            session_id=session_id,
+            novel_id="n1",
+            run_id=run_id,
+            card_id="core-promise-1",
+            kind="text",
+            payload=payload,
+            now=_t(1),
+        )
+        await db.commit()
+        assert artifact.status == "draft"
+        assert artifact.target_key == "genre.core_promise"
+        assert artifact.target_version == "1"
+        assert artifacts.artifact_is_adoptable(artifact)
+        artifact_id = artifact.id
+    receipt = await _dispatch(
+        factory,
+        "cmd-adopt-core-promise",
+        {"artifact_id": artifact_id, "expected_target_version": "1"},
+    )
+    result = receipt.result
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["effect_id"]
+    async with factory() as db:
+        row = await db.get(NovelGenre, "n1")
+        assert row is not None
+        assert row.core_promise == "以弱破强的痛快"
+        assert "靠规矩和脑子压过拳头" in (row.promise_note or "")
+        assert (await db.get(AgentArtifact, artifact_id)).status == "adopted"
+        effect = await db.get(AgentWriteEffect, result["effect_id"])
+        assert effect.entity_type == "setting"
+        assert effect.field_path == "genre.core_promise"
+        assert json.loads(effect.before_json) == {
+            "core_promise": "旧标签",
+            "promise_note": "旧主句",
+        }
+        assert json.loads(effect.after_json)["core_promise"] == "以弱破强的痛快"
+    async with factory() as db:
+        undo = await cmd.dispatch_command(
+            db,
+            command_id="cmd-undo-core-promise",
+            user_id="u1",
+            command_type="undo_effect",
+            payload={"effect_id": result["effect_id"]},
+            now=_t(8),
+        )
+        await db.commit()
+        assert undo.result["outcome"] in ("undone", "already_undone")
+    async with factory() as db:
+        row = await db.get(NovelGenre, "n1")
+        assert row is not None
+        assert row.core_promise == "旧标签"
+        assert row.promise_note == "旧主句"
+
+
+def test_adopt_genre_core_promise_writes_label_and_note_with_effect_and_undo(tmp_path):
+    _run(tmp_path, _adopt_core_promise_scenario)
+
+
+async def _repair_core_promise_scenario(factory, tmp_path, monkeypatch):
+    import db as db_module
+    from models.novel_genre import NovelGenre
+
+    await _seed_book(factory, tmp_path)
+    async with factory() as db:
+        db.add(NovelGenre(novel_id="n1", version=1))
+        await db.commit()
+    run_id, session_id = await _seed_session_run(factory)
+    payload = {
+        "stype": "genre",
+        "field": "core_promise",
+        "value": {"value": "以弱破强的痛快", "note": "靠规矩压过拳头"},
+    }
+    async with factory() as db:
+        artifact = await artifacts.upsert_tool_artifact(
+            db,
+            session_id=session_id,
+            novel_id="n1",
+            run_id=run_id,
+            card_id="old-core-promise",
+            kind="text",
+            payload=payload,
+            now=_t(1),
+        )
+        # 模拟旧版本已经落成 read_only 的存量行
+        artifact.status = "read_only"
+        artifact.target_key = None
+        artifact.target_version = None
+        await db.commit()
+        artifact_id = artifact.id
+    monkeypatch.setattr(db_module, "async_session", factory)
+    assert await artifacts.repair_core_promise_readonly_artifacts() == 1
+    async with factory() as db:
+        row = await db.get(AgentArtifact, artifact_id)
+        assert row is not None
+        assert row.status == "draft"
+        assert row.target_key == "genre.core_promise"
+        assert row.target_version == "1"
+        assert artifacts.artifact_is_adoptable(row)
+    # 幂等：已转 draft 后不再重复计数
+    assert await artifacts.repair_core_promise_readonly_artifacts() == 0
+
+
+def test_repair_historical_core_promise_readonly_artifact(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory, root: _repair_core_promise_scenario(factory, root, monkeypatch),
+    )
 
 
 async def _seed_volume_chapter(factory):

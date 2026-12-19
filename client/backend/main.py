@@ -225,6 +225,16 @@ async def lifespan(app: FastAPI):
     except Exception as _e:  # noqa: BLE001 — 迁移失败不挡启动（下次启动重试）
         _log.warning("book decision migration failed: %s", _e)
 
+    # ── 工具产物采纳分类修复：旧版把 genre.core_promise 卡误判 read_only ──
+    try:
+        from assistant.agent_artifact_service import repair_core_promise_readonly_artifacts
+
+        _repaired = await repair_core_promise_readonly_artifacts()
+        if _repaired:
+            _log.info("repaired historical genre.core_promise artifacts: %s", _repaired)
+    except Exception as _e:  # noqa: BLE001 — 修复失败不挡启动（下次启动重试）
+        _log.warning("repair core_promise artifacts failed: %s", _e)
+
     # ── 旧导入书回填（c-import-direct）：只补 origin/import_kind，不改 status ──
     try:
         from novels.import_backfill import backfill_import_origin_v1
