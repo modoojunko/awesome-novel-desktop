@@ -9,13 +9,7 @@ import {
 import { Ico, P } from "@/components/icons";
 import { api } from "@/lib/api";
 import {
-  aiBlockReason,
-  worldDraftTopic,
-  worldConsistencyCheck,
   type WorldAiField,
-  type WorldCheckItem,
-  type WorldCheckResult,
-  type WorldDraftShape,
   type WorldFaction,
 } from "@/lib/ai";
 import { toast } from "@/lib/toast";
@@ -23,7 +17,6 @@ import { useDirtyState } from "@/hooks/useDirtyState";
 import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
 import { SettingSaveHandle } from "../FormField";
 import { useChangeReceipt, type ChangeReceiptState } from "../ChangeReceipt";
-import AiCardModal from "../AiCardModal";
 import KvListEditor, { type KvRow } from "./KvListEditor";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
 import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
@@ -216,7 +209,7 @@ export interface WorldPanelHandle extends SettingSaveHandle {
 }
 
 const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function WorldSettingPanel(
-  { projectId, onAskAssistant, onDirtyChange, onReceiptChange, onGotoPanel, onNoPowerChange, visibleRegistry: visibleRegistryProp },
+  { projectId, onAskAssistant, onDirtyChange, onReceiptChange, onNoPowerChange, visibleRegistry: visibleRegistryProp },
   ref,
 ) {
   const visibleRegistry =
@@ -227,38 +220,8 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
   const { snapshotLoaded, markSaved, markDirty, getSnapshot } = useDirtyState(world, onDirtyChange);
   const { record } = useChangeReceipt(onReceiptChange);
 
-  // ── AI 出卡确认弹窗（c-settings-ai-confirm-modal）：每行缓存最近一版结果，
-  //    重开同一行直接展示缓存不再发请求，「换一个」才重新生成（D9）；
-  //    体检报告卡单独开合（AI 补采纳后自动回报告，D6）。────
-  interface GenEntry {
-    txt: string;
-    value: string | Array<{ name: string; note: string }> | Array<{ key: string; value: string }>;
-    kind: "text" | "struct";
-    cached: boolean;
-  }
-  const [cards, setCards] = useState<Partial<Record<WorldSinkKey, GenEntry>>>({});
-  const [versions, setVersions] = useState<Partial<Record<WorldSinkKey | "check", number>>>({});
-  const [cardKey, setCardKey] = useState<WorldSinkKey | null>(null);
-  const [cardOpen, setCardOpen] = useState(false);
-  const [cardError, setCardError] = useState("");
-  const [check, setCheck] = useState<WorldCheckResult | null>(null);
-  const [checkOpen, setCheckOpen] = useState(false);
-  const [checkCached, setCheckCached] = useState(false);
-  /** 报告卡内已用「AI 补」处理过的检查项（点名字标注已处理） */
-  const [checkProcessed, setCheckProcessed] = useState<string[]>([]);
-  const [runningKey, setRunningKey] = useState<string | null>(null);
-  const busyRef = useRef(false);
   const dataRef = useRef(world);
   dataRef.current = world;
-  const checkRef = useRef(check);
-  checkRef.current = check;
-
-  useEffect(() => {
-    setCards({});
-    setVersions({});
-    setCheck(null);
-    setCheckProcessed([]);
-  }, [projectId]);
 
   // 现实向状态上报：右栏力量两行随之退场
   useEffect(() => {
@@ -404,24 +367,11 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
 
   // ── AI：生成/体检（右栏与格头快捷钮共用入口） ─────────────────────────
   /** 落格形状：铁律走 kv 条目、势力走 faction 行，其余一段话 */
-  const SINK_SHAPE: Record<WorldSinkKey, WorldDraftShape> = {
-    stage: "text", power: "text", cost: "text",
-    factions: "faction", constraints: "kv",
-  };
-  /** topic 用中文要素名直传后端 prompt（英文 slug 会被模型理解成「阶段/成本」） */
   const SINK_TOPIC: Record<WorldSinkKey, string> = {
     stage: "世界舞台", power: "力量体系", cost: "力量的代价",
     factions: "势力", constraints: "世界铁律",
   };
   /** 检查项名 ← 生成行（AI 补采纳后回报告标注「已处理」，D6） */
-  const CHECK_FIX_ITEM: Partial<Record<WorldSinkKey, string>> = {
-    power: "力量与上限",
-    cost: "代价与边界",
-    constraints: "铁律 × 简介",
-    factions: "势力立场",
-  };
-  /** 当前格作者底稿 → 起草 current 参数（c-world-draft-input）：页面文本直传，
-   *  未保存的半稿也算；条目格拼「名：值」行，让 AI 在已有内容上补全不推翻。 */
   const currentTextOf = (key: WorldSinkKey, w: WorldData): string => {
     if (key === "factions") {
       return w.factions
@@ -438,177 +388,17 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     return w[key];
   };
 
-  /** 采纳收尾：标注已处理；有体检报告在则自动回报告卡（D6 修补循环不断链） */
-  const afterAdopt = useCallback((key: WorldSinkKey) => {
-    const item = CHECK_FIX_ITEM[key];
-    if (item) setCheckProcessed((prev) => (prev.includes(item) ? prev : [...prev, item]));
-    if (checkRef.current) setCheckOpen(true);
-  }, []);
-
-  const adopt = (key: "stage" | "power" | "cost" | "factions" | "constraints") => {
-    const entry = cards[key];
-    if (!entry) return;
-    const before = dataRef.current;
-    // 形状守卫：结构化格收到错配 value（AI 抖动/契约漂移）时降级，不崩渲染
-    const isFactionRows = (v: unknown): v is WorldFaction[] =>
-      Array.isArray(v) && v.every((x) => x && typeof x === "object" && "name" in x);
-    const isKvRows = (v: unknown): v is Array<{ key: string; value: string }> =>
-      Array.isArray(v) && v.every((x) => x && typeof x === "object" && "key" in x);
-    if (key === "factions") {
-      if (!isFactionRows(entry.value)) {
-        toast.error("结果形状不对，请重试");
-        return;
-      }
-      // 合并（同铁律口径）：按名去重、只追加新行——整体替换会在 current 截断时
-      // 丢掉作者尾部条目（c-world-draft-input 评审 P2）
-      const existing = new Set(before.factions.map((f) => f.name));
-      const add = entry.value.filter((f) => !existing.has(f.name));
-      const next = [...before.factions, ...add].slice(0, 6);
-      const added = next.length - before.factions.length;
-      record(
-        `已采纳「势力」${added} 行（势力 ${before.factions.length} 行 → ${next.length} 行）`,
-        () => setWorld((w) => ({ ...w, factions: next })),
-        () => setWorld((w) => ({ ...w, factions: before.factions })),
-      );
-    } else if (key === "constraints") {
-      if (!isKvRows(entry.value)) {
-        toast.error("结果形状不对，请重试");
-        return;
-      }
-      const rows = entry.value;
-      const existing = new Set(before.constraints.map((r) => r.key));
-      const add = rows.filter((r) => !existing.has(r.key));
-      const next = [...before.constraints, ...add].slice(0, 10);
-      record(
-        `已采纳「世界铁律」${add.length} 条（${before.constraints.length} 条 → ${next.length} 条）`,
-        () => setWorld((w) => ({ ...w, constraints: next })),
-        () => setWorld((w) => ({ ...w, constraints: before.constraints })),
-      );
-    } else {
-      const next = entry.value as string;
-      const beforeText = before[key];
-      record(
-        beforeText
-          ? `已采纳「${AI_CELL[key]}」，覆盖原内容（${beforeText.length} 字 → ${next.length} 字）`
-          : `已采纳「${AI_CELL[key]}」（写入 ${next.length} 字）`,
-        () => setWorld((w) => ({ ...w, [key]: next })),
-        () => setWorld((w) => ({ ...w, [key]: beforeText })),
-      );
-    }
-    setCardOpen(false);
-    afterAdopt(key);
-    toast.success("已采纳，落回对应格，可撤销或继续改");
-  };
-
-  /** 缓存命中：只开弹窗展示既有结果，不发请求（D9）。 */
-  const openCached = useCallback((key: WorldSinkKey | "check") => {
-    if (key === "check") {
-      if (!checkRef.current) return;
-      setCheckCached(true);
-      setCheckOpen(true);
-    } else {
-      setCards((prev) => (prev[key] ? { ...prev, [key]: { ...prev[key]!, cached: true } } : prev));
-      setCardError("");
-      setCardKey(key);
-      setCardOpen(true);
-    }
-  }, []);
-
-  const runRequest = async (key: WorldAiField | "check"): Promise<void> => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setRunningKey(key);
-    setCardError("");
-    // 首跑先开弹窗给 loading 占位（生成中 SHALL 有弹窗内占位）；重生成时卡已在
-    if (key === "check") setCheckOpen(true);
-    else {
-      setCardKey(key as WorldSinkKey);
-      setCardOpen(true);
-    }
-    try {
-      if (key === "check") {
-        const r = await worldConsistencyCheck(projectId);
-        setCheckProcessed([]);
-        setCheckCached(false);
-        setCheck({
-          items: Array.isArray(r?.items) ? r.items : [],
-          degraded: Boolean(r?.degraded),
-          verdict: String(r?.verdict ?? ""),
-        });
-        setCheckOpen(true);
-      } else {
-        const sink = key as WorldSinkKey;
-        const shape = SINK_SHAPE[sink] ?? "text";
-        // 作者底稿随请求直传（dataRef 取最新——含未保存的半稿）
-        const res = await worldDraftTopic(
-          SINK_TOPIC[sink] ?? key, projectId, shape, currentTextOf(sink, dataRef.current),
-        );
-        const raw = res.value;
-        const rows = Array.isArray(raw) ? raw : null;
-        const txt = rows
-          ? rows
-              .map((r) =>
-                "name" in r
-                  ? `${r.name}${r.note ? `：${r.note}` : ""}`
-                  : `${r.key}：${r.value}`,
-              )
-              .join("\n")
-          : String(raw);
-        setCards((prev) => ({
-          ...prev,
-          [key]: { txt, value: rows ?? txt, kind: shape === "text" ? "text" : "struct", cached: false },
-        }));
-        setCardKey(key as WorldSinkKey);
-        setCardOpen(true);
-      }
-      setVersions((prev) => ({ ...prev, [key]: (prev[key as WorldSinkKey | "check"] ?? 0) + 1 }));
-    } catch (e) {
-      const reason = aiBlockReason(e);
-      const msg =
-        reason === "member_required"
-          ? (e as Error).message || "这是会员功能——开通后可用；标准（免费）写作能力完整"
-          : reason === "no_key"
-            ? (e as Error).message || "先去「模型配置」添加 API Key"
-            : reason === "missing_model" || reason === "invalid"
-              ? "先在本书选择模型"
-              : (e as Error).message || "暂不可用，请重试";
-      const hasCache = key === "check" ? !!checkRef.current : !!cards[key as WorldSinkKey];
-      if (hasCache) setCardError(msg);
-      else {
-        // 无缓存首跑失败：关门走 toast（弹窗已因占位提前打开）
-        if (key === "check") setCheckOpen(false);
-        else setCardOpen(false);
-        toast.info(msg);
-      }
-    } finally {
-      busyRef.current = false;
-      setRunningKey(null);
-    }
-  };
-
+  // 旧出卡弹窗与直调 REST 已退役：六页 AI 动作统一让助手办，产物卡在对话里过目/采纳。
   const runAi = async (key: WorldAiField | "check"): Promise<void> => {
-    // 收编前置（c-agent-panel-consolidate）：五格起草与体检全部走对话——格底稿
-    // 80 字随行（c-world-draft-input 的 current 语义由消息承载）；旧弹窗机器休眠
-    if (onAskAssistant) {
-      const label = SINK_TOPIC[key as WorldSinkKey] ?? "";
-      if (label) {
-        const current = currentTextOf(key as WorldSinkKey, dataRef.current);
-        const ctxText = current ? `（当前格底稿：${current.slice(0, 80)}）` : "";
-        onAskAssistant(`帮我起草世界观的「${label}」要素候选。${ctxText}`);
-        return;
-      }
-      if (key === "check") {
-        onAskAssistant("给世界观做一次一致性体检——对照简介、题材和已有设定点名冲突。");
-        return;
-      }
-    }
-    if (busyRef.current) return;
-    const hasCache = key === "check" ? !!checkRef.current : !!cards[key as WorldSinkKey];
-    if (hasCache) {
-      openCached(key as WorldSinkKey | "check"); // 重开＝展示缓存，不重复生成（D9）
+    if (key === "check") {
+      onAskAssistant?.("给世界观做一次一致性体检——对照简介、题材和已有设定点名冲突。");
       return;
     }
-    await runRequest(key);
+    const label = SINK_TOPIC[key as WorldSinkKey] ?? "";
+    if (!label) return;
+    const current = currentTextOf(key as WorldSinkKey, dataRef.current);
+    const ctxText = current ? `（当前格底稿：${current.slice(0, 80)}）` : "";
+    onAskAssistant?.(`帮我起草世界观的「${label}」要素候选。${ctxText}`);
   };
 
   useImperativeHandle(
@@ -616,15 +406,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
     () => ({
       save,
       markDirty,
-      clearAi: () => {
-        setCards({});
-        setVersions({});
-        setCardKey(null);
-        setCardOpen(false);
-        setCheck(null);
-        setCheckOpen(false);
-        setCheckProcessed([]);
-      },
+      clearAi: () => undefined,
       runAi: (key) => runAi(key),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -635,50 +417,7 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
 
   if (loading) return <p className="opt">加载中…</p>;
 
-  /** 体检项 → 补充目标格（项名与后端 CHECK_ITEMS_* 逐字对应）：告诉用户去哪个格子补内容 */
-  const checkFixTarget = (name: string): string => {
-    const label = (mod: string): string => `${worldModNo(mod, noPower)} ${mod}`;
-    const extraNo = worldModNo("更多世界细节", noPower); // 历史与旧账挂在「更多世界细节」组内，跟组号走
-    const map: Record<string, string> = {
-      "简介 × 世界": label("世界舞台"),
-      "题材 × 世界": label("世界舞台"),
-      "力量与上限": label("力量体系"),
-      "代价与边界": label("力量的代价"),
-      "铁律 × 简介": label("世界铁律"),
-      "势力立场": label("势力"),
-      "历史自洽": `${extraNo} 历史与旧账`,
-      "现实规则完备": `${extraNo} 更多世界细节`,
-    };
-    return map[name] || name;
-  };
-
-  /** 缺口不在世界页的检查项 → 跳转出口（去简介/题材面板补） */
-  const checkGoto: Record<string, "intro" | "genre"> = {
-    "简介 × 世界": "intro",
-    "题材 × 世界": "genre",
-  };
-
-  /** 体检项 → AI 补：关报告卡→开对应生成卡（结果落弹窗，采纳后自动回报告，D6）；账本类两项手动补 */
-  const checkFixAi = (name: string) => {
-    const map: Record<string, "power" | "cost" | "constraints" | "factions"> = {
-      "力量与上限": "power",
-      "代价与边界": "cost",
-      "铁律 × 简介": "constraints",
-      "势力立场": "factions",
-    };
-    const fn = map[name];
-    if (fn) {
-      setCheckOpen(false); // 关报告卡再开生成卡（一次生成一个格，不并发）
-      void runAi(fn);
-    } else toast.info("该项需要你手动补充");
-  };
-
-  /** 现实向开关与在途生成互斥：power/cost 生成在途时不切换（防「出卡、采纳写入隐藏格」） */
   const toggleNoPower = () => {
-    if (runningKey === "power" || runningKey === "cost") {
-      toast.info("力量/代价正在生成——等这轮结束再切换现实向");
-      return;
-    }
     const next = !noPower;
     const apply = () => patch({ no_power: next });
     record(
@@ -923,104 +662,6 @@ const WorldSettingPanel = forwardRef<WorldPanelHandle, WorldPanelProps>(function
         </div>
       </details>
 
-      {/* 生成出卡：五行共用（关闭即弃；缓存重开免请求） */}
-      <AiCardModal
-        open={cardOpen && cardKey !== null}
-        card={
-          cardKey && cards[cardKey]
-            ? {
-                label: `让助手办 · ${SINK_TOPIC[cardKey] ?? cardKey}`,
-                kind: cards[cardKey]!.kind,
-                adoptText: cardKey === "constraints" || cardKey === "factions" ? "采纳 · 合并" : "采纳 · 覆盖",
-                cached: cards[cardKey]!.cached,
-                node: <p style={{ margin: "4px 0", whiteSpace: "pre-wrap" }}>{cards[cardKey]!.txt}</p>,
-                adopt: () => adopt(cardKey),
-              }
-            : null
-        }
-        running={cardKey !== null && runningKey === cardKey}
-        error={cardKey !== null && runningKey !== cardKey ? cardError : undefined}
-        version={cardKey ? versions[cardKey] : undefined}
-        onClose={() => setCardOpen(false)}
-        onRegenerate={cardKey ? () => void runRequest(cardKey) : undefined}
-        data-testid="world-ai-card"
-      />
-
-      {/* 体检报告卡（无写回；「AI 补」→ 生成卡，采纳后自动回报告并标已处理，D6） */}
-      <AiCardModal
-        open={checkOpen || (runningKey === "check" && !checkOpen)}
-        card={check ? {
-          label: "AI 体检 · 简介 × 题材 × 世界",
-          kind: "report",
-          cached: checkCached && runningKey !== "check",
-          node: (
-            <>
-              <div data-od-id="world-check-result">
-                {check.items.map((item: WorldCheckItem) => (
-                  <div className="chk-line" key={item.name}>
-                    <span className="chk-name">{item.name}</span>
-                    <span className={`chk-res ${item.status}`}>
-                      {item.status === "ok" ? "达标" : item.status === "warn" ? "风险" : "缺失"}
-                    </span>
-                    <span className="chk-note">
-                      {checkProcessed.includes(item.name) ? "（已处理）" : ""}
-                      {item.note}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              {check.degraded && (
-                <p className="opt">简介或题材还没写——相关行按缺失处理，补完再体检更准。</p>
-              )}
-              {/* 非达标项：补充定位 + 出口（跳转/AI 起草/手动） */}
-              {check.items
-                .filter((item: WorldCheckItem) => item.status !== "ok")
-                .map((item: WorldCheckItem, idx: number) => {
-                  const gotoPanel = checkGoto[item.name];
-                  const canAi = ["力量与上限", "代价与边界", "铁律 × 简介", "势力立场"].includes(item.name);
-                  return (
-                    <div key={idx} className="chk-fix-row" data-od-id={`chk-fix-${idx}`}>
-                      <span className="opt">{item.name}需要补充</span>
-                      <span className="opt">→</span>
-                      <span className="opt">{checkFixTarget(item.name)}</span>
-                      {gotoPanel && (
-                        <button
-                          className="chk-fix-ai"
-                          type="button"
-                          data-od-id={`chk-goto-${gotoPanel}`}
-                          onClick={() => {
-                            setCheckOpen(false);
-                            onGotoPanel?.(gotoPanel);
-                          }}
-                          title={gotoPanel === "intro" ? "去简介面板补简介" : "去题材面板确认题材"}
-                        >
-                          {gotoPanel === "intro" ? "去补简介" : "去确认题材"}
-                        </button>
-                      )}
-                      {canAi && (
-                        <button
-                          className="chk-fix-ai"
-                          type="button"
-                          onClick={() => checkFixAi(item.name)}
-                          title={`AI 起草「${item.name}」的补充内容`}
-                        >
-                          AI 起草
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              {check.verdict && <p className="opt">结论：{check.verdict}</p>}
-            </>
-          ),
-        } : null}
-        running={runningKey === "check"}
-        error={runningKey !== "check" ? cardError : undefined}
-        version={versions["check"]}
-        onClose={() => setCheckOpen(false)}
-        onRegenerate={() => void runRequest("check")}
-        data-testid="world-check-card"
-      />
     </div>
   );
 });
