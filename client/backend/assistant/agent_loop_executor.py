@@ -582,6 +582,9 @@ _RUNTIME_EFFECT_WRITE_TOOLS = frozenset(
         "kb_update_entry",
         "write_chapter_fields",
         "write_settings_field",
+        "write_style_fields",
+        "write_story_arc",
+        "write_character_fields",
         "confirm_chapter",
         "unconfirm_chapter",
         "unarchive_chapter",
@@ -711,6 +714,43 @@ async def _target_versions_for_approval(
                     "novel_id": novel_id,
                     "version": int(version),
                 }
+    if tool_name == "write_story_arc":
+        from assistant.agent_setting_effect_adapter import setting_target_version
+
+        version = await setting_target_version(
+            db, novel_id=novel_id, stype="story", field="arc"
+        )
+        if version is not None:
+            out["setting:story.arc"] = {"version": int(version)}
+    if tool_name == "write_style_fields":
+        from models.project import Novel
+        from models.project_setting import ProjectSetting
+
+        project = await db.get(Novel, novel_id)
+        if project is not None:
+            row = await db.get(ProjectSetting, (project.root_path, "style"))
+            out["style"] = {"version": int(row.version or 0) if row is not None else 0}
+    if tool_name == "write_character_fields":
+        from models.character import Character
+
+        cid = str(args.get("character_id") or "").strip()
+        nm = str(args.get("name") or "").strip()
+        row = None
+        if cid:
+            row = await db.get(Character, cid)
+        elif nm:
+            row = (
+                await db.scalars(
+                    select(Character).where(
+                        Character.novel_id == novel_id, Character.name == nm
+                    )
+                )
+            ).first()
+        if row is not None and row.novel_id == novel_id:
+            out[f"character:{row.id}"] = {
+                "id": row.id,
+                "version": int(row.rev or 0),
+            }
     return out
 
 

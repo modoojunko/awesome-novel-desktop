@@ -576,6 +576,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         "high",
         "never",
     ),
+    ToolSpec("write_style_fields", "write", None, ("set:",), "high", "confirm", requires_execute=True),
+    ToolSpec("write_story_arc", "write", None, ("set:",), "high", "confirm", requires_execute=True),
+    ToolSpec("write_character_fields", "write", None, ("set:",), "high", "confirm", requires_execute=True),
     # 设定域
     ToolSpec("settings_og_fill", "generate", "settings-ai-fields", ("ch:og",), "low", "never"),
     ToolSpec("read_page_fields", "read", None, ("set:",), "high", "never"),

@@ -302,6 +302,219 @@ async def create_character_with_effect(
     }
 
 
+async def write_character_fields_with_effect(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    user_id: str,
+    character_id: str = "",
+    name: str = "",
+    fields: Mapping[str, Any],
+    tool_call_id: str | None = None,
+    receipt_message_id: str | None = None,
+    emit_events: bool = True,
+) -> dict[str, Any]:
+    """更新既有角色字段/格位，逐字段记录版本保护 effect。"""
+    run = await _run_and_project(db, run_id=run_id, user_id=user_id)
+    run_obj, project = run
+    target = str(character_id or "").strip()
+    if target:
+        row = await db.get(Character, target)
+        if row is None or str(row.novel_id) != str(project.id):
+            raise effects.WriteEffectValidationError("角色不存在或不属于当前书。")
+    else:
+        nm = str(name or "").strip()
+        if not nm:
+            raise effects.WriteEffectValidationError("没说要改哪个角色（给 character_id 或 name）。")
+        row = (
+            await db.scalars(
+                select(Character).where(
+                    Character.novel_id == project.id, Character.name == nm
+                )
+            )
+        ).first()
+        if row is None:
+            raise effects.WriteEffectValidationError(f"书里没有叫「{nm}」的角色。")
+    flat: dict[str, Any] = {}
+    if not isinstance(fields, Mapping) or not fields:
+        raise effects.WriteEffectValidationError("没有给出要修改的角色字段。")
+    for key, value in fields.items():
+        if key in ("dossier", "cog") and isinstance(value, Mapping):
+            for sub, sv in value.items():
+                flat[f"{key}.{sub}"] = sv
+        else:
+            flat[str(key)] = value
+    bad = [k for k in flat if not (k in ("name", "role", "persona", "aliases") or k.startswith(("dossier.", "cog.")))]
+    if bad:
+        raise effects.WriteEffectValidationError(
+            "不支持的角色的字段：" + "、".join(sorted(str(k) for k in bad))
+        )
+    before: dict[str, Any] = {}
+    after: dict[str, Any] = {}
+    changed: list[str] = []
+    for key, value in flat.items():
+        old = _field_value(row, key)
+        before[key] = old
+        candidate = str(value or "").strip() if key not in ("aliases",) else value
+        if key == "role" and candidate not in ("主角", "配角", "反派", "路人"):
+            raise effects.WriteEffectValidationError(
+                "角色类型只能是 主角/配角/反派/路人。"
+            )
+        if key == "name":
+            candidate = str(value or "").strip()[:50]
+            if not candidate:
+                raise effects.WriteEffectValidationError("角色名不能写成空。")
+            clash = (
+                await db.scalars(
+                    select(Character).where(
+                        Character.novel_id == project.id,
+                        Character.name == candidate,
+                        Character.id != row.id,
+                    )
+                )
+            ).first()
+            if clash is not None:
+                raise effects.WriteEffectValidationError(f"已有角色叫「{candidate}」。")
+        if key == "persona":
+            candidate = str(value or "").strip()[:300]
+        if key == "aliases":
+            if not isinstance(value, list):
+                raise effects.WriteEffectValidationError("角色别名必须是字符串数组。")
+            candidate = [str(x).strip()[:50] for x in value if str(x).strip()][:20]
+        _set_field_value(row, key, candidate)
+        after_val = _field_value(row, key)
+        after[key] = after_val
+        if not _same_value(old, after_val):
+            changed.append(key)
+    if not changed:
+        return {
+            "ok": True,
+            "changed": False,
+            "entity_type": ENTITY_TYPE_CHARACTER,
+            "entity_id": row.id,
+            "fields": [],
+            "effects": [],
+            "receipt_message_id": receipt_message_id,
+        }
+    version_before = int(row.rev or 0)
+    row.rev = version_before + 1
+    await db.flush()
+    version_after = int(row.rev)
+    recorded: list[Any] = []
+    for key in changed:
+        effect = await effects.record_effect(
+            db,
+            run_id=run_id,
+            entity_type=ENTITY_TYPE_CHARACTER,
+            entity_id=row.id,
+            field_path=key,
+            before=before[key],
+            after=after[key],
+            version_before=version_before,
+            version_after=version_after,
+            undoable=True,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_message_id,
+        )
+        recorded.append(effect)
+    if emit_events:
+        for effect in recorded:
+            await effects.emit_effect_event(db, effect, run=run_obj)
+    await db.flush()
+    return {
+        "ok": True,
+        "changed": True,
+        "entity_type": ENTITY_TYPE_CHARACTER,
+        "entity_id": row.id,
+        "fields": changed,
+        "effects": [effects.effect_to_dict(e) for e in recorded],
+        "message": f"已更新角色「{svc._display_name(row.name)}」。",
+        "receipt_message_id": receipt_message_id,
+    }
+
+
+async def write_character_fields_with_runtime_receipt(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    user_id: str,
+    character_id: str,
+    name: str,
+    fields: Mapping[str, Any],
+    tool_call_id: str,
+    receipt_message_id: str,
+    step_id: str = "",
+    attempt_id: str | None = None,
+) -> dict[str, Any]:
+    from assistant.scopes import domain_of_thread
+
+    if not str(receipt_message_id or "").strip():
+        raise effects.WriteEffectValidationError("runtime 回执 message id 不能为空")
+    run = await repo.get_run(db, run_id, user_id=user_id)
+    if run is None:
+        raise effects.WriteEffectNotFoundError(
+            f"run 不存在或不属于该用户: {run_id}",
+            code="run_not_found",
+            details={"run_id": run_id},
+        )
+    out = await write_character_fields_with_effect(
+        db,
+        run_id=run_id,
+        user_id=user_id,
+        character_id=character_id,
+        name=name,
+        fields=fields,
+        tool_call_id=tool_call_id,
+        receipt_message_id=None,
+        emit_events=False,
+    )
+    summary = str(out.get("message") or "已更新角色。")
+    receipt = await repo.append_message(
+        db,
+        run.session_id,
+        role="tool",
+        kind="tool_result",
+        content=summary,
+        payload_json={
+            "tool": "write_character_fields",
+            "args": {
+                "character_id": character_id,
+                "name": name,
+                "fields": dict(fields),
+            },
+            "ok": True,
+            "stepId": step_id,
+            "domain": domain_of_thread(str(run.thread_key or "")),
+            "run_id": run_id,
+        },
+        run_id=run_id,
+        attempt_id=attempt_id,
+        tool_call_id=tool_call_id,
+        user_id=user_id,
+        message_id=receipt_message_id,
+    )
+    attached: list[Any] = []
+    if out["effects"]:
+        attached = await effects.attach_receipt(
+            db,
+            effect_ids=[str(e["id"]) for e in out["effects"]],
+            receipt_message_id=receipt.id,
+        )
+        for row in attached:
+            await effects.emit_effect_event(db, row, run=run)
+    await db.flush()
+    return {
+        **out,
+        "summary": summary,
+        "receipt_message_id": receipt.id,
+        "effects": (
+            [effects.effect_to_dict(row) for row in attached]
+            if attached
+            else out["effects"]
+        ),
+    }
+
+
 def register_character_effect_adapter() -> None:
     effects.register_adapter(CharacterEffectAdapter())
 
@@ -315,4 +528,6 @@ __all__ = [
     "CharacterEffectAdapter",
     "create_character_with_effect",
     "register_character_effect_adapter",
+    "write_character_fields_with_effect",
+    "write_character_fields_with_runtime_receipt",
 ]

@@ -90,6 +90,9 @@ _DOMAIN_TOOLS: dict[str, dict[str, frozenset[str]]] = {
                 "settings_hooks_check",
                 "settings_intro",
                 "settings_character_bootstrap",
+                "write_style_fields",
+                "write_story_arc",
+                "write_character_fields",
                 "draft_arc",
                 "draft_style",  # 文风起草卡（c-style-quant-retire-draft-style）
                 "check_consistency",

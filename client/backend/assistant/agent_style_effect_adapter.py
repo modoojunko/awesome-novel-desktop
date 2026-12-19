@@ -259,6 +259,82 @@ async def write_style_fields_with_effect(
     }
 
 
+async def write_style_fields_with_runtime_receipt(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    user_id: str,
+    fields: Mapping[str, Any],
+    tool_call_id: str,
+    receipt_message_id: str,
+    step_id: str = "",
+    attempt_id: str | None = None,
+    tool_name: str = "write_style_fields",
+) -> dict[str, Any]:
+    """runtime 文风写：业务写 + effect + 预分配 tool_result 回执 + 事件。"""
+    if not str(receipt_message_id or "").strip():
+        raise effects.WriteEffectValidationError("runtime 回执 message id 不能为空")
+    run = await repo.get_run(db, run_id, user_id=user_id)
+    if run is None:
+        raise effects.WriteEffectNotFoundError(
+            f"run 不存在或不属于该用户: {run_id}",
+            code="run_not_found",
+            details={"run_id": run_id},
+        )
+    out = await write_style_fields_with_effect(
+        db,
+        run_id=run_id,
+        user_id=user_id,
+        fields=fields,
+        tool_call_id=tool_call_id,
+        receipt_message_id=None,
+        emit_events=False,
+    )
+    summary = "已写入文风：" + "、".join(str(k) for k in fields)
+    from assistant.scopes import domain_of_thread
+
+    receipt = await repo.append_message(
+        db,
+        run.session_id,
+        role="tool",
+        kind="tool_result",
+        content=summary,
+        payload_json={
+            "tool": tool_name,
+            "args": {"fields": dict(fields)},
+            "ok": True,
+            "stepId": step_id,
+            "domain": domain_of_thread(str(run.thread_key or "")),
+            "run_id": run_id,
+        },
+        run_id=run_id,
+        attempt_id=attempt_id,
+        tool_call_id=tool_call_id,
+        user_id=user_id,
+        message_id=receipt_message_id,
+    )
+    attached: list[Any] = []
+    if out["effects"]:
+        attached = await effects.attach_receipt(
+            db,
+            effect_ids=[str(e["id"]) for e in out["effects"]],
+            receipt_message_id=receipt.id,
+        )
+        for row in attached:
+            await effects.emit_effect_event(db, row, run=run)
+    await db.flush()
+    return {
+        **out,
+        "summary": summary,
+        "receipt_message_id": receipt.id,
+        "effects": (
+            [effects.effect_to_dict(row) for row in attached]
+            if attached
+            else out["effects"]
+        ),
+    }
+
+
 def register_style_effect_adapter() -> None:
     effects.register_adapter(StyleEffectAdapter())
 
@@ -272,4 +348,5 @@ __all__ = [
     "StyleEffectAdapter",
     "register_style_effect_adapter",
     "write_style_fields_with_effect",
+    "write_style_fields_with_runtime_receipt",
 ]

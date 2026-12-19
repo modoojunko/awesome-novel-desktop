@@ -33,7 +33,13 @@ from assistant.draft_flow import (
     register_draft,
     run_draft,
 )
-from assistant.tools import Tool, ToolContext, ToolResult, report_tool_progress
+from assistant.tools import (
+    PreviewRejected,
+    Tool,
+    ToolContext,
+    ToolResult,
+    report_tool_progress,
+)
 from db import async_session
 from novels.service import get_novel
 
@@ -1127,9 +1133,374 @@ CHARACTER_BOOTSTRAP_TOOL = Tool(
     fn=_settings_character_bootstrap,
 )
 
+
+_STYLE_FIELD_LABELS = {
+    "role": "叙事身份",
+    "rules": "硬约束",
+    "craft": "描写手法",
+    "banned_words": "禁用词",
+    "tic_patterns": "句式规则",
+    "style_samples": "示范段",
+}
+
+
+def _runtime_write_fields(ctx: ToolContext) -> tuple[str, str, str, Any] | None:
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not run_id or not tool_call_id or not receipt_id:
+        return None
+    return receipt_id, tool_call_id, run_id, tx
+
+
+async def _write_style_fields(ctx: ToolContext, fields: dict[str, Any] | None = None) -> ToolResult:
+    clean = dict(fields) if isinstance(fields, dict) else {}
+    rt = _runtime_write_fields(ctx)
+    if rt is None:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，文风这一步没有写入。")
+    receipt_id, tool_call_id, run_id, tx = rt
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_style_effect_adapter import write_style_fields_with_runtime_receipt
+
+    async def _writer(db, _now):
+        return await write_style_fields_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            fields=clean,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or "已写入文风。"),
+        meta={"runtime_receipt_message_id": str(result.get("receipt_message_id") or receipt_id)},
+    )
+
+
+async def _preview_write_style_fields(args: dict, project):
+    fields = args.get("fields") if isinstance(args.get("fields"), dict) else {}
+    if not fields:
+        raise PreviewRejected("没说要改文风页的哪些字段，这一步先不写。")
+    unknown = [k for k in fields if k not in _STYLE_FIELD_LABELS]
+    if unknown:
+        raise PreviewRejected(
+            "文风页没有这些字段："
+            + "、".join(map(str, unknown))
+            + "。能写的是："
+            + "、".join(_STYLE_FIELD_LABELS.values())
+            + "。"
+        )
+    before: dict[str, Any] = {}
+    if project is not None:
+        try:
+            from assistant.tools import async_session
+            from filesystem.db_storage import read_yaml_in_session
+            from filesystem.paths import KEY_TO_PATH
+            from settings.style_model import read_style
+
+            async with async_session() as db:
+                raw = await read_yaml_in_session(db, project.root_path, KEY_TO_PATH["style"]) or {}
+            view = read_style(raw if isinstance(raw, dict) else {})
+            before = {k: view.get(k) for k in fields}
+        except Exception:  # noqa: BLE001
+            before = {}
+    return {
+        "tool": "write_style_fields",
+        "entity": f"settings:style:{','.join(fields)}",
+        "changes": [
+            {"field": k, "label": _STYLE_FIELD_LABELS[k], "before": before.get(k), "after": v}
+            for k, v in fields.items()
+        ],
+    }
+
+
+async def _write_story_arc(ctx: ToolContext, arc: dict[str, Any] | None = None) -> ToolResult:
+    clean = dict(arc) if isinstance(arc, dict) else {}
+    rt = _runtime_write_fields(ctx)
+    if rt is None:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，主线这一步没有写入。")
+    receipt_id, tool_call_id, run_id, tx = rt
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_setting_effect_adapter import (
+        write_settings_field_with_runtime_receipt,
+    )
+
+    async def _writer(db, _now):
+        return await write_settings_field_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            stype="story",
+            field="arc",
+            value=clean,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary="已写入主线。",
+        meta={"runtime_receipt_message_id": str(result.get("receipt_message_id") or receipt_id)},
+    )
+
+
+async def _preview_write_story_arc(args: dict, project):
+    arc = args.get("arc") if isinstance(args.get("arc"), dict) else {}
+    allowed = {"fullstory", "ending", "premise", "volumes"}
+    if not arc or any(k not in allowed for k in arc):
+        raise PreviewRejected("主线卡没有要写的字段；给 arc（全景/结局三问等）后再写。")
+    if isinstance(arc.get("ending"), dict):
+        bad = [k for k in arc["ending"] if k not in ("scene", "hero", "tone")]
+        if bad:
+            raise PreviewRejected("主线结局里没有这些字段：" + "、".join(map(str, bad)))
+    before: dict[str, Any] = {}
+    if project is not None:
+        try:
+            from filesystem.storage import get_storage
+            raw = await get_storage().read_yaml(project.root_path, "story.yaml") or {}
+            before = raw.get("story_arc") if isinstance(raw, dict) else {}
+            if not isinstance(before, dict):
+                before = {}
+        except Exception:  # noqa: BLE001
+            before = {}
+    labels = {"fullstory": "故事全景", "premise": "故事全景", "ending": "结局三问", "volumes": "分卷"}
+    return {
+        "tool": "write_story_arc",
+        "entity": "settings:story:arc",
+        "changes": [
+            {
+                "field": k,
+                "label": labels.get(k, k),
+                "before": before.get(k),
+                "after": v,
+            }
+            for k, v in arc.items()
+        ],
+    }
+
+
+async def _write_character_fields(
+    ctx: ToolContext,
+    character_id: str = "",
+    name: str = "",
+    fields: dict[str, Any] | None = None,
+) -> ToolResult:
+    clean = dict(fields) if isinstance(fields, dict) else {}
+    rt = _runtime_write_fields(ctx)
+    if rt is None:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，角色字段这一步没有写入。")
+    receipt_id, tool_call_id, run_id, tx = rt
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_character_effect_adapter import (
+        write_character_fields_with_runtime_receipt,
+    )
+
+    async def _writer(db, _now):
+        return await write_character_fields_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            character_id=str(character_id or ""),
+            name=str(name or ""),
+            fields=clean,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or "已更新角色。"),
+        meta={"runtime_receipt_message_id": str(result.get("receipt_message_id") or receipt_id)},
+    )
+
+
+async def _preview_write_character_fields(args: dict, project):
+    cid = str(args.get("character_id") or "").strip()
+    name = str(args.get("name") or "").strip()
+    fields = args.get("fields") if isinstance(args.get("fields"), dict) else {}
+    if not (cid or name):
+        raise PreviewRejected("没说要改哪个角色（给 character_id 或 name）。")
+    if not fields:
+        raise PreviewRejected("没说要改这个角色的哪些字段。")
+    before: dict[str, Any] = {}
+    label = "角色"
+    if project is not None:
+        from collections.abc import Mapping as _Mapping
+        from sqlalchemy import select
+        from models.character import Character
+
+        async with async_session() as db:
+            stmt = select(Character).where(Character.novel_id == project.id)
+            row = (
+                await db.scalar(stmt.where(Character.id == cid))
+                if cid
+                else await db.scalar(stmt.where(Character.name == name))
+            )
+            if row is not None:
+                import json as _json
+
+                label = str(row.name or name or cid)
+                for k, v in fields.items():
+                    if k == "name":
+                        before[k] = row.name
+                    elif k == "role":
+                        before[k] = row.role
+                    elif k == "persona":
+                        before[k] = row.persona
+                    elif k == "aliases":
+                        before[k] = _json.loads(row.aliases or "[]")
+                    elif k in ("dossier", "cog") and isinstance(v, _Mapping):
+                        raw = _json.loads(getattr(row, k) or "{}")
+                        before[k] = {sk: raw.get(sk) for sk in v}
+                if row is None:
+                    raise PreviewRejected(f"没找到角色「{name or cid}」。")
+    if not before:
+        before = {k: "" for k in fields}
+    return {
+        "tool": "write_character_fields",
+        "entity": f"character:{label}",
+        "changes": [
+            {"field": k, "label": k, "before": before.get(k), "after": v}
+            for k, v in fields.items()
+        ],
+    }
+
+
+WRITE_STYLE_FIELDS_TOOL = Tool(
+    name="write_style_fields",
+    kind="write",
+    risk_level="high",
+    requires_feature="assistant-execute",
+    effect_domain="settings",
+    parameters={
+        "type": "object",
+        "properties": {
+            "fields": {
+                "type": "object",
+                "description": "要写的文风字段（role/rules/craft/banned_words/tic_patterns/style_samples）",
+                "properties": {
+                    k: {"description": f"写入后页面字段：{label}"}
+                    for k, label in _STYLE_FIELD_LABELS.items()
+                },
+            }
+        },
+        "required": ["fields"],
+    },
+    description=(
+        "写/改文风页字段（三区/禁用词/句式规则/示范段）；只传本次要改的字段，"
+        "写前走作家授权确认，成功后记录可撤销 effect 并返回回执。"
+    ),
+    fn=_write_style_fields,
+    preview_builder=_preview_write_style_fields,
+)
+
+WRITE_STORY_ARC_TOOL = Tool(
+    name="write_story_arc",
+    kind="write",
+    risk_level="high",
+    requires_feature="assistant-execute",
+    effect_domain="settings",
+    parameters={
+        "type": "object",
+        "properties": {
+            "arc": {
+                "type": "object",
+                "description": "主线整卡新值（fullstory/ending{scene,hero,tone}/premise/volumes）",
+                "properties": {
+                    "fullstory": {"type": "string", "description": "故事全景"},
+                    "premise": {"type": "string", "description": "全景旧别名"},
+                    "ending": {
+                        "type": "object",
+                        "description": "结局三问",
+                        "properties": {
+                            "scene": {"type": "string", "description": "最后一幕"},
+                            "hero": {"type": "string", "description": "主角终态"},
+                            "tone": {"type": "string", "description": "读后感觉"},
+                        },
+                    },
+                    "volumes": {
+                        "type": "array",
+                        "description": "分卷列表（保留现值则原样带上）",
+                        "items": {"type": "object", "description": "分卷条目"},
+                    },
+                },
+            }
+        },
+        "required": ["arc"],
+    },
+    description=(
+        "改写主线页字段：传主线整卡 arc（全景与结局三问；未提及值先 read_settings 读现值）。"
+        "写前授权确认，写后记录可撤销 effect 并返回回执。"
+    ),
+    fn=_write_story_arc,
+    preview_builder=_preview_write_story_arc,
+)
+
+WRITE_CHARACTER_FIELDS_TOOL = Tool(
+    name="write_character_fields",
+    kind="write",
+    risk_level="high",
+    requires_feature="assistant-execute",
+    effect_domain="settings",
+    parameters={
+        "type": "object",
+        "properties": {
+            "character_id": {"type": "string", "description": "角色 id（与 name 二选一）"},
+            "name": {"type": "string", "description": "角色名（与 character_id 二选一）"},
+            "fields": {
+                "type": "object",
+                "description": "要改的角色字段（name/role/persona/aliases/dossier/cog）",
+                "properties": {
+                    "name": {"type": "string", "description": "角色名"},
+                    "role": {"type": "string", "description": "主角/配角/反派/路人"},
+                    "persona": {"type": "string", "description": "一句话人设"},
+                    "aliases": {
+                        "type": "array",
+                        "description": "别名数组",
+                        "items": {"type": "string", "description": "别名"},
+                    },
+                    "dossier": {"type": "object", "description": "档案格键值"},
+                    "cog": {"type": "object", "description": "认知格键值"},
+                },
+            },
+        },
+        "required": ["fields"],
+    },
+    description=(
+        "写/改既有角色字段（名字/角色类型/人设/别名/档案格/认知格）；按角色 id 或名定位，"
+        "写前授权确认，写后逐格记录可撤销 effect 并返回回执。新建角色用 draft_character 草案采纳。"
+    ),
+    fn=_write_character_fields,
+    preview_builder=_preview_write_character_fields,
+)
+
 SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
     DRAFT_CHARACTER_TOOL,
     CHARACTER_BOOTSTRAP_TOOL,
+    WRITE_STYLE_FIELDS_TOOL,
+    WRITE_STORY_ARC_TOOL,
+    WRITE_CHARACTER_FIELDS_TOOL,
     OG_FILL_TOOL,
     Tool(
         name="read_page_fields",
