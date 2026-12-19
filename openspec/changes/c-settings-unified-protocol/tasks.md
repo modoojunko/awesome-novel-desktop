@@ -43,15 +43,15 @@
 - [ ] 4.0 **双通道能力矩阵与防误删基线**：按题材、简介、世界、角色、主线、文风列出「人工 UI 控件/保存链 ↔ Agent 工具/确认动作」矩阵；标出 Agent 侧缺失的等价操作（至少核对主线/文风/角色的字段级写、角色建卡/补格、题材/世界人工选择）；先补人工通道回归测试证明现有直接编辑/选择/保存/手动建卡可用，后续改动不得移除人工控件或正常表单 REST 保存链。
 - [ ] 4.0a **补齐 Agent 等价操作**：为矩阵缺口补薄工具/写 effect（主线/文风/角色字段写入、角色建卡/补格等）并接 scope/tool contract；Agent 操作与人工 UI 使用同一能力核、校验、权限与持久化事实源，人工保存后 Agent 读最新值。
 - [ ] 4.0b **双通道并发与 dirty 保护**：人工未保存手改遇 Agent 采纳先快照并给载入草稿/撤销出口；Agent 草案遇人工改值/版本变化后 stale/冲突拒绝覆盖；助手运行、Dock 展示与采纳后人工表单/选择器/列表编辑/手动建卡均保持可用；补组件/状态测试。
-- [ ] 4.1 **从简介立主角迁入统一工具**：将 `settings/characters_ai.py` bootstrap 逻辑抽到共享能力核（端点/工具同核）；新增薄 Agent 工具包装 bootstrap 并返回标准可采纳草案 artifact；`CharacterManager` 按钮改为经 `onAskAssistant` 发指令，共享 `ArtifactAdoptDock` 确认建卡，采纳走 `adopt_artifact` + 角色 effect 写链；删除设置页直调 `charactersApi.bootstrapPreview/bootstrapDraft`。
-- [ ] 4.2 **移除六页旧 fallback/modal**：
+- [x] 4.1 **从简介立主角迁入统一工具**：将 `settings/characters_ai.py` bootstrap 逻辑抽到共享能力核（端点/工具同核）；新增薄 Agent 工具包装 bootstrap 并返回标准可采纳草案 artifact；`CharacterManager` 按钮改为经 `onAskAssistant` 发指令，共享 `ArtifactAdoptDock` 确认建卡，采纳走 `adopt_artifact` + 角色 effect 写链；删除设置页直调 `charactersApi.bootstrapPreview/bootstrapDraft`。
+- [x] 4.2 **移除六页旧 fallback/modal**：
   - `SettingsView.tsx`：删除 `introAi`/`adoptIntroSynopsis` 旧 `runAi` 路径、旧 `AiCardModal`/`runRequest`；
   - `StoryArcForm.tsx`：删除 `/settings/ai/arc/*` fallback 与旧 `AiCardModal`；
   - `WorldSettingPanel.tsx`：删除 `worldDraftTopic`/`checkFixAi` 等直调与旧报告弹窗 fallback；
   - `GenreSettingForm.tsx`：删除旧 `genreAi` fallback/旧弹窗状态；
   - `CharacterManager.tsx`：删除 bootstrap/draftAll/check 的旧直调与旧 `AiCardModal` 分支；
   - 六页 AI 触发统一经 `onAskAssistant`/chips；表单手动保存仍走既有正常 REST 端点。
-- [ ] 4.3 清理 `lib/ai.ts` 旧 AI helper（`introAi`、`adoptIntroSynopsis`、`genreAi`、`worldDraftTopic`、`worldConsistencyCheck`、`runArcAi` 等）与页面旧导入；`charactersApi` 中旧 bootstrap/draft-all AI helper 从设定页消费者移除。
+- [x] 4.3 清理 `lib/ai.ts` 旧 AI helper（`introAi`、`adoptIntroSynopsis`、`genreAi`、`worldDraftTopic`、`worldConsistencyCheck`、`runArcAi` 等）与页面旧导入；`charactersApi` 中旧 bootstrap/draft-all AI helper 从设定页消费者移除。
 - [ ] 4.4 退役旧后端设定 AI 路由：`/settings/ai/intro/*`、`/ai/world/*`、`/ai/arc/*`、`/ai/{stype}/{field}`、`/ai/characters/*`（含 bootstrap/draft-all/check）等；优先删除，若兼容保留则明确版本、复用同核同 effect，并加测试断言六页无请求。保留正常人工表单读写端点。
 - [ ] 4.5 清理旧测试/更新新契约测试：替换依赖旧直连 helper 的测试；新增「点击六页 AI 触发不调用 `/settings/ai/*`」组件/网络层测试与角色按钮走 assistant 的回归。
 

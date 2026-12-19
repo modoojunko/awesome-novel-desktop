@@ -232,7 +232,7 @@ async def _record_query_scenario(factory):
             await effects.record_effect(
                 db,
                 run_id=env["run_id"],
-                entity_type="character",
+                entity_type="unknown_entity",
                 entity_id="ch-1",
                 field_path="summary",
                 before="a",
