@@ -1985,6 +1985,54 @@ describe("工具卡单一代表与 live 工具 signature", () => {
     ).toBe("现在去读。");
   });
 
+  it("native 协议的 call_ id 与 process stepId 不同，仍按同一工具组只显示一张卡", () => {
+    const processMessage: AgentMessage = {
+      ...assistantMessage("m-native-process", 915, "读完。", "done"),
+      payload: {
+        process: [
+          {
+            kind: "tool",
+            nodeId: "run-1:process:1",
+            orderKey: "000001",
+            tool: "read_outline",
+            stepId: "step-native-1",
+            note: "卷纲已读",
+            ok: true,
+          },
+        ],
+      },
+    };
+    const toolCall: AgentMessage = {
+      ...assistantMessage("m-native-call", 916, "先读卷纲。", "done"),
+      kind: "tool_call",
+      payload: {
+        tool_calls: [
+          {
+            id: "call_00_native",
+            function: { name: "read_outline", arguments: "{}" },
+          },
+        ],
+      },
+    };
+    const toolResult: AgentMessage = {
+      ...assistantMessage("m-native-result", 917, "卷纲已读", "done"),
+      role: "tool",
+      kind: "tool_result",
+      tool_call_id: "call_00_native",
+      payload: { tool: "read_outline", stepId: "step-native-1", ok: true },
+    };
+    const view = buildChatSessionView(
+      stateWithMessages([processMessage, toolCall, toolResult]),
+      "s-current",
+      { projectId: "p1" },
+    );
+    const toolCards = view.messages.flatMap((message) =>
+      (message.cards ?? []).filter((card) => card.code === "trace_tool"),
+    );
+    expect(toolCards).toHaveLength(1);
+    expect(toolCards[0]!.id).toBe("process:run-1:process:1");
+  });
+
   it("live process 已覆盖工具时，消息派生卡隐藏但 live process 卡仍在", () => {
     const call = assistantMessage("m-live-call", 913, "现在去读。", "done");
     call.kind = "tool_call";

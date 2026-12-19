@@ -95,10 +95,15 @@ export function SettingsChangelogPane({
     let cancelled = false;
     (async () => {
       try {
-        const chars = (await api.get(`/novels/${projectId}/characters`)) as Array<{
-          id: string;
-          name: string;
-        }>;
+        type CharacterLite = { id: string; name: string };
+        const charsPayload = (await api.get(
+          `/novels/${projectId}/characters`,
+        )) as
+          | CharacterLite[]
+          | { data?: { items?: CharacterLite[] }; items?: CharacterLite[] };
+        const chars = Array.isArray(charsPayload)
+          ? charsPayload
+          : charsPayload.data?.items ?? charsPayload.items ?? [];
         const map: Record<string, string> = {};
         for (const c of chars) map[c.id] = c.name;
         if (!cancelled) setNameById(map);
@@ -106,11 +111,23 @@ export function SettingsChangelogPane({
         /* 名字解析失败不阻断 */
       }
       try {
-        const rels = (await api.get(`/novels/${projectId}/characters/relations`)) as
-          | RelationRow[]
-          | { relations?: RelationRow[] };
-        const list = Array.isArray(rels) ? rels : (rels.relations ?? []);
-        if (!cancelled) setRelations(list);
+        // 当前 API 是角色关系图；边带 origin_chapter_id/note，供「截至本章」投影。
+        // 旧 /characters/relations 没有后端路由，会落到 /{character_id} → 400。
+        type GraphEdge = RelationRow & { origin_chapter?: string };
+        const relsPayload = (await api.get(
+          `/novels/${projectId}/characters/graph`,
+        )) as
+          | GraphEdge[]
+          | { data?: { edges?: GraphEdge[] }; edges?: GraphEdge[] };
+        const list = Array.isArray(relsPayload)
+          ? relsPayload
+          : relsPayload.data?.edges ?? relsPayload.edges ?? [];
+        const normalized = list.map((relation) => ({
+          ...relation,
+          note: relation.note ?? "",
+          origin_chapter_id: relation.origin_chapter_id ?? null,
+        }));
+        if (!cancelled) setRelations(normalized);
       } catch {
         if (!cancelled) setRelations([]);
       }

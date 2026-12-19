@@ -814,6 +814,9 @@ function messageToolCallIds(message: AgentMessage): string[] {
   if (typeof payload.tool_call_id === "string" && payload.tool_call_id) {
     ids.add(payload.tool_call_id);
   }
+  if (typeof payload.stepId === "string" && payload.stepId) {
+    ids.add(payload.stepId);
+  }
   if (Array.isArray(payload.tool_calls)) {
     for (const entry of payload.tool_calls) {
       const call = asRecord(entry);
@@ -1390,6 +1393,16 @@ function buildViewWithCache(
   const liveProcesses = sessionId ? state.liveProcesses?.[sessionId] : undefined;
   for (const live of Object.values(liveProcesses ?? {})) {
     addProcessToolCallIds(processCoveredToolCallIds, live.items);
+  }
+  // native harness 的 tool_call_id（call_…）与 process.stepId（内部 id）不同；
+  // durable process 节点只带 stepId，而 tool_result 行同时带两者。用消息把
+  // 两颗 id 合并成同一覆盖组，否则 native 页面的工具卡仍会 3 倍显示。
+  for (const message of durableMessages) {
+    if (!isToolLikeMessage(message)) continue;
+    const ids = messageToolCallIds(message);
+    if (ids.some((id) => processCoveredToolCallIds.has(id))) {
+      for (const id of ids) processCoveredToolCallIds.add(id);
+    }
   }
 
   const built: ChatMessage[] = [];

@@ -1006,6 +1006,7 @@ async def relations_graph(
             select(Chapter).where(Chapter.project_id == novel_id)
         )
     }
+    chapter_ids_by_ref = {ref: cid for cid, ref in chapter_refs.items()}
 
     def _origin_ref(rel: CharacterRelation) -> str:
         if rel.origin_chapter_id and rel.origin_chapter_id in chapter_refs:
@@ -1091,7 +1092,10 @@ async def relations_graph(
                 "other_name": other_name,
                 "rel_type": r.rel_type,
                 "stance": r.stance,
+                "note": r.note,
                 "origin_chapter": origin,
+                "origin_chapter_id": r.origin_chapter_id
+                or chapter_ids_by_ref.get(r.ch_ref),
             }
         )
     nodes = [
