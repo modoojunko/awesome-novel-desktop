@@ -2226,6 +2226,9 @@ function terminalFailureNote(statusReason: string | null | undefined): string | 
   if (statusReason === "missing_user_message") {
     return "找不到这条提交对应的用户消息，请重新发送。";
   }
+  if (statusReason === "upstream_error") {
+    return "模型接口没有返回结果（网络超时或上游异常）。这一轮没有完成，已生成的内容会保留，可直接重试。";
+  }
   return null;
 }
 

@@ -2890,7 +2890,11 @@ class _RunLoopExecution:
             payload["inbox_id"] = self.ctx.inbox_id
         message_ref = None
         try:
-            if content or outcome == "completed":
+            # 模型调用一开始就超时/断网时没有任何正文 content；仍落一条 durable
+            # 未完成 assistant 消息，否则前端只能靠 live lastTerminal 显示失败卡，
+            # 随后的 merge snapshot 清空 lastTerminal → 错误提示闪一下就消失。
+            persist_failed_notice = outcome == "failed" and reason == "upstream_error"
+            if content or outcome == "completed" or persist_failed_notice:
                 message_ref = await self.ctx.append_message(
                     role="assistant",
                     kind="text",

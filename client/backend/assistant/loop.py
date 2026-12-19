@@ -127,6 +127,16 @@ _RETRY_NUDGE = (
     "工具名按你原本要做的事选，别改成读设定；别用 DSML 或其它原生调用标记。"
 )
 
+
+def _stream_failure_text(exc: Exception) -> str:
+    """模型流失败给模型/持久错误卡的统一可读文案（不吐空冒号）。"""
+    if isinstance(exc, AIThinkingTimeoutError):
+        return f"模型思考超时，还没有开始输出正文（{exc}）"
+    if isinstance(exc, AITimeoutError):
+        return f"模型接口没有及时响应（{exc}）"
+    detail = str(exc).strip() or type(exc).__name__
+    return f"模型调用失败：{detail}"
+
 _PROTOCOL_FAIL_REPLY = "（刚才那一步没走通，我先停住。你再说一句，我重来。）"
 
 
@@ -952,11 +962,11 @@ class AgentLoop:
                     if cancelled_hit:
                         break
                 except (AITimeoutError, AIThinkingTimeoutError) as e:
-                    stream_error = f"这一步想得太久（{e}）"
+                    stream_error = _stream_failure_text(e)
                     break
                 except Exception as e:  # noqa: BLE001——模型连接失败等也以 error 事件收尾，
                     # SHALL NOT 静默断流（c-prose-stream-silent-hang 同口径）
-                    stream_error = f"模型调用失败：{e}"
+                    stream_error = _stream_failure_text(e)
                     break
 
                 action = parse_action(
@@ -1381,12 +1391,12 @@ class AgentLoop:
                         if self.on_usage is not None:
                             await self.on_usage(ev.tokens_in, ev.tokens)
             except (AITimeoutError, AIThinkingTimeoutError) as e:
-                stream_error = f"这一步想得太久（{e}）"
+                stream_error = _stream_failure_text(e)
             except ToolsUnsupportedError:
                 # 交给 run() 切文本兜底重试本轮（不在这里当普通模型失败收口）
                 raise
             except Exception as e:  # noqa: BLE001——同 text 分支口径
-                stream_error = f"模型调用失败：{e}"
+                stream_error = _stream_failure_text(e)
             if self._cancelled() and not stream_done:
                 # _interruptible 在等 chunk 时收到取消会直接返回，不会进事件循环；
                 # 这里补一次检查，否则 partial 会被当自然收口。

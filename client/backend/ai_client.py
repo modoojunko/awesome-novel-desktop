@@ -145,6 +145,9 @@ _NETWORK_ERRORS: tuple[type[Exception], ...] = (
     AnthropicTimeoutError,
     AnthropicConnectionError,
     httpx.TimeoutException,
+    # 自定义竞速拨号器历史/底层可能冒出未包装的内建 TimeoutError；
+    # 同样按网络超时归一，避免裸异常绕过 SDK 重试并落成空文案。
+    TimeoutError,
 )
 
 
@@ -366,7 +369,10 @@ class AIClient:
         属性只在 404/405 分支读取——业务异常（含裸实例测试路径）不触碰 provider/base_url。
         """
         if isinstance(e, _NETWORK_ERRORS):
-            raise AITimeoutError(f"AI 服务连接超时或失败：{e}") from e
+            detail = str(e).strip() or (
+                "上游连接超时" if isinstance(e, TimeoutError) else "上游连接失败"
+            )
+            raise AITimeoutError(f"AI 服务连接超时或失败：{detail}") from e
         if isinstance(e, _UPSTREAM_STATUS_ERRORS) and getattr(e, "status_code", None) in (
             404,
             405,

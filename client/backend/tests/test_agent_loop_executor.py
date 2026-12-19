@@ -983,6 +983,64 @@ def test_upstream_failure_flushes_prefix_and_fails(tmp_path, monkeypatch):
     )
 
 
+class _TimeoutBeforeContentClient:
+    """模型首字前连接超时：没有正文/工具结果，仍须落 durable 失败消息。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def chat_stream(self, **kwargs):
+        from ai_client import AITimeoutError
+
+        self.calls += 1
+        raise AITimeoutError("AI 服务连接超时或失败：上游连接超时")
+        yield  # pragma: no cover - 使方法保持 async generator
+
+    async def chat(self, **kwargs):
+        return "压缩摘要"
+
+
+async def _upstream_timeout_empty_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    await _submit(factory, "先起草主要看什么", command_id="upstream-empty-1", thread="set:genre")
+    client = _TimeoutBeforeContentClient()
+    _patch_client(monkeypatch, client)
+    records = await _worker(factory, AgentLoopExecutor()).run_until_idle()
+    assert [r.status for r in records] == ["failed"]
+    assert records[0].status_reason == "upstream_error"
+    # 错误文案不吐空冒号，告诉作家是超时且可重试
+    assert "模型接口没有及时响应" in str(records[0].error)
+    assert "上游连接超时" in str(records[0].error)
+    messages = await _all_messages(factory)
+    assert [(m.role, m.kind) for m in messages] == [
+        ("user", "text"),
+        ("assistant", "text"),
+    ]
+    failed_message = messages[1]
+    assert failed_message.status == "failed"
+    assert failed_message.run_id == records[0].run_id
+    payload = json.loads(failed_message.payload_json)
+    assert payload["incomplete"] is True
+    assert payload["status_reason"] == "upstream_error"
+    assert "模型接口没有及时响应" in payload["error"]
+    events = await _all_events(factory)
+    assert any(
+        e.type == "assistant.message" and "模型接口没有及时响应" in e.payload_json
+        for e in events
+    )
+
+
+def test_upstream_timeout_before_content_persists_durable_failure_card(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _upstream_timeout_empty_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
 # ── 7) lease / fence 失效拒绝写入 ───────────────────────────────────────
 
 

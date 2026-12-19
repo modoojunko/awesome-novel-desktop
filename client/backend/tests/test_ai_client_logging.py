@@ -128,6 +128,15 @@ def test_normalize_upstream_reject_classified(cap_ai):
     assert ai_client._classify_error(ValueError("模型未返回文本内容")) == "empty_response"
 
 
+def test_raw_builtin_timeout_is_normalized_and_classified_as_timeout():
+    """拨号层漏包装的裸 TimeoutError 不能带空错误文案穿透到助手。"""
+    c = _make_openai_client()
+    with pytest.raises(AITimeoutError) as ei:
+        c._raise_normalized(TimeoutError(""))
+    assert "上游连接超时" in str(ei.value)
+    assert ai_client._classify_error(TimeoutError("")) == "timeout"
+
+
 def test_stream_success_logs_final_line(cap_ai):
     """流式：done 事件前落一行 ok（tokens 来自流末 usage）。"""
     import asyncio
