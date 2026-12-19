@@ -1981,6 +1981,44 @@ describe("liveProcess：运行中累积 thinking/tool 暂态过程卡", () => {
     expect(state.liveProcesses?.["s-current"]?.["run-1"]).toBeUndefined();
   });
 
+  it("merge snapshot 清空 transient 后，同一节点的 thinking 仍合并不再新建卡", () => {
+    const thinkingFrame = (seq: number, text: string): TransientFrame => ({
+      ...transientFrame("assistant.thinking", seq, 0, text),
+      payload: {
+        text,
+        nodeId: "run-1:process:0",
+        orderKey: "000000",
+      },
+    });
+    let state = freshSnapshotState();
+    state = syncReducer(state, {
+      type: "transient",
+      frame: thinkingFrame(1, "先"),
+    }).state;
+    expect(
+      state.liveProcesses?.["s-current"]?.["run-1"]?.items,
+    ).toHaveLength(1);
+
+    // 合并 snapshot 是合法事件（工具 durable resync 等），会清 transient overlay。
+    state = syncReducer(state, {
+      type: "thread_snapshot",
+      response: clone(fixture.thread_snapshot),
+    }).state;
+    expect(state.transient["s-current"]).toBeUndefined();
+
+    state = syncReducer(state, {
+      type: "transient",
+      frame: thinkingFrame(2, "想"),
+    }).state;
+    const live = state.liveProcesses?.["s-current"]?.["run-1"];
+    expect(live?.items).toHaveLength(1);
+    expect(live?.items[0]).toMatchObject({
+      kind: "thinking",
+      nodeId: "run-1:process:0",
+      text: "先想",
+    });
+  });
+
   it("tool.progress 只更新匹配的运行中工具节点标签，不新建节点", () => {
     let state = freshSnapshotState();
     for (const frame of [

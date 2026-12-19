@@ -2421,7 +2421,6 @@ function clearLiveProcessForRun(
 function applyLiveProcessFrame(
   state: AssistantSyncState,
   frame: TransientFrame,
-  previousOverlay: TransientAttemptOverlay | undefined,
 ): AssistantSyncState {
   const type = frame.type;
   if (
@@ -2472,7 +2471,6 @@ function applyLiveProcessFrame(
         : undefined;
     const continues =
       last?.kind === "thinking" &&
-      previousOverlay?.lastType === "assistant.thinking" &&
       (!payloadNodeId || payloadNodeId === last.nodeId);
     items = items.map((it) =>
       it.kind === "thinking" && it.running && it !== last
@@ -2661,7 +2659,7 @@ function applyTransientFrame(
     ...prev,
     transient: { ...prev.transient, [frame.session_id]: nextSlot },
   };
-  const withLive = applyLiveProcessFrame(nextState, frame, existing);
+  const withLive = applyLiveProcessFrame(nextState, frame);
   if (frame.type !== "assistant.effect" || !uiEffectId) return withLive;
 
   const action = typeof payload.action === "string" ? payload.action : "";

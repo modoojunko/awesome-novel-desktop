@@ -291,6 +291,17 @@ export function sortProcessItems(items: readonly ProcessItem[]): ProcessItem[] {
   );
 }
 
+/** 只有真正进入 live 过程的 tool 节点才应触发“工具步后补问题面板”的同步。 */
+export function liveToolSignature(items: readonly ProcessItem[] | null | undefined): string {
+  return (items ?? [])
+    .filter((item) => item.kind === "tool")
+    .map(
+      (item) =>
+        `${item.nodeId}:${item.kind}:${item.tool ?? ""}:${item.running ? 1 : 0}`,
+    )
+    .join("|");
+}
+
 
 // ── 卡片锚点单一解析：新数据只认服务端字段；旧数据仅在下方 legacy helpers ──
 

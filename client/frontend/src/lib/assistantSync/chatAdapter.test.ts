@@ -37,6 +37,7 @@ import {
   type ChatSessionView,
   type ChatMessageSink,
 } from "./chatAdapter";
+import { liveToolSignature } from "./conversationTimeline";
 import fixtureJson from "./__fixtures__/assistant_sync_contract.json";
 
 interface ContractFixture {
@@ -1928,6 +1929,132 @@ describe("transient thinking 与 durable 过程卡不重复", () => {
     expect(
       (resultMessage.cards ?? []).some((card) => card.code === "trace_thinking"),
     ).toBe(false);
+  });
+});
+
+describe("工具卡单一代表与 live 工具 signature", () => {
+  it("durable process 已覆盖同一 tool_call_id 时，只保留 process 工具卡", () => {
+    const processMessage: AgentMessage = {
+      ...assistantMessage("m-process", 910, "先读一下。", "done"),
+      payload: {
+        process: [
+          {
+            kind: "tool",
+            nodeId: "run-1:process:1",
+            orderKey: "000001",
+            tool: "read_page_fields",
+            stepId: "call-1",
+            label: "读取页面字段",
+            note: "字段已读",
+            ok: true,
+          },
+        ],
+      },
+    };
+    const toolCall: AgentMessage = {
+      ...assistantMessage("m-call", 911, "现在去读。", "done"),
+      kind: "tool_call",
+      payload: {
+        tool_calls: [
+          {
+            id: "call-1",
+            function: { name: "read_page_fields", arguments: "{}" },
+          },
+        ],
+      },
+    };
+    const toolResult: AgentMessage = {
+      ...assistantMessage("m-result", 912, "字段已读", "done"),
+      role: "tool",
+      kind: "tool_result",
+      tool_call_id: "call-1",
+      payload: { tool: "read_page_fields", ok: true },
+    };
+    const view = buildChatSessionView(
+      stateWithMessages([processMessage, toolCall, toolResult]),
+      "s-current",
+      { projectId: "p1" },
+    );
+    const toolCards = view.messages.flatMap((message) =>
+      (message.cards ?? []).filter((card) => card.code === "trace_tool"),
+    );
+    expect(toolCards).toHaveLength(1);
+    expect(toolCards[0]!.id).toBe("process:run-1:process:1");
+    expect(
+      view.messages.find((message) => message.id === "m-call")!.content,
+    ).toBe("现在去读。");
+  });
+
+  it("live process 已覆盖工具时，消息派生卡隐藏但 live process 卡仍在", () => {
+    const call = assistantMessage("m-live-call", 913, "现在去读。", "done");
+    call.kind = "tool_call";
+    call.run_id = "run-1";
+    call.attempt_id = "att-1";
+    call.payload = {
+      tool_calls: [
+        { id: "call-live", function: { name: "read_page_fields", arguments: "{}" } },
+      ],
+    };
+    const result: AgentMessage = {
+      ...assistantMessage("m-live-result", 914, "字段已读", "done"),
+      role: "tool",
+      kind: "tool_result",
+      run_id: "run-1",
+      attempt_id: "att-1",
+      tool_call_id: "call-live",
+      payload: { tool: "read_page_fields", ok: true },
+    };
+    let state = snapshotState();
+    state = {
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "s-current": {
+          ...state.sessions["s-current"]!,
+          messages: [...state.sessions["s-current"]!.messages, call, result],
+        },
+      },
+    };
+    const frame = {
+      ...transientFrame("tool.step_started", 51, 0, ""),
+      phase: "tool",
+      payload: {
+        stepId: "call-live",
+        tool_call_id: "call-live",
+        tool: "read_page_fields",
+        nodeId: "run-1:process:1",
+        orderKey: "000001",
+        label: "读取页面字段",
+      },
+    } as TransientFrame;
+    state = syncReducer(state, { type: "transient", frame }).state;
+    const view = buildChatSessionView(state, "s-current", { projectId: "p1" });
+    const toolCards = view.messages.flatMap((message) =>
+      (message.cards ?? []).filter((card) => card.code === "trace_tool"),
+    );
+    expect(toolCards).toHaveLength(1);
+    expect(toolCards[0]!.id).toBe("process:run-1:process:1");
+  });
+
+  it("live tool signature 只由 tool 节点组成，纯 thinking 不触发问题同步", () => {
+    const thinking = {
+      nodeId: "run-1:process:0",
+      orderKey: "000000",
+      kind: "thinking" as const,
+      text: "这只是思考",
+      running: true,
+    };
+    expect(liveToolSignature([thinking])).toBe("");
+    const tool = {
+      nodeId: "run-1:process:1",
+      orderKey: "000001",
+      kind: "tool" as const,
+      tool: "read_page_fields",
+      running: true,
+    };
+    expect(liveToolSignature([thinking, tool])).toBe(
+      "run-1:process:1:tool:read_page_fields:1",
+    );
   });
 });
 

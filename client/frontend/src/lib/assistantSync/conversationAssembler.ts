@@ -807,6 +807,30 @@ function toolMessageCards(message: AgentMessage): ChatCard[] {
   return [];
 }
 
+function messageToolCallIds(message: AgentMessage): string[] {
+  const ids = new Set<string>();
+  if (message.tool_call_id) ids.add(message.tool_call_id);
+  const payload = asRecord(message.payload);
+  if (typeof payload.tool_call_id === "string" && payload.tool_call_id) {
+    ids.add(payload.tool_call_id);
+  }
+  if (Array.isArray(payload.tool_calls)) {
+    for (const entry of payload.tool_calls) {
+      const call = asRecord(entry);
+      if (typeof call.id === "string" && call.id) ids.add(call.id);
+    }
+  }
+  return [...ids];
+}
+
+function addProcessToolCallIds(ids: Set<string>, items: readonly ProcessItem[]): void {
+  for (const item of items) {
+    if (item.kind !== "tool") continue;
+    if (item.toolCallId) ids.add(item.toolCallId);
+    if (item.stepId) ids.add(item.stepId);
+  }
+}
+
 function isToolLikeMessage(message: AgentMessage): boolean {
   return (
     message.kind === "tool_call" ||
@@ -1354,6 +1378,19 @@ function buildViewWithCache(
   const durableMessages = [...(session?.messages ?? [])].sort(
     (a, b) => a.seq - b.seq || a.id.localeCompare(b.id),
   );
+  // 同一工具调用有 3 份 durable 事实源：process 节点、tool_call 行、
+  // tool_result 行。process（正在运行或已落盘）是唯一展示代表；其覆盖到的
+  // tool_call_id 不再让消息派生卡重复出现。旧数据没有 process 时仍保留
+  // 原来的工具卡作为兜底。
+  const processCoveredToolCallIds = new Set<string>();
+  for (const message of durableMessages) {
+    const items = processTimelineNodesFromMessage(message).map((node) => node.data);
+    addProcessToolCallIds(processCoveredToolCallIds, items);
+  }
+  const liveProcesses = sessionId ? state.liveProcesses?.[sessionId] : undefined;
+  for (const live of Object.values(liveProcesses ?? {})) {
+    addProcessToolCallIds(processCoveredToolCallIds, live.items);
+  }
 
   const built: ChatMessage[] = [];
 
@@ -1400,8 +1437,14 @@ function buildViewWithCache(
       .map((c) => c.thinking)
       .filter(Boolean)
       .join("\n");
+    const hideToolMessageCards =
+      isToolLikeMessage(message) &&
+      messageToolCallIds(message).some((id) =>
+        processCoveredToolCallIds.has(id),
+      );
     const inputs: unknown[] = [
       message,
+      hideToolMessageCards,
       ...approvals,
       ...interactions,
       ...artifacts,
@@ -1433,8 +1476,33 @@ function buildViewWithCache(
     ];
     const chatMessage = take(message.id, inputs, () => {
       const durableProcessCards = processCardsForMessage(message);
-      const cards: ChatCard[] = [...durableProcessCards];
-      if (isToolLikeMessage(message)) cards.push(...toolMessageCards(message));
+      // live 期间 process 卡可能只在 transient candidate 里；命中同 attempt 的
+      // durable 消息时仍要把它们作为工具调用的唯一展示代表，否则覆盖掉消息
+      // 派生卡后工具会短暂消失。
+      const transientProcessCards =
+        durableProcessCards.length > 0
+          ? []
+          : transient.flatMap((candidate) => {
+              if (candidate.processItems.length === 0) return [];
+              const nodes = candidate.processItems.map((item) =>
+                processNodeForItem(item, {
+                  runId: candidate.runId,
+                  messageId: message.id,
+                  sessionSeq: message.seq,
+                }),
+              );
+              return buildProcessCards(nodes, {
+                streaming: runActive,
+              }) as ChatCard[];
+            });
+      const processCards =
+        durableProcessCards.length > 0
+          ? durableProcessCards
+          : transientProcessCards;
+      const cards: ChatCard[] = [...processCards];
+      if (isToolLikeMessage(message) && !hideToolMessageCards) {
+        cards.push(...toolMessageCards(message));
+      }
       for (const effect of writeEffects) {
         cards.push({
           code: "write_effect",
@@ -1444,7 +1512,7 @@ function buildViewWithCache(
       }
       // durable 过程卡已包含 thinking 时不再叠加 live-thinking：同一条消息
       // 同时命中 durable 与 transient 候选会把同一段思考显示两次。
-      const hasDurableThinking = durableProcessCards.some(
+      const hasDurableThinking = processCards.some(
         (card) => card.code === "trace_thinking",
       );
       if (liveThinking && !hasDurableThinking) {

@@ -77,6 +77,7 @@ import type {
   ChatTerminalNoticeData,
   ChatWriteEffectCardData,
 } from "@/lib/assistantSync/conversationAssembler";
+import { liveToolSignature } from "@/lib/assistantSync/conversationTimeline";
 import {
   APPROVAL_RESOLVED_ALREADY_COPY,
   APPROVAL_SUPERSEDED_BODY,
@@ -2768,14 +2769,7 @@ export function Aui2Dock({
         syncSessionId && session?.run
           ? current.liveProcesses?.[syncSessionId]?.[session.run.id]
           : null;
-      return (
-        live?.items
-          .map(
-            (item) =>
-              `${item.nodeId}:${item.kind}:${item.tool ?? ""}:${item.running ? 1 : 0}`,
-          )
-          .join("|") ?? ""
-      );
+      return liveToolSignature(live?.items);
     },
   );
   const syncQueue = syncRuntime.thread?.queue ?? null;
@@ -2827,20 +2821,26 @@ export function Aui2Dock({
   // 工具步刚启动时，模型通常紧接着就会出 ask_user_question。若 follow 帧
   // 漏了/晚了 question.changed，趁工具步事件到达 600ms 后主动 merge 一次
   // snapshot 把 pending 问题捞回；已有问题或换了会话自动取消。
+  const syncStore = syncRuntime.store;
+  const syncRefreshThread = syncRuntime.refreshThread;
   useEffect(() => {
     if (!syncLiveToolSignature || activeQuestion || !syncSessionId) return;
     const timer = window.setTimeout(() => {
       if (activeQuestionRef.current) return;
-      const state = syncRuntime.store.getState();
+      const state = syncStore.getState();
       if (!state.sessions[syncSessionId]) return;
-      void syncRuntime
-        .refreshThread(undefined, { messageMode: "merge" })
-        .catch(() => {
-          /* 兜底失败由 follow/重连继续收敛 */
-        });
+      void syncRefreshThread(undefined, { messageMode: "merge" }).catch(() => {
+        /* 兜底失败由 follow/重连继续收敛 */
+      });
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [syncLiveToolSignature, activeQuestion, syncSessionId, syncRuntime]);
+  }, [
+    syncLiveToolSignature,
+    activeQuestion,
+    syncSessionId,
+    syncStore,
+    syncRefreshThread,
+  ]);
   const [questionLayerBottom, setQuestionLayerBottom] = useState(146);
   const [questionReserveHeight, setQuestionReserveHeight] = useState(0);
   const syncUiEffects = useAssistantSyncSelector(
