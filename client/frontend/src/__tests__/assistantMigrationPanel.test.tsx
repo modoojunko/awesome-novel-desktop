@@ -204,7 +204,9 @@ describe("AssistantMigrationPanel 未完成项/重试/记录/失败重读", () =
     );
     expect(screen.queryByTestId("assistant-migration-unfinished-list")).toBeNull();
     fireEvent.click(screen.getByTestId("assistant-migration-unfinished-toggle"));
-    expect(screen.getByTestId("assistant-migration-unfinished-list").textContent).toContain(
+    // React 19 并发调度下展开状态可能在下一次提交才落 DOM；用 findBy 避免
+    // 全套并行跑时被其它测试的调度节奏放大成偶发失败。
+    expect((await screen.findByTestId("assistant-migration-unfinished-list")).textContent).toContain(
       "未完成 · conversation（s1）：缺少消息体",
     );
     expect(screen.getByTestId("assistant-migration-unfinished-list").textContent).toContain(
