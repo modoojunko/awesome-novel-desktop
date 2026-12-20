@@ -67,7 +67,18 @@
 /* c-writing-agent 批F 步①②：三视图共用壳层右栏——wb-split 行布局包住各视图分支，
    aside.col-ai 提到壳层常驻（设定/预览也有 dock）；three-col 网格只剩 tree+main */
 .wb-split { flex: 1; min-height: 0; display: flex; }
-.wb-split .wb-main { flex: 1; min-width: 0; display: flex; }
+.wb-split .wb-main { flex: 1; min-width: 0; display: flex; position: relative; }
+/* 助手覆盖前的本地草稿提示：写作/预览工作区的非阻塞浮层，必须脱离 .wb-main 的
+   flex 排版（普通子项会抢走写作视图宽度，把章纲/正文压成窄条）。 */
+.draft-coverage-layer { position: absolute; z-index: 60; top: 12px; left: calc(var(--col-left) + 16px); right: 16px; display: flex; justify-content: center; pointer-events: none; }
+.draft-coverage-layer > .draft-coverage-prompt { pointer-events: auto; width: min(620px, 100%); max-height: min(40vh, 360px); overflow-y: auto; padding: 12px 14px; border: 1px solid color-mix(in oklch, var(--accent) 30%, var(--border)); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-card); }
+.draft-coverage-prompt { display: grid; gap: 8px; font-size: 12px; line-height: 1.65; color: var(--fg); }
+.draft-coverage-entry { display: grid; gap: 5px; }
+.draft-coverage-entry + .draft-coverage-entry { padding-top: 8px; border-top: 1px dashed var(--border); }
+.draft-coverage-message { font-weight: 500; }
+.draft-coverage-helper { color: var(--muted); }
+.draft-coverage-load { justify-self: start; padding: 0; font-size: 12px; color: var(--accent-strong); }
+.draft-coverage-notice { color: var(--accent-strong); }
 /* 原型口径（c-b771 --col-ai）：clamp(300px, 28vw, 400px)——300 死值比原型窄 25% */
 .wb-split > .col-ai { width: clamp(300px, 28vw, 400px); flex: none; }
 .view { flex: 1; min-height: 0; display: none; }

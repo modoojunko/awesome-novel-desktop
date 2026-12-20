@@ -1,9 +1,15 @@
+import fs from "node:fs";
+import path from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import NovelWorkspace from "@/components/novel/NovelWorkspace";
+import {
+  clearAllLocalDraftSnapshots,
+  pushLocalDraftSnapshot,
+} from "@/lib/localDraftSnapshots";
 import { streamChapterWrite } from "@/lib/ai";
 import { hooksApi } from "@/lib/hooksApi";
 import {
@@ -1402,5 +1408,41 @@ describe("导入书续写落点（c-import-direct）", () => {
     await waitFor(() => expect(screen.getByTestId("home-progress")).toBeTruthy());
     expect(screen.getByTestId("home-resume").textContent).toContain("开始写第 4 章");
     expect(document.querySelector(".bar-here .bh-t")?.textContent).toContain("第 4 章");
+  });
+});
+
+
+describe("助手更新章纲后的本地草稿提示（布局回归）", () => {
+  it("覆盖提示是 wb-main 的脱离文档流浮层，不挤占章纲/正文三栏", async () => {
+    // 真实事故：DraftCoveragePrompt 曾作为 .wb-main(flex) 的普通子项；章纲页出现
+    // “载入我的未保存草稿”后它抢走主区宽度，三栏被压成窄条。
+    mockOneChapterTree();
+    renderWorkspace("none");
+    goWriteView();
+    await selectFirstChapter();
+    await waitFor(() => expect(document.querySelector(".view.on.three-col")).toBeTruthy());
+    try {
+      act(() => {
+        pushLocalDraftSnapshot({
+          ownerId: "layout-test",
+          fields: ["summary"],
+          prompt: "助手已更新「章纲」。你没保存的草稿已在本页保留。",
+          restore: () => {},
+        });
+      });
+      const prompt = await screen.findByTestId("draft-coverage-prompt");
+      const layer = prompt.closest(".draft-coverage-layer");
+      expect(layer).toBeTruthy();
+      // 浮层挂在 .wb-main 下，但独立于三栏 view；真正的章纲面板不包含它。
+      expect(layer?.parentElement?.classList.contains("wb-main")).toBe(true);
+      expect(document.querySelector(".view.on.three-col")?.contains(prompt)).toBe(false);
+      expect(document.querySelectorAll(".wb-main > .draft-coverage-layer")).toHaveLength(1);
+      // 样式必须让浮层脱离 flex 文档流（jsdom 不计算布局，守住决定性规则）。
+      const bookCss = fs.readFileSync(path.resolve(process.cwd(), "src/design/book.css"), "utf8");
+      expect(bookCss).toMatch(/\.draft-coverage-layer\s*\{[^}]*position:\s*absolute/);
+      expect(bookCss).toMatch(/\.draft-coverage-layer\s*\{[^}]*pointer-events:\s*none/);
+    } finally {
+      act(() => clearAllLocalDraftSnapshots());
+    }
   });
 });

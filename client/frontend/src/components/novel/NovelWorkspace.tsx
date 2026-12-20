@@ -1862,7 +1862,13 @@ export default function NovelWorkspace() {
           onOpenWriterProfile={() => setShowProfile(true)}
         />
       )}
-      {view !== "advanced-settings" && <DraftCoveragePrompt />}
+      {view !== "advanced-settings" && (
+        // 草稿覆盖提示是浮层，绝不能作为 .wb-main（flex）的普通子项：否则会挤占
+        // 写作视图宽度，把章纲/正文列压成一条。设定页的提示仍在面板脚部内联显示。
+        <div className="draft-coverage-layer">
+          <DraftCoveragePrompt />
+        </div>
+      )}
       {/* 预览：三栏阅读器（preview-reader，c-preview-reader） */}
       {view === "archives" && (
         <PreviewView

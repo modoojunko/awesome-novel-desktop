@@ -15,29 +15,28 @@ export default function DraftCoveragePrompt() {
   );
   if (state.entries.length === 0 && !state.notice) return null;
   return (
-    <div
-      data-testid="draft-coverage-prompt"
-      role="status"
-      style={{ display: "grid", gap: 4, fontSize: 12 }}
-    >
+    <div data-testid="draft-coverage-prompt" role="status" className="draft-coverage-prompt">
       {state.entries.map((entry) => (
         <div
           key={entry.id}
           data-testid={`draft-coverage-entry-${entry.id}`}
-          className="rounded border border-[var(--border)] p-2"
+          className="draft-coverage-entry"
         >
-          <div data-testid={`draft-coverage-message-${entry.id}`}>
+          <div
+            className="draft-coverage-message"
+            data-testid={`draft-coverage-message-${entry.id}`}
+          >
             {entry.prompt}
           </div>
           <div
-            className="text-[var(--muted)]"
+            className="draft-coverage-helper"
             data-testid={`draft-coverage-helper-${entry.id}`}
           >
             {entry.helper}
           </div>
           <button
             type="button"
-            className="text-btn"
+            className="text-btn draft-coverage-load"
             data-testid={`draft-load-${entry.id}`}
             onClick={() => loadLocalDraftSnapshot(entry.id)}
           >
@@ -46,7 +45,7 @@ export default function DraftCoveragePrompt() {
         </div>
       ))}
       {state.notice && (
-        <div role="status" data-testid="draft-coverage-notice">
+        <div role="status" data-testid="draft-coverage-notice" className="draft-coverage-notice">
           {state.notice.text}
         </div>
       )}
