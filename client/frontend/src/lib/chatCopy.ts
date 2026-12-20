@@ -9,6 +9,8 @@
 export type ChatCopyMessage = {
   role: string;
   content?: string | null;
+  /** ChatAnywhere message cards；只收时间线里按真实发生顺序插回的旁白。 */
+  cards?: ReadonlyArray<{ code?: string; data?: unknown }>;
 };
 
 const ROLE_LABEL: Record<string, string> = {
@@ -24,8 +26,17 @@ export function conversationToMarkdown(messages: ReadonlyArray<ChatCopyMessage>)
   for (const m of messages) {
     const label = ROLE_LABEL[m.role];
     const text = (m.content ?? "").trim();
-    if (!label || !text || PAGE_MARKER_RE.test(text)) continue;
-    blocks.push(`**${label}**\n\n${text}`);
+    if (!label) continue;
+    const timelineTexts = (m.cards ?? [])
+      .filter((card) => card.code === "trace_text")
+      .map((card) => {
+        const raw = (card.data as { text?: unknown } | undefined)?.text;
+        return typeof raw === "string" ? raw.trim() : "";
+      })
+      .filter(Boolean);
+    const body = [timelineTexts.join("\n\n"), text].filter(Boolean).join("\n\n");
+    if (!body || PAGE_MARKER_RE.test(body)) continue;
+    blocks.push(`**${label}**\n\n${body}`);
   }
   return blocks.join("\n\n");
 }

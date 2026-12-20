@@ -795,6 +795,18 @@ function chronologicalNarrationsByMessage(messages: readonly AgentMessage[]): {
   const byMessage = new Map<string, ChronologicalNarration[]>();
   const coveredMessageIds = new Set<string>();
   const strippedContent = new Map<string, string>();
+  // native 协议的 tool_call_id（call_…）与 process.stepId 可能不同；tool_result
+  // 同时带两者，用它做别名桥接，保证 native 多轮工具也能按真实顺序插回旁白。
+  const stepAlias = new Map<string, string>();
+  for (const message of messages) {
+    if (!isToolLikeMessage(message)) continue;
+    const payload = asRecord(message.payload);
+    const stepId = typeof payload.stepId === "string" ? payload.stepId : "";
+    const callId =
+      message.tool_call_id ||
+      (typeof payload.tool_call_id === "string" ? payload.tool_call_id : "");
+    if (stepId && callId && stepId !== callId) stepAlias.set(stepId, callId);
+  }
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     const nodes = processTimelineNodesFromMessage(message);
@@ -804,7 +816,14 @@ function chronologicalNarrationsByMessage(messages: readonly AgentMessage[]): {
     let remaining = String(message.content ?? "");
     for (const node of nodes) {
       if (node.data.kind !== "tool" || !node.data.stepId) continue;
-      const found = toolCallNarration.get(node.data.stepId);
+      const found =
+        toolCallNarration.get(node.data.stepId) ??
+        (node.data.toolCallId
+          ? toolCallNarration.get(node.data.toolCallId)
+          : undefined) ??
+        (stepAlias.get(node.data.stepId)
+          ? toolCallNarration.get(stepAlias.get(node.data.stepId) ?? "")
+          : undefined);
       if (
         !found ||
         found.messageId === message.id ||

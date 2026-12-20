@@ -46,4 +46,22 @@ describe("conversationToMarkdown", () => {
     expect(conversationToMarkdown([])).toBe("");
     expect(conversationToMarkdown([{ role: "assistant", content: "" }])).toBe("");
   });
+
+  it("trace_text 时间线旁白按顺序保留，再接最终回答；其它 trace 卡仍不进剪贴板", () => {
+    const md = conversationToMarkdown([
+      {
+        role: "assistant",
+        content: "最终回答。",
+        cards: [
+          { code: "trace_thinking", data: { text: "内心思考" } },
+          { code: "trace_text", data: { text: "第一轮旁白。" } },
+          { code: "trace_tool", data: { tool: "read_settings" } },
+          { code: "trace_text", data: { text: "第二轮旁白。" } },
+        ],
+      },
+    ]);
+    expect(md).toBe(
+      "**助手**\n\n第一轮旁白。\n\n第二轮旁白。\n\n最终回答。",
+    );
+  });
 });
