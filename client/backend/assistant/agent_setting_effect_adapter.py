@@ -184,7 +184,11 @@ async def _read_state(
         row = await db.get(ProjectSetting, (project.root_path, _STORY_KEY))
         version = int(row.version or 0) if row is not None else 0
         if field == "arc":
-            return _arc_normalized(raw.get("story_arc")), version
+            # 首次起草主线时 story 行可能只有 synopsis（story_arc 为空）。缺省
+            # 视为空主线，不能抛校验错——否则 artifact 取不到当前版本，会被
+            # 误落成不可采纳的 read_only。
+            raw_arc = raw.get("story_arc")
+            return _arc_normalized({} if raw_arc is None else raw_arc), version
         return str(raw.get("synopsis") or ""), version
     if stype == "world":
         raw = await read_yaml_in_session(db, project.root_path, _WORLD_PATH)

@@ -1040,3 +1040,37 @@ async def _adopt_arc_scenario(factory, tmp_path):
 
 def test_adopt_story_arc_draft_writes_arc_and_preserves_synopsis(tmp_path):
     _run(tmp_path, _adopt_arc_scenario)
+
+
+async def _adopt_first_story_arc_scenario(factory, tmp_path):
+    """首次起草主线（story 行只有 synopsis、还没有 story_arc）也必须是可采纳 draft。"""
+    root = await _seed_book(factory, tmp_path)
+    await _seed_story_setting(factory, root, {"synopsis": "保留简介"})
+    run_id, session_id = await _seed_session_run(factory)
+    aid, result = await _make_and_adopt(
+        factory,
+        run_id=run_id,
+        session_id=session_id,
+        card_id="first-arc-draft-1",
+        kind="text",
+        payload={
+            "stype": "story",
+            "field": "arc",
+            "arc_action": "draft",
+            "value": {"fullstory": "第一次主线", "ending": {"scene": "首幕"}},
+        },
+        command_id="cmd-adopt-first-arc",
+    )
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["effect_id"]
+    async with factory() as db:
+        row = await db.get(ProjectSetting, (root, "story"))
+        data = json.loads(row.content)
+        assert data["synopsis"] == "保留简介"
+        assert data["story_arc"]["fullstory"] == "第一次主线"
+        assert data["story_arc"]["ending"] == {"scene": "首幕", "hero": "", "tone": ""}
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+
+
+def test_adopt_first_story_arc_draft_without_existing_arc(tmp_path):
+    _run(tmp_path, _adopt_first_story_arc_scenario)
