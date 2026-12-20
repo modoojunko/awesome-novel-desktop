@@ -10,11 +10,28 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { ChatPageScope } from "../chatRegistry";
 import type { VisibleFieldRegistry } from "../visibleFieldRegistry";
 import type { PresentationEffect } from "./presentation";
+import type { DataDomain } from "../dataBus";
 
 export interface AssistantPageEffect {
   action: string;
   domain: string;
   target?: string;
+}
+
+/** 瞬态 assistant.effect(domain 刷新) → 数据总线域；非刷新/未知域不触发。 */
+export function dataDomainForAssistantEffect(
+  effect: Pick<AssistantPageEffect, "action" | "domain">,
+): DataDomain | null {
+  if (effect.action !== "refresh") return null;
+  switch (effect.domain) {
+    case "volumes":
+    case "chapters":
+    case "settings":
+    case "kb":
+      return effect.domain;
+    default:
+      return null;
+  }
 }
 
 export interface AssistantPageInputContext {

@@ -20,6 +20,7 @@ import { Aui2Dock } from "@/components/novel/chat/Aui2Dock";
 import type { ChatPageScope } from "@/lib/chatRegistry";
 import {
   AssistantPageBridgeProvider,
+  dataDomainForAssistantEffect,
   type AssistantPageBridge,
   type AssistantPageEffect,
 } from "@/lib/assistantSync/assistantPageBridge";
@@ -1361,6 +1362,14 @@ export default function NovelWorkspace() {
     notifyDataChanged(effects.map((e) => e.domain as DataDomain));
   };
   const handleAssistantEffect = (ef: AssistantPageEffect) => {
+    // 未接 write-effect adapter 的工具（如 add_chapter/add_volume）成功后后端
+    // 发瞬态 assistant.effect(action=refresh, domain=chapters/volumes)；这里
+    // 必须驱回统一数据总线，否则服务端已建章而工作台树保持旧快照。
+    const refreshDomain = dataDomainForAssistantEffect(ef);
+    if (refreshDomain) {
+      notifyDataChanged([refreshDomain]);
+      return;
+    }
     // 圈字段（c-agent-field-point）：只有当前可见页面注册的 target 才闪。
     if (ef.action === "focus_field" && ef.domain === "ui" && ef.target) {
       const registry = visibleRegistryRef.current;
