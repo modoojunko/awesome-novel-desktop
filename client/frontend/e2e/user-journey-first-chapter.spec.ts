@@ -22,9 +22,10 @@
  *   4. 写作台 dock 选助手模型，像作者一样发需求（卷纲 + 第一章章纲）；页面内 autopilot
  *      代替用户逐张点「允许」授权写入（等页面出现允许按钮才点，不用 Node 定时器）；
  *   5. 等助手 `add_chapter` 的瞬态 assistant.effect 驱动工作台目录自动出现新章，
- *      选中第一章 → 章纲里把「本章目标字数」设为 3000 →「正文」页签，再发一条对话要第一章正文方案；
- *   6. 审阅方案后点「开始生成」，等正文流式落库；若首版不足 2500 字，像作家一样点
- *      C 端「补足字数」（最多两轮），正文验收线是 word_count ≥ 2500；
+ *      选中第一章 → 章纲里设置「本章目标字数」并保存 →「正文」页签，再发一条对话要第一章正文方案；
+ *   6. 审阅方案后点「开始生成」，等正文流式落库；若首版不足，像作家一样点
+ *      C 端「补足字数」（最多两轮）。正文验收线不写死：取章纲保存后的 word_target
+ *      及 C 端统一达标下限 floor(word_target × 0.9)；
  *   7. 刷新页面确认设定、第一章正文仍在，并直查后端确认六项设定、卷/章/正文持久化及真实工具调用。
  */
 import fs from "node:fs";
@@ -39,9 +40,8 @@ const CONFIG_PATH =
   path.join(os.homedir(), "Library", "Application Support", "AwesomeNovel", "data", "config.json");
 const WRITING_MODEL = process.env.E2E_REAL_WRITING_MODEL || "deepseek-flash";
 const ASSISTANT_MODEL = process.env.E2E_REAL_ASSISTANT_MODEL || "deepseek-v4.1-flash";
-/** C 端验收门槛：第一章正文必须 ≥2500 字；章纲目标先设为 3000 字，给正文留出余量。 */
-const MIN_PROSE_WORDS = 2500;
-const CHAPTER_TARGET_WORDS = 3000;
+/** 测试作家在章纲表单里填的目标字数（只是 UI 输入；验收阈值不引用它，取保存后的 word_target）。 */
+const OUTLINE_TARGET_INPUT = "3000";
 
 const OUTLINE_PROMPT =
   "【C端验收用户旅程】我刚用「新建作品」开了这本书，并在设定页逐项填好确认了六项设定。现在写作台还是空的。" +
@@ -51,9 +51,9 @@ const OUTLINE_PROMPT =
   "第一章先写台灯下修表发现怀表异常，再看见老周抽时间，最后收在老周敲门催租。" +
   "只建到《倒着走的怀表》的章纲就停下等我审阅：不要调用确认章纲、归档或生成正文，也不要再建别的章。需要写回的地方弹授权卡给我点允许。";
 
-const PROSE_PROMPT =
-  "章纲已经建好了，本章目标字数 3000 字。请按第一章《倒着走的怀表》的五拍直接给我正文方案卡，我要看方案后点开始生成。" +
-  "正文不得少于 2500 个汉字：把三拍剧情逐场景展开，动作、场面、人物反应写足，不要写梗概，不要提前收尾。" +
+const buildProsePrompt = (targetWords: number) =>
+  `章纲已经建好了，本章目标字数 ${targetWords} 字。请按第一章《倒着走的怀表》的五拍直接给我正文方案卡，我要看方案后点开始生成。` +
+  `正文按章纲配置写满 ${targetWords} 个汉字：把三拍剧情逐场景展开，动作、场面、人物反应写足，不要写梗概，不要提前收尾。` +
   "调子照冷硬派短句：动作多、形容词少、不解释设定。";
 
 type VolumeRow = {
@@ -113,6 +113,40 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
     page,
   }, testInfo) => {
     const { token, username } = readConfigToken();
+    // 真实流式生成可能紧接着补足/整章写入；验收读数前等所有章节写请求真正安静下来，
+    // 防止在某一帧流式结果上越过门槛、随后又被在飞的生成写回覆盖。
+    const isChapterWrite = (url: string) =>
+      /\/api\/novels\/[^/]+\/chapters\/[^/]+\/write(?:\/refill)?$/.test(url);
+    const writeRequestsInFlight = new Set<unknown>();
+    page.on("request", (req) => {
+      if (req.method() === "POST" && isChapterWrite(req.url())) writeRequestsInFlight.add(req);
+    });
+    const markWriteDone = (req: { url(): string }) => {
+      if (isChapterWrite(req.url())) writeRequestsInFlight.delete(req);
+    };
+    page.on("requestfinished", markWriteDone);
+    page.on("requestfailed", markWriteDone);
+    const waitForWriteQuiet = async (quietMs = 3000) => {
+      let quietSince = 0;
+      await expect
+        .poll(
+          () => {
+            if (writeRequestsInFlight.size > 0) {
+              quietSince = 0;
+              return "busy";
+            }
+            const now = Date.now();
+            if (!quietSince) quietSince = now;
+            return now - quietSince >= quietMs ? "quiet" : "settling";
+          },
+          {
+            timeout: 180000,
+            intervals: [250, 500, 1000],
+            message: "章节 /write 或 /write/refill 请求安静后，才读取最终验收正文",
+          },
+        )
+        .toBe("quiet");
+    };
     const authHeaders = { Authorization: `Bearer ${token}` };
     const apiGet = async <T,>(urlPath: string): Promise<T> => {
       let lastError: unknown = null;
@@ -453,6 +487,8 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
     });
 
     let chapterRef = "";
+    let requiredWords = 0;
+    let requiredFloor = 0;
     await test.step("用户在写作台与助手对话，逐张允许建卷/写卷纲/建第一章章纲", async () => {
       await page.locator(".mtab", { hasText: "写作" }).click();
       await expect(page.getByTestId("aui2-dock")).toBeVisible({ timeout: 20000 });
@@ -530,7 +566,7 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
       );
     });
 
-    await test.step("用户把第一章的本章目标字数设为 3000（正文验收门槛 2500+ 的余量）", async () => {
+    await test.step("用户在章纲配置本章目标字数，验收线取保存后的 word_target", async () => {
       await page.locator(".col-tree .ch").first().click();
       await page.getByRole("tab", { name: /^章纲/ }).click();
       await page.getByRole("button", { name: "编辑章纲" }).click();
@@ -538,15 +574,21 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
       await page.locator("#wf-payoffs summary").click();
       const targetInput = page.locator("#wf-wt");
       await expect(targetInput).toBeVisible({ timeout: 10000 });
-      await targetInput.fill(String(CHAPTER_TARGET_WORDS));
+      await targetInput.fill(OUTLINE_TARGET_INPUT);
       await page.getByRole("button", { name: "保存草稿" }).click();
       await expect
         .poll(async () => (await getChapter(bookId, chapterRef)).word_target ?? 0, {
           timeout: 15000,
-          message: "本章目标字数应保存为 3000",
+          message: `本章目标字数应保存为章纲表单输入的 ${OUTLINE_TARGET_INPUT}`,
         })
-        .toBe(CHAPTER_TARGET_WORDS);
-      console.log(`[用户设置本章目标字数] ${CHAPTER_TARGET_WORDS}`);
+        .toBe(Number(OUTLINE_TARGET_INPUT));
+      const savedOutline = await getChapter(bookId, chapterRef);
+      requiredWords = savedOutline.word_target ?? 0;
+      expect(requiredWords, "验收线必须从已保存的章纲配置动态读取").toBeGreaterThan(0);
+      requiredFloor = Math.floor(requiredWords * 0.9);
+      console.log(
+        `[章纲配置动态生效] word_target=${requiredWords}（C 端达标下限=${requiredFloor}）`,
+      );
     });
 
     await test.step("用户选中第一章进正文页，再次对话拿到正文方案并点开始生成", async () => {
@@ -559,8 +601,8 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
       await page.getByRole("tab", { name: /^正文/ }).click();
       await expect(page.getByTestId("aui2-dock")).toBeVisible({ timeout: 15000 });
       await chooseAssistantModel();
-      await sendDockMessage(PROSE_PROMPT);
-      // 等这一轮流式收口（.generating 消失）且正文稳定 3s。先不设 2500 下限：
+      await sendDockMessage(buildProsePrompt(requiredWords));
+      // 等这一轮流式收口（.generating 消失）且正文稳定 3s。先不设验收字数下限：
       // 真实模型第一版可能偏短（C 端会出现「字数未达标 · 补足字数」），
       // 作家随后点「补足字数」续写到验收线。这里模拟这条真实 C 端路径。
       const waitProseSettled = async (minChars: number) => {
@@ -593,28 +635,40 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
         (await page.getByTestId("prose-editor").innerText()).replace(/\s+/g, "").length;
 
       await waitProseSettled(1);
+      await waitForWriteQuiet();
       let detail = await getChapter(bookId, chapterRef);
-      for (let round = 1; (detail.word_count ?? 0) < MIN_PROSE_WORDS && round <= 2; round += 1) {
+      // C 端「字数达标／未达标」和补足入口统一认目标字数九成下限
+      //（backend word_target_floor / 前端 chapterTarget.ts 同口径）。
+      for (let round = 1; (detail.word_count ?? 0) < requiredFloor && round <= 2; round += 1) {
         const refill = page.getByTestId("prose-refill");
         if (!(await refill.isVisible().catch(() => false))) break;
         const beforeWords = detail.word_count ?? 0;
         const beforeChars = await readEditorChars();
         console.log(
-          `[用户点补足字数] 第${round}次 before=${beforeWords} words，目标验收线=${MIN_PROSE_WORDS}`,
+          `[用户点补足字数] 第${round}次 before=${beforeWords} words，章纲达标下限=${requiredFloor}`,
         );
         await page.evaluate(() => {
           delete (window as unknown as { __journeyProse?: unknown }).__journeyProse;
         });
         await refill.click();
+        // 补足不是后台静默尾巴：编辑器必须进入与整章生成相同的流式态。
+        await expect(page.getByTestId("prose-editor")).toHaveClass(/generating/, {
+          timeout: 5000,
+        });
         await waitProseSettled(beforeChars + 1);
+        await waitForWriteQuiet();
         detail = await getChapter(bookId, chapterRef);
       }
+      // 再等一次静默后复核，确保没有后续写入把读数改小。
+      await waitForWriteQuiet();
+      detail = await getChapter(bookId, chapterRef);
       const auto2 = await readAutoStats();
       counts.starts = auto2.starts;
       expect(counts.starts).toBeGreaterThanOrEqual(1);
       expect(detail.has_prose).toBe(true);
-      expect(detail.word_count ?? 0).toBeGreaterThanOrEqual(MIN_PROSE_WORDS);
-      expect((detail.prose ?? "").length).toBeGreaterThanOrEqual(MIN_PROSE_WORDS);
+      expect(detail.word_target, "章纲目标字数应持久化为验收线").toBe(requiredWords);
+      expect(detail.word_count ?? 0).toBeGreaterThanOrEqual(requiredFloor);
+      expect((detail.prose ?? "").length).toBeGreaterThanOrEqual(requiredFloor);
       expect(detail.prose ?? "").toContain("林野");
       const proseSnap = await getSnapshot(bookId, "ch:prose");
       const proseTools = proseSnap.messages.flatMap((m) =>
@@ -631,7 +685,7 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
         ),
       ).toBe(true);
       console.log(
-        `[用户点开始生成后落库] chapter="${detail.title}" words=${detail.word_count} (验收线≥${MIN_PROSE_WORDS}) proseChars=${(detail.prose ?? "").length}`,
+        `[用户点开始生成后落库] chapter="${detail.title}" words=${detail.word_count} (章纲目标=${requiredWords} 达标下限=${requiredFloor}) proseChars=${(detail.prose ?? "").length}`,
       );
     });
 
@@ -644,12 +698,16 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
       await page.getByRole("tab", { name: /^正文/ }).click();
       const editor = page.getByTestId("prose-editor");
       await expect(editor).toBeVisible({ timeout: 20000 });
+      // 刷新后重新读章纲配置，而不是引用测试常量：目标字数 + 实际正文一起校验。
+      const reloadedOutline = await getChapter(bookId, chapterRef);
+      expect(reloadedOutline.word_target, "刷新后章纲目标字数应保持不变").toBe(requiredWords);
+      expect(reloadedOutline.word_count ?? 0).toBeGreaterThanOrEqual(requiredFloor);
       await expect
         .poll(async () => (await editor.innerText()).replace(/\s+/g, "").length, {
           timeout: 20000,
-          message: "刷新后第一章正文应仍显示在正文编辑器",
+          message: "刷新后第一章正文应仍显示在正文编辑器且达到章纲达标下限",
         })
-        .toBeGreaterThanOrEqual(MIN_PROSE_WORDS);
+        .toBeGreaterThanOrEqual(requiredFloor);
       const rendered = await editor.innerText();
       expect(rendered).toContain("林野");
       // 设定也必须是后端持久化而非仅本页内存：刷新后仍显示 6/6。
@@ -658,7 +716,7 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
       for (const key of ["genre", "synopsis", "world", "characters", "story-arc", "style"]) {
         expect(reloadedStatus[key], `刷新后设定项 ${key} 应仍为已确认`).toBe(true);
       }
-      console.log(`[刷新后可见正文] renderedChars=${rendered.replace(/\s+/g, "").length} settings=6/6`);
+      console.log(`[刷新后可见正文] renderedChars=${rendered.replace(/\s+/g, "").length} outlineTarget=${requiredWords} settings=6/6`);
     });
 
     await testInfo.attach("first-chapter-generated", {
@@ -671,6 +729,7 @@ test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第
         `bookId=${bookId}`,
         `title=${bookTitle}`,
         `chapterRef=${chapterRef}`,
+        `outlineTarget=${requiredWords}`,
         `approvals=${counts.approvals}`,
         `questions=${counts.questions}`,
         `proseStarts=${counts.starts}`,

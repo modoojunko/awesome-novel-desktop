@@ -7,7 +7,7 @@
  *  thinking_timeout 另有超时卡（c-thinking-display ④），不走本链路，不在钉内。
  */
 import { createRef, type RefObject } from "react";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -174,5 +174,27 @@ describe("生成失败回灌对话窗口（c-dock-gen-error-feedback）", () => 
       return u.includes("/prose") && (body as { prose?: string } | undefined)?.prose === "";
     });
     expect(emptySaves).toHaveLength(0);
+  });
+
+  it("补足字数进入真实流式态：generating 出现并在 onDone 后收口合并整章", async () => {
+    renderWorkspace();
+    await waitFor(() => expect(proseRef.current?.getProse()).toBe(PROSE));
+    fireEvent.click(screen.getByRole("tab", { name: /^正文/ }));
+    fireEvent.click(await screen.findByTestId("prose-edit"));
+    const editor = document.querySelector(".editor") as HTMLElement;
+    await waitFor(() => expect(editor).toHaveAttribute("contenteditable", "true"));
+    const refill = await screen.findByTestId("prose-refill");
+    fireEvent.click(refill);
+    await waitFor(() => expect(aiState.streamChapterRefill).toHaveBeenCalled());
+    expect(editor.classList.contains("generating")).toBe(true);
+    const handlers = aiState.streamChapterRefill.mock.calls[0][2] as {
+      onChunk: (t: string) => void;
+      onDone: (full: string, meta?: unknown) => void;
+    };
+    act(() => handlers.onChunk("他把门反锁，坐下来等。"));
+    expect(editor.classList.contains("generating")).toBe(true);
+    act(() => handlers.onDone(`${PROSE}\n他把门反锁，坐下来等。`, {}));
+    await waitFor(() => expect(editor.classList.contains("generating")).toBe(false));
+    expect(proseRef.current?.getProse()).toContain("他把门反锁，坐下来等。");
   });
 });

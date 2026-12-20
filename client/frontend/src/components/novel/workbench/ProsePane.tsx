@@ -917,6 +917,12 @@ const ProsePane = forwardRef<ProseHandle, ProsePaneProps>(function ProsePane(
       toast.error("正文还没保存成功，暂不能补足——请稍后重试");
       return;
     }
+    // refill 也是真实流式写入：必须与 startStream 一样立 streaming 现场，
+    // 否则没有 .generating/停止入口，finishStream 还会因 !streamingRef 直接
+    // 早退，终态整段合并与 QC 回执都落不下来（2026-12-20 真机发现）。
+    streamingRef.current = true;
+    setStreaming(true);
+    onAIStateChange((prev) => ({ ...prev, streaming: true }));
     setRefillRounds((r) => r + 1);
     streamReceivedRef.current = "";
     streamInsertedLenRef.current = 0;
