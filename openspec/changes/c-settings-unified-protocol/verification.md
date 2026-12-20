@@ -88,3 +88,10 @@
 - 收尾修复提交：`9a54f52a`（text nodes）、`86921be1`（runtime receipt 工具名）、`8eacd42b`（首次主线可采纳）；均已 push 到 PR #1214，未 merge。
 - 当前安装的 `/Applications/AwesomeNovel-dev.app` 的 `release.json` 指向 `8eacd42b`；dmg 已 `hdiutil verify` 通过并签名校验。
 - 仍未收回：旧 v1 后端设定 AI 路由与旧 `/settings/ai/intro/adopt` 的兼容窗口删除，需要单独的兼容下线决定，未在本轮追删。
+
+### 全链路真实用户旅程与工作台自动刷新修复（同日追加）
+
+- 新增 opt-in 真实旅程测试 `client/frontend/e2e/user-journey-first-chapter.spec.ts`：真实 dev app + 真实模型，从书架「新建作品」只填书名 → 选模型 → 写作台 dock 输入需求 → 逐张点击授权允许 → 助手真实调用 `add_volume / write_volume_fields / add_chapter / draft_prose_plan` → 正文页点「开始生成」→ 刷新确认第一章正文仍在。普通 CI 默认 skip，仅 `E2E_REAL_AGENT_JOURNEY=1` 时才跑。
+- 首次真实运行发现工作台 UX 缺陷：助手 `add_chapter` 已落库且后端发出瞬态 `assistant.effect(action=refresh, domain=chapters)`，但 `NovelWorkspace` 的 `handleAssistantEffect` 只处理 `ui` 导航/聚焦，未把 refresh 域转发给统一数据总线，卷章树停留在旧快照（刷新页面才出现新章）。
+- 修复：`assistantPageBridge.dataDomainForAssistantEffect` 把 refresh 的 `chapters/volumes/settings/kb` 映射成 `DataDomain`，`NovelWorkspace.handleAssistantEffect` 收到后 `notifyDataChanged([domain])`；新增 `assistantEffectDomain.test.ts` 和 `NovelWorkspace.test.tsx` 回归（**37 passed**，tsc 通过）。
+- 修复后重新构建安装（`release.json` → `79d25f13`）并重跑完整真实旅程：**1 passed (2.2m)**；bookId=`f953c7cb-9a54-4d93-9d65-5228dd60e403`，卷《借来的钟》，第一章 `vol-1-ch-1 倒着走的怀表`，3 次授权点击、`add_volume/write_volume_fields/add_chapter` 真实落库、正文生成 1 次开始、`word_count=1626`，刷新后 renderedChars=1626；助手建章后**未刷新页面**即能选中第一章并进入正文页。测试创建的真实作品保留在 dev DB 作证据，未静默删除。
