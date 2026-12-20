@@ -1,5 +1,6 @@
 /**
- * 真实用户旅程回归：从书架「新建作品」到第一章正文落库（真实模型 + 真实 dev app）。
+ * C 端验收用户旅程回归：从书架「新建作品」→ 手工确认六项设定 → 第一卷/第一章 → 正文落库
+ * （真实模型 + 真实 dev app）。
  *
  * 这是**显式 opt-in** 的活服测试（会调用真实模型、写入 dev DB、耗时数分钟），普通
  * CI / 本地无模型环境默认整条 skip。运行前先启动装有可用写作模型配置的 dev app，
@@ -12,16 +13,18 @@
  * 可选覆盖：E2E_REAL_CONFIG（dev 数据 config.json 路径）、E2E_REAL_WRITING_MODEL
  * （默认 deepseek-flash）、E2E_REAL_ASSISTANT_MODEL（默认 deepseek-v4.1-flash）。
  *
- * 用户动作全程走真实 UI（不 route mock、不直调写入/生成 API）：
+ * 作家动作全程走真实 UI（不 route mock、不直调写入/生成 API）：
  *   1. 书架点「新建作品」→ 只填书名 → 创建；
  *   2. 设定 →「模型设定」给新书选写作模型并「设为本书模型」（不选模型新书无法生成）；
- *   3. 写作台 dock 选助手模型，像作者一样发需求（题材方向 + 卷纲 + 第一章章纲）；
- *   4. 页面内 autopilot 代替用户逐张点「允许」授权写入（等页面出现允许按钮才点，不用 Node 定时器），
- *      等助手把卷、卷纲、第一章及章纲落库；
+ *   3. 设定 → 题材 / 简介 / 世界 / 角色 / 主线 / 文风 逐页手工填写并点「确认完成」，
+ *      题材确认后出现「这本书的默认设定」弹窗时选「我自己一项项设定」；
+ *      六项全部确认后才能进入写作台；
+ *   4. 写作台 dock 选助手模型，像作者一样发需求（卷纲 + 第一章章纲）；页面内 autopilot
+ *      代替用户逐张点「允许」授权写入（等页面出现允许按钮才点，不用 Node 定时器）；
  *   5. 等助手 `add_chapter` 的瞬态 assistant.effect 驱动工作台目录自动出现新章，
  *      选中第一章 →「正文」页签，再发一条对话要第一章正文方案；
  *   6. 审阅方案后点「开始生成」，等正文流式落库；
- *   7. 刷新页面确认第一章仍有正文，并直查后端确认卷/章/正文持久化、两段对话含真实工具调用。
+ *   7. 刷新页面确认设定、第一章正文仍在，并直查后端确认六项设定、卷/章/正文持久化及真实工具调用。
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -37,11 +40,12 @@ const WRITING_MODEL = process.env.E2E_REAL_WRITING_MODEL || "deepseek-flash";
 const ASSISTANT_MODEL = process.env.E2E_REAL_ASSISTANT_MODEL || "deepseek-v4.1-flash";
 
 const OUTLINE_PROMPT =
-  "【真实用户旅程】我刚用「新建作品」开了这本书，现在只有书名。请当我的写作助手，把故事骨架直接写进书里：" +
-  "建第一卷《借来的钟》并写好卷纲，再建第一章《倒着走的怀表》并写好章纲。" +
-  "设定页先不用管（题材/简介/主角我稍后自己补），也不要拿写作建议代替落库。不要问我方向，按下面定好的来：" +
-  "都市奇幻；主角林野是欠房东老周房租的落魄修表匠，午夜修一块旧怀表时发现表盘倒着走，还看见老周从租客身上抽走时间续命。" +
-  "第一章先写台灯下修表发现怀表异常，再看见老周抽时间，最后收在老周敲门催租。需要写回的地方直接弹授权卡给我点允许。";
+  "【C端验收用户旅程】我刚用「新建作品」开了这本书，并在设定页逐项填好确认了六项设定。现在写作台还是空的。" +
+  "请当我的写作助手，直接按下面的故事方向建第一卷《借来的钟》并写好卷纲，再建第一章《倒着走的怀表》并写好章纲，不要拿写作建议代替落库。" +
+  "不用再读取已经确认的设定，也不用查进度或结构，更不要改设定。" +
+  "不要问我方向，按下面定好的来：主角林野是欠房东老周房租的落魄修表匠，午夜修一块旧怀表时发现表盘倒着走，还看见老周从租客身上抽走时间续命。" +
+  "第一章先写台灯下修表发现怀表异常，再看见老周抽时间，最后收在老周敲门催租。" +
+  "只建到《倒着走的怀表》的章纲就停下等我审阅：不要调用确认章纲、归档或生成正文，也不要再建别的章。需要写回的地方弹授权卡给我点允许。";
 
 const PROSE_PROMPT =
   "章纲已经建好了，请按第一章《倒着走的怀表》的五拍直接给我正文方案卡，我要看方案后点开始生成。" +
@@ -92,14 +96,14 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-test.describe("真实用户旅程：开书 → 与写作助手对话 → 写出第一章", () => {
+test.describe("C 端验收用户旅程：0 开书 → 六项设定确认 → 第一卷/第一章 → 正文", () => {
   test.skip(
     !ENABLED,
     "真实模型活服测试；需启动 dev app 并设 E2E_REAL_AGENT_JOURNEY=1（默认跳过，防 CI 调真实模型）",
   );
   test.setTimeout(10 * 60_000);
 
-  test("用户新建作品，经助手授权写回卷纲/第一章章纲，再在正文页生成并持久化第一章", async ({
+  test("作家从书架新建作品，手工确认六项设定，再与助手建卷建章并生成持久化第一章正文", async ({
     page,
   }, testInfo) => {
     const { token, username } = readConfigToken();
@@ -130,6 +134,8 @@ test.describe("真实用户旅程：开书 → 与写作助手对话 → 写出�
       apiGet<{ snapshot: AssistantSnapshot }>(
         `/assistant/v2/books/${bookId}/threads/${encodeURIComponent(threadKey)}/snapshot`,
       ).then((r) => r.snapshot);
+    const getSettingsStatus = (bookId: string) =>
+      apiGet<Record<string, boolean>>(`/novels/${bookId}/settings/status`);
 
     const bookTitle = `用户旅程·偷来的时间·${Date.now().toString(36)}`;
     const counts = { approvals: 0, questions: 0, starts: 0 };
@@ -318,6 +324,128 @@ test.describe("真实用户旅程：开书 → 与写作助手对话 → 写出�
       console.log(`[用户设置本书模型] ${WRITING_MODEL}`);
     });
 
+    await test.step("作家在设定页逐页手工完成题材→简介→世界→角色→主线→文风，并逐项确认", async () => {
+      const status = await getSettingsStatus(bookId);
+      expect(Object.values(status).every((v) => v === false)).toBe(true);
+
+      /** 点左栏进入某页，等该页标题出现（辅助函数只操作用户能点的导航）。 */
+      const openSetting = async (label: string) => {
+        await page
+          .locator(".settings-v .col-tree")
+          .getByText(label, { exact: true })
+          .click();
+        await expect(page.locator(".settings-v main h2")).toContainText(label, { timeout: 10000 });
+      };
+      /** 用户点「确认完成」，等后端确认成功，并处理题材确认后的默认设定弹窗。 */
+      const confirmCurrentSetting = async (key: string, label: string) => {
+        await page.locator(".panel-foot").getByRole("button", { name: "确认完成" }).click();
+        await expect
+          .poll(async () => (await getSettingsStatus(bookId))[key], {
+            timeout: 30000,
+            message: `「${label}」确认状态应落库`,
+          })
+          .toBe(true);
+        console.log(`[验收：${label} 已确认]`);
+      };
+
+      await test.step("01 题材：选目录、写主要看什么、禁区、吃苦指数、战场", async () => {
+        await openSetting("题材");
+        await page.locator('[data-od-id="theme-trigger"]').click();
+        await page.locator('[data-od-id="theme-search"]').fill("悬疑");
+        await page.locator('[data-od-id="theme-results"] [data-g="sub:心理悬疑"]').click();
+        await page
+          .locator('[data-od-id="m1-input"]')
+          .fill("读者要看落魄修表匠用一块倒走的怀表，把房东偷走的时间一笔笔算回来。");
+        await page.getByRole("button", { name: "禁反派降智", exact: true }).click();
+        await page.locator('[data-od-id="cost-slider"]').fill("6");
+        await page.getByRole("button", { name: "查真相", exact: true }).click();
+        await confirmCurrentSetting("genre", "题材");
+
+        // 选完题材，知识库有默认设定时会弹「这本书的默认设定」。本验收走空白手工路线。
+        const dialog = page.getByRole("dialog");
+        if (await dialog.count()) {
+          await expect(dialog).toContainText("默认设定");
+          await dialog.getByRole("button", { name: /我自己一项项设定/ }).click();
+          await expect(dialog).toHaveCount(0, { timeout: 5000 });
+        }
+      });
+
+      await test.step("02 简介：填写故事简介并确认", async () => {
+        await openSetting("简介");
+        await page
+          .getByPlaceholder(/用几句话讲讲这个故事/)
+          .fill(
+            "午夜，修表匠林野修好一块倒着走的怀表，竟能看见房东老周从租客身上抽走时间续命。第二天，老周笑着来收租。",
+          );
+        await confirmCurrentSetting("synopsis", "简介");
+      });
+
+      await test.step("03 世界：世界舞台、力量体系、力量的代价，并确认", async () => {
+        await openSetting("世界");
+        await page
+          .locator('[data-od-id="stage-input"]')
+          .fill("当代城市老街区：林野的修表铺在巷口，楼上住着欠租的租客。");
+        await page
+          .locator('[data-od-id="power-text"]')
+          .fill("旧钟表能看见并拨动别人的时间，只有林野的怀表能当眼睛。");
+        await page
+          .locator('[data-od-id="cost-input"]')
+          .fill("每拨一次时间，林野要付出一段自己的时间，用多了会提前衰老。");
+        await confirmCurrentSetting("world", "世界");
+      });
+
+      await test.step("04 角色：新建主角林野、一句话人设，并确认", async () => {
+        await openSetting("角色");
+        await page.getByRole("button", { name: "添加角色" }).click();
+        await page.getByRole("textbox", { name: "角色名称" }).fill("林野");
+        await page.getByRole("button", { name: "主角", exact: true }).click();
+        await page
+          .getByRole("textbox", { name: "一句话人设" })
+          .fill("三十岁出头，嘴硬手稳，怕的不是死，是别人拿走他剩下的时间。");
+        await expect
+          .poll(async () => JSON.stringify(await apiGet<unknown>(`/novels/${bookId}/characters`)), {
+            timeout: 15000,
+            message: "角色自动保存后应包含主角林野",
+          })
+          .toContain("林野");
+        await confirmCurrentSetting("characters", "角色");
+      });
+
+      await test.step("05 主线：全书走向 + 结局三问，并确认", async () => {
+        await openSetting("主线");
+        await page
+          .locator('[data-od-id="arc-fullstory"]')
+          .fill(
+            "林野靠一块倒着走的怀表发现房东老周偷租客的时间续命；他追查下去，最后把自己的时间也压上，把整条街的时间拿回来。",
+          );
+        await page
+          .locator('[data-od-id="arc-ending-scene"]')
+          .fill("老周在修表铺门口把手表拨回十二点，丢下的时间还给了所有租客。");
+        await page
+          .locator('[data-od-id="arc-ending-hero"]')
+          .fill("他从只顾自己的欠租修表匠，变成肯替整条街出头的人。");
+        await page
+          .locator('[data-od-id="arc-ending-tone"]')
+          .fill("冷硬里带一点暖意，合上书觉得时间的账终于算清了。");
+        await confirmCurrentSetting("story-arc", "主线");
+      });
+
+      await test.step("06 文风：写叙事身份并确认，六项设定 6/6", async () => {
+        await openSetting("文风");
+        await page
+          .locator('[data-od-id="input-style-role"]')
+          .fill("贴着林野的有限第三人称，冷硬克制，短句为主，用动作写情绪。");
+        await confirmCurrentSetting("style", "文风");
+
+        const finalStatus = await getSettingsStatus(bookId);
+        for (const key of ["genre", "synopsis", "world", "characters", "story-arc", "style"]) {
+          expect(finalStatus[key], `设定项 ${key} 应已确认`).toBe(true);
+        }
+        await expect(page.locator("body")).toContainText("设定 6/6");
+        console.log("[验收：六项设定全部确认 6/6]");
+      });
+    });
+
     let chapterRef = "";
     await test.step("用户在写作台与助手对话，逐张允许建卷/写卷纲/建第一章章纲", async () => {
       await page.locator(".mtab", { hasText: "写作" }).click();
@@ -476,7 +604,13 @@ test.describe("真实用户旅程：开书 → 与写作助手对话 → 写出�
         .toBeGreaterThan(500);
       const rendered = await editor.innerText();
       expect(rendered).toContain("林野");
-      console.log(`[刷新后可见正文] renderedChars=${rendered.replace(/\s+/g, "").length}`);
+      // 设定也必须是后端持久化而非仅本页内存：刷新后仍显示 6/6。
+      await expect(page.locator("body")).toContainText("设定 6/6");
+      const reloadedStatus = await getSettingsStatus(bookId);
+      for (const key of ["genre", "synopsis", "world", "characters", "story-arc", "style"]) {
+        expect(reloadedStatus[key], `刷新后设定项 ${key} 应仍为已确认`).toBe(true);
+      }
+      console.log(`[刷新后可见正文] renderedChars=${rendered.replace(/\s+/g, "").length} settings=6/6`);
     });
 
     await testInfo.attach("first-chapter-generated", {
@@ -485,7 +619,7 @@ test.describe("真实用户旅程：开书 → 与写作助手对话 → 写出�
     });
     console.log(
       [
-        "[真实用户旅程 PASS]",
+        "[C端验收用户旅程 PASS]",
         `bookId=${bookId}`,
         `title=${bookTitle}`,
         `chapterRef=${chapterRef}`,

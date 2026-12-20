@@ -95,3 +95,9 @@
 - 首次真实运行发现工作台 UX 缺陷：助手 `add_chapter` 已落库且后端发出瞬态 `assistant.effect(action=refresh, domain=chapters)`，但 `NovelWorkspace` 的 `handleAssistantEffect` 只处理 `ui` 导航/聚焦，未把 refresh 域转发给统一数据总线，卷章树停留在旧快照（刷新页面才出现新章）。
 - 修复：`assistantPageBridge.dataDomainForAssistantEffect` 把 refresh 的 `chapters/volumes/settings/kb` 映射成 `DataDomain`，`NovelWorkspace.handleAssistantEffect` 收到后 `notifyDataChanged([domain])`；新增 `assistantEffectDomain.test.ts` 和 `NovelWorkspace.test.tsx` 回归（**37 passed**，tsc 通过）。
 - 修复后重新构建安装（`release.json` → `79d25f13`）并重跑完整真实旅程：**1 passed (2.2m)**；bookId=`f953c7cb-9a54-4d93-9d65-5228dd60e403`，卷《借来的钟》，第一章 `vol-1-ch-1 倒着走的怀表`，3 次授权点击、`add_volume/write_volume_fields/add_chapter` 真实落库、正文生成 1 次开始、`word_count=1626`，刷新后 renderedChars=1626；助手建章后**未刷新页面**即能选中第一章并进入正文页。测试创建的真实作品保留在 dev DB 作证据，未静默删除。
+
+### C 端从 0 开书到第一章成文的完整真实旅程（追加）
+
+- `user-journey-first-chapter.spec.ts` 进一步补齐 S2 六项设定：在真实 dev app 中从新建作品只填书名开始，作家手动逐页完成题材（悬疑/心理悬疑、主要看什么、禁区、吃苦指数 6、查真相）→简介→世界（舞台/力量体系/代价）→角色（新建主角林野及一句话人设）→主线（全书走向+结局三问）→文风（叙事身份）；每页真实点「确认完成」并用 `/settings/status` 逐项断言，最终页面显示 **设定 6/6**。题材确认后的「默认设定」弹窗走「我自己一项项设定」。
+- 随后同一本书里选助手模型，发消息建档/写卷纲/写第一章章纲，真实逐张点 3 次授权允许；**不刷新页面**直接在新卷章树中选中 `vol-1-ch-1`，进入正文页发正文方案并点一次「开始生成」；刷新后 `renderedChars` 与后端 `word_count` 一致且 `settings=6/6`。
+- 真机运行：`E2E_REAL_AGENT_JOURNEY=1 E2E_REAL_APP_URL=http://127.0.0.1:18617 npx playwright test e2e/user-journey-first-chapter.spec.ts --reporter=list` → **1 passed (1.2m)**；证据 bookId=`0fe56c6f-4437-4f69-bc68-92494416e0f8`，书名 `用户旅程·偷来的时间·mxvx2fdp`，卷《借来的钟》，第一章 `vol-1-ch-1 倒着走的怀表`，`word_count=1354`，`approvals=3`，`questions=0`，`proseStarts=1`。说明：该测试为稳定主流程，在用户发给模型的话术里明确不改已确认设定、只建到章纲并停在待审阅；这是真实用户约束，不是源码绕过。测试作品保留在 dev DB，其余调试书未动。
