@@ -462,6 +462,61 @@ def test_final_reply_persists_message_attempt_events_without_session_store(
     )
 
 
+async def _process_text_order_scenario(factory, tmp_path, monkeypatch):
+    await _seed_novel(factory, tmp_path)
+    await _submit(
+        factory,
+        "先读进度",
+        command_id="process-text-order-1",
+        snapshot={"page": "write"},
+    )
+    called: list[dict] = []
+    _install_fake_tool(monkeypatch, called=called)
+    step = (
+        "我先读一下这页的进度。\n===ACT===\n"
+        + _tool_action("read_progress", {"chapter": "vol-1-ch-1"})
+    )
+    client = _TextClient([step, _final("读完了。")], thinking="想一下")
+    _patch_client(monkeypatch, client)
+
+    records = await _worker(factory, AgentLoopExecutor()).run_until_idle()
+    assert [record.status for record in records] == ["completed"]
+    messages = await _all_messages(factory)
+    final = next(
+        m for m in messages if m.role == "assistant" and m.kind == "text"
+    )
+    payload = json.loads(final.payload_json)
+    process = payload["process"]
+    # 中间轮次旁白是真实 process 节点，排在对应工具之前；最终回答仍在 content，
+    # 收口剥掉 trailing text 节点，避免最终回答在过程卡里重复一遍。
+    assert [item["kind"] for item in process] == [
+        "thinking",
+        "text",
+        "tool",
+        "thinking",
+    ]
+    assert process[1]["text"] == "我先读一下这页的进度。"
+    assert (
+        process[0]["orderKey"]
+        < process[1]["orderKey"]
+        < process[2]["orderKey"]
+        < process[3]["orderKey"]
+    )
+    assert final.content == "我先读一下这页的进度。\n读完了。"
+
+
+def test_process_timeline_keeps_narration_between_thinking_and_tool(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _process_text_order_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+        name="agent_process_text_order.db",
+    )
+
+
 # ── 2) 只读工具步（text harness）＋ prose_text 边界 ─────────────────────
 
 

@@ -2106,6 +2106,7 @@ class _RunLoopExecution:
     async def _on_narration(self, text: str) -> None:
         if text:
             self._reply_parts.append(text)
+            self._append_process_text(text)
         payload: dict[str, Any] = {"text": text}
         if self._attempt_id is not None:
             payload["attempt_id"] = self._attempt_id
@@ -2113,6 +2114,35 @@ class _RunLoopExecution:
         if self._attempt_id is not None:
             self._apply_delivered_text(text)
             await self._flush_attempt_if_due(force=True)
+
+    def _append_process_text(self, text: str) -> None:
+        """把已交付旁白按发生顺序记入过程时间线。
+
+        thinking/tool 节点原本只有两类；旁白只在最终消息 content 里聚合，
+        会造成「思考/工具」与「旁白」展示顺序错位。这里追加 text 节点；同一
+        次尝试内重复投递的同一段旁白只保留一份，连续多段按换行合并。
+        收口写最终 payload 时再剥掉「最后一段正文」节点（它由 message.content
+        原样承载，避免最终回答重复）。
+        """
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            return
+        last = self._process_items[-1] if self._process_items else None
+        if last is not None and last.get("kind") == "text":
+            previous = str(last.get("text") or "").strip()
+            if previous == cleaned or previous.endswith(cleaned):
+                return
+            last["text"] = f"{previous}\n{cleaned}" if previous else cleaned
+            return
+        ordinal = len(self._process_items)
+        self._process_items.append(
+            {
+                "nodeId": f"{self.ctx.run_id}:process:{ordinal}",
+                "orderKey": f"{ordinal:06d}",
+                "kind": "text",
+                "text": cleaned,
+            }
+        )
 
     async def _on_step_start(self, event: Mapping[str, Any]) -> None:
         tool = str(event.get("tool") or "")
@@ -2906,8 +2936,13 @@ class _RunLoopExecution:
             "degraded": bool(loop.result.degraded) if loop is not None else False,
             "usage": usage_payload,
         }
-        if self._process_items:
-            payload["process"] = self._process_items
+        # 最后一段正文就是最终回答本身，由 message.content 承载；连续 trailing
+        # text 节点在收口时剥掉，中间轮次的 text 节点保留给前端按真实顺序展示。
+        process_items = list(self._process_items)
+        while process_items and process_items[-1].get("kind") == "text":
+            process_items.pop()
+        if process_items:
+            payload["process"] = process_items
         if plan is not None:
             payload["plan"] = plan
         if self._attempt_reasoning or self._last_attempt_reasoning:

@@ -17,7 +17,7 @@ type EffectAnchorSource = {
   createdAt: string | null;
 };
 
-export type ProcessItemKind = "thinking" | "tool";
+export type ProcessItemKind = "thinking" | "tool" | "text";
 
 /** durable payload.process 与 live tool/thinking overlay 共用的过程项。 */
 export interface ProcessItem {
@@ -62,7 +62,7 @@ export interface TimelineAnchor {
 
 export interface ProcessTimelineNode {
   id: string;
-  kind: "process-thinking" | "process-tool";
+  kind: "process-thinking" | "process-tool" | "process-text";
   anchor: TimelineAnchor;
   data: ProcessItem;
 }
@@ -84,10 +84,14 @@ export interface ChatTraceToolCardData {
   apiCalls?: unknown;
 }
 
+export interface ChatTraceTextCardData {
+  text: string;
+}
+
 export interface ProcessCard {
-  code: "trace_thinking" | "trace_tool";
+  code: "trace_thinking" | "trace_tool" | "trace_text";
   id: string;
-  data: ChatTraceThinkingCardData | ChatTraceToolCardData;
+  data: ChatTraceThinkingCardData | ChatTraceToolCardData | ChatTraceTextCardData;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -134,7 +138,7 @@ export function normalizeProcessItems(
   raw.forEach((entry, index) => {
     const item = asRecord(entry);
     const kind = item.kind;
-    if (kind !== "thinking" && kind !== "tool") return;
+    if (kind !== "thinking" && kind !== "tool" && kind !== "text") return;
     const existingNodeId = nonEmpty(item.nodeId);
     const existingOrderKey = nonEmpty(item.orderKey);
     const legacy = !existingNodeId || !existingOrderKey;
@@ -153,6 +157,12 @@ export function normalizeProcessItems(
       const text = typeof item.text === "string" ? item.text : "";
       if (!text.trim()) return;
       out.push({ ...common, kind: "thinking", text });
+      return;
+    }
+    if (kind === "text") {
+      const text = typeof item.text === "string" ? item.text : "";
+      if (!text.trim()) return;
+      out.push({ ...common, kind: "text", text });
       return;
     }
     const tool = nonEmpty(item.tool);
@@ -229,7 +239,12 @@ export function processNodeForItem(
 ): ProcessTimelineNode {
   return {
     id: item.nodeId,
-    kind: item.kind === "thinking" ? "process-thinking" : "process-tool",
+    kind:
+      item.kind === "thinking"
+        ? "process-thinking"
+        : item.kind === "text"
+          ? "process-text"
+          : "process-tool",
     anchor: {
       runId: anchor.runId,
       messageId: anchor.messageId,
@@ -251,6 +266,15 @@ export function buildProcessCards(
   for (const node of nodes) {
     const item = node.data;
     const cardId = `process:${node.id}`;
+    if (item.kind === "text") {
+      if (!item.text?.trim()) continue;
+      cards.push({
+        code: "trace_text",
+        id: cardId,
+        data: { text: item.text } satisfies ChatTraceTextCardData,
+      });
+      continue;
+    }
     if (item.kind === "thinking") {
       if (!item.text?.trim()) continue;
       cards.push({

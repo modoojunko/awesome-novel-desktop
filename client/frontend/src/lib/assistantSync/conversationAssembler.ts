@@ -46,11 +46,13 @@ import {
   processNodeForItem,
   processTimelineNodesFromMessage,
   type ChatTraceThinkingCardData,
+  type ChatTraceTextCardData,
   type ChatTraceToolCardData,
   type ProcessItem,
 } from "./conversationTimeline";
 export type {
   ChatTraceThinkingCardData,
+  ChatTraceTextCardData,
   ChatTraceToolCardData,
 } from "./conversationTimeline";
 import {
@@ -68,10 +70,6 @@ import {
 } from "./reducer";
 
 export type ChatCard = NonNullable<TMessage["cards"]>[number];
-
-export interface ChatTraceTextCardData {
-  text: string;
-}
 
 // ── 文案（固定文案单源） ────────────────────────────────────────────────
 
@@ -854,6 +852,11 @@ function processCardsForMessage(
   narrations: readonly ChronologicalNarration[] = [],
 ): ChatCard[] {
   const nodes = processTimelineNodesFromMessage(message);
+  // 新服务端 payload.process 自带按发生顺序记录的 text 节点：直接交给统一
+  // 构造器；旧数据没有 text 节点时才用中间 tool_call 消息的旁白投影补齐。
+  if (nodes.some((node) => node.data.kind === "text")) {
+    return buildProcessCards(nodes) as ChatCard[];
+  }
   const cards: ChatCard[] = [];
   const inserted = new Set<string>();
   for (const node of nodes) {
