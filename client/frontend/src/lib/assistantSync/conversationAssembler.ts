@@ -69,6 +69,10 @@ import {
 
 export type ChatCard = NonNullable<TMessage["cards"]>[number];
 
+export interface ChatTraceTextCardData {
+  text: string;
+}
+
 // ── 文案（固定文案单源） ────────────────────────────────────────────────
 
 /** 授权六态固定文案（superseded 旧卡只读+新卡追加；不混用 expired/cancelled）。 */
@@ -752,9 +756,105 @@ function planCardData(
 
 // ── durable message payload（process / tool）→ 旧卡面数据 ────────────────
 
-function processCardsForMessage(message: AgentMessage): ChatCard[] {
+interface ChronologicalNarration {
+  messageId: string;
+  stepId: string;
+  text: string;
+}
+
+/**
+ * 旧数据把一轮 run 的旁白聚合进最终 assistant.content、把过程节点集中挂在
+ * 最终消息上；直接渲染会把全部旁白排在全部思考/工具之前。这里按
+ * process.orderKey 把中间 tool_call 消息的旁白重新插回对应工具节目前，
+ * 并从最终聚合正文里剥掉这些旁白（最终回答仍留在 content）。
+ *
+ * 只有能按 stepId 对上、且旁白确实位于聚合正文开头时才做重排；旧/不完整
+ * 数据保持原样，避免误吞正文。
+ */
+function chronologicalNarrationsByMessage(messages: readonly AgentMessage[]): {
+  byMessage: Map<string, ChronologicalNarration[]>;
+  coveredMessageIds: Set<string>;
+  strippedContent: Map<string, string>;
+} {
+  const toolCallNarration = new Map<string, ChronologicalNarration>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const payload = asRecord(message.payload);
+    const calls = Array.isArray(payload.tool_calls) ? payload.tool_calls : [];
+    const text = String(message.content ?? "").trim();
+    if (!text) continue;
+    for (const rawCall of calls) {
+      const call = asRecord(rawCall);
+      const stepId = String(call.id ?? "").trim();
+      if (stepId && !toolCallNarration.has(stepId)) {
+        toolCallNarration.set(stepId, { messageId: message.id, stepId, text });
+      }
+    }
+  }
+
+  const byMessage = new Map<string, ChronologicalNarration[]>();
+  const coveredMessageIds = new Set<string>();
+  const strippedContent = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const nodes = processTimelineNodesFromMessage(message);
+    if (nodes.length === 0) continue;
+    const accepted: ChronologicalNarration[] = [];
+    const seenMessageIds = new Set<string>();
+    let remaining = String(message.content ?? "");
+    for (const node of nodes) {
+      if (node.data.kind !== "tool" || !node.data.stepId) continue;
+      const found = toolCallNarration.get(node.data.stepId);
+      if (
+        !found ||
+        found.messageId === message.id ||
+        seenMessageIds.has(found.messageId)
+      ) {
+        continue;
+      }
+      const leading = remaining.trimStart();
+      if (!leading.startsWith(found.text)) {
+        // 顺序对不上就不做局部重排，保持旧展示，不能猜着吞正文。
+        accepted.length = 0;
+        break;
+      }
+      remaining = leading.slice(found.text.length).trimStart();
+      seenMessageIds.add(found.messageId);
+      accepted.push(found);
+    }
+    if (accepted.length === 0) continue;
+    byMessage.set(message.id, accepted);
+    for (const item of accepted) coveredMessageIds.add(item.messageId);
+    strippedContent.set(message.id, remaining);
+  }
+  return { byMessage, coveredMessageIds, strippedContent };
+}
+
+function processCardsForMessage(
+  message: AgentMessage,
+  narrations: readonly ChronologicalNarration[] = [],
+): ChatCard[] {
   const nodes = processTimelineNodesFromMessage(message);
-  return buildProcessCards(nodes) as ChatCard[];
+  const cards: ChatCard[] = [];
+  const inserted = new Set<string>();
+  for (const node of nodes) {
+    if (node.data.kind === "tool" && node.data.stepId) {
+      const narration = narrations.find(
+        (item) =>
+          item.stepId === node.data.stepId && !inserted.has(item.stepId),
+      );
+      if (narration) {
+        inserted.add(narration.stepId);
+        cards.push({
+          code: "trace_text",
+          id: `trace-text:${narration.messageId}:${node.data.stepId}`,
+          data: { text: narration.text } satisfies ChatTraceTextCardData,
+        });
+      }
+    }
+    cards.push(...(buildProcessCards([node]) as ChatCard[]));
+  }
+  return cards;
 }
 
 function toolMessageCards(message: AgentMessage): ChatCard[] {
@@ -1381,6 +1481,7 @@ function buildViewWithCache(
   const durableMessages = [...(session?.messages ?? [])].sort(
     (a, b) => a.seq - b.seq || a.id.localeCompare(b.id),
   );
+  const chronological = chronologicalNarrationsByMessage(durableMessages);
   // 同一工具调用有 3 份 durable 事实源：process 节点、tool_call 行、
   // tool_result 行。process（正在运行或已落盘）是唯一展示代表；其覆盖到的
   // tool_call_id 不再让消息派生卡重复出现。旧数据没有 process 时仍保留
@@ -1455,9 +1556,22 @@ function buildViewWithCache(
       messageToolCallIds(message).some((id) =>
         processCoveredToolCallIds.has(id),
       );
+    const chronologicalNarrations =
+      chronological.byMessage.get(message.id) ?? [];
+    const chronologicalCovered = chronological.coveredMessageIds.has(message.id);
+    const chronologicalContent = chronological.strippedContent.get(message.id);
+    // take() 用引用比较 inputs；签名用字符串，未受影响的普通消息保持原引用。
+    const chronologicalSignature = chronologicalNarrations.length
+      ? chronologicalNarrations
+          .map((item) => `${item.messageId}\u0001${item.stepId}\u0001${item.text}`)
+          .join("\u0002")
+      : "";
     const inputs: unknown[] = [
       message,
       hideToolMessageCards,
+      chronologicalSignature,
+      chronologicalCovered,
+      chronologicalContent,
       ...approvals,
       ...interactions,
       ...artifacts,
@@ -1488,7 +1602,10 @@ function buildViewWithCache(
         : []),
     ];
     const chatMessage = take(message.id, inputs, () => {
-      const durableProcessCards = processCardsForMessage(message);
+      const durableProcessCards = processCardsForMessage(
+        message,
+        chronologicalNarrations,
+      );
       // live 期间 process 卡可能只在 transient candidate 里；命中同 attempt 的
       // durable 消息时仍要把它们作为工具调用的唯一展示代表，否则覆盖掉消息
       // 派生卡后工具会短暂消失。
@@ -1567,10 +1684,16 @@ function buildViewWithCache(
         });
       }
 
-      const content = transient.reduce(
+      const mergedContent = transient.reduce(
         (text, candidate) => mergeStreamAndDurable(text, candidate.content),
         message.content,
       );
+      const content =
+        chronologicalNarrations.length > 0 &&
+        transient.length === 0 &&
+        chronologicalContent !== undefined
+          ? chronologicalContent
+          : mergedContent;
       const terminal = messageTerminal(message);
       const incomplete = messageIsIncomplete(message, terminal);
       if (incomplete && message.role === "assistant") {
@@ -1602,7 +1725,8 @@ function buildViewWithCache(
           transient.some((candidate) => candidate.streaming),
       );
       const role = chatRoleFor(message);
-      const renderedContent = clearsMessageContent(message) ? "" : content;
+      const renderedContent =
+        clearsMessageContent(message) || chronologicalCovered ? "" : content;
       return {
         id: message.id,
         role,
@@ -1630,7 +1754,12 @@ function buildViewWithCache(
         },
       } satisfies ChatMessage;
     });
-    built.push(chatMessage);
+    // 中间 tool_call 消息的旁白已经按真实顺序并入最终消息的 timeline cards，
+    // 不再单独生成一个把旁白顶到全部过程卡之前的空气泡；若它仍携带审批/
+    // 产物等卡片则保留该卡片消息（只清掉已搬走的旁白正文）。
+    if (!chronologicalCovered || (chatMessage.cards?.length ?? 0) > 0) {
+      built.push(chatMessage);
+    }
     for (const question of answerQuestionsByMessage.get(message.id) ?? []) {
       built.push(questionAnswerMessage(question));
     }

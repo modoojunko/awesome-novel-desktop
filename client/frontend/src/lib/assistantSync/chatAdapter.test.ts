@@ -343,6 +343,56 @@ describe("durable payload 的过程/工具卡（旧卡面形状）", () => {
       ok: true,
     });
   });
+
+  it("多轮工具 run 的旁白按 process 时序插回：思考→旁白→工具→最终回答，不再把旁白全堆在前面", () => {
+    const toolCall: AgentMessage = {
+      ...assistantMessage("m-tool-call", 1, "先看这页的设定。", "done"),
+      kind: "tool_call",
+      attempt_id: "att-1",
+      payload: {
+        tool_calls: [
+          {
+            id: "step-1",
+            type: "function",
+            function: { name: "read_settings", arguments: "{}" },
+          },
+        ],
+      },
+    };
+    const finalMessage: AgentMessage = {
+      ...assistantMessage("m-final", 2, "先看这页的设定。\n最终回答。", "done"),
+      payload: {
+        process: [
+          { kind: "thinking", nodeId: "n-0", orderKey: "000000", text: "先读设定" },
+          {
+            kind: "tool",
+            nodeId: "n-1",
+            orderKey: "000001",
+            stepId: "step-1",
+            tool: "read_settings",
+            running: false,
+            note: "读到了",
+            ok: true,
+          },
+        ],
+      },
+    };
+    const view = buildChatSessionView(
+      stateWithMessages([toolCall, finalMessage]),
+      "s-current",
+      { projectId: "p1" },
+    );
+    const final = view.messages.find((m) => m.id === "m-final")!;
+    expect((final.cards ?? []).map((card) => card.code)).toEqual([
+      "trace_thinking",
+      "trace_tool",
+    ].flatMap((code, i) => (i === 1 ? ["trace_text", code] : [code])));
+    const textCard = (final.cards ?? []).find((card) => card.code === "trace_text")!;
+    expect((textCard.data as { text: string }).text).toBe("先看这页的设定。");
+    expect(final.content).toBe("最终回答。");
+    // 中间旁白已并入最终时间线，不能再单独冒出一个旁白气泡排在过程卡前面。
+    expect(view.messages.some((m) => m.id === "m-tool-call")).toBe(false);
+  });
 });
 
 describe("messageId 稳定 / transient→durable 替换不重复", () => {

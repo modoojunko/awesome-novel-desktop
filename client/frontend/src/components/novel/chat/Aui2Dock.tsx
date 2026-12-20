@@ -75,9 +75,11 @@ import type {
   ChatPolicyGateCardData,
   ChatQuestionAnswerCardData,
   ChatTerminalNoticeData,
+  ChatTraceTextCardData,
   ChatWriteEffectCardData,
 } from "@/lib/assistantSync/conversationAssembler";
 import { liveToolSignature } from "@/lib/assistantSync/conversationTimeline";
+import { renderMarkdown } from "@/lib/markdown";
 import {
   APPROVAL_RESOLVED_ALREADY_COPY,
   APPROVAL_SUPERSEDED_BODY,
@@ -1869,6 +1871,21 @@ function TraceThinkingCard({ data }: { data: TraceThinkingData }) {
   );
 }
 
+/** 运行中按真实顺序插回的中间旁白（不是最终回答；与过程卡同刻同列）。 */
+function TraceTextCard({ data }: { data: ChatTraceTextCardData }) {
+  return (
+    <div
+      className="ant-bubble-content ant-bubble-content-wrapper-card ant-bubble-content-borderless cd-trace-text"
+      data-testid="chat-proc-text"
+    >
+      <div
+        className="x-markdown ant-markdown"
+        dangerouslySetInnerHTML={{ __html: renderMarkdown(data.text) }}
+      />
+    </div>
+  );
+}
+
 /** 工具结果摘要里的人话头：读类返回结构化 JSON 时不把裸 JSON 顶在单行头上 */
 function toolNoteHead(tool: string, note: string): string {
   const t = note.trim();
@@ -2523,6 +2540,7 @@ const CARD_REGISTRY = {
   trace_status: TraceStatusCard,
   trace_thinking: TraceThinkingCard,
   trace_tool: TraceToolCard,
+  trace_text: TraceTextCard,
   error: ErrorCard,
   sys_action: SysActionCard,
   plan: PlanCard,
