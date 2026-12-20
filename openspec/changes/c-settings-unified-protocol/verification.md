@@ -51,4 +51,40 @@
 
 - 分支 `c-agent-harness-v2`，PR #1214；**未 merge**。
 - dmg：`client/packaging/build/dist/AwesomeNovel_mac_dev.dmg`；打包前 `agent_runs` 活跃数 **0**。
-- 最终交付构建提交见仓库 `release.json` 与最新提交说明（本轮构建：`0b103576`）。
+- 最终交付构建提交见仓库 `release.json` 与最新提交说明（初轮构建：`0b103576`；2026-12-20 收尾修复构建：`8eacd42b`）。
+
+## 2026-12-20 真实使用收尾（自动化测试＋真实 dev app 点击）
+
+### 过程时间线顺序
+
+- 真实 dev app 中用世界页的输入框发送只读请求（run `111814e2-c982-498f-a2e7-b78ba24ea82f`），实际 DOM 顺序为：`思考过程 → 旁白 → read_page_fields → 思考过程 → 最终回答`；旁白不再集中排在全部过程卡前，也不重复。
+- 服务端 `payload.process` 开始持久化按发生顺序的 `kind=text` 节点（中间轮次旁白），最终回答收口仍由 `message.content` 承载并剥掉 trailing text 节点；旧数据的中间 `tool_call` 旁白投影保留兼容。
+- 自动化：`test_agent_loop_executor.py` **33 passed**（新增 `test_process_timeline_keeps_narration_between_thinking_and_tool`）；前端 `chatAdapter.test.ts` **50 passed**；`tsc --noEmit` 通过。
+
+### 三个新设定写工具的 runtime 全链
+
+- `test_agent_write_effect_runtime.py` 新增 `write_style_fields` / `write_story_arc` / `write_character_fields` 的「Agent 请求 → 等待授权 → 允许 → 写业务值＋effect＋回执 → 撤销恢复」真实 executor 用例；整文件 **12 passed**。
+- 新增用例抓到真实缺陷：`write_story_arc` 的 tool_result 回执 payload 仍标成旧工具名 `write_settings_field`（且 args 形状是旧值）。已给 runtime receipt helper 增加 `tool_name/tool_args` 参数，主线调用传 `write_story_arc` 与 `{"arc": ...}`；新增测试断言。
+
+### 逐域真实 UI 采纳动画（Playwright 点击真实安装的 dev app）
+
+用独立测试作品《我在异界靠教书称霸宇宙》（dev DB 内已有），经真实输入框发送起草请求、真实点击 `chat-adopt` 采纳，并用 MutationObserver 捕获 `.ai-fill-flash`；结果：
+
+- 题材（`set:genre` run `911f47b5-8f48-4383-83fb-b7ec332ba1bd`）：`promise_note` 实际更新并出现 `ai-fill-flash`，卡片显示「已采纳 ✓」
+- 世界（`set:world` run `e21feb60-ddab-47f9-bba8-60b1fbc90472`）：`power` 实际更新并 flash
+- 主线（`set:arc` run `4f3b60aa-4ed3-463e-9172-a4791aefc58e`）：`fullstory`、`ending.scene`、`ending.hero` flash，卡片「已采纳 ✓」
+- 文风（`set:style` run `f14af6cf-714b-45d2-a02e-480c7e459b85`）：`role`、`rules`、`craft` 实际更新并 flash
+- 角色（`set:chars` run `49b04e8c-e426-4e62-b051-361c163c3330`）：`persona`、`name` 实际更新并 flash，卡片「已建卡 ✓」
+- 简介（`set:intro` run `ed307f8f-4148-454f-ade0-35b6e6c16ecf`）：`synopsis` 实际更新并 flash，卡片「已采纳 ✓」
+- 所有真实采纳 run 在 dev DB 保留作证据；未删除测试运行记录。
+- 隐藏页返回补播仍以 `presentation.test.ts` / `visibleFieldRegistry.test.ts` 的 pending 队列单测为自动化证据；本轮新增的是逐域真实可见页点击见证。
+
+### 真实 UI 发现并修复的主线首次起草缺陷
+
+- 真实选择主线页起草后，run `6f8642da-3e39-413e-aebd-fff897b0afc4` 的 artifact 只有 `value/stype/field/arc_action` 却落成 `read_only`、`target_key` 为空，页面只有只读卡、无采纳按钮。
+- 根因：`story` 行只有 `synopsis`、没有 `story_arc` 时，`agent_setting_effect_adapter._read_state(story, arc)` 调用 `_arc_normalized(None)` 抛错；artifact 取当前版本失败（None），被 `upsert_tool_artifact` 记为 read_only。
+- 修复：缺省 `story_arc` 按空主线读取（`{}`），并新增第一次主线起草可采纳的回归 `test_adopt_first_story_arc_draft_without_existing_arc`；`test_agent_adopt_artifact.py` **16 passed**。
+- 修复后重新打包并真实点击主线候选采纳（run `4f3b60aa-4ed3-463e-9172-a4791aefc58e`），候选变为可采纳 draft，页面 flash 且「已采纳 ✓」。
+- 收尾修复提交：`9a54f52a`（text nodes）、`86921be1`（runtime receipt 工具名）、`8eacd42b`（首次主线可采纳）；均已 push 到 PR #1214，未 merge。
+- 当前安装的 `/Applications/AwesomeNovel-dev.app` 的 `release.json` 指向 `8eacd42b`；dmg 已 `hdiutil verify` 通过并签名校验。
+- 仍未收回：旧 v1 后端设定 AI 路由与旧 `/settings/ai/intro/adopt` 的兼容窗口删除，需要单独的兼容下线决定，未在本轮追删。
