@@ -530,6 +530,8 @@ async def write_settings_field_with_runtime_receipt(
     receipt_message_id: str,
     step_id: str = "",
     attempt_id: str | None = None,
+    tool_name: str = "write_settings_field",
+    tool_args: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """新 runtime：设定写 + effect + 预分配 tool_result 回执 + write.effect 事件。"""
     if not str(receipt_message_id or "").strip():
@@ -562,8 +564,12 @@ async def write_settings_field_with_runtime_receipt(
         kind="tool_result",
         content=summary,
         payload_json={
-            "tool": "write_settings_field",
-            "args": {"stype": stype, "field": field, "value": value},
+            "tool": tool_name,
+            "args": (
+                dict(tool_args)
+                if tool_args is not None
+                else {"stype": stype, "field": field, "value": value}
+            ),
             "ok": True,
             "stepId": step_id,
             "domain": domain_of_thread(str(run.thread_key or "")),

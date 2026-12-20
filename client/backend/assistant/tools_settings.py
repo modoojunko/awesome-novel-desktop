@@ -1246,6 +1246,8 @@ async def _write_story_arc(ctx: ToolContext, arc: dict[str, Any] | None = None) 
             receipt_message_id=receipt_id,
             step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
             attempt_id=getattr(ctx, "runtime_attempt_id", None),
+            tool_name="write_story_arc",
+            tool_args={"arc": clean},
         )
 
     try:

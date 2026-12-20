@@ -33,6 +33,8 @@ from models.agent_runtime import (
     AgentWriteEffect,
 )
 from models.project import Novel
+from models.project_setting import ProjectSetting
+from models.character import Character
 from models.volume import Volume
 
 
@@ -931,4 +933,230 @@ def test_crash_after_committed_write_does_not_replay(tmp_path, monkeypatch):
         lambda factory: _crash_after_committed_write_scenario(
             factory, tmp_path, monkeypatch
         ),
+    )
+
+
+# ── 新增设定写工具的真实 runtime 审批 → 写 → effect → 撤销 ──────────────
+
+
+async def _approved_settings_write_scenario(
+    factory, tmp_path, monkeypatch, *, kind: str
+):
+    await _seed_novel_with_volume(factory, tmp_path)
+    if kind == "style":
+        thread = "set:style"
+        tool_name = "write_style_fields"
+        tool_args = {"fields": {"role": "新文风"}}
+        entity_type = "style"
+        entity_id = "n1"
+        field_path = "role"
+        before = "旧文风"
+        after = "新文风"
+    elif kind == "story":
+        thread = "set:story"
+        tool_name = "write_story_arc"
+        tool_args = {
+            "arc": {
+                "fullstory": "新全景",
+                "ending": {"scene": "新场景", "hero": "新主角", "tone": "新语气"},
+            }
+        }
+        entity_type = "setting"
+        entity_id = "n1"
+        field_path = "story.arc"
+        before = "旧全景"
+        after = "新全景"
+    elif kind == "character":
+        thread = "set:character"
+        tool_name = "write_character_fields"
+        tool_args = {"character_id": "ch1", "fields": {"persona": "新人设"}}
+        entity_type = "character"
+        entity_id = "ch1"
+        field_path = "persona"
+        before = "旧人设"
+        after = "新人设"
+    else:  # pragma: no cover
+        raise AssertionError(kind)
+
+    async with factory() as db:
+        novel = await db.get(Novel, "n1")
+        assert novel is not None
+        root_path = novel.root_path
+        if kind == "style":
+            db.add(
+                ProjectSetting(
+                    root_path=root_path,
+                    key="style",
+                    content=json.dumps({"role": before}, ensure_ascii=False),
+                    version=1,
+                )
+            )
+        elif kind == "story":
+            db.add(
+                ProjectSetting(
+                    root_path=root_path,
+                    key="story",
+                    content=json.dumps(
+                        {
+                            "story_arc": {
+                                "fullstory": before,
+                                "premise": before,
+                                "ending": {
+                                    "scene": "旧场景",
+                                    "hero": "旧主角",
+                                    "tone": "旧语气",
+                                },
+                                "volumes": [],
+                            }
+                        },
+                        ensure_ascii=False,
+                    ),
+                    version=1,
+                )
+            )
+        else:
+            db.add(
+                Character(
+                    id="ch1",
+                    novel_id="n1",
+                    seq=1,
+                    name="旧名",
+                    role="配角",
+                    persona=before,
+                    aliases="[]",
+                    dossier="{}",
+                    cog="{}",
+                    legacy="{}",
+                    rev=1,
+                )
+            )
+        await db.commit()
+
+    _set_permission(monkeypatch)
+    await _submit(factory, "帮我改这个设定", command_id=f"{kind}-write-1", thread=thread)
+    client = _TextClient([_tool_action(tool_name, tool_args), _final("改好了。")])
+    _patch_client(monkeypatch, client)
+    worker = _worker(
+        factory, AgentLoopExecutor(approval_poll_interval_seconds=0.02)
+    )
+    claimed = await worker.claim_due()
+    assert len(claimed) == 1
+    task = asyncio.create_task(worker.execute_claimed(claimed[0]))
+    try:
+        approval_id = await _wait_for_pending_approval(
+            factory, claimed[0].run_id
+        )
+        async with factory() as db:
+            assert await _count(db, AgentWriteEffect) == 0
+            pending = await approval_service.get_approval(
+                db, approval_id, user_id="u1"
+            )
+            assert pending is not None and pending.status == "pending"
+            preview = json.loads(pending.preview_json or "{}")
+            assert preview.get("tool") == tool_name
+        async with factory() as db:
+            receipt = await cmd.dispatch_command(
+                db,
+                command_id=f"{kind}-approve-1",
+                user_id="u1",
+                command_type="approve",
+                payload={"approval_id": approval_id},
+            )
+            await db.commit()
+            assert receipt.result["status"] == "approved"
+        record = await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert record.status == "completed"
+    assert len(client.calls) == 2
+
+    async with factory() as db:
+        rows = list((await db.scalars(select(AgentWriteEffect))).all())
+        assert len(rows) == 1
+        effect = rows[0]
+        assert effect.entity_type == entity_type
+        assert effect.entity_id == entity_id
+        assert effect.field_path == field_path
+        assert effect.run_id == claimed[0].run_id
+        assert effect.undoable is True
+        effect_id = effect.id
+        version_after = effect.version_after
+        receipt_row = await db.get(AgentMessage, effect.receipt_message_id)
+        assert receipt_row is not None
+        assert receipt_row.role == "tool" and receipt_row.kind == "tool_result"
+        receipt_payload = json.loads(receipt_row.payload_json)
+        assert receipt_payload["tool"] == tool_name
+        assert receipt_payload["ok"] is True
+        assert receipt_payload["run_id"] == claimed[0].run_id
+        if kind == "story":
+            assert receipt_payload["args"] == {"arc": tool_args["arc"]}
+        assert "已写入" in receipt_row.content or "已更新角色" in receipt_row.content
+        assert await _count(
+            db, AgentEvent, AgentEvent.type == effects.EVENT_WRITE_EFFECT
+        ) == 1
+        if kind == "style":
+            row = await db.get(ProjectSetting, (root_path, "style"))
+            assert row is not None and json.loads(row.content)["role"] == after
+        elif kind == "story":
+            row = await db.get(ProjectSetting, (root_path, "story"))
+            assert row is not None
+            arc = json.loads(row.content)["story_arc"]
+            assert arc["fullstory"] == after
+        else:
+            row = await db.get(Character, "ch1")
+            assert row is not None and row.persona == after
+
+    async with factory() as db:
+        undo = await cmd.dispatch_command(
+            db,
+            command_id=f"{kind}-undo-1",
+            user_id="u1",
+            command_type="undo_effect",
+            payload={"effect_id": effect_id, "expected_version": version_after},
+            now=_t(30),
+        )
+        await db.commit()
+        assert undo.result["outcome"] == "undone"
+    async with factory() as db:
+        if kind == "style":
+            row = await db.get(ProjectSetting, (root_path, "style"))
+            assert row is not None and json.loads(row.content)["role"] == before
+        elif kind == "story":
+            row = await db.get(ProjectSetting, (root_path, "story"))
+            assert row is not None
+            assert json.loads(row.content)["story_arc"]["fullstory"] == before
+        else:
+            row = await db.get(Character, "ch1")
+            assert row is not None and row.persona == before
+
+
+def test_approved_style_write_effect_receipt_and_undo(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _approved_settings_write_scenario(
+            factory, tmp_path, monkeypatch, kind="style"
+        ),
+        name="agent_style_write_effect_runtime.db",
+    )
+
+
+def test_approved_story_arc_write_effect_receipt_and_undo(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _approved_settings_write_scenario(
+            factory, tmp_path, monkeypatch, kind="story"
+        ),
+        name="agent_story_arc_write_effect_runtime.db",
+    )
+
+
+def test_approved_character_write_effect_receipt_and_undo(tmp_path, monkeypatch):
+    _run(
+        tmp_path,
+        lambda factory: _approved_settings_write_scenario(
+            factory, tmp_path, monkeypatch, kind="character"
+        ),
+        name="agent_character_write_effect_runtime.db",
     )
