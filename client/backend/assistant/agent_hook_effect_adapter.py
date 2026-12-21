@@ -40,6 +40,14 @@ def hook_snapshot(row: NovelHook) -> dict[str, Any]:
     return {key: getattr(row, key) for key in _FIELDS}
 
 
+def hook_artifact_matches(base: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """Payoff adoption never writes planned_chapter_id, so planning-only edits
+    (including clearing an optional plan chapter) must not make the card stale."""
+    return {k: v for k, v in base.items() if k != "planned_chapter_id"} == {
+        k: v for k, v in current.items() if k != "planned_chapter_id"
+    }
+
+
 def hook_version(row: NovelHook) -> int:
     """Microsecond timestamp doubles as the hook's optimistic version."""
     value = row.updated_at

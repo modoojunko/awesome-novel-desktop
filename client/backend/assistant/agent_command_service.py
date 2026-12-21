@@ -1873,6 +1873,11 @@ async def _handle_adopt_artifact(ctx: CommandContext) -> dict[str, Any]:
         )
         or (expected is not None and str(current_version) != str(expected))
     )
+    if target.flavor == "hooks" and target.field == "payoff":
+        # Payoff content drift is checked against base_hook_snapshot in the
+        # adopt service (and rejects); timestamp-only changes must not claim
+        # the target content changed on an otherwise identical write.
+        version_changed = False
     if not artifact.run_id:
         raise CommandRejectedError(
             "这张产物所属的运行已不可用，无法写入并保留撤销。",

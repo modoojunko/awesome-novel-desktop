@@ -433,14 +433,16 @@ async def artifact_view_state(
         if target is not None and target.flavor == "hooks" and target.field == "payoff":
             base = payload.get("base_hook_snapshot")
             if isinstance(base, Mapping):
-                from assistant.agent_hook_effect_adapter import hook_snapshot
+                from assistant import agent_hook_effect_adapter as hook_adapter
                 from models.hook import NovelHook
 
                 row = await db.get(NovelHook, str(payload.get("hook_id") or ""))
                 stale = (
                     row is None
                     or row.novel_id != novel_id
-                    or hook_snapshot(row) != dict(base)
+                    or not hook_adapter.hook_artifact_matches(
+                        base, hook_adapter.hook_snapshot(row)
+                    )
                 )
             else:
                 current = await current_target_version(

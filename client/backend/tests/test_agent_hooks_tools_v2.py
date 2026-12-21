@@ -89,3 +89,31 @@ def test_hooks_tools_are_exposed_on_hooks_and_settings_threads():
     names = {"settings_hooks_draft", "settings_hooks_check", "hooks_payoff", "hooks_check_one"}
     assert names <= tools_for_thread("ch:hooks")
     assert names <= tools_for_thread("set:genre")
+
+
+def test_hooks_payoff_nullable_planned_and_artifact_snapshot_ignore_plan_only_edits():
+    from assistant.agent_hook_effect_adapter import hook_artifact_matches
+    from assistant.tool_contracts import prepare_tool_args
+
+    tool = get_tool("hooks_payoff")
+    assert tool is not None
+    normalized, errs = prepare_tool_args(
+        tool,
+        {
+            "hook_id": "h1",
+            "description": "旧钥匙里的争吵",
+            "planned_chapter_id": None,
+        },
+    )
+    assert errs == []
+    assert normalized["planned_chapter_id"] is None
+    # Payoff adoption never writes planned_chapter_id, so clearing a plan
+    # chapter must not make the artifact stale or block adoption.
+    assert hook_artifact_matches(
+        {"description": "旧钥匙", "status": "active", "planned_chapter_id": "c2"},
+        {"description": "旧钥匙", "status": "active", "planned_chapter_id": None},
+    )
+    assert not hook_artifact_matches(
+        {"description": "旧钥匙", "status": "active"},
+        {"description": "作者改过", "status": "active"},
+    )

@@ -394,7 +394,7 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
     if action == "payoff":
         params["properties"]["planned_chapter_id"] = {
             "type": ["string", "null"],
-            "description": "planned_chapter_id（null 表示清空计划收束章）",
+            "description": "当前计划收束章（null/空串表示本次生成按未定期处理；不修改台账）",
         }
 
     async def _fn(ctx: ToolContext, **kwargs: Any) -> ToolResult:
@@ -413,7 +413,7 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
         if (
             action == "payoff"
             and "planned_chapter_id" in kwargs
-            and kwargs["planned_chapter_id"] is None
+            and kwargs["planned_chapter_id"] in (None, "")
         ):
             body["planned_chapter_id"] = None
         base_hook_snapshot = None

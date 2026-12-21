@@ -516,7 +516,9 @@ async def _adopt_hooks(
                 code="artifact_hook_missing",
             )
         base_snapshot = payload.get("base_hook_snapshot")
-        if isinstance(base_snapshot, Mapping) and hook_adapter.hook_snapshot(existing) != dict(base_snapshot):
+        if isinstance(base_snapshot, Mapping) and not hook_adapter.hook_artifact_matches(
+            base_snapshot, hook_adapter.hook_snapshot(existing)
+        ):
             raise ArtifactAdoptError(
                 "这条伏笔在方案生成后已被修改，请重新生成收束方案；当前内容没有被覆盖。",
                 code="artifact_target_changed",

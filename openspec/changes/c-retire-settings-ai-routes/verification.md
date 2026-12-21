@@ -101,3 +101,9 @@ npx playwright test e2e/agent-dialog-full-lifecycle.spec.ts --reporter=list
 - 避免模型只传 required 参数时 base 快照被默认值污染而立即 stale；清空计划收束章 chip 流程仍能正确生成并采纳。
 - artifact_invalid_choice 文案改为与卡种无关的“选中的候选无效或尚未勾选…”。
 - 验证：后端全量 **4406 passed**，前端全量 **2577 passed / 1 skipped**，ruff/tsc 通过。
+
+## 第六轮 re-review 修复（20bdb4fb 之后）
+
+- `planned_chapter_id` 不再参与 payoff artifact 的 stale 判定（采纳只写 status/resolved/payoff_note，计划章本身不被覆盖）；`hook_artifact_matches` 比较时忽略该 planning-only 字段。nullable planned/显式 null 用于本次生成按未定期处理，不宣称清空台账；空串同样视为未定期。
+- payoff 成功采纳不再因 updated_at 版本差异显示虚假的“目标内容已有更新”；内容漂移由 base snapshot 在写前拒绝。
+- 新增 nullable planned 参数与 hook_artifact_matches 回归测试；后端全量 **4407 passed**（前一轮曾出现一次 database is locked 的隔离测试偶发，隔离重跑通过，随后全量通过），前端全量 **2577 passed / 1 skipped**。
