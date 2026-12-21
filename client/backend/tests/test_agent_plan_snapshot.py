@@ -788,12 +788,19 @@ async def _failed_plan_scenario(factory, tmp_path, monkeypatch):
         "pending",
     ]
     assert plans[0]["status"] == "read_only"
-    # 失败但没有新正文时，计划仍可经 snapshot 读到（artifact 是唯一可靠落点）。
-    assert all(
-        "plan" not in json.loads(m.payload_json or "{}")
+    # 失败终态消息 payload 与只读 artifact 保留同一份终态计划（active 已转 pending）。
+    failed_texts = [
+        m
         for m in await _all_messages(factory)
         if m.role == "assistant" and m.kind == "text"
-    )
+    ]
+    assert failed_texts
+    terminal_payload = json.loads(failed_texts[-1].payload_json or "{}")
+    assert terminal_payload["plan"]["id"] == plans[0]["payload"]["plan"]["id"]
+    assert [i["status"] for i in terminal_payload["plan"]["items"]] == [
+        "done",
+        "pending",
+    ]
 
 
 def test_failed_terminal_keeps_plan_snapshot_and_converts_active_item(

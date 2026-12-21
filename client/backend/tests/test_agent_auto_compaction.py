@@ -312,7 +312,7 @@ async def _auto_two_compactions_scenario(factory, tmp_path, monkeypatch):
         (("deepseek-chat", 40_000),),
     )
     await _seed_world(factory, tmp_path)
-    long_reply = "L" * 100_000
+    long_reply = "L" * 140_000
     c1 = _AutoClient([long_reply], chat_text="AUTO-SUMMARY-1")
     _run1, rec1 = await _turn(factory, c1, "第一轮问题", "auto-src-1", monkeypatch)
     assert rec1.status == "completed"
@@ -534,7 +534,7 @@ async def _auto_tool_pairing_scenario(factory, tmp_path, monkeypatch):
     )
     await _seed_world(factory, tmp_path)
     _install_fake_tool(monkeypatch)
-    long_reply = "P" * 100_000
+    long_reply = "P" * 140_000
     c1 = _AutoClient([long_reply])
     await _turn(factory, c1, "第一轮问题", "pair-1", monkeypatch)
 
@@ -630,7 +630,7 @@ async def _prune_sufficient_scenario(factory, tmp_path, monkeypatch):
     )
     base = await _base_tokens(factory)
     result_tokens = _message_tokens(big_result)
-    _set_window_for_threshold(monkeypatch, base + int(result_tokens * 1.8))
+    _set_window_for_threshold(monkeypatch, base + int(result_tokens * 1.2))
 
     c = _AutoClient(
         [
@@ -786,7 +786,7 @@ async def _summary_retry_success_scenario(factory, tmp_path, monkeypatch):
         (("deepseek-chat", 40_000),),
     )
     await _seed_world(factory, tmp_path)
-    c1 = _AutoClient(["L" * 100_000])
+    c1 = _AutoClient(["L" * 140_000])
     await _turn(factory, c1, "第一轮问题", "retry-sum-1", monkeypatch)
 
     c2 = _AutoClient(
@@ -822,7 +822,7 @@ async def _summary_always_fail_scenario(factory, tmp_path, monkeypatch):
         (("deepseek-chat", 40_000),),
     )
     await _seed_world(factory, tmp_path)
-    c1 = _AutoClient(["L" * 100_000])
+    c1 = _AutoClient(["L" * 140_000])
     await _turn(factory, c1, "第一轮问题", "fail-sum-1", monkeypatch)
 
     c2 = _AutoClient(
@@ -861,7 +861,7 @@ async def _summary_budget_scenario(factory, tmp_path, monkeypatch):
     )
     await _seed_world(factory, tmp_path)
     limits = RuntimeLimits(run_token_budget=35)
-    c1 = _AutoClient(["L" * 100_000])  # main 20+10=30 < 35 → 第一轮 completed
+    c1 = _AutoClient(["L" * 140_000])  # main 20+10=30 < 35 → 第一轮 completed
     _run1, rec1 = await _turn(
         factory, c1, "第一轮问题", "budget-1", monkeypatch, limits=limits
     )
