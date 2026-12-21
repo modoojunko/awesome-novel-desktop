@@ -11,11 +11,10 @@
 ## 本地自动化
 
 - 后端 `ruff check .`：通过。
-- 后端先轮全量：**4400 passed, 324 skipped, 2 deselected**（`pytest tests/ -q -m 'not perf'`）。
-- 后端最终 HEAD 复跑（含 404 tombstone 与新增守卫测试）：**4401 passed, 324 skipped, 2 deselected**。
+- 后端全量（含 404 tombstone、hooks Agent 工具与采纳回归）：**4403 passed, 324 skipped, 2 deselected**（`pytest tests/ -q -m 'not perf'`）。
 - 浏览器契约测试组（旧路由隔离测试 app）：**304 passed, 103 skipped**；另有新增 hooks Agent 工具/守卫/registry/contract 专项通过。
 - 前端 `npx tsc --noEmit`：通过。
-- 前端全量 `npx vitest run`：**219 files / 2574 passed / 1 skipped**。
+- 前端全量 `npx vitest run`：**219 files / 2576 passed / 1 skipped**。
 - 前端 `npm run design:lint`：通过。
 - 源码 static scan：`client/frontend/src` 中 `/settings/ai/`、`draftAi`、`payoffAi`、`auditAi`、`checkAi` 均 0 匹配；旧 `settings.ai_router`/`settings.characters_ai` import 不在生产代码中。
 
@@ -55,3 +54,17 @@ npx playwright test e2e/agent-dialog-full-lifecycle.spec.ts --reporter=list
 
 - `c-settings-unified-protocol` 中“旧设定 AI 兼容窗口保留”的尾项由本 change 关闭：没有旧调用消费者继续依赖，C端与本地后端同包发布，采用显式 404 而非无限兼容别名。
 - 旧 S端平台 E2E 模拟脚本中仍可能残留历史 `/settings/ai/*` route mock；它们是已退役旧 UI flow 的测试夹具，不在本轮 `src` 业务代码/本地全量 vitest 与真实当前 UI 验证范围，后续清理旧 spec 时一并移除。
+
+## Review 修复补验（2026-12-21 晚）
+
+- **null planned_chapter_id**：`chatRegistry.hooksSelectionArgs` 在无计划章时省略 `planned_chapter_id`；新增 `chatRegistry.test.ts` 空计划章案例，避免 `string|null` 触发 schema prime 拒绝。
+- **hooks 采纳写回链恢复**：
+  - `settings_hooks_draft` 返回结构化 `candidates`（保留 description/type/priority，增加显示 label/synopsis），复用共享 Dock 的候选选择；
+  - `hooks_payoff` 返回 `hook_id` / `resolved_chapter_ref` / `payoff_note`，卡面显示建议收束章；
+  - `classify_adopt_target` 支持 `hooks:draft` 与 `hooks:payoff:<hook_id>`；`agent_artifact_adopt_service._adopt_hooks` 经 hooks_service 同事务写回；
+  - 新增 `agent_hook_effect_adapter`（entity_type=`hook`）：draft 采纳创建条目可撤销删除，payoff 采纳可撤销恢复 status/resolved_chapter_id/payoff_note；经统一 write effect / undo 链。
+  - `test_agent_adopt_artifact.py` 新增 2 个端到端测试：候选选择采纳 + 撤销删除、收束方案采纳 + 撤销恢复；后端全量通过。
+  - Dock 采纳后广播 `hooks-changed`（source=assistant-adopt），HooksLedgerPanel 与 useHooksLedger 刷新台账，不误刷 chapters。
+- **hooks_check_one 摘要**：renderer 改 `code or name`，真实 check 行（name/status/note）摘要显示 `题材 × 伏笔`，测试假数据改为真实 shape。
+- **CI 竞态**：`proseGenErrorFeedback.test.tsx` 改为 `waitFor` 等待 `.generating` class（README 式 DOM 异步断言）；本地全量复跑通过。
+- **测试盲点**：`test_page_scopes` 的 `ch:hooks` / `set:foreshadow` 更新列出四个 hooks 工具；`Aui2DockSyncV2` 新增 hook 候选选择 + `choice_index` + hooks-changed 刷新测试。

@@ -186,7 +186,7 @@ describe("生成失败回灌对话窗口（c-dock-gen-error-feedback）", () => 
     const refill = await screen.findByTestId("prose-refill");
     fireEvent.click(refill);
     await waitFor(() => expect(aiState.streamChapterRefill).toHaveBeenCalled());
-    expect(editor.classList.contains("generating")).toBe(true);
+    await waitFor(() => expect(editor.classList.contains("generating")).toBe(true));
     const handlers = aiState.streamChapterRefill.mock.calls[0][2] as {
       onChunk: (t: string) => void;
       onDone: (full: string, meta?: unknown) => void;

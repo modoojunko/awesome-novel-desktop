@@ -485,12 +485,16 @@ function artifactPayloadRecord(data: ArtifactCardViewData): Record<string, unkno
 
 function artifactIsIntroDraft(data: ArtifactCardViewData): boolean {
   const payload = artifactPayloadRecord(data);
+  if (
+    data.kind !== "text" ||
+    !Array.isArray(payload.candidates) ||
+    !payload.candidates.length
+  ) {
+    return false;
+  }
   return (
-    data.kind === "text" &&
-    payload.stype === "story" &&
-    payload.field === "synopsis" &&
-    Array.isArray(payload.candidates) &&
-    payload.candidates.length > 0
+    (payload.stype === "story" && payload.field === "synopsis") ||
+    payload.hooks_action === "draft"
   );
 }
 
@@ -582,6 +586,19 @@ function artifactAdoptDomain(
   data: ArtifactCardViewData,
 ): "settings" | "chapters" | "volumes" {
   return presentationDomainForArtifact(artifactPresentationSource(data));
+}
+
+/** Hooks artifacts refresh the ledger via its own event, not chapters/settings. */
+function notifyHooksArtifactAdopted(data: ArtifactCardViewData): boolean {
+  const payload = artifactPayloadRecord(data);
+  if (typeof payload.hooks_action !== "string") return false;
+  if (typeof payload.project_id !== "string" || !payload.project_id) return false;
+  window.dispatchEvent(
+    new CustomEvent("hooks-changed", {
+      detail: { projectId: payload.project_id, source: "assistant-adopt" },
+    }),
+  );
+  return true;
 }
 
 /** 采纳成功后的可见页面表现（不写库；目标由页面 presentation registry 注册）。 */
@@ -753,11 +770,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
   const introCandidates = Array.isArray(payload.candidates)
     ? (payload.candidates as IntroCandidate[]).filter((c) => c && typeof c === "object")
     : [];
-  const isIntroDraft =
-    data.kind === "text" &&
-    payload.stype === "story" &&
-    payload.field === "synopsis" &&
-    introCandidates.length > 0;
+  const isIntroDraft = artifactIsIntroDraft(data);
   const [introPick, setIntroPick] = useState(0);
   // 待采纳内容已经完整搬进输入区上方的采纳 dock：原内联卡先退场，避免
   // “卡还在输出/已有采纳按钮，同时上面又问是否采纳”的重复与混乱。决定完
@@ -811,7 +824,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
       setAdoptNotice(artifactAdoptNotice(artifactAdoptResult(receipt)));
       // 服务端已唯一写入；先只播放页面字段填入动画，再刷新该域读模型。
       await animateAdoptedToPage();
-      ctx.refreshDomain?.(adoptDomain());
+      if (!notifyHooksArtifactAdopted(data)) ctx.refreshDomain?.(adoptDomain());
     } catch (e) {
       const failure = classifyArtifactAdoptFailure(e);
       if (failure === "already_adopted") {
@@ -1041,7 +1054,9 @@ function ArtifactAdoptDock({
         data,
         isIntroDraft ? introPick : 0,
       );
-      ctx.refreshDomain?.(artifactAdoptDomain(data));
+      if (!notifyHooksArtifactAdopted(data)) {
+        ctx.refreshDomain?.(artifactAdoptDomain(data));
+      }
     } catch (caught) {
       const failure = classifyArtifactAdoptFailure(caught);
       if (failure === "already_adopted") setNotice(ARTIFACT_ADOPT_ALREADY_COPY);

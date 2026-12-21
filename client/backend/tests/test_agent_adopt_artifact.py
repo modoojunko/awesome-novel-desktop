@@ -1074,3 +1074,127 @@ async def _adopt_first_story_arc_scenario(factory, tmp_path):
 
 def test_adopt_first_story_arc_draft_without_existing_arc(tmp_path):
     _run(tmp_path, _adopt_first_story_arc_scenario)
+
+
+async def _adopt_hooks_draft_scenario(factory, tmp_path):
+    from models.hook import NovelHook
+
+    await _seed_book(factory, tmp_path)
+    run_id, session_id = await _seed_session_run(factory)
+    candidates = [
+        {"description": "候选一：旧钥匙留着争吵声", "type": "clue", "priority": 1},
+        {"description": "候选二：修鞋摊总在午夜开", "type": "mystery", "priority": 2},
+    ]
+    aid, result = await _make_and_adopt(
+        factory,
+        run_id=run_id,
+        session_id=session_id,
+        card_id="hooks-draft-1",
+        kind="text",
+        payload={
+            "action": "draft",
+            "hooks_action": "draft",
+            "candidates": candidates,
+            "project_id": "n1",
+            "draft": "候选一；候选二",
+        },
+        command_id="cmd-adopt-hooks-draft",
+        extra={"choice_index": 1},
+    )
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["hook_id"] and result["hook_code"].startswith("#H-")
+    assert result["effects"][0]["entity_type"] == "hook"
+    assert result["effects"][0]["undoable"] is True
+    async with factory() as db:
+        rows = list(await db.scalars(select(NovelHook).where(NovelHook.novel_id == "n1")))
+        assert len(rows) == 1
+        assert rows[0].description == candidates[1]["description"]
+        assert rows[0].type == "mystery" and rows[0].priority == 2
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+        undo = await cmd.dispatch_command(
+            db,
+            command_id="cmd-undo-hooks-draft",
+            user_id="u1",
+            command_type="undo_effect",
+            payload={"effect_id": result["effects"][0]["id"]},
+            now=_t(9),
+        )
+        await db.commit()
+        assert undo.result["outcome"] in ("undone", "already_undone")
+    async with factory() as db:
+        assert (
+            await db.scalars(select(NovelHook).where(NovelHook.novel_id == "n1"))
+        ).first() is None
+
+
+def test_adopt_hooks_draft_creates_selected_candidate_and_undo_deletes(tmp_path):
+    _run(tmp_path, _adopt_hooks_draft_scenario)
+
+
+async def _adopt_hooks_payoff_scenario(factory, tmp_path):
+    from models.chapter import Chapter
+    from models.hook import NovelHook
+
+    await _seed_book(factory, tmp_path)
+    await _seed_volume_chapter(factory)
+    async with factory() as db:
+        chapter = await db.scalar(select(Chapter).where(Chapter.ref == "vol-1-ch-1"))
+        db.add(
+            NovelHook(
+                id="hook-1",
+                novel_id="n1",
+                seq=1,
+                description="旧钥匙里传来争吵声",
+                type="mystery",
+                priority=2,
+                status="active",
+            )
+        )
+        await db.commit()
+        chapter_id = chapter.id
+    run_id, session_id = await _seed_session_run(factory)
+    aid, result = await _make_and_adopt(
+        factory,
+        run_id=run_id,
+        session_id=session_id,
+        card_id="hooks-payoff-1",
+        kind="text",
+        payload={
+            "action": "payoff",
+            "hooks_action": "payoff",
+            "hook_id": "hook-1",
+            "resolved_chapter_ref": "vol-1-ch-1",
+            "payoff_note": "在第一章结尾由拆楼队揭开钥匙来历",
+            "project_id": "n1",
+            "draft": "建议收束章 vol-1-ch-1：在第一章结尾由拆楼队揭开钥匙来历",
+        },
+        command_id="cmd-adopt-hooks-payoff",
+    )
+    assert result["outcome"] == "adopted" and result["changed"] is True
+    assert result["hook_id"] == "hook-1"
+    assert result["effects"][0]["undoable"] is True
+    async with factory() as db:
+        row = await db.get(NovelHook, "hook-1")
+        assert row.status == "resolved"
+        assert row.resolved_chapter_id == chapter_id
+        assert row.payoff_note == "在第一章结尾由拆楼队揭开钥匙来历"
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+        undo = await cmd.dispatch_command(
+            db,
+            command_id="cmd-undo-hooks-payoff",
+            user_id="u1",
+            command_type="undo_effect",
+            payload={"effect_id": result["effects"][0]["id"]},
+            now=_t(9),
+        )
+        await db.commit()
+        assert undo.result["outcome"] in ("undone", "already_undone")
+    async with factory() as db:
+        row = await db.get(NovelHook, "hook-1")
+        assert row.status == "active"
+        assert row.resolved_chapter_id is None
+        assert row.payoff_note == ""
+
+
+def test_adopt_hooks_payoff_writes_resolved_fields_and_undo_restores(tmp_path):
+    _run(tmp_path, _adopt_hooks_payoff_scenario)

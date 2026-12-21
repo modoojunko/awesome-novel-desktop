@@ -2760,6 +2760,66 @@ describe("产物采纳复用问答 composer dock", () => {
     );
   });
 
+  it("伏笔候选也在共享 dock 里选一条采纳，并广播 hooks 台账刷新", async () => {
+    seedStore((r) => {
+      r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>
+        a.id === "art-draft"
+          ? ({
+              ...a,
+              kind: "text",
+              status: "draft",
+              adoptable: true,
+              target_key: "hooks:draft",
+              target_version: "0",
+              payload: {
+                action: "draft",
+                hooks_action: "draft",
+                project_id: "p1",
+                candidates: [
+                  {
+                    description: "旧钥匙里传来争吵声",
+                    type: "clue",
+                    priority: 1,
+                    label: "旧钥匙",
+                    synopsis: "旧钥匙里传来争吵声（线索 · 高）",
+                  },
+                  {
+                    description: "修鞋摊午夜自己开张",
+                    type: "mystery",
+                    priority: 2,
+                    label: "午夜摊",
+                    synopsis: "修鞋摊午夜自己开张（悬念 · 中）",
+                  },
+                ],
+                draft: "旧钥匙；午夜摊",
+              },
+            } as typeof a)
+          : a,
+      );
+    });
+    const onHooksChanged = vi.fn();
+    window.addEventListener("hooks-changed", onHooksChanged);
+    render(<Aui2Dock projectId="p1" page="工作台 · 伏笔" scope={SCOPE} />);
+    const dock = await screen.findByTestId("artifact-adopt-dock");
+    expect(within(dock).getByText("旧钥匙里传来争吵声（线索 · 高）")).toBeTruthy();
+    fireEvent.click(within(dock).getByTestId("intro-candidate-1"));
+    fireEvent.click(within(dock).getByTestId("chat-adopt"));
+    await waitFor(() => expect(syncRuntimeMock.postCommand).toHaveBeenCalledTimes(1));
+    const command = syncRuntimeMock.postCommand.mock.calls[0]![0] as {
+      command_type: string;
+      payload: Record<string, unknown>;
+    };
+    expect(command.command_type).toBe("adopt_artifact");
+    expect(command.payload).toMatchObject({
+      artifact_id: "art-draft",
+      choice_index: 1,
+    });
+    await waitFor(() => expect(onHooksChanged).toHaveBeenCalled());
+    const event = onHooksChanged.mock.calls.at(-1)![0] as CustomEvent;
+    expect(event.detail).toEqual({ projectId: "p1", source: "assistant-adopt" });
+    window.removeEventListener("hooks-changed", onHooksChanged);
+  });
+
   it("角色草案走共享 confirm_action Dock：确认创建文案与按钮由 Dock 模型决定", async () => {
     seedStore((r) => {
       r.snapshot!.artifacts = r.snapshot!.artifacts.map((a) =>

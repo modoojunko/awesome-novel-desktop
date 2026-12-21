@@ -418,13 +418,30 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
                 "伏笔体检完成",
                 checks,
                 status_of=lambda c: str(c.get("status") or ""),
-                render=lambda c: f"{c.get('code') or '伏笔'}：{c.get('note') or '需处理'}",
+                render=lambda c: f"{c.get('code') or c.get('name') or '伏笔'}：{c.get('note') or '需处理'}",
             )
             draft = "\n".join(_hooks_check_lines(result)) or "体检完成，没有要处理的问题。"
+            payload: dict[str, Any] = {"action": action, "draft": draft}
         elif action == "payoff":
+            resolved_ref = str(result.get("resolved_chapter_ref") or "").strip()
+            payoff_note = str(result.get("payoff_note") or "").strip()
             summary = digest_text("收束方案已拟", flatten_fields(result))
-            draft = str(result.get("payoff_note") or "") or "AI 没有给出收束建议，可重试。"
+            draft = (
+                f"建议收束章 {resolved_ref}：{payoff_note}"
+                if resolved_ref and payoff_note
+                else payoff_note or "AI 没有给出收束建议，可重试。"
+            )
+            payload = {
+                "action": action,
+                "hooks_action": "payoff",
+                "hook_id": str(body.get("hook_id") or ""),
+                "resolved_chapter_ref": resolved_ref,
+                "payoff_note": payoff_note,
+                "draft": draft,
+            }
         else:
+            from settings.hooks_model import priority_label, type_label
+
             lines = _hooks_draft_lines(result)
             summary = (
                 digest_candidates("伏笔候选已出", lines, lambda x: x)
@@ -432,10 +449,32 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
                 else digest_text("伏笔 AI 完成", flatten_fields(result))
             )
             draft = "\n".join(lines) or "AI 没有给出可用候选，可重试。"
+            candidates = []
+            for c in result.get("candidates") or []:
+                if not isinstance(c, dict) or not str(c.get("description") or "").strip():
+                    continue
+                desc = str(c["description"]).strip()
+                candidates.append(
+                    {
+                        **c,
+                        "label": desc[:20],
+                        "synopsis": (
+                            f"{desc}（{type_label(c.get('type'))} · "
+                            f"{priority_label(c.get('priority'))}）"
+                        ),
+                    }
+                )
+            payload = {
+                "action": action,
+                "hooks_action": "draft",
+                "candidates": candidates,
+                "draft": draft,
+            }
+        payload["project_id"] = ctx.novel_id
         return ToolResult(
             ok=True,
             summary=summary,
-            card={"kind": "text", "payload": {"action": action, "draft": draft}},
+            card={"kind": "text", "payload": payload},
         )
 
     return Tool(

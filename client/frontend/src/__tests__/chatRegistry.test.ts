@@ -413,4 +413,23 @@ describe("chatRegistry 伏笔 AI 全走 Agent 指令（c-retire-settings-ai-rout
       expect(chip.args).toBeUndefined();
     }
   });
+
+  it("未指定计划收束章：payoff 省略 nullable 字段，五参仍通过 prime", () => {
+    const noPlanned: ChatPageScope = {
+      ...scope,
+      hooksSelection: { ...hook, planned_chapter_id: null },
+    };
+    const payoff = matchRegistration(noPlanned)!
+      .chips(noPlanned)
+      .find((c) => c.key === "hooks_payoff")!;
+    expect(payoff.disabled).toBeFalsy();
+    expect(payoff.args).toEqual({
+      hook_id: "h1",
+      description: "谁在暗中跟着她",
+      type: "mystery",
+      priority: 1,
+      code: "#H-0001",
+    });
+    expect("planned_chapter_id" in (payoff.args ?? {})).toBe(false);
+  });
 });

@@ -157,6 +157,23 @@ const HooksLedgerPanel = ({
     return data.items;
   }, [projectId]);
 
+  // 统一助手采纳伏笔产物后，后台写入已落库；刷新本面板本地列表。
+  // 只响应 adopt 来源，避免覆盖自动保存队列里的未落库编辑。
+  useEffect(() => {
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; source?: string }>).detail;
+      if (
+        detail?.projectId !== projectId ||
+        detail?.source !== "assistant-adopt"
+      ) {
+        return;
+      }
+      void reloadList().catch(() => {});
+    };
+    window.addEventListener(HOOKS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(HOOKS_CHANGED_EVENT, onChanged);
+  }, [projectId, reloadList]);
+
   // ── 初始加载：台账 + 卷章树（选择器数据源） ──────────────────────────
   useEffect(() => {
     let alive = true;

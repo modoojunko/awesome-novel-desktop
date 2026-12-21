@@ -420,6 +420,129 @@ async def _adopt_style(
     return out
 
 
+async def _adopt_hooks(
+    db: AsyncSession,
+    *,
+    artifact_id: str,
+    run_id: str,
+    user_id: str,
+    payload: Mapping[str, Any],
+    args: Mapping[str, Any],
+) -> dict[str, Any]:
+    """采纳 hooks Agent 产物：起草候选建一条伏笔，或写入收束记录。"""
+    from assistant import agent_hook_effect_adapter as hook_adapter
+    from assistant import agent_write_effect_service as effects
+    from repositories import chapter_repo
+    from settings import hooks_service as svc
+    from settings.hooks_model import priority_label, type_label
+
+    novel_id = await _novel_id_of_artifact(db, artifact_id)
+    action = str(payload.get("hooks_action") or "").strip()
+    before: dict[str, Any] | None
+    if action == "draft":
+        candidates = [
+            c
+            for c in (payload.get("candidates") or [])
+            if isinstance(c, Mapping) and str(c.get("description") or "").strip()
+        ]
+        if not candidates:
+            raise ArtifactAdoptError("这张伏笔起草卡没有可用候选，不能采纳。")
+        choice = args.get("choice_index", 0)
+        if isinstance(choice, bool) or not isinstance(choice, int):
+            choice = 0
+        if choice < 0 or choice >= len(candidates):
+            raise ArtifactAdoptError(
+                "选中的伏笔候选不存在，请刷新卡片后再试。",
+                code="artifact_invalid_choice",
+                details={"choice_index": choice, "candidate_count": len(candidates)},
+            )
+        candidate = candidates[choice]
+        body = {
+            "description": str(candidate.get("description") or "").strip(),
+        }
+        if candidate.get("type") is not None:
+            body["type"] = candidate["type"]
+        if candidate.get("priority") is not None:
+            body["priority"] = candidate["priority"]
+        before = None
+        try:
+            hook = await svc.create_hook(db, novel_id, body, commit=False)
+        except (svc.Unprocessable, svc.Conflict) as exc:
+            raise ArtifactAdoptError(
+                f"伏笔候选写入失败：{getattr(exc, 'detail', exc)}"
+            ) from exc
+        message = (
+            f"已采纳伏笔候选「{body['description'][:24]}」——"
+            f"{type_label(hook.type)} · {priority_label(hook.priority)}。"
+        )
+    elif action == "payoff":
+        hook_id = str(payload.get("hook_id") or "").strip()
+        resolved_ref = str(payload.get("resolved_chapter_ref") or "").strip()
+        payoff_note = str(payload.get("payoff_note") or "").strip()
+        if not hook_id or not resolved_ref or not payoff_note:
+            raise ArtifactAdoptError("这张收束方案卡内容不完整，不能采纳。")
+        from models.hook import NovelHook
+
+        existing = await db.get(NovelHook, hook_id)
+        if existing is None or existing.novel_id != novel_id:
+            raise ArtifactAdoptError(
+                "这条伏笔已不在台账里，无法采纳收束方案。",
+                code="artifact_hook_missing",
+            )
+        before = hook_adapter.hook_snapshot(existing)
+        chapter = await chapter_repo.get_by_ref(db, novel_id, resolved_ref)
+        # 旧 UI 同口径：建议章还没建时仍可采纳收束记录，章节留空待补。
+        chapter_id = chapter.id if chapter is not None else None
+        try:
+            hook = await svc.patch_hook(
+                db,
+                novel_id,
+                hook_id,
+                {
+                    "status": "resolved",
+                    "resolved_chapter_id": chapter_id,
+                    "payoff_note": payoff_note,
+                },
+                commit=False,
+            )
+        except (svc.Unprocessable, svc.Conflict) as exc:
+            raise ArtifactAdoptError(
+                f"收束方案写入失败：{getattr(exc, 'detail', exc)}"
+            ) from exc
+        message = f"已采纳收束方案：#{hook.seq:04d} 移入已收束。"
+    else:
+        raise ArtifactAdoptError("这张产物不是可采纳的伏笔草稿或收束方案。")
+
+    after = hook_adapter.hook_snapshot(hook)
+    effect = await effects.record_effect(
+        db,
+        run_id=run_id,
+        entity_type="hook",
+        entity_id=hook.id,
+        field_path="hook",
+        before=before,
+        after=after,
+        version_before=0,
+        version_after=hook_adapter._VERSION,
+        undoable=True,
+        tool_call_id=f"adopt:{artifact_id}",
+    )
+    await effects.emit_effect_event(db, effect)
+    return {
+        "ok": True,
+        "changed": True,
+        "entity_type": "hook",
+        "entity_id": hook.id,
+        "field_path": "hook",
+        "before": before,
+        "after": after,
+        "hook_id": hook.id,
+        "hook_code": f"#H-{hook.seq:04d}",
+        "effects": [effects.effect_to_dict(effect)],
+        "message": message,
+    }
+
+
 async def apply_artifact_adoption(
     db: AsyncSession,
     *,
@@ -476,6 +599,15 @@ async def apply_artifact_adoption(
             target=target,
             payload=payload,
             user_id=user_id,
+        )
+    if target.flavor == "hooks":
+        return await _adopt_hooks(
+            db,
+            artifact_id=artifact_id,
+            run_id=run_id,
+            user_id=user_id,
+            payload=payload,
+            args=args,
         )
     raise ArtifactAdoptError("这张产物不支持采纳写入。")
 

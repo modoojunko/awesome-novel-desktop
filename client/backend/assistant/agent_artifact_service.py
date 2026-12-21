@@ -155,6 +155,31 @@ def classify_adopt_target(kind: str, payload: Any) -> ArtifactAdoptTarget | None
                 flavor="volume", target_key=f"volume:vol-{vol_no}", ref=f"vol-{vol_no}"
             )
 
+    # Hooks AI draft / payoff plans: adopt creates one hook or writes the
+    # selected hook's resolved chapter + note; both record undoable effects.
+    hooks_action = _nonempty_text(payload.get("hooks_action"))
+    if kind_text == "text" and hooks_action == "draft":
+        hook_candidates = payload.get("candidates")
+        if isinstance(hook_candidates, list) and any(
+            isinstance(c, Mapping) and _nonempty_text(c.get("description"))
+            for c in hook_candidates
+        ):
+            return ArtifactAdoptTarget(
+                flavor="hooks", target_key="hooks:draft", stype="hooks", field="draft"
+            )
+    if kind_text == "text" and hooks_action == "payoff":
+        hook_id = _nonempty_text(payload.get("hook_id"))
+        resolved_ref = _nonempty_text(payload.get("resolved_chapter_ref"))
+        payoff_note = _nonempty_text(payload.get("payoff_note"))
+        if hook_id and resolved_ref and payoff_note:
+            return ArtifactAdoptTarget(
+                flavor="hooks",
+                target_key=f"hooks:payoff:{hook_id}",
+                stype="hooks",
+                field="payoff",
+                ref=hook_id,
+            )
+
     # 简介三候选（stype story / field synopsis / candidates，value 不预置）。
     candidates = payload.get("candidates")
     if (
@@ -352,6 +377,10 @@ async def current_target_version(
             row = await chapter_repo.get_by_ref(db, novel_id, ref)
             return int(row.version or 0) if row is not None else None
         if key.startswith("character:"):
+            return 0
+        if key == "hooks:draft" or key.startswith("hooks:payoff:"):
+            # Hooks 还没有版本列；artifact 的新鲜度由快照内容与采纳时
+            # 的钩子存在性校验兜底（adopt 写链会再验证目标钩子/章引用）。
             return 0
         if key == "style":
             from models.project import Novel

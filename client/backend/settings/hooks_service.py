@@ -228,7 +228,9 @@ async def batch_create_hooks(
     return out
 
 
-async def create_hook(session: AsyncSession, novel_id: str, body: dict) -> NovelHook:
+async def create_hook(
+    session: AsyncSession, novel_id: str, body: dict, *, commit: bool = True
+) -> NovelHook:
     """新增：seq 同事务取号。description 允许空串（台账先落行后编辑；
     门禁/readiness 只认 trim 非空行，空行不进判定）。"""
     novel = await _load_novel(session, novel_id)
@@ -236,8 +238,11 @@ async def create_hook(session: AsyncSession, novel_id: str, body: dict) -> Novel
     novel.hook_seq_high += 1
     h = NovelHook(novel_id=novel_id, seq=novel.hook_seq_high, **fields)
     session.add(h)
-    await session.commit()
-    await session.refresh(h)
+    if commit:
+        await session.commit()
+        await session.refresh(h)
+    else:
+        await session.flush()
     return h
 
 
@@ -291,7 +296,12 @@ async def _apply_fields(
 
 
 async def patch_hook(
-    session: AsyncSession, novel_id: str, hook_id: str, body: dict
+    session: AsyncSession,
+    novel_id: str,
+    hook_id: str,
+    body: dict,
+    *,
+    commit: bool = True,
 ) -> NovelHook:
     """部分字段更新（白名单见 _PATCHABLE）。
 
@@ -302,8 +312,11 @@ async def patch_hook(
     fields = await _apply_fields(session, novel_id, hook_to_dict(h), body, creating=False)
     for key, value in fields.items():
         setattr(h, key, value)
-    await session.commit()
-    await session.refresh(h)
+    if commit:
+        await session.commit()
+        await session.refresh(h)
+    else:
+        await session.flush()
     return h
 
 

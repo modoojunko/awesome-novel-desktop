@@ -73,7 +73,9 @@ export function hooksSelectionArgs(
     priority: hook.priority,
     code: hook.code,
   };
-  if (action === "payoff") args.planned_chapter_id = hook.planned_chapter_id;
+  if (action === "payoff" && hook.planned_chapter_id) {
+    args.planned_chapter_id = hook.planned_chapter_id;
+  }
   return args;
 }
 

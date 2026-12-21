@@ -334,7 +334,13 @@ def test_chips_agent_tools_declared_in_their_threads():
         "ch:og": ["draft_chapter_split", "draft_chapter_plot", "check_consistency", "settings_og_fill"],
         "ch:settings": ["check_consistency"],
         "ch:relations": ["check_consistency"],
-        "ch:hooks": ["check_consistency"],
+        "ch:hooks": [
+            "check_consistency",
+            "settings_hooks_draft",
+            "settings_hooks_check",
+            "hooks_payoff",
+            "hooks_check_one",
+        ],
         "ch:actions": [],  # ch:style 页签随章级文风影子退役
         "ch:prose": [],
         "vol": ["draft_volume_expand", "draft_chapter_split", "check_consistency"],
@@ -342,7 +348,12 @@ def test_chips_agent_tools_declared_in_their_threads():
         "set:genre": ["settings_genre_core_promise", "settings_genre_forbidden_list",
                       "settings_genre_cost_ratio", "settings_genre_battlefield"],
         "set:intro": ["settings_intro"],
-        "set:foreshadow": ["settings_hooks_draft", "settings_hooks_check"],
+        "set:foreshadow": [
+            "settings_hooks_draft",
+            "settings_hooks_check",
+            "hooks_payoff",
+            "hooks_check_one",
+        ],
         "set:arc": ["draft_arc", "check_consistency"],
         "set:style": ["draft_style"],  # 按题材填文风＝open chip 不在表内
         "preview": [],
