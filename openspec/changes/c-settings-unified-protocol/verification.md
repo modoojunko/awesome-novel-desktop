@@ -107,3 +107,13 @@
 - 另发现并修复助手更新章纲后的本地草稿提示把写作三栏压扁：`DraftCoveragePrompt` 原为 `.wb-main`（flex）普通子项；现包入绝对定位 `.draft-coverage-layer` 浮层（`position:relative` 的 `.wb-main` 内），提示本体可滚动且不占 flex 宽度。真实 Chromium 注入提示前后列宽 `280/760/400` 不变；`NovelWorkspace` 布局回归与相关单测 55 passed（其中 Workspace 36），`design:lint` 通过。提交 `e9c7b19a`。当前安装包 `release.json` → `f3016623`，dmg 校验与签名校验通过。
 - 新增卷级体检 `chapter`/`chapter_no` 形状回归：`test_get_volume_chapter_key_works_for_archived_and_pacing`（真实 `get_volume` 返回 `chapter` key + 归档摘要 + 节奏拍位，需 `PROMPT_PACK_DEV_DIR` 指向提示词仓）**1 passed**；提交 `f3016623`。
 - 全量 frontend `vitest`：**218 files / 2560 passed / 1 skipped**；`tsc --noEmit` 通过。所有本轮改动已推送 PR #1214，未 merge。
+
+### 全流程对话驱动：新书 → 六项设定 → 卷章纲 → 正文 → 归档（本地真机，2026-12-21）
+
+- 新增独立 opt-in 真机 E2E：`client/frontend/e2e/agent-dialog-full-lifecycle.spec.ts`（`E2E_REAL_DIALOG_JOURNEY=1`，默认 skip，不等待 GitHub CI）。
+- 覆盖的作家操作：仅在书架手填新书名；**六项设定全部由助手对话起草/候选，页面内 autopilot 只做选择选项、采纳产物、确认建卡、授权允许、确认完成**；随后对话建卷/章/卷纲/章纲（允许 3 张写回授权）、**对话确认章纲并设目标字数 3000**、对话要正文方案并点开始生成、动态验收线 `floor(word_target×0.9)=2700`、**正文页对话请求归档→允许→真实归档提取完成→在设定/角色关系页签点全部采纳/本域全采纳→刷新后归档只读且正文/设定/变化仍在**。
+- 本地真实模型全流程从零运行：**1 passed (6.0m)**。证据 bookId=`6bc662b9-cfbd-49b9-b98c-fbea9e8795f1`，书名 `AI对话全流程验收·旧楼回声·mxwrm06x`，卷《旧楼回声》，第一章 `vol-1-ch-1 钥匙里的争吵`；六项对话工具链真实产出并确认 `settings=6/6`，`adopts=12`、`approvals=6`、`proseStarts=1`、`questions=0`，`word_target=3000`、`word_count=2980`、`status=archived`，归档变化 `rows=5 → accepted=5 → pending=0`，刷新后 `renderedChars=2980`、`settings=6/6`。
+- 同一测试的归档段在已有部分完成书上单独复跑也通过（之前六项/正文已落库，`bookId=09ee14ad-c78a-4642-9bad-2090a7eee6b7`）：`word_count=2788`、`word_target=3000`、`status=archived`、`pending=10→0 accepted=10`，刷新通过。
+- 本地夹具说明：真实 dev config 原为免费档（只能建 1 本，实际已有 4 本用户作品 + 旧测试书）；测试在开始前临时将 dev config 置为带未来 `expires_at` 的 `trial` 并随机化 `pc_hash`、桩 `/api/auth/check-auth`，`afterEach` 原样恢复。测试结束后实测 `tier=none`、原 `expires_at` 已恢复、`active_runs=0`；没有删除用户作品。
+- 本轮为首次创建新空书曾删除**仅本次自建的 POC 合成书** `f3de531a-f72c-4085-bcff-7c53a2b1bf99`（`AI对话验收·修鞋匠·mxwqgkyy`）；删除前已备份整个 dev DB 到 `/tmp/novel-dev-before-dialog-e2e-*.db`。API 删除前已确认该 ID 不是任何用户作品。其余调试/通过测试书保留在 dev DB 作为证据：`5d96bf98-0d8f-4cd7-9459-f9561e2235df`、`09ee14ad-c78a-4642-9bad-2090a7eee6b7`、`6bc662b9-cfbd-49b9-b98c-fbea9e8795f1`。
+- 测试支持 `E2E_REAL_DIALOG_BOOK_ID` 仅作本地分段续跑调试，不设置时执行完整新书流程；本地验证：`tsc --noEmit` 通过、`git diff --check` 通过、`npx playwright test e2e/agent-dialog-full-lifecycle.spec.ts --list` 可发现 1 个用例。
