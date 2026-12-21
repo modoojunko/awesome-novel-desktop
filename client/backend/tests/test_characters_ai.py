@@ -16,10 +16,10 @@ from auth_local.deps import require_ai_access as _require_ai_access
 from auth_local.deps import require_novel_model as _require_novel_model
 from auth_local.middleware import get_current_user
 from db import async_session
-from main import app
 from models.character import Character
 from models.project import Novel
 from models.user import User
+from tests.legacy_ai_test_app import app
 
 
 async def _seed(*, with_world: bool = True, with_story: bool = True) -> tuple[str, str, str]:

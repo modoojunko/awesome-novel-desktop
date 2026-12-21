@@ -62,9 +62,7 @@ from prompt.router import book_router as prompt_book_router
 from prompt.router import router as prompt_router
 from prompt_pack.router import router as prompt_pack_router  # c-prompt-pack-client
 from prompts import PromptPackMissing  # c-prompt-pack-client
-from settings.ai_router import router as settings_ai_router
 from settings.book_prefs_router import router as book_prefs_router
-from settings.characters_ai import router as characters_ai_router
 from settings.characters_router import router as characters_router
 from settings.hooks_router import router as hooks_router
 from settings.import_notice_router import router as import_notice_router
@@ -785,9 +783,7 @@ app.include_router(character_library_router)  # 角色端点同理：不能被 G
 app.include_router(hooks_router)  # 伏笔端点同理：不能被 GET /settings/{type} 兜底吃掉
 app.include_router(book_prefs_router)  # book-prefs 同理：专用端点不能被 /{type} 兜底吃掉
 app.include_router(import_notice_router)  # 建书提示：同专用键先例（不进 PATH_TO_KEY）
-app.include_router(characters_ai_router)
 app.include_router(settings_router)
-app.include_router(settings_ai_router)
 app.include_router(chapters_router)
 app.include_router(chapters_ai_draft_router)
 app.include_router(volume_ai_plan_router)  # 卷域 AI：3 套方案/展开/体检（volume-plan-ai）

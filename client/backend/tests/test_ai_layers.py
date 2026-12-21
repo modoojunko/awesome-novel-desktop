@@ -35,13 +35,13 @@ from auth_local.deps import require_ai_access, require_novel_model  # noqa: E402
 from auth_local.middleware import get_current_user  # noqa: E402
 from db import Base, async_session, engine, get_db  # noqa: E402
 from filesystem.db_storage import write_yaml_in_session  # noqa: E402
-from main import app  # noqa: E402
 from models.api_config import ApiConfig  # noqa: E402
 from models.project import Novel  # noqa: E402
 from models.project_setting import ProjectSetting  # noqa: E402
 from models.token_log import TokenLog  # noqa: E402
 from models.user import User  # noqa: E402
 from settings import ai_kernel as ai_router  # noqa: E402
+from tests.legacy_ai_test_app import app  # noqa: E402
 
 USER_ID = "ai_layers_user"
 _CFG_PATH = os.path.join(_tmp_data_root, "config.json")

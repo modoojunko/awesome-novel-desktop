@@ -32,7 +32,6 @@ from auth_local.deps import (  # noqa: E402
     require_project_limit,
 )
 from auth_local.middleware import get_current_user  # noqa: E402
-from main import app  # noqa: E402
 from settings.world_model import (  # noqa: E402
     V2_EMPTY,
     lore_apply_entries,
@@ -44,6 +43,7 @@ from settings.world_model import (  # noqa: E402
     world_is_filled,
     world_summary_text,
 )
+from tests.legacy_ai_test_app import app  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -639,7 +639,7 @@ class TestReviewRegression:
             "rules": {"world": "灵力体系", "personal": "代价是寿数", "society": "凡人不知修士"},
         }
         # 直接写存储（模拟存量旧书），再走 GET → PUT 往返
-        from main import app  # noqa: F401
+        from tests.legacy_ai_test_app import app  # noqa: F401
 
         # 经 API 写入 v1 形状（兼容旧客户端路径）
         r = client.put(f"/api/novels/{pid}/settings/world", json=raw_v1)

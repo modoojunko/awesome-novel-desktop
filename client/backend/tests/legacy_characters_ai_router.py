@@ -1,4 +1,4 @@
-"""Legacy character AI HTTP compatibility adapter (transitional only)."""
+"""Test-only legacy character AI HTTP response-contract adapter."""
 from fastapi import APIRouter
 
 from settings.characters_ai_kernel import (

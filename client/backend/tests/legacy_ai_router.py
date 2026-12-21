@@ -1,4 +1,8 @@
-"""Legacy settings AI HTTP compatibility adapter (transitional only).
+"""Test-only legacy settings AI HTTP response-contract adapter.
+
+Production main.app no longer mounts these routes; tests exercising the retired
+HTTP status/validation contracts mount this router on an isolated app.
+
 
 Production retirement (c-retire-settings-ai-routes) removes this router from
 main.app and deletes this adapter after the hooks UI/Agent migration lands.

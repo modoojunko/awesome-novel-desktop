@@ -55,8 +55,8 @@ def _past_iso(days: int = 1) -> str:
 from auth_local.deps import require_novel_model, require_project_limit
 from auth_local.middleware import get_current_user
 from db import Base, async_session, engine, get_db
-from main import app
 from models.user import User
+from tests.legacy_ai_test_app import app
 from workflow.gates import GateResult
 from workflow.tier import tier_bypass, tier_or_gate, tier_phase_transition
 

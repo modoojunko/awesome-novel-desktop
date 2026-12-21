@@ -225,7 +225,7 @@ class TestEndpointFailureAccounting:
         from auth_local.deps import require_ai_access, require_novel_model
         from auth_local.middleware import get_current_user
         from db import async_session, get_db
-        from main import app
+        from tests.legacy_ai_test_app import app
 
         async def _override_get_db():
             async with async_session() as session:
@@ -401,7 +401,7 @@ class TestZeroTokenFailRecorded:
         from auth_local.middleware import get_current_user
         from db import async_session as _sess
         from db import get_db
-        from main import app
+        from tests.legacy_ai_test_app import app
 
         async def _override_get_db():
             async with _sess() as session:
@@ -461,7 +461,7 @@ class TestStreamSaveFailureNotMisclassified:
         from auth_local.middleware import get_current_user
         from db import async_session as _sess
         from db import get_db
-        from main import app
+        from tests.legacy_ai_test_app import app
 
         uid = "stream-user"
 

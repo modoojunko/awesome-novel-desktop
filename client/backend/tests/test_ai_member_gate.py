@@ -53,9 +53,9 @@ from auth_local.deps import require_ai_access, require_novel_model
 from auth_local.middleware import get_current_user
 from auth_local.service import verify_session
 from db import Base, async_session, engine, get_db
-from main import app
 from models.api_config import ApiConfig
 from models.user import User
+from tests.legacy_ai_test_app import app
 from workflow.tier import tier_bypass
 
 # ── Helpers ───────────────────────────────────────────────────────────────
