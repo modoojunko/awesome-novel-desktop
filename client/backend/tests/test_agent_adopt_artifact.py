@@ -1249,6 +1249,7 @@ def test_adopt_hooks_draft_multiple_candidates_and_undo_all(tmp_path):
 async def _adopt_hooks_payoff_stale_scenario(factory, tmp_path):
     from assistant.agent_hook_effect_adapter import hook_snapshot
     from models.hook import NovelHook
+    from settings import hooks_service
 
     await _seed_book(factory, tmp_path)
     run_id, session_id = await _seed_session_run(factory)
@@ -1284,9 +1285,9 @@ async def _adopt_hooks_payoff_stale_scenario(factory, tmp_path):
         )
         await db.commit()
         aid, version = artifact.id, artifact.target_version
-        row = await db.get(NovelHook, "hook-stale")
-        row.description = "作者后来手动改过的描述"
-        await db.commit()
+        await hooks_service.patch_hook(
+            db, "n1", "hook-stale", {"description": "作者后来手动改过的描述"}
+        )
     with pytest.raises(cmd.CommandRejectedError) as excinfo:
         await _dispatch(
             factory,
@@ -1298,7 +1299,12 @@ async def _adopt_hooks_payoff_stale_scenario(factory, tmp_path):
         row = await db.get(NovelHook, "hook-stale")
         assert row.description == "作者后来手动改过的描述"
         assert row.status == "active" and row.payoff_note == ""
-        assert (await db.get(AgentArtifact, aid)).status == "draft"
+        artifact = await db.get(AgentArtifact, aid)
+        assert artifact.status == "draft"
+        stale, adoptable = await artifacts.artifact_view_state(
+            db, novel_id="n1", artifact=artifact
+        )
+        assert stale is True and adoptable is False
         assert await _count(db, AgentWriteEffect) == 0
 
 

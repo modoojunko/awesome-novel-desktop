@@ -76,3 +76,13 @@ npx playwright test e2e/agent-dialog-full-lifecycle.spec.ts --reporter=list
 - **hook undo 版本保护**：hook 快照纳入 `planned_volume_no`；`hooks_service` 创建/更新单调推进 `updated_at`（微秒），`agent_hook_effect_adapter` 以该时间戳为版本并校验 after 快照；新增「采纳后手改 planned_volume_no → 撤销冲突」测试。
 - **刷新竞态**：HooksLedgerPanel 收到 assistant-adopt/undo 事件后，先清防抖定时器、flush 自动保存队列并等待在途建行，再重读列表，避免覆盖 pending 编辑/temp 行；Dock 采纳后广播 `hooks-changed{source:"assistant-adopt"}`，undo 成功/事件刷新广播 `assistant-undo`；hook effect 标签为「伏笔」，冲突重载可刷新 hooks 台账。
 - **测试**：后端新增多候选采纳+全部撤销、stale payoff 拒绝、planned_volume_no undo 冲突；后端全量 **4406 passed**；前端全量 **2576 passed / 1 skipped**。
+
+## 第三轮 re-review 修复（cebfd206 之后）
+
+- hooks payoff 的 `current_target_version` 改为真实 hook `updated_at` 版本；stale 快照的卡面 `adoptable=false`，不再永久可采纳但每次失败；前端把 `artifact_target_changed` / `artifact_hook_missing` 映射为明确的“重新生成”文案。
+- `hooks_payoff` 生成时 base 快照用当前工具入参覆盖 DB 行中的 description/type/priority/planned_chapter_id，避免 600ms autosave 后误报 stale；base 快照仍用于采纳时防覆盖。
+- `choice_indices` 仅允许 hooks draft 目标；简介等其它 target 使用会明确拒绝；hooks draft 缺少选择字段不再默认采纳第 0 条；前端 adopt 空选也有 early-return 防御。
+- hook 版本使用 UTC-aware 时间戳；`restore_hook`、`mark_hooks_mentioned` 也推进 `updated_at`；`restore_hook` 恢复 `planned_volume_no`。
+- HooksLedgerPanel 刷新增加本地编辑代数：GET 在途若发生新编辑/建行则丢弃旧响应重试，超时不再无条件覆盖 pending；`Aui2Dock` hook effect 刷新依赖补 `projectId`。
+- Dock 候选内提示改为多选/伏笔文案；`assistantSyncArtifact` 增加多选 payload/幂等键与 target_changed 分类测试；后端 stale 测试补 stale/adoptable 视图断言。
+- 验证：后端全量 **4406 passed**，前端全量 **2577 passed / 1 skipped**，ruff、tsc、design lint 通过。

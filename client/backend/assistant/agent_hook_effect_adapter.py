@@ -42,7 +42,12 @@ def hook_snapshot(row: NovelHook) -> dict[str, Any]:
 
 def hook_version(row: NovelHook) -> int:
     """Microsecond timestamp doubles as the hook's optimistic version."""
-    return int(row.updated_at.timestamp() * 1_000_000) if row.updated_at else 0
+    value = row.updated_at
+    if value is None:
+        return 0
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return int(value.timestamp() * 1_000_000)
 
 
 def touch_hook(row: NovelHook) -> None:

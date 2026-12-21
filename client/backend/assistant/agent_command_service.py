@@ -1849,6 +1849,13 @@ async def _handle_adopt_artifact(ctx: CommandContext) -> dict[str, Any]:
                 "kind": artifact.kind,
             },
         )
+    if "choice_indices" in ctx.args and not (
+        target.flavor == "hooks" and target.field == "draft"
+    ):
+        raise CommandRejectedError(
+            "这张产物不支持多选候选，请使用对应的选择字段。",
+            code="artifact_invalid_choice",
+        )
     current_version = await artifact_service.current_target_version(
         ctx.db, novel_id=ctx.novel_id, target_key=target.target_key
     )

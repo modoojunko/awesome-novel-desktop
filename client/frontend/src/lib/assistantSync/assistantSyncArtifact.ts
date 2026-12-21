@@ -24,6 +24,8 @@ export const ARTIFACT_ADOPT_NOT_FOUND_COPY =
   "产物卡不存在或已不可见，已刷新卡片状态。";
 export const ARTIFACT_ADOPT_CONFLICT_COPY =
   "当前状态已变化，请刷新后再试。";
+export const ARTIFACT_ADOPT_TARGET_CHANGED_COPY =
+  "这张产物生成后目标内容已更新，请重新生成后再采纳；当前内容没有被覆盖。";
 
 function fnvHash(input: string): string {
   let hash = 0x811c9dc5;
@@ -115,6 +117,7 @@ export type ArtifactAdoptFailure =
   | "not_adoptable"
   | "not_found"
   | "conflict"
+  | "target_changed"
   | "other";
 
 export function classifyArtifactAdoptFailure(
@@ -132,6 +135,12 @@ export function classifyArtifactAdoptFailure(
     return "not_adoptable";
   }
   if (code === "artifact_not_found") return "not_found";
+  if (
+    code === "artifact_target_changed" ||
+    code === "artifact_hook_missing"
+  ) {
+    return "target_changed";
+  }
   const status =
     error && typeof error === "object"
       ? (error as { status?: unknown }).status

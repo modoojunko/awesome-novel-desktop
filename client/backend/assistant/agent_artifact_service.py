@@ -378,9 +378,16 @@ async def current_target_version(
             return int(row.version or 0) if row is not None else None
         if key.startswith("character:"):
             return 0
-        if key == "hooks:draft" or key.startswith("hooks:payoff:"):
-            # Hooks 还没有版本列；artifact 的新鲜度由快照内容与采纳时
-            # 的钩子存在性校验兜底（adopt 写链会再验证目标钩子/章引用）。
+        if key.startswith("hooks:payoff:"):
+            from assistant.agent_hook_effect_adapter import hook_version
+            from models.hook import NovelHook
+
+            hook_id = key.split(":", 2)[2]
+            row = await db.get(NovelHook, hook_id)
+            if row is None or row.novel_id != novel_id:
+                return None
+            return hook_version(row)
+        if key == "hooks:draft":
             return 0
         if key == "style":
             from models.project import Novel
@@ -426,10 +433,14 @@ async def artifact_view_state(
         artifact.status == ARTIFACT_STATUS_DRAFT
         and _is_stale(artifact, current)
     )
+    payload = decode_payload(artifact.payload_json)
+    target = classify_adopt_target(artifact.kind, payload)
     adoptable = (
         artifact.status == ARTIFACT_STATUS_DRAFT
-        and classify_adopt_target(artifact.kind, decode_payload(artifact.payload_json))
-        is not None
+        and target is not None
+        # 收束方案的 base 快照已过期时，服务端会拒绝写入；卡面也不再给采纳入口，
+        # 避免永久“可采纳但每次失败”的死路。
+        and not (stale and target.flavor == "hooks")
     )
     return stale, adoptable
 

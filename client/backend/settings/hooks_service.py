@@ -386,10 +386,14 @@ async def restore_hook(
         "resolved_chapter_id": before.get("resolved_chapter_id"),
         "mentioned_chapter_id": before.get("mentioned_chapter_id"),
         "payoff_note": before.get("payoff_note", ""),
+        "planned_volume_no": before.get("planned_volume_no"),
     }
     existing = await session.get(NovelHook, hook_id)
+    restored_at = now
+    if existing is not None and existing.updated_at is not None and restored_at <= existing.updated_at:
+        restored_at = existing.updated_at + timedelta(microseconds=1)
     if existing is None:
-        session.add(NovelHook(id=hook_id, novel_id=novel_id, **values))
+        session.add(NovelHook(id=hook_id, novel_id=novel_id, **values, updated_at=restored_at))
         await session.flush()
         # 计数器不能倒退（防复用；恢复行的 seq 必 ≤ high，这里只兜底）
         novel = await session.get(Novel, novel_id)
@@ -399,6 +403,7 @@ async def restore_hook(
         # 幂等重放：行已存在（重复 restore）→ 按前像覆盖回写
         for key, value in values.items():
             setattr(existing, key, value)
+        existing.updated_at = restored_at
     op.undone_at = op.undone_at or now
     await session.commit()
     return await session.get(NovelHook, hook_id)
@@ -414,5 +419,8 @@ async def mark_hooks_mentioned(session: AsyncSession, novel_id: str, chapter_id:
             NovelHook.status == "active",
             NovelHook.introduced_chapter_id == chapter_id,
         )
-        .values(mentioned_chapter_id=chapter_id)
+        .values(
+            mentioned_chapter_id=chapter_id,
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        )
     )

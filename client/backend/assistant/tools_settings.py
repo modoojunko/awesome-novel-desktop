@@ -415,6 +415,11 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
                 row = await db.get(NovelHook, str(body["hook_id"]))
                 if row is not None and row.novel_id == ctx.novel_id:
                     base_hook_snapshot = hook_snapshot(row)
+                    # 生成核吃的是面板当前（可能尚未自动保存）的值；base 快照
+                    # 必须与本次生成使用的值同口径，避免随后 autosave 落库被误判 stale。
+                    for key in ("description", "type", "priority", "planned_chapter_id"):
+                        if key in body:
+                            base_hook_snapshot[key] = body[key]
         try:
             result = await hooks_ai_action(
                 ctx.novel_id, action, ctx.user_id, body or None

@@ -452,7 +452,11 @@ async def _adopt_hooks(
             raise ArtifactAdoptError("这张伏笔起草卡没有可用候选，不能采纳。")
         raw_indices = args.get("choice_indices")
         if raw_indices is None:
-            raw_indices = [args.get("choice_index", 0)]
+            if "choice_index" not in args:
+                raise ArtifactAdoptError(
+                    "请先勾选至少一条伏笔候选。", code="artifact_invalid_choice"
+                )
+            raw_indices = [args["choice_index"]]
         if not isinstance(raw_indices, list) or not raw_indices:
             raise ArtifactAdoptError(
                 "请先勾选至少一条伏笔候选。", code="artifact_invalid_choice"

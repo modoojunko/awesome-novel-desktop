@@ -136,6 +136,8 @@ const HooksLedgerPanel = ({
   const timerRef = useRef<number | null>(null);
   /** 在途建行（乐观 temp 行 → POST 真 id 替换）；PATCH 队列在 flush 时先等它 */
   const creatingRef = useRef<Promise<unknown> | null>(null);
+  /** 本地编辑代数：assistant 刷新 GET 在途时若发生新编辑，丢弃旧响应重试。 */
+  const itemsEpochRef = useRef(0);
   const receiptTimerRef = useRef<number | null>(null);
   const descInputRef = useRef<HTMLTextAreaElement>(null);
   const outSelectRef = useRef<HTMLSelectElement>(null);
@@ -227,20 +229,32 @@ const HooksLedgerPanel = ({
         try {
           if (timerRef.current) window.clearTimeout(timerRef.current);
           const deadline = Date.now() + 8000;
-          while (
-            Date.now() < deadline &&
-            (runningRef.current || queueRef.current.length > 0 || creatingRef.current)
-          ) {
-            if (!runningRef.current && queueRef.current.length > 0) {
-              await flushQueue();
-            } else if (creatingRef.current) {
-              await creatingRef.current.catch(() => {});
-            } else {
-              await new Promise((resolve) => setTimeout(resolve, 20));
+          while (Date.now() < deadline && alive) {
+            if (runningRef.current || queueRef.current.length > 0) {
+              if (!runningRef.current) await flushQueue();
+              else await new Promise((resolve) => setTimeout(resolve, 20));
+              continue;
             }
+            if (creatingRef.current) {
+              await creatingRef.current.catch(() => {});
+              continue;
+            }
+            const epoch = itemsEpochRef.current;
+            const data = await hooksApi.list(projectId);
+            if (!alive) return;
+            // GET 在途期间若发生新编辑/temp 建行，丢弃这份旧响应并重试，
+            // 不用旧服务端数据覆盖本地乐观更新。
+            if (
+              itemsEpochRef.current !== epoch ||
+              runningRef.current ||
+              queueRef.current.length > 0 ||
+              creatingRef.current
+            ) {
+              continue;
+            }
+            setItems(data.items);
+            return;
           }
-          if (creatingRef.current) await creatingRef.current.catch(() => {});
-          if (alive) await reloadList();
         } catch {
           /* 刷新失败不覆盖当前本地状态；后续事件/重挂会再取 */
         }
@@ -271,6 +285,7 @@ const HooksLedgerPanel = ({
     (field: keyof HookEntry, value: unknown) => {
       const hookId = selectedIdRef.current;
       if (!hookId) return;
+      itemsEpochRef.current += 1;
       setItems((prev) => prev.map((h) => (h.id === hookId ? { ...h, [field]: value } : h)));
       enqueue(hookId, field, value);
     },
@@ -286,6 +301,7 @@ const HooksLedgerPanel = ({
         (body) =>
           ({ tempId: `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, body }),
       );
+      itemsEpochRef.current += 1;
       setItems((prev) => [
         ...prev,
         ...temps.map(
@@ -360,6 +376,7 @@ const HooksLedgerPanel = ({
 
   // ── 删除：即落库 DELETE＋ops token；回执 8 秒自清；撤销按原 id 原样恢复 ──
   const doDelete = useCallback(async () => {
+    itemsEpochRef.current += 1;
     if (timerRef.current) window.clearTimeout(timerRef.current);
     await flushQueue();
     if (creatingRef.current) await creatingRef.current.catch(() => {});
@@ -382,6 +399,7 @@ const HooksLedgerPanel = ({
   }, [projectId, flushQueue]);
 
   const doUndo = useCallback(async () => {
+    itemsEpochRef.current += 1;
     const rec = receipt;
     if (!rec) return;
     try {

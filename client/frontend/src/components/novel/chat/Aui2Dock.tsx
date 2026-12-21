@@ -103,6 +103,7 @@ import {
   ARTIFACT_ADOPT_CONFLICT_COPY,
   ARTIFACT_ADOPT_NOT_ADOPTABLE_COPY,
   ARTIFACT_ADOPT_NOT_FOUND_COPY,
+  ARTIFACT_ADOPT_TARGET_CHANGED_COPY,
   ARTIFACT_ADOPT_VERSION_HINT,
   artifactAdoptNotice,
   artifactAdoptResult,
@@ -410,12 +411,14 @@ function IntroCandidatesBody({
   picked,
   onPick,
   adopted = false,
+  multi = false,
 }: {
   candidates: IntroCandidate[];
   picked: number[];
   onPick: (i: number) => void;
   /** 已采纳卡：按钮文案是「换成这条」，提示跟着改，别点名页面上不存在的按钮。 */
   adopted?: boolean;
+  multi?: boolean;
 }) {
   return (
     <div className="cd-intro-candidates" data-testid="intro-candidates">
@@ -460,9 +463,13 @@ function IntroCandidatesBody({
         );
       })}
       <p style={{ margin: "2px 0 0", fontSize: 11.5, color: "var(--muted)" }}>
-        {adopted
-          ? "选一条，点下面「采纳 · 换成这条」；也可以直接说「采纳第 2 条」。"
-          : "选一条，点下面「采纳 · 写入」；也可以直接说「采纳第 2 条」。"}
+        {multi
+          ? adopted
+            ? "勾选候选后点下面「采纳所选 · 加入台账」。"
+            : "可勾选多条候选，点下面「采纳所选 · 加入台账」。"
+          : adopted
+            ? "选一条，点下面「采纳 · 换成这条」；也可以直接说「采纳第 2 条」。"
+            : "选一条，点下面「采纳 · 写入」；也可以直接说「采纳第 2 条」。"}
       </p>
     </div>
   );
@@ -822,6 +829,10 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
 
   const adopt = async () => {
     if (!canAdopt || adoptBusy) return;
+    if (isHooksDraft && hookPicks.length === 0) {
+      setAdoptError("请先勾选至少一条伏笔候选。");
+      return;
+    }
     setAdoptBusy(true);
     setAdoptError(null);
     setAdoptNotice(null);
@@ -858,6 +869,8 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
         setAdoptNotice(ARTIFACT_ADOPT_NOT_FOUND_COPY);
       } else if (failure === "conflict") {
         setAdoptError(ARTIFACT_ADOPT_CONFLICT_COPY);
+      } else if (failure === "target_changed") {
+        setAdoptError(ARTIFACT_ADOPT_TARGET_CHANGED_COPY);
       } else {
         setAdoptError(
           (e as Error)?.message || "采纳没有完成，请稍后重试。",
@@ -928,6 +941,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
           picked={isHooksDraft ? hookPicks : [introPick]}
           onPick={pickIntro}
           adopted={status === "adopted"}
+          multi={isHooksDraft}
         />
       ) : (
         <CardBody kind={data.kind} payload={payload} />
@@ -1058,6 +1072,10 @@ function ArtifactAdoptDock({
 
   const adopt = async () => {
     if (busy || isReadOnlyDock) return;
+    if (isHooksDraft && hookPicks.length === 0) {
+      setError("请先勾选至少一条伏笔候选。");
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -1103,6 +1121,7 @@ function ArtifactAdoptDock({
       else if (failure === "not_adoptable") setNotice(ARTIFACT_ADOPT_NOT_ADOPTABLE_COPY);
       else if (failure === "not_found") setNotice(ARTIFACT_ADOPT_NOT_FOUND_COPY);
       else if (failure === "conflict") setError(ARTIFACT_ADOPT_CONFLICT_COPY);
+      else if (failure === "target_changed") setError(ARTIFACT_ADOPT_TARGET_CHANGED_COPY);
       else {
         setError((caught as Error)?.message || "采纳没有完成，请稍后重试。");
       }
@@ -1156,6 +1175,7 @@ function ArtifactAdoptDock({
                   candidates={introCandidates}
                   picked={isHooksDraft ? hookPicks : [introPick]}
                   onPick={pickIntro}
+                  multi={isHooksDraft}
                 />
               ) : isProsePlan ? (
                 <ProsePlanBody
@@ -3140,7 +3160,7 @@ export function Aui2Dock({
         [...domains].map((domain) => ({ action: "refresh", domain })),
       );
     }
-  }, [syncWriteEffects, onEffects]);
+  }, [syncWriteEffects, onEffects, projectId]);
 
   // 页面卸载/刷新前的本机 effect 身份缓存（仅当前书，仅 undoable 未撤销项）。
   useEffect(() => {
