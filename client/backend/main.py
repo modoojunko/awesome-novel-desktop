@@ -762,6 +762,22 @@ from migration.router import router as migration_router
 
 app.include_router(migration_router)
 
+# c-retire-settings-ai-routes：旧设定 AI 公开入口已退役。保留明确 404 落点，
+# 避免泛匹配返回含糊 405；不做重定向/别名（旧请求没有 v2 approval/run 语义）。
+@app.api_route(
+    "/api/novels/{project_id}/settings/ai/{legacy_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    include_in_schema=False,
+)
+async def retired_settings_ai_route(project_id: str, legacy_path: str):
+    return JSONResponse(
+        status_code=404,
+        content={
+            "detail": "旧设定 AI 接口已退役，请通过统一助手使用对应能力。",
+            "code": "settings_ai_route_retired",
+        },
+    )
+
 # License 验证路由
 app.include_router(auth_local_router, prefix="/api/auth", tags=["auth"])
 app.include_router(account_router, prefix="/api/auth", tags=["auth"])
