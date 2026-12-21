@@ -1,0 +1,57 @@
+# c-retire-settings-ai-routes 验证与证据
+
+## 交付摘要
+
+- 能力内核：`settings/ai_kernel.py`、`settings/characters_ai_kernel.py` 承接生成/校验实现；无 `APIRouter`、无 `@router.*`。
+- 统一工具：`assistant/caps/settings.py`、`assistant/caps/world.py`、`assistant/tools_settings.py` 改为 import kernel；新增 hooks audit/payoff/check-one Agent 薄工具并补 scopes/policy/contracts。
+- 公开端点：`main.py` 不再 include 旧 `settings_ai_router` / `characters_ai_router`，并对所有旧 `/api/novels/{id}/settings/ai/*` 返回明确 404（`code=settings_ai_route_retired`）；不保留别名/重定向。旧 HTTP 契约测试迁到 `tests/legacy_ai_test_app.py` 的隔离测试应用，不再挂生产 app。
+- 前端：`hooksApi.ts` 删除 `draftAi/payoffAi/auditAi/checkAi` 及 `/settings/ai/hooks/*`；`HooksLedgerPanel.tsx`/`HooksSettingForm.tsx` 的旧 AI 状态、旧卡片弹窗与直接调用清理，AI 动作走 `onAskAssistant` → v2 Agent；人工 CRUD/自动保存/撤销/提案处理保留。`chatRegistry` 伏笔四行 chips 全是 Agent 指令，payoff/check 携带当前选中伏笔参数。
+- 人工通道与普通保存：settings PUT、hooks CRUD、角色 CRUD 未删除；相关回归通过。
+
+## 本地自动化
+
+- 后端 `ruff check .`：通过。
+- 后端先轮全量：**4400 passed, 324 skipped, 2 deselected**（`pytest tests/ -q -m 'not perf'`）。
+- 后端最终 HEAD 复跑（含 404 tombstone 与新增守卫测试）：**4401 passed, 324 skipped, 2 deselected**。
+- 浏览器契约测试组（旧路由隔离测试 app）：**304 passed, 103 skipped**；另有新增 hooks Agent 工具/守卫/registry/contract 专项通过。
+- 前端 `npx tsc --noEmit`：通过。
+- 前端全量 `npx vitest run`：**219 files / 2574 passed / 1 skipped**。
+- 前端 `npm run design:lint`：通过。
+- 源码 static scan：`client/frontend/src` 中 `/settings/ai/`、`draftAi`、`payoffAi`、`auditAi`、`checkAi` 均 0 匹配；旧 `settings.ai_router`/`settings.characters_ai` import 不在生产代码中。
+
+## 模拟客户场景：真实模型全链路
+
+环境：隔离拷贝 dev DB/config/prompt-pack 到 `/tmp/retire-e2e-data`（不触碰用户原书 DB）；当前工作区源码后端 uvicorn `127.0.0.1:18617` + 当前 Vite 前端 `127.0.0.1:5174`。
+
+命令：
+
+```bash
+cd client/frontend
+E2E_REAL_DIALOG_JOURNEY=1 \
+E2E_REAL_APP_URL=http://127.0.0.1:5174 \
+E2E_REAL_CONFIG=/tmp/retire-e2e-data/config.json \
+npx playwright test e2e/agent-dialog-full-lifecycle.spec.ts --reporter=list
+```
+
+结果：**1 passed (7.1m)**。
+
+- 测试书：`bookId=138b9e61-5c2d-4263-889c-94f6bb607d87`，书名 `AI对话全流程验收·旧楼回声·mxx4cb8f`
+- 流程：仅手填书名新建 → 六项设定全部由助手对话起草/采纳并确认 → 对话建卷、卷纲、第一章、章纲 → 确认章纲并设 `word_target=3000` → 正文方案卡开始生成 → 真实归档 → 归档变化页签采纳 → 刷新验证
+- 最终证据：`settings=6/6`，`outlineTarget=3000`，`chapterRef=vol-1-ch-1`，`chapter.status=archived`，`word_count=5215`，`renderedChars=5215`，`adopts=12`，`approvals=6`，`questions=1`，`proseStarts=1`
+- 该测试书 11 个 `agent_runs` 全部 `completed`：genre → intro → world → chars → arc → style → vol → ch:og → ch:prose → ch:prose → ch:hooks
+- 完整 Playwright 调试日志：`/tmp/retire-e2e-debug2.log`（含 `[C端对话驱动全流程 PASS]`）
+- 截图：`evidence/archived-prose.png`（归档后正文/只读态页面）
+
+## 伏笔页签真实 UI 冒烟
+
+在同一个隔离测试书 / 当前 Vite 页面执行临时 Playwright 脚本（未提交脚本）：
+
+- 打开第一章 →「伏笔」页签 → 点击「添加伏笔」→ 填写描述 → 人工修改自动保存成功（`manualOk=true`）。
+- 可见 chips 含「起草伏笔」；点击触发真实 `/api/assistant/v2` Agent 链路（`chipVisible=true`、`agentOk=true`），对应 `agent_run=0324c40b-a384-4f46-8e25-99d404c8b8cb`（`ch:hooks`, completed）。
+- 全程旧 `/settings/ai/*` 请求数 **0**（`legacy=0`），无旧 `AiCardModal`。
+- 截图：`evidence/hooks-agent-manual.png`
+
+## 趋势/遗留说明
+
+- `c-settings-unified-protocol` 中“旧设定 AI 兼容窗口保留”的尾项由本 change 关闭：没有旧调用消费者继续依赖，C端与本地后端同包发布，采用显式 404 而非无限兼容别名。
+- 旧 S端平台 E2E 模拟脚本中仍可能残留历史 `/settings/ai/*` route mock；它们是已退役旧 UI flow 的测试夹具，不在本轮 `src` 业务代码/本地全量 vitest 与真实当前 UI 验证范围，后续清理旧 spec 时一并移除。

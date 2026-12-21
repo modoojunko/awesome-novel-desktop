@@ -33,5 +33,5 @@
 
 - [x] 4.1 本地全量后端：`ruff check .`、相关 kernel/caps/hooks/人工 CRUD/assistant 回归，以及 `pytest tests/ -q -m 'not perf'` 通过。
 - [x] 4.2 本地前端：移除旧 helper 后 `tsc --noEmit`、定向 vitest（hooks/AI入口/无旧请求）、`design:lint` 通过；确认无 `/settings/ai/` 业务调用字符串。
-- [ ] 4.3 真实 dev app 冒烟：六项设定页与 hooks 台账可见入口均能走 v2 Agent/Dock（或人工 CRUD）成功，无旧 `AiCardModal`、无旧 `/settings/ai/*` 请求；记录 bookId、runId、截图，不修改用户作品。
-- [ ] 4.4 记录本 change verification、与 `c-settings-unified-protocol` tasks 4.4 的替代关系；提交并 push 到 `c-agent-harness-v2` / PR #1214，不 merge。
+- [x] 4.3 真实 dev app 冒烟：六项设定页与 hooks 台账可见入口均能走 v2 Agent/Dock（或人工 CRUD）成功，无旧 `AiCardModal`、无旧 `/settings/ai/*` 请求；记录 bookId、runId、截图，不修改用户作品。
+- [x] 4.4 记录本 change verification、与 `c-settings-unified-protocol` tasks 4.4 的替代关系；提交并 push 到 `c-agent-harness-v2` / PR #1214，不 merge。
