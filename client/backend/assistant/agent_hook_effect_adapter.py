@@ -10,6 +10,7 @@ row; payoff effects restore status/resolved chapter/payoff note.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,18 +28,30 @@ _FIELDS = (
     "type",
     "priority",
     "status",
+    "planned_volume_no",
     "introduced_chapter_id",
     "planned_chapter_id",
     "resolved_chapter_id",
     "mentioned_chapter_id",
     "payoff_note",
 )
-_VERSION = 1
-
-
 def hook_snapshot(row: NovelHook) -> dict[str, Any]:
     """Stable editable snapshot (timestamps/seq are not business state)."""
     return {key: getattr(row, key) for key in _FIELDS}
+
+
+def hook_version(row: NovelHook) -> int:
+    """Microsecond timestamp doubles as the hook's optimistic version."""
+    return int(row.updated_at.timestamp() * 1_000_000) if row.updated_at else 0
+
+
+def touch_hook(row: NovelHook) -> None:
+    """Bump updated_at monotonically even for same-microsecond edits."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    old = row.updated_at
+    if old is not None and now <= old:
+        now = old + timedelta(microseconds=1)
+    row.updated_at = now
 
 
 class HookEffectAdapter(WriteEffectAdapter):
@@ -58,7 +71,7 @@ class HookEffectAdapter(WriteEffectAdapter):
                 "这条伏笔已被删除，不能自动撤销这次写入；请核对台账。",
                 code="hook_missing",
             )
-        return EntityFieldState(value=hook_snapshot(row), version=_VERSION)
+        return EntityFieldState(value=hook_snapshot(row), version=hook_version(row))
 
     async def restore_field(
         self,
@@ -77,7 +90,7 @@ class HookEffectAdapter(WriteEffectAdapter):
                 "这条伏笔已被删除，不能自动撤销这次写入；请核对台账。",
                 code="hook_missing",
             )
-        if expected_version != _VERSION or hook_snapshot(row) != after:
+        if expected_version != hook_version(row) or hook_snapshot(row) != after:
             raise WriteEffectConflictError(
                 "这条伏笔在采纳后又被修改过，不能再撤销；当前内容没有被覆盖。",
                 code="hook_changed",
@@ -93,9 +106,9 @@ class HookEffectAdapter(WriteEffectAdapter):
             for key in _FIELDS:
                 if key in before:
                     setattr(row, key, before[key])
+            touch_hook(row)
         await db.flush()
-        return _VERSION + 1
+        return expected_version + 1 if before is None else hook_version(row)
 
 
 register_adapter(HookEffectAdapter())
-

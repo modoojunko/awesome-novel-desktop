@@ -222,6 +222,8 @@ const AUTH_SLASH_NAMES: Record<Tier, string> = {
 /** dock 写入上下文：卡面组件（在 ChatAnywhere 树内渲染）用它翻卡面态/发回执/
  *  写回后按域请宿主刷新（c-agent-panel-consolidate） */
 const DockCtx = createContext<{
+  /** 当前作品 id：hook write effect 撤销/冲突重载时广播台账刷新。 */
+  projectId?: string;
   /** 写 effect 重新载入 / 卡面域刷新上抛（宿主按域刷新读模型） */
   refreshDomain?: (domain: "settings" | "chapters" | "volumes" | "kb") => void;
   /** 3.11 计划卡“重新发起”：只预填可编辑说明并聚焦；调用方不得自动发送。 */
@@ -410,7 +412,7 @@ function IntroCandidatesBody({
   adopted = false,
 }: {
   candidates: IntroCandidate[];
-  picked: number;
+  picked: number[];
   onPick: (i: number) => void;
   /** 已采纳卡：按钮文案是「换成这条」，提示跟着改，别点名页面上不存在的按钮。 */
   adopted?: boolean;
@@ -418,7 +420,7 @@ function IntroCandidatesBody({
   return (
     <div className="cd-intro-candidates" data-testid="intro-candidates">
       {candidates.map((c, i) => {
-        const active = picked === i;
+        const active = picked.includes(i);
         return (
           <button
             key={i}
@@ -630,6 +632,7 @@ type ArtifactDockModel = {
   confirmLabel: string;
   pickedPrefix: string;
   choices: ArtifactDockChoice[];
+  multiSelect?: boolean;
 };
 
 /** 产物 → 共享 Dock 展示契约的唯一判定点（不按页面组件分支）。 */
@@ -674,14 +677,18 @@ function resolveArtifactDockModel(data: ArtifactCardViewData): ArtifactDockModel
         description: String(candidate.synopsis ?? ""),
       }),
     );
+    const hooksDraft = payload.hooks_action === "draft";
     return {
       mode: "choice_adopt",
-      topic: "简介候选",
-      prompt: "要采纳哪一条？",
-      detail: "选一条采纳后写入当前作品的简介；先不采纳只保留候选，稍后仍可回来决定。",
-      confirmLabel: "采纳 · 写入",
-      pickedPrefix: "确认后写入简介",
+      topic: hooksDraft ? "伏笔候选" : "简介候选",
+      prompt: hooksDraft ? "要采纳哪些伏笔？" : "要采纳哪一条？",
+      detail: hooksDraft
+        ? "勾选要采纳的候选，采纳后加入伏笔台账；先不采纳只保留候选，稍后仍可回来决定。"
+        : "选一条采纳后写入当前作品的简介；先不采纳只保留候选，稍后仍可回来决定。",
+      confirmLabel: hooksDraft ? "采纳所选 · 加入台账" : "采纳 · 写入",
+      pickedPrefix: hooksDraft ? "确认后写入伏笔台账" : "确认后写入简介",
       choices,
+      multiSelect: hooksDraft,
     };
   }
   if (payload.character_draft != null) {
@@ -771,7 +778,22 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
     ? (payload.candidates as IntroCandidate[]).filter((c) => c && typeof c === "object")
     : [];
   const isIntroDraft = artifactIsIntroDraft(data);
+  const isHooksDraft = isIntroDraft && payload.hooks_action === "draft";
   const [introPick, setIntroPick] = useState(0);
+  const [hookPicks, setHookPicks] = useState<number[]>(() =>
+    introCandidates.map((_, i) => i),
+  );
+  const pickIntro = (i: number) => {
+    if (!isHooksDraft) {
+      setIntroPick(i);
+      return;
+    }
+    setHookPicks((prev) =>
+      prev.includes(i)
+        ? prev.filter((n) => n !== i)
+        : [...prev, i].sort((a, b) => a - b),
+    );
+  };
   // 待采纳内容已经完整搬进输入区上方的采纳 dock：原内联卡先退场，避免
   // “卡还在输出/已有采纳按钮，同时上面又问是否采纳”的重复与混乱。决定完
   // （采纳成 adopted / 点先不采纳）后卡再以终态/可内联采纳形态回到历史。
@@ -792,7 +814,7 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
     data.kind === "text" && payload.chapter_ref != null && payload.fills != null;
 
   const animateAdoptedToPage = async (): Promise<void> => {
-    await animateArtifactAdoptedToPage(ctx, data, introPick);
+    await animateArtifactAdoptedToPage(ctx, data, isHooksDraft ? 0 : introPick);
   };
 
   const adoptDomain = (): "settings" | "chapters" | "volumes" =>
@@ -815,7 +837,8 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
         buildAdoptArtifactCommand({
           artifactId,
           targetVersion: data.targetVersion,
-          choiceIndex: isIntroDraft ? introPick : undefined,
+          choiceIndex: isIntroDraft && !isHooksDraft ? introPick : undefined,
+          choiceIndices: isHooksDraft ? hookPicks : undefined,
         }),
       );
       if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
@@ -902,8 +925,8 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
       ) : isIntroDraft ? (
         <IntroCandidatesBody
           candidates={introCandidates}
-          picked={introPick}
-          onPick={setIntroPick}
+          picked={isHooksDraft ? hookPicks : [introPick]}
+          onPick={pickIntro}
           adopted={status === "adopted"}
         />
       ) : (
@@ -923,10 +946,10 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
             type="button"
             className="cd-expand-btn"
             data-testid="chat-adopt"
-            disabled={adoptBusy}
+            disabled={adoptBusy || (isHooksDraft && hookPicks.length === 0)}
             onClick={() => void adopt()}
           >
-            {adoptBusy ? "采纳中…" : "采纳 · 写入"}
+            {adoptBusy ? "采纳中…" : isHooksDraft ? "采纳所选 · 加入台账" : "采纳 · 写入"}
           </button>
         </div>
       )}
@@ -992,6 +1015,7 @@ function ArtifactAdoptDock({
   const isProsePlan = data.kind === "prose_plan";
   const isReadOnlyDock = dockModel.mode === "read_only";
   const isIntroDraft = artifactIsIntroDraft(data);
+  const isHooksDraft = isIntroDraft && artifactPayloadRecord(data).hooks_action === "draft";
   const prosePicker = useProseModelSelection(ctx);
   const introCandidates = useMemo(
     () =>
@@ -1004,6 +1028,20 @@ function ArtifactAdoptDock({
     [dockModel],
   );
   const [introPick, setIntroPick] = useState(0);
+  const [hookPicks, setHookPicks] = useState<number[]>(() =>
+    introCandidates.map((_, i) => i),
+  );
+  const pickIntro = (i: number) => {
+    if (!isHooksDraft) {
+      setIntroPick(i);
+      return;
+    }
+    setHookPicks((prev) =>
+      prev.includes(i)
+        ? prev.filter((n) => n !== i)
+        : [...prev, i].sort((a, b) => a - b),
+    );
+  };
   const [collapsed, setCollapsed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1012,6 +1050,7 @@ function ArtifactAdoptDock({
   useEffect(() => {
     setCollapsed(false);
     setIntroPick(0);
+    setHookPicks(introCandidates.map((_, i) => i));
     setBusy(false);
     setNotice(null);
     setError(null);
@@ -1044,7 +1083,8 @@ function ArtifactAdoptDock({
         buildAdoptArtifactCommand({
           artifactId: artifact.id,
           targetVersion: artifact.target_version,
-          choiceIndex: isIntroDraft ? introPick : undefined,
+          choiceIndex: isIntroDraft && !isHooksDraft ? introPick : undefined,
+          choiceIndices: isHooksDraft ? hookPicks : undefined,
         }),
       );
       if (!receipt) throw new Error("命令入口尚未就绪，请稍后重试。");
@@ -1052,7 +1092,7 @@ function ArtifactAdoptDock({
       await animateArtifactAdoptedToPage(
         ctx,
         data,
-        isIntroDraft ? introPick : 0,
+        isIntroDraft && !isHooksDraft ? introPick : 0,
       );
       if (!notifyHooksArtifactAdopted(data)) {
         ctx.refreshDomain?.(artifactAdoptDomain(data));
@@ -1114,8 +1154,8 @@ function ArtifactAdoptDock({
               {dockModel.mode === "choice_adopt" ? (
                 <IntroCandidatesBody
                   candidates={introCandidates}
-                  picked={introPick}
-                  onPick={setIntroPick}
+                  picked={isHooksDraft ? hookPicks : [introPick]}
+                  onPick={pickIntro}
                 />
               ) : isProsePlan ? (
                 <ProsePlanBody
@@ -1178,14 +1218,16 @@ function ArtifactAdoptDock({
                       ? "准备生成…"
                       : "正在写入…"
                     : dockModel.mode === "choice_adopt"
-                      ? `已选第 ${introPick + 1} 条 · ${dockModel.pickedPrefix}`
+                      ? dockModel.multiSelect
+                        ? `已选 ${hookPicks.length} 条 · ${dockModel.pickedPrefix}`
+                        : `已选第 ${introPick + 1} 条 · ${dockModel.pickedPrefix}`
                       : dockModel.pickedPrefix}
                 </span>
                 <button
                   type="button"
                   className="cd-question-primary"
                   data-testid="chat-adopt"
-                  disabled={busy}
+                  disabled={busy || (isHooksDraft && hookPicks.length === 0)}
                   onClick={() => void adopt()}
                 >
                   {busy
@@ -1567,6 +1609,13 @@ function WriteEffectCard({ data }: { data: ChatWriteEffectCardData; id?: string 
         });
       }
       setDone(true);
+      if (data.entityType === "hook" && ctx?.projectId) {
+        window.dispatchEvent(
+          new CustomEvent("hooks-changed", {
+            detail: { projectId: ctx.projectId, source: "assistant-undo" },
+          }),
+        );
+      }
     } catch (caught) {
       const failure = classifyUndoEffectFailure(caught);
       if (failure.kind === "already_undone") setDone(true);
@@ -1576,6 +1625,14 @@ function WriteEffectCard({ data }: { data: ChatWriteEffectCardData; id?: string 
     }
   };
   const reload = () => {
+    if (data.entityType === "hook" && ctx?.projectId) {
+      window.dispatchEvent(
+        new CustomEvent("hooks-changed", {
+          detail: { projectId: ctx.projectId, source: "assistant-undo" },
+        }),
+      );
+      return;
+    }
     if (data.domain) {
       ctx?.refreshDomain?.(data.domain as "settings" | "chapters" | "volumes" | "kb");
     }
@@ -3067,7 +3124,14 @@ export function Aui2Dock({
       refreshedWriteEffectRef.current.add(sig);
       // 产物采纳的 effect 由 ArtifactCard 在播放完页面填入动画后再 refreshDomain，
       // 这里不抢先刷新（否则服务端新值先落表，动画还没开始就被重载覆盖）。
-      if (effect.toolCallId?.startsWith("adopt:")) continue;
+      if (effect.toolCallId?.startsWith("adopt:") && !effect.undoneAt) continue;
+      if (effect.entityType === "hook" && projectId) {
+        window.dispatchEvent(
+          new CustomEvent("hooks-changed", {
+            detail: { projectId, source: "assistant-undo" },
+          }),
+        );
+      }
       const domain = writeEffectRefreshDomain(effect.entityType);
       if (domain) domains.add(domain);
     }
@@ -3333,6 +3397,7 @@ export function Aui2Dock({
   );
   const dockCtx = useMemo(
     () => ({
+      projectId,
       refreshDomain,
       prefillPlanRestart,
       postCommand: syncRuntime.postCommand,
@@ -3351,6 +3416,7 @@ export function Aui2Dock({
       },
     }),
     [
+      projectId,
       refreshDomain,
       prefillPlanRestart,
       syncRuntime.postCommand,

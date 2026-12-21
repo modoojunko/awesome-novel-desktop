@@ -737,7 +737,11 @@ def _norm_auth(payload: Any, command_id: str) -> dict[str, Any]:
 
 def _norm_adopt_artifact(payload: Any, command_id: str) -> dict[str, Any]:
     obj = _as_object(payload)
-    _only(obj, ("artifact_id", "expected_target_version", "choice_index"), COMMAND_ADOPT_ARTIFACT)
+    _only(
+        obj,
+        ("artifact_id", "expected_target_version", "choice_index", "choice_indices"),
+        COMMAND_ADOPT_ARTIFACT,
+    )
     out: dict[str, Any] = {"artifact_id": _id_field(obj, "artifact_id", max_len=36)}
     expected = _id_field(
         obj, "expected_target_version", max_len=64, required=False
@@ -747,6 +751,22 @@ def _norm_adopt_artifact(payload: Any, command_id: str) -> dict[str, Any]:
     choice = _int_field(obj, "choice_index", minimum=0)
     if choice is not None:
         out["choice_index"] = choice
+    raw_indices = obj.get("choice_indices")
+    if raw_indices is not None:
+        if choice is not None:
+            raise CommandValidationError("choice_index 与 choice_indices 只能提供一个")
+        if not isinstance(raw_indices, list) or not raw_indices:
+            raise CommandValidationError("choice_indices 必须是非空整数数组")
+        if len(raw_indices) > 20:
+            raise CommandValidationError("choice_indices 最多 20 项")
+        indices: list[int] = []
+        for item in raw_indices:
+            if isinstance(item, bool) or not isinstance(item, int) or item < 0:
+                raise CommandValidationError("choice_indices 每项必须是非负整数")
+            if item in indices:
+                raise CommandValidationError("choice_indices 不能包含重复下标")
+            indices.append(item)
+        out["choice_indices"] = indices
     return out
 
 

@@ -2802,7 +2802,10 @@ describe("产物采纳复用问答 composer dock", () => {
     render(<Aui2Dock projectId="p1" page="工作台 · 伏笔" scope={SCOPE} />);
     const dock = await screen.findByTestId("artifact-adopt-dock");
     expect(within(dock).getByText("旧钥匙里传来争吵声（线索 · 高）")).toBeTruthy();
-    fireEvent.click(within(dock).getByTestId("intro-candidate-1"));
+    expect(within(dock).getByText("伏笔候选")).toBeTruthy();
+    expect(dock.textContent).not.toContain("写入简介");
+    // hooks draft 默认全选两条；取消第一条后采纳剩余的第二条。
+    fireEvent.click(within(dock).getByTestId("intro-candidate-0"));
     fireEvent.click(within(dock).getByTestId("chat-adopt"));
     await waitFor(() => expect(syncRuntimeMock.postCommand).toHaveBeenCalledTimes(1));
     const command = syncRuntimeMock.postCommand.mock.calls[0]![0] as {
@@ -2812,7 +2815,7 @@ describe("产物采纳复用问答 composer dock", () => {
     expect(command.command_type).toBe("adopt_artifact");
     expect(command.payload).toMatchObject({
       artifact_id: "art-draft",
-      choice_index: 1,
+      choice_indices: [1],
     });
     await waitFor(() => expect(onHooksChanged).toHaveBeenCalled());
     const event = onHooksChanged.mock.calls.at(-1)![0] as CustomEvent;

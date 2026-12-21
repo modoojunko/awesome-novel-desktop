@@ -237,6 +237,7 @@ async def create_hook(
     fields = await _apply_fields(session, novel_id, {}, body, creating=True)
     novel.hook_seq_high += 1
     h = NovelHook(novel_id=novel_id, seq=novel.hook_seq_high, **fields)
+    h.updated_at = datetime.now(UTC).replace(tzinfo=None)
     session.add(h)
     if commit:
         await session.commit()
@@ -312,6 +313,12 @@ async def patch_hook(
     fields = await _apply_fields(session, novel_id, hook_to_dict(h), body, creating=False)
     for key, value in fields.items():
         setattr(h, key, value)
+    if fields:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        old = h.updated_at
+        if old is not None and now <= old:
+            now = old + timedelta(microseconds=1)
+        h.updated_at = now
     if commit:
         await session.commit()
         await session.refresh(h)

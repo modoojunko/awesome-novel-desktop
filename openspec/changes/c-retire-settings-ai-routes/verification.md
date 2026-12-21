@@ -11,7 +11,7 @@
 ## 本地自动化
 
 - 后端 `ruff check .`：通过。
-- 后端全量（含 404 tombstone、hooks Agent 工具与采纳回归）：**4403 passed, 324 skipped, 2 deselected**（`pytest tests/ -q -m 'not perf'`）。
+- 后端全量（含 404 tombstone、hooks Agent 工具与采纳回归）：**4406 passed, 324 skipped, 2 deselected**（`pytest tests/ -q -m 'not perf'`）。
 - 浏览器契约测试组（旧路由隔离测试 app）：**304 passed, 103 skipped**；另有新增 hooks Agent 工具/守卫/registry/contract 专项通过。
 - 前端 `npx tsc --noEmit`：通过。
 - 前端全量 `npx vitest run`：**219 files / 2576 passed / 1 skipped**。
@@ -68,3 +68,11 @@ npx playwright test e2e/agent-dialog-full-lifecycle.spec.ts --reporter=list
 - **hooks_check_one 摘要**：renderer 改 `code or name`，真实 check 行（name/status/note）摘要显示 `题材 × 伏笔`，测试假数据改为真实 shape。
 - **CI 竞态**：`proseGenErrorFeedback.test.tsx` 改为 `waitFor` 等待 `.generating` class（README 式 DOM 异步断言）；本地全量复跑通过。
 - **测试盲点**：`test_page_scopes` 的 `ch:hooks` / `set:foreshadow` 更新列出四个 hooks 工具；`Aui2DockSyncV2` 新增 hook 候选选择 + `choice_index` + hooks-changed 刷新测试。
+
+## Re-review 修复补验（第二次评审后）
+
+- **多候选采纳**：`adopt_artifact` 支持 `choice_indices`（兼容原 `choice_index`），前端 hooks draft 默认全选候选、可多选；`_adopt_hooks` 按选中下标逐条创建 hook，每条记录独立 undoable effect；共享 Dock 使用「伏笔候选 / 采纳所选 · 加入台账」专属文案，不再显示简介文案。
+- **stale payoff 保护**：`hooks_payoff` 产物携带生成时 `base_hook_snapshot`；采纳时与当前 hook 快照比较，不一致返回 `artifact_target_changed`，不覆盖作者后来的手改。新增 stale 拒绝测试。
+- **hook undo 版本保护**：hook 快照纳入 `planned_volume_no`；`hooks_service` 创建/更新单调推进 `updated_at`（微秒），`agent_hook_effect_adapter` 以该时间戳为版本并校验 after 快照；新增「采纳后手改 planned_volume_no → 撤销冲突」测试。
+- **刷新竞态**：HooksLedgerPanel 收到 assistant-adopt/undo 事件后，先清防抖定时器、flush 自动保存队列并等待在途建行，再重读列表，避免覆盖 pending 编辑/temp 行；Dock 采纳后广播 `hooks-changed{source:"assistant-adopt"}`，undo 成功/事件刷新广播 `assistant-undo`；hook effect 标签为「伏笔」，冲突重载可刷新 hooks 台账。
+- **测试**：后端新增多候选采纳+全部撤销、stale payoff 拒绝、planned_volume_no undo 冲突；后端全量 **4406 passed**；前端全量 **2576 passed / 1 skipped**。

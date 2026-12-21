@@ -157,23 +157,6 @@ const HooksLedgerPanel = ({
     return data.items;
   }, [projectId]);
 
-  // 统一助手采纳伏笔产物后，后台写入已落库；刷新本面板本地列表。
-  // 只响应 adopt 来源，避免覆盖自动保存队列里的未落库编辑。
-  useEffect(() => {
-    const onChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId?: string; source?: string }>).detail;
-      if (
-        detail?.projectId !== projectId ||
-        detail?.source !== "assistant-adopt"
-      ) {
-        return;
-      }
-      void reloadList().catch(() => {});
-    };
-    window.addEventListener(HOOKS_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(HOOKS_CHANGED_EVENT, onChanged);
-  }, [projectId, reloadList]);
-
   // ── 初始加载：台账 + 卷章树（选择器数据源） ──────────────────────────
   useEffect(() => {
     let alive = true;
@@ -227,6 +210,48 @@ const HooksLedgerPanel = ({
       if (queueRef.current.length > 0) void flushQueue();
     }
   }, [projectId, applySaveState, clearDirty]);
+
+  // 统一助手采纳/撤销伏笔写入后，先让在途自动保存与建行收口，再刷新本地列表；
+  // 不能直接 reload 覆盖 600ms 防抖队列里的本地编辑或 temp 行。
+  useEffect(() => {
+    let alive = true;
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; source?: string }>).detail;
+      if (
+        detail?.projectId !== projectId ||
+        (detail?.source !== "assistant-adopt" && detail?.source !== "assistant-undo")
+      ) {
+        return;
+      }
+      void (async () => {
+        try {
+          if (timerRef.current) window.clearTimeout(timerRef.current);
+          const deadline = Date.now() + 8000;
+          while (
+            Date.now() < deadline &&
+            (runningRef.current || queueRef.current.length > 0 || creatingRef.current)
+          ) {
+            if (!runningRef.current && queueRef.current.length > 0) {
+              await flushQueue();
+            } else if (creatingRef.current) {
+              await creatingRef.current.catch(() => {});
+            } else {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+          }
+          if (creatingRef.current) await creatingRef.current.catch(() => {});
+          if (alive) await reloadList();
+        } catch {
+          /* 刷新失败不覆盖当前本地状态；后续事件/重挂会再取 */
+        }
+      })();
+    };
+    window.addEventListener(HOOKS_CHANGED_EVENT, onChanged);
+    return () => {
+      alive = false;
+      window.removeEventListener(HOOKS_CHANGED_EVENT, onChanged);
+    };
+  }, [projectId, flushQueue, reloadList]);
 
   const enqueue = useCallback(
     (hookId: string, field: string, value: unknown) => {

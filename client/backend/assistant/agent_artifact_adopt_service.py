@@ -429,16 +429,19 @@ async def _adopt_hooks(
     payload: Mapping[str, Any],
     args: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """采纳 hooks Agent 产物：起草候选建一条伏笔，或写入收束记录。"""
+    """采纳 hooks Agent 产物：可多选起草候选，或写入一条收束记录。"""
     from assistant import agent_hook_effect_adapter as hook_adapter
     from assistant import agent_write_effect_service as effects
+    from models.hook import NovelHook
     from repositories import chapter_repo
     from settings import hooks_service as svc
     from settings.hooks_model import priority_label, type_label
 
     novel_id = await _novel_id_of_artifact(db, artifact_id)
     action = str(payload.get("hooks_action") or "").strip()
-    before: dict[str, Any] | None
+    hooks: list[NovelHook] = []
+    before_states: list[dict[str, Any] | None] = []
+    before_versions: list[int] = []
     if action == "draft":
         candidates = [
             c
@@ -447,49 +450,75 @@ async def _adopt_hooks(
         ]
         if not candidates:
             raise ArtifactAdoptError("这张伏笔起草卡没有可用候选，不能采纳。")
-        choice = args.get("choice_index", 0)
-        if isinstance(choice, bool) or not isinstance(choice, int):
-            choice = 0
-        if choice < 0 or choice >= len(candidates):
+        raw_indices = args.get("choice_indices")
+        if raw_indices is None:
+            raw_indices = [args.get("choice_index", 0)]
+        if not isinstance(raw_indices, list) or not raw_indices:
             raise ArtifactAdoptError(
-                "选中的伏笔候选不存在，请刷新卡片后再试。",
-                code="artifact_invalid_choice",
-                details={"choice_index": choice, "candidate_count": len(candidates)},
+                "请先勾选至少一条伏笔候选。", code="artifact_invalid_choice"
             )
-        candidate = candidates[choice]
-        body = {
-            "description": str(candidate.get("description") or "").strip(),
-        }
-        if candidate.get("type") is not None:
-            body["type"] = candidate["type"]
-        if candidate.get("priority") is not None:
-            body["priority"] = candidate["priority"]
-        before = None
-        try:
-            hook = await svc.create_hook(db, novel_id, body, commit=False)
-        except (svc.Unprocessable, svc.Conflict) as exc:
-            raise ArtifactAdoptError(
-                f"伏笔候选写入失败：{getattr(exc, 'detail', exc)}"
-            ) from exc
-        message = (
-            f"已采纳伏笔候选「{body['description'][:24]}」——"
-            f"{type_label(hook.type)} · {priority_label(hook.priority)}。"
-        )
+        indices: list[int] = []
+        for raw in raw_indices:
+            if isinstance(raw, bool) or not isinstance(raw, int):
+                raise ArtifactAdoptError(
+                    "伏笔候选下标不合法，请刷新卡片后再试。",
+                    code="artifact_invalid_choice",
+                )
+            if raw < 0 or raw >= len(candidates):
+                raise ArtifactAdoptError(
+                    "选中的伏笔候选不存在，请刷新卡片后再试。",
+                    code="artifact_invalid_choice",
+                    details={"choice_index": raw, "candidate_count": len(candidates)},
+                )
+            if raw in indices:
+                raise ArtifactAdoptError(
+                    "同一条伏笔候选不能重复采纳。", code="artifact_invalid_choice"
+                )
+            indices.append(raw)
+        for choice in indices:
+            candidate = candidates[choice]
+            body = {"description": str(candidate.get("description") or "").strip()}
+            if candidate.get("type") is not None:
+                body["type"] = candidate["type"]
+            if candidate.get("priority") is not None:
+                body["priority"] = candidate["priority"]
+            try:
+                hook = await svc.create_hook(db, novel_id, body, commit=False)
+            except (svc.Unprocessable, svc.Conflict) as exc:
+                raise ArtifactAdoptError(
+                    f"伏笔候选写入失败：{getattr(exc, 'detail', exc)}"
+                ) from exc
+            hooks.append(hook)
+            before_states.append(None)
+            before_versions.append(0)
+        if len(hooks) == 1:
+            first = hooks[0]
+            message = (
+                f"已采纳伏笔候选「{first.description[:24]}」——"
+                f"{type_label(first.type)} · {priority_label(first.priority)}。"
+            )
+        else:
+            message = f"已采纳 {len(hooks)} 条伏笔候选，加入伏笔台账。"
     elif action == "payoff":
         hook_id = str(payload.get("hook_id") or "").strip()
         resolved_ref = str(payload.get("resolved_chapter_ref") or "").strip()
         payoff_note = str(payload.get("payoff_note") or "").strip()
         if not hook_id or not resolved_ref or not payoff_note:
             raise ArtifactAdoptError("这张收束方案卡内容不完整，不能采纳。")
-        from models.hook import NovelHook
-
         existing = await db.get(NovelHook, hook_id)
         if existing is None or existing.novel_id != novel_id:
             raise ArtifactAdoptError(
                 "这条伏笔已不在台账里，无法采纳收束方案。",
                 code="artifact_hook_missing",
             )
+        base_snapshot = payload.get("base_hook_snapshot")
+        if isinstance(base_snapshot, Mapping) and hook_adapter.hook_snapshot(existing) != dict(base_snapshot):
+            raise ArtifactAdoptError(
+                "这条伏笔在方案生成后已被修改，请重新生成收束方案；当前内容没有被覆盖。",
+                code="artifact_target_changed",
+            )
         before = hook_adapter.hook_snapshot(existing)
+        before_version = hook_adapter.hook_version(existing)
         chapter = await chapter_repo.get_by_ref(db, novel_id, resolved_ref)
         # 旧 UI 同口径：建议章还没建时仍可采纳收束记录，章节留空待补。
         chapter_id = chapter.id if chapter is not None else None
@@ -509,36 +538,43 @@ async def _adopt_hooks(
             raise ArtifactAdoptError(
                 f"收束方案写入失败：{getattr(exc, 'detail', exc)}"
             ) from exc
+        hooks.append(hook)
+        before_states.append(before)
+        before_versions.append(before_version)
         message = f"已采纳收束方案：#{hook.seq:04d} 移入已收束。"
     else:
         raise ArtifactAdoptError("这张产物不是可采纳的伏笔草稿或收束方案。")
 
-    after = hook_adapter.hook_snapshot(hook)
-    effect = await effects.record_effect(
-        db,
-        run_id=run_id,
-        entity_type="hook",
-        entity_id=hook.id,
-        field_path="hook",
-        before=before,
-        after=after,
-        version_before=0,
-        version_after=hook_adapter._VERSION,
-        undoable=True,
-        tool_call_id=f"adopt:{artifact_id}",
-    )
-    await effects.emit_effect_event(db, effect)
+    effects_out: list[dict[str, Any]] = []
+    for hook, before, version_before in zip(hooks, before_states, before_versions):
+        after = hook_adapter.hook_snapshot(hook)
+        effect = await effects.record_effect(
+            db,
+            run_id=run_id,
+            entity_type="hook",
+            entity_id=hook.id,
+            field_path="hook",
+            before=before,
+            after=after,
+            version_before=version_before,
+            version_after=hook_adapter.hook_version(hook),
+            undoable=True,
+            tool_call_id=f"adopt:{artifact_id}",
+        )
+        await effects.emit_effect_event(db, effect)
+        effects_out.append(effects.effect_to_dict(effect))
     return {
         "ok": True,
         "changed": True,
         "entity_type": "hook",
-        "entity_id": hook.id,
+        "entity_id": hooks[0].id,
         "field_path": "hook",
-        "before": before,
-        "after": after,
-        "hook_id": hook.id,
-        "hook_code": f"#H-{hook.seq:04d}",
-        "effects": [effects.effect_to_dict(effect)],
+        "before": before_states[0],
+        "after": hook_adapter.hook_snapshot(hooks[0]),
+        "hook_id": hooks[0].id,
+        "hook_ids": [hook.id for hook in hooks],
+        "hook_code": f"#H-{hooks[0].seq:04d}",
+        "effects": effects_out,
         "message": message,
     }
 

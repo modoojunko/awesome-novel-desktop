@@ -405,6 +405,16 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
         }.get(action, "正在处理伏笔…")
         report_tool_progress(ctx, label)
         body = {key: kwargs[key] for key in body_fields if kwargs.get(key) not in (None, "")}
+        base_hook_snapshot = None
+        if action == "payoff" and body.get("hook_id"):
+            from assistant.agent_hook_effect_adapter import hook_snapshot
+            from db import async_session
+            from models.hook import NovelHook
+
+            async with async_session() as db:
+                row = await db.get(NovelHook, str(body["hook_id"]))
+                if row is not None and row.novel_id == ctx.novel_id:
+                    base_hook_snapshot = hook_snapshot(row)
         try:
             result = await hooks_ai_action(
                 ctx.novel_id, action, ctx.user_id, body or None
@@ -437,6 +447,7 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
                 "hook_id": str(body.get("hook_id") or ""),
                 "resolved_chapter_ref": resolved_ref,
                 "payoff_note": payoff_note,
+                "base_hook_snapshot": base_hook_snapshot,
                 "draft": draft,
             }
         else:

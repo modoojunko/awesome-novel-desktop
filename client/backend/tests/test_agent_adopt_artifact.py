@@ -1198,3 +1198,168 @@ async def _adopt_hooks_payoff_scenario(factory, tmp_path):
 
 def test_adopt_hooks_payoff_writes_resolved_fields_and_undo_restores(tmp_path):
     _run(tmp_path, _adopt_hooks_payoff_scenario)
+
+
+async def _adopt_hooks_draft_multi_scenario(factory, tmp_path):
+    from models.hook import NovelHook
+
+    await _seed_book(factory, tmp_path)
+    run_id, session_id = await _seed_session_run(factory)
+    candidates = [
+        {"description": "候选一：旧钥匙", "type": "clue", "priority": 1},
+        {"description": "候选二：午夜修鞋摊", "type": "mystery", "priority": 2},
+    ]
+    aid, result = await _make_and_adopt(
+        factory,
+        run_id=run_id,
+        session_id=session_id,
+        card_id="hooks-draft-multi",
+        kind="text",
+        payload={"hooks_action": "draft", "candidates": candidates, "project_id": "n1"},
+        command_id="cmd-adopt-hooks-multi",
+        extra={"choice_indices": [0, 1]},
+    )
+    assert result["outcome"] == "adopted"
+    assert len(result["hook_ids"]) == 2
+    assert len(result["effects"]) == 2
+    assert all(e["entity_type"] == "hook" and e["undoable"] for e in result["effects"])
+    async with factory() as db:
+        rows = list(await db.scalars(select(NovelHook).where(NovelHook.novel_id == "n1")))
+        assert {r.description for r in rows} == {c["description"] for c in candidates}
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+        for i, effect in enumerate(result["effects"]):
+            undo = await cmd.dispatch_command(
+                db,
+                command_id=f"cmd-undo-hooks-multi-{i}",
+                user_id="u1",
+                command_type="undo_effect",
+                payload={"effect_id": effect["id"]},
+                now=_t(10 + i),
+            )
+            await db.commit()
+            assert undo.result["outcome"] in ("undone", "already_undone")
+    async with factory() as db:
+        assert (await db.scalars(select(NovelHook).where(NovelHook.novel_id == "n1"))).first() is None
+
+
+def test_adopt_hooks_draft_multiple_candidates_and_undo_all(tmp_path):
+    _run(tmp_path, _adopt_hooks_draft_multi_scenario)
+
+
+async def _adopt_hooks_payoff_stale_scenario(factory, tmp_path):
+    from assistant.agent_hook_effect_adapter import hook_snapshot
+    from models.hook import NovelHook
+
+    await _seed_book(factory, tmp_path)
+    run_id, session_id = await _seed_session_run(factory)
+    async with factory() as db:
+        row = NovelHook(
+            id="hook-stale",
+            novel_id="n1",
+            seq=1,
+            description="作者最初写的伏笔",
+            type="mystery",
+            priority=2,
+            status="active",
+        )
+        db.add(row)
+        await db.commit()
+        base = hook_snapshot(row)
+        artifact = await artifacts.upsert_tool_artifact(
+            db,
+            session_id=session_id,
+            novel_id="n1",
+            run_id=run_id,
+            card_id="hooks-payoff-stale",
+            kind="text",
+            payload={
+                "hooks_action": "payoff",
+                "hook_id": "hook-stale",
+                "resolved_chapter_ref": "vol-1-ch-1",
+                "payoff_note": "AI 建议的收束说明",
+                "base_hook_snapshot": base,
+                "project_id": "n1",
+            },
+            now=_t(1),
+        )
+        await db.commit()
+        aid, version = artifact.id, artifact.target_version
+        row = await db.get(NovelHook, "hook-stale")
+        row.description = "作者后来手动改过的描述"
+        await db.commit()
+    with pytest.raises(cmd.CommandRejectedError) as excinfo:
+        await _dispatch(
+            factory,
+            "cmd-adopt-hooks-stale",
+            {"artifact_id": aid, "expected_target_version": version},
+        )
+    assert excinfo.value.code == "artifact_target_changed"
+    async with factory() as db:
+        row = await db.get(NovelHook, "hook-stale")
+        assert row.description == "作者后来手动改过的描述"
+        assert row.status == "active" and row.payoff_note == ""
+        assert (await db.get(AgentArtifact, aid)).status == "draft"
+        assert await _count(db, AgentWriteEffect) == 0
+
+
+def test_adopt_hooks_payoff_rejects_stale_generation_snapshot(tmp_path):
+    _run(tmp_path, _adopt_hooks_payoff_stale_scenario)
+
+
+async def _adopt_hooks_undo_conflict_scenario(factory, tmp_path):
+    from models.hook import NovelHook
+
+    await _seed_book(factory, tmp_path)
+    run_id, session_id = await _seed_session_run(factory)
+    async with factory() as db:
+        db.add(
+            NovelHook(
+                id="hook-conflict",
+                novel_id="n1",
+                seq=1,
+                description="会被手改的伏笔",
+                type="mystery",
+                priority=2,
+                status="active",
+            )
+        )
+        await db.commit()
+    aid, result = await _make_and_adopt(
+        factory,
+        run_id=run_id,
+        session_id=session_id,
+        card_id="hooks-payoff-conflict",
+        kind="text",
+        payload={
+            "hooks_action": "payoff",
+            "hook_id": "hook-conflict",
+            "resolved_chapter_ref": "vol-1-ch-1",
+            "payoff_note": "AI 收束说明",
+            "project_id": "n1",
+        },
+        command_id="cmd-adopt-hooks-conflict",
+    )
+    assert result["outcome"] == "adopted"
+    async with factory() as db:
+        row = await db.get(NovelHook, "hook-conflict")
+        row.planned_volume_no = 7
+        await db.commit()
+    with pytest.raises(cmd.CommandRejectedError) as excinfo:
+        async with factory() as db:
+            await cmd.dispatch_command(
+                db,
+                command_id="cmd-undo-hooks-conflict",
+                user_id="u1",
+                command_type="undo_effect",
+                payload={"effect_id": result["effects"][0]["id"]},
+                now=_t(9),
+            )
+    assert excinfo.value.code == "effect_version_conflict"
+    async with factory() as db:
+        row = await db.get(NovelHook, "hook-conflict")
+        assert row.status == "resolved" and row.planned_volume_no == 7
+        assert (await db.get(AgentArtifact, aid)).status == "adopted"
+
+
+def test_adopt_hooks_undo_detects_planned_volume_no_edit_conflict(tmp_path):
+    _run(tmp_path, _adopt_hooks_undo_conflict_scenario)

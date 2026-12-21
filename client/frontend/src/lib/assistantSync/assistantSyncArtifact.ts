@@ -9,7 +9,7 @@
  */
 
 import type { AssistantSyncCommandEnvelope } from "./assistantSyncTransport";
-import type { CommandReceipt, JsonObject } from "./protocol";
+import type { CommandReceipt, JsonObject, JsonValue } from "./protocol";
 
 export const ARTIFACT_ADOPT_SUCCESS_COPY = "已写入设定并保存。";
 export const ARTIFACT_ADOPT_VERSION_CHANGED_COPY =
@@ -39,6 +39,8 @@ export interface ArtifactAdoptSource {
   targetVersion?: number | string | null;
   /** 简介候选等多选一卡：把作家选中的候选下标随采纳命令送服务端。 */
   choiceIndex?: number;
+  /** 伏笔候选等多选卡：一次采纳多个候选下标。 */
+  choiceIndices?: number[];
 }
 
 function expectedVersion(source: ArtifactAdoptSource): string | null {
@@ -54,10 +56,15 @@ export function artifactAdoptCommandId(
   artifactId: string,
   targetVersion?: number | string | null,
   choiceIndex?: number,
+  choiceIndices?: number[],
 ): string {
   const choice = Number.isInteger(choiceIndex) ? `\u0000${choiceIndex}` : "";
+  const choices =
+    Array.isArray(choiceIndices) && choiceIndices.length
+      ? `\u0000${choiceIndices.join(",")}`
+      : "";
   const digest = fnvHash(
-    `adopt_artifact\u0000${artifactId}\u0000${targetVersion ?? ""}${choice}`,
+    `adopt_artifact\u0000${artifactId}\u0000${targetVersion ?? ""}${choice}${choices}`,
   );
   return `art_adopt_${digest}`;
 }
@@ -73,12 +80,16 @@ export function buildAdoptArtifactCommand(
   if (Number.isInteger(source.choiceIndex)) {
     payload.choice_index = source.choiceIndex as number;
   }
+  if (Array.isArray(source.choiceIndices) && source.choiceIndices.length) {
+    payload.choice_indices = source.choiceIndices as JsonValue;
+  }
   return {
     command_type: "adopt_artifact",
     command_id: artifactAdoptCommandId(
       source.artifactId,
       source.targetVersion,
       source.choiceIndex,
+      source.choiceIndices,
     ),
     payload,
   };

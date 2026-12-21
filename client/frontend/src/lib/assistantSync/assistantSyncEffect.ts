@@ -56,6 +56,7 @@ export function writeEffectEntityLabel(entityType: string): string {
   if (entityType === "chapter") return "章纲";
   if (entityType === "setting") return "设定";
   if (entityType === "kb_entry") return "知识条目";
+  if (entityType === "hook") return "伏笔";
   return entityType || "内容";
 }
 
