@@ -16,7 +16,7 @@
 
 ## 2. Hooks Agent 等价能力与前端迁移
 
-- [ ] 2.1 为 hooks `audit` / `payoff` 增加薄 Agent 工具（复用 kernel `run_hooks_ai`，纳入 scopes/tool contracts/policy 与阶段进度约定）；draft/check 既有工具继续可用。
+- [x] 2.1 为 hooks `audit` / `payoff` 增加薄 Agent 工具（复用 kernel `run_hooks_ai`，纳入 scopes/tool contracts/policy 与阶段进度约定）；draft/check 既有工具继续可用。
 - [ ] 2.2 迁移 `HooksSettingForm.tsx`、`HooksLedgerPanel.tsx` 的 AI 触发到 `onAskAssistant` / v2 Agent 工具与共享 Dock；可采纳项走 artifact adopt，纯报告保持只读（不伪造采纳）。
 - [ ] 2.3 删除 `hooksApi.ts` 中 `draftAi/payoffAi/auditAi/checkAi` 及 `/settings/ai/hooks/*` URL；保留 `list/volumes/patch/create/remove/restore` 等人工 CRUD。
 - [ ] 2.4 核对 `SettingsView`/`GenreSettingForm`/`StoryArcForm`/`WorldSettingPanel`/`CharacterManager` 不再从可见入口调用任何 `/settings/ai/*` 或旧 `AiCardModal` AI 分支；只删除旧 AI 分发，不删人工控件/保存/确认。

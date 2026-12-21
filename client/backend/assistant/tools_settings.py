@@ -375,21 +375,44 @@ def _hooks_check_lines(result: dict) -> list[str]:
     return [x for x in lines if x]
 
 
-def _make_hooks_tool(action: str, desc: str) -> Tool:
-    async def _fn(ctx: ToolContext, **_model_extra: Any) -> ToolResult:
+def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool:
+    """Hooks AI 薄工具：draft / audit 无需入参；payoff / check 带选中伏笔作用域。"""
+    body_fields = (
+        ("hook_id", "description", "type", "priority", "code", "planned_chapter_id")
+        if action in ("payoff", "check")
+        else ()
+    )
+    params = {
+        "type": "object",
+        "properties": {
+            key: {"type": "integer" if key == "priority" else "string", "description": key}
+            for key in body_fields
+        },
+    }
+    if action in ("payoff", "check"):
+        params["required"] = ["hook_id", "description"]
+
+    async def _fn(ctx: ToolContext, **kwargs: Any) -> ToolResult:
         if not await _project_ok(ctx):
             return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
         from assistant.caps.settings import CapabilityError, hooks_ai_action
 
-        report_tool_progress(
-            ctx, "正在起草伏笔候选…" if action == "draft" else "正在检查伏笔埋设与回收…"
-        )
+        label = {
+            "draft": "正在起草伏笔候选…",
+            "audit": "正在检查伏笔埋设与回收…",
+            "payoff": "正在拟收束方案…",
+            "check": "正在检查指定伏笔的一致性…",
+        }.get(action, "正在处理伏笔…")
+        report_tool_progress(ctx, label)
+        body = {key: kwargs[key] for key in body_fields if kwargs.get(key) not in (None, "")}
         try:
-            result = await hooks_ai_action(ctx.novel_id, action, ctx.user_id)
+            result = await hooks_ai_action(
+                ctx.novel_id, action, ctx.user_id, body or None
+            )
         except CapabilityError as e:
             return ToolResult(ok=False, summary=e.message)
 
-        if action == "check":
+        if action in ("check", "audit"):
             checks = [c for c in result.get("checks") or [] if isinstance(c, dict)]
             summary = digest_report(
                 "伏笔体检完成",
@@ -398,6 +421,9 @@ def _make_hooks_tool(action: str, desc: str) -> Tool:
                 render=lambda c: f"{c.get('code') or '伏笔'}：{c.get('note') or '需处理'}",
             )
             draft = "\n".join(_hooks_check_lines(result)) or "体检完成，没有要处理的问题。"
+        elif action == "payoff":
+            summary = digest_text("收束方案已拟", flatten_fields(result))
+            draft = str(result.get("payoff_note") or "") or "AI 没有给出收束建议，可重试。"
         else:
             lines = _hooks_draft_lines(result)
             summary = (
@@ -413,10 +439,10 @@ def _make_hooks_tool(action: str, desc: str) -> Tool:
         )
 
     return Tool(
-        name=f"settings_hooks_{action}",
+        name=name or f"settings_hooks_{action}",
         kind="card",
         feature_key="settings-ai-fields",
-        parameters={"type": "object", "properties": {}},
+        parameters=params,
         description=desc,
         fn=_fn,
     )
@@ -1611,7 +1637,21 @@ SETTINGS_FIELD_TOOLS: tuple[Tool, ...] = (
     _make_genre_tool("cost_ratio", "题材·吃苦指数：主角得到好处要付多大代价（代价配比建议）"),
     _make_genre_tool("battlefield", "题材·本小说斗什么：全书主要斗的是什么（对抗物候选）"),
     _make_hooks_tool("draft", "伏笔·起草：按简介＋题材＋世界＋主线给 3 条候选，配收束章"),
-    _make_hooks_tool("check", "伏笔·埋坑体检：扫活跃伏笔×已写章纲，埋了没还的点名"),
+    _make_hooks_tool(
+        "audit",
+        "伏笔·埋坑体检：扫活跃伏笔×已写章纲，埋了没还的点名",
+        name="settings_hooks_check",
+    ),
+    _make_hooks_tool(
+        "payoff",
+        "伏笔·拟收束方案：针对选中的一条伏笔给收束章节与说明",
+        name="hooks_payoff",
+    ),
+    _make_hooks_tool(
+        "check",
+        "伏笔·查单条一致性：核对选中伏笔与已写台账是否一致",
+        name="hooks_check_one",
+    ),
     Tool(
         name="settings_intro",
         kind="card",

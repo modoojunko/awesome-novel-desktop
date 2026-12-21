@@ -88,6 +88,8 @@ _DOMAIN_TOOLS: dict[str, dict[str, frozenset[str]]] = {
                 "settings_hooks_draft",
                 "draft_worldbuilding", "check_worldbuilding", "lore_suggest",
                 "settings_hooks_check",
+                "hooks_payoff",
+                "hooks_check_one",
                 "settings_intro",
                 "settings_character_bootstrap",
                 "write_style_fields",
@@ -118,7 +120,16 @@ _DOMAIN_TOOLS: dict[str, dict[str, frozenset[str]]] = {
     "ch:hooks": {
         "domain": "伏笔",
         "label": "伏笔助手",
-        "tools": frozenset({"check_consistency", "switch_tab"}),
+        "tools": frozenset(
+            {
+                "settings_hooks_draft",
+                "settings_hooks_check",
+                "hooks_payoff",
+                "hooks_check_one",
+                "check_consistency",
+                "switch_tab",
+            }
+        ),
     },
     "ch:actions": {
         "domain": "操作",
