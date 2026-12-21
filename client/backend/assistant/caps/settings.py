@@ -36,7 +36,7 @@ async def generate_settings_field(
     没传，书名行一直是空的。
     """
     from db import async_session
-    from settings.ai_router import generate_field
+    from settings.ai_kernel import generate_field
 
     try:
         async with async_session() as db:
@@ -53,7 +53,7 @@ async def hooks_ai_action(
 ) -> dict:
     """伏笔 AI 四能力核（draft/payoff/audit/check）。失败抛 CapabilityError。"""
     from db import async_session
-    from settings.ai_router import run_hooks_ai
+    from settings.ai_kernel import run_hooks_ai
 
     try:
         async with async_session() as db:
@@ -70,7 +70,7 @@ async def intro_ai_action(
 ) -> dict:
     """简介 AI 核（draft/check）。失败抛 CapabilityError。"""
     from db import async_session
-    from settings.ai_router import intro_ai
+    from settings.ai_kernel import intro_ai
 
     try:
         async with async_session() as db:
@@ -94,7 +94,7 @@ async def arc_ai_action(
     input_text＝故事素材；constraints＝写法约束（只影响怎么写，不是故事内容），
     由 ai_router 在格式化 {input} 前拼成带标题的分隔块。"""
     from db import async_session
-    from settings.ai_router import run_arc_ai
+    from settings.ai_kernel import run_arc_ai
 
     try:
         async with async_session() as db:

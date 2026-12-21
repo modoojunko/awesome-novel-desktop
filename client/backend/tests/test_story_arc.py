@@ -318,7 +318,7 @@ def stub_ai(monkeypatch):
     """打桩 AI 客户端；返回 fake 供断言（如模型别名守卫）。"""
 
     def _stub(text: str):
-        import settings.ai_router as air
+        import settings.ai_kernel as air
 
         fake = _FakeAI(text)
 
@@ -629,7 +629,7 @@ class TestArcMaterial:
         return pid
 
     def _stub_seq(self, monkeypatch, replies: list[str]) -> list[dict]:
-        import settings.ai_router as air
+        import settings.ai_kernel as air
 
         calls: list[dict] = []
 
@@ -748,7 +748,7 @@ class TestArcMaterial:
         client.put(f"/api/novels/{pid}/story/arc", json=ARC_FULL)
         _seed_world(pid, _ARC_WORLD)
 
-        import settings.ai_router as air
+        import settings.ai_kernel as air
 
         calls: list[str] = []
         orig = air._arc_material
@@ -841,7 +841,7 @@ class TestArcMaterial:
         pid = self._seed_full(client)
 
         async def _both_():
-            import settings.ai_router as air
+            import settings.ai_kernel as air
             from models.project import Novel
             from volumes.ai_plan import _book_material
 

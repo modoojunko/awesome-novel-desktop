@@ -4,15 +4,15 @@
 
 ## 0. 基线与清单
 
-- [ ] 0.1 登记当前全部旧 `/settings/ai/*` 端点、`main.py` include、前端调用点与依赖这些路由函数文件的 agent 工具清单；作为删除前基线测试。
+- [x] 0.1 登记当前全部旧 `/settings/ai/*` 端点、`main.py` include、前端调用点与依赖这些路由函数文件的 agent 工具清单；作为删除前基线测试。
 - [ ] 0.2 确认桌面端与本地后端同包发布假设；记录兼容窗口决策（默认无兼容别名直接 404；如保留则只能显式 410 + 截止条件）。
 
 ## 1. 抽出无路由依赖的内核
 
-- [ ] 1.1 新建 `settings/ai_kernel.py`（或命名确认后的等价模块），迁入 `intro_ai`、`generate_field`、`run_arc_ai`、`run_hooks_ai`、world 三件、`draft_style_core` 及其最小上下文辅助；kernel 不挂 `APIRouter`、不依赖 FastAPI 路由装饰器；显式传 `db/project/user`。
-- [ ] 1.2 新建角色内核（`settings/characters_ai_kernel.py` 或现有 caps 可复用层），迁入 `bootstrap_protagonist_core`、character draft/check/draft-all 核；保持与人工角色 CRUD 同一校验/事实源。
-- [ ] 1.3 更新 `assistant/caps/settings.py`、`assistant/caps/world.py`、`assistant/tools_settings.py` 等 import 改为 kernel；补 kernel 纯函数/行为回归，确认工具名/入参/产物形状不变。
-- [ ] 1.4 过渡期旧 route 文件若暂留，只做薄 HTTP adapter 调 kernel，禁止继续内嵌能力实现；跑后端相关测试 + ruff。
+- [x] 1.1 新建 `settings/ai_kernel.py`（或命名确认后的等价模块），迁入 `intro_ai`、`generate_field`、`run_arc_ai`、`run_hooks_ai`、world 三件、`draft_style_core` 及其最小上下文辅助；kernel 不挂 `APIRouter`、不依赖 FastAPI 路由装饰器；显式传 `db/project/user`。
+- [x] 1.2 新建角色内核（`settings/characters_ai_kernel.py` 或现有 caps 可复用层），迁入 `bootstrap_protagonist_core`、character draft/check/draft-all 核；保持与人工角色 CRUD 同一校验/事实源。
+- [x] 1.3 更新 `assistant/caps/settings.py`、`assistant/caps/world.py`、`assistant/tools_settings.py` 等 import 改为 kernel；补 kernel 纯函数/行为回归，确认工具名/入参/产物形状不变。
+- [x] 1.4 过渡期旧 route 文件若暂留，只做薄 HTTP adapter 调 kernel，禁止继续内嵌能力实现；跑后端相关测试 + ruff。
 
 ## 2. Hooks Agent 等价能力与前端迁移
 
@@ -35,4 +35,3 @@
 - [ ] 4.2 本地前端：移除旧 helper 后 `tsc --noEmit`、定向 vitest（hooks/AI入口/无旧请求）、`design:lint` 通过；确认无 `/settings/ai/` 业务调用字符串。
 - [ ] 4.3 真实 dev app 冒烟：六项设定页与 hooks 台账可见入口均能走 v2 Agent/Dock（或人工 CRUD）成功，无旧 `AiCardModal`、无旧 `/settings/ai/*` 请求；记录 bookId、runId、截图，不修改用户作品。
 - [ ] 4.4 记录本 change verification、与 `c-settings-unified-protocol` tasks 4.4 的替代关系；提交并 push 到 `c-agent-harness-v2` / PR #1214，不 merge。
-

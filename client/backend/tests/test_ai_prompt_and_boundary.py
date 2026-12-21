@@ -119,7 +119,7 @@ class TestThemeAnchorAndMultiPoint:
     """题材锚点注入 + 多看点归一化（用户 2026-09-10 参考稿）。"""
 
     def test_theme_anchor_uses_sub_then_theme(self):
-        from settings.ai_router import _theme_anchor
+        from settings.ai_kernel import _theme_anchor
 
         desc, ex = _theme_anchor("仙侠/修真", "凡人流")
         assert "资质平平" in desc and "凡人修仙传" in ex  # 子类优先（更贴）
@@ -129,7 +129,7 @@ class TestThemeAnchorAndMultiPoint:
         assert _theme_anchor("不存在", "") == ("", "")
 
     def test_as_bool_is_literal_safe(self):
-        from settings.ai_router import _as_bool
+        from settings.ai_kernel import _as_bool
 
         for v in (True, "true", "TRUE", "1", "yes", "on"):
             assert _as_bool(v) is True
@@ -137,7 +137,7 @@ class TestThemeAnchorAndMultiPoint:
             assert _as_bool(v) is False
 
     def test_multi_point_returns_list_with_validation(self):
-        from settings.ai_router import _normalize_genre_value
+        from settings.ai_kernel import _normalize_genre_value
 
         out = _normalize_genre_value(
             "core_promise",
@@ -152,7 +152,7 @@ class TestThemeAnchorAndMultiPoint:
         assert out[0]["value"] == "以弱破强的痛快"
 
     def test_multi_point_drops_empty_items(self):
-        from settings.ai_router import _normalize_genre_value
+        from settings.ai_kernel import _normalize_genre_value
 
         out = _normalize_genre_value(
             "core_promise",
@@ -164,7 +164,7 @@ class TestThemeAnchorAndMultiPoint:
         import pytest
         from fastapi import HTTPException
 
-        from settings.ai_router import _normalize_genre_value
+        from settings.ai_kernel import _normalize_genre_value
 
         with pytest.raises(HTTPException) as e:
             _normalize_genre_value("core_promise", [{"value": "", "note": ""}])
@@ -172,7 +172,7 @@ class TestThemeAnchorAndMultiPoint:
 
     def test_single_object_path_unchanged(self):
         """旧调用（multi_point=false）出参形状不变——完全兼容。"""
-        from settings.ai_router import _normalize_genre_value
+        from settings.ai_kernel import _normalize_genre_value
 
         assert _normalize_genre_value("core_promise", {"value": "v", "note": "n"}) == {
             "value": "v",
@@ -193,7 +193,7 @@ class TestVocabIdFuzzyMapping:
     """
 
     def test_missing_word_maps_back(self):
-        from settings.ai_router import _vocab_id
+        from settings.ai_kernel import _vocab_id
 
         assert _vocab_id("forbidden", "forbidden:no-deus-machina") == (
             "forbidden:no-deus-ex-machina"
@@ -201,25 +201,25 @@ class TestVocabIdFuzzyMapping:
         assert _vocab_id("forbidden", "no-deus-machina") == "forbidden:no-deus-ex-machina"
 
     def test_plural_tolerated(self):
-        from settings.ai_router import _vocab_id
+        from settings.ai_kernel import _vocab_id
 
         assert _vocab_id("battlefield", "battlefield:resource") == "battlefield:resources"
 
     def test_exact_still_first(self):
-        from settings.ai_router import _vocab_id
+        from settings.ai_kernel import _vocab_id
 
         assert _vocab_id("forbidden", "forbidden:no-free-powerup") == (
             "forbidden:no-free-powerup"
         )
 
     def test_unknown_id_stays_unknown(self):
-        from settings.ai_router import _vocab_id
+        from settings.ai_kernel import _vocab_id
 
         assert _vocab_id("forbidden", "forbidden:totally-unknown") is None
 
     def test_slug_shaped_unknown_not_stored_as_custom_text(self):
         """查不到的 id 不得落成自定义文本——存下来只会在界面上显示英文。"""
-        from settings.ai_router import _normalize_vocab_list
+        from settings.ai_kernel import _normalize_vocab_list
 
         out = _normalize_vocab_list(
             "forbidden",

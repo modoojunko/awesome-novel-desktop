@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 from genres.vocab_presets import VOCAB_PRESETS
-from settings.ai_router import INTRO_SEGMENT_NAMES, INTRO_TABOO_RULES
+from settings.ai_kernel import INTRO_SEGMENT_NAMES, INTRO_TABOO_RULES
 
 _FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib"
 

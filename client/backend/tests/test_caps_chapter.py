@@ -101,6 +101,6 @@ async def test_hooks_action_wiring_fixed(monkeypatch):
         captured.update({"project_id": project_id, "action": action})
         return {"cards": []}
 
-    monkeypatch.setattr("settings.ai_router.run_hooks_ai", fake_hooks)
+    monkeypatch.setattr("settings.ai_kernel.run_hooks_ai", fake_hooks)
     await caps_settings.hooks_ai_action("n-1", "draft", "u-1")
     assert captured == {"project_id": "n-1", "action": "draft"}

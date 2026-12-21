@@ -29,7 +29,7 @@ def test_draft_style_registered_as_card():
 
 def test_core_six_groups_and_keep(monkeypatch):
     """核出参六组；keep 随三区现值；LLM 不产例句/词表（来自知识库）。"""
-    import settings.ai_router as ar
+    import settings.ai_kernel as ar
 
     class _Proj:
         id = "p1"
@@ -91,7 +91,7 @@ def test_core_six_groups_and_keep(monkeypatch):
 
 
 def test_core_502_on_bad_json(monkeypatch):
-    import settings.ai_router as ar
+    import settings.ai_kernel as ar
 
     class _Proj:
         id = "p1"

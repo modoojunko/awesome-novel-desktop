@@ -1000,7 +1000,7 @@ async def _style_draft_generate(
     （模板复用提示词仓 settings_style；原生 FC，registry schema 即契约）。"""
     if not await _project_ok(ctx):
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
-    from settings.ai_router import draft_style_core
+    from settings.ai_kernel import draft_style_core
 
     try:
         async with async_session() as db:
@@ -1062,7 +1062,7 @@ async def _character_bootstrap_generate(
 
     if not await _project_ok(ctx):
         return ToolResult(ok=False, summary="书不存在或不属于当前作家。")
-    from settings.characters_ai import bootstrap_protagonist_core
+    from settings.characters_ai_kernel import bootstrap_protagonist_core
 
     try:
         async with async_session() as db:

@@ -67,7 +67,7 @@ async def test_draft_arc_check_does_not_echo_constraints(monkeypatch):
 
 
 def test_compose_arc_input_keeps_material_and_constraints_separate():
-    from settings.ai_router import _compose_arc_input
+    from settings.ai_kernel import _compose_arc_input
 
     out = _compose_arc_input("故事素材", "不圣母\n算得清账")
     assert out.startswith("故事素材")

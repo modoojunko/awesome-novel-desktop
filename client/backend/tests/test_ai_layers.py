@@ -41,7 +41,7 @@ from models.project import Novel  # noqa: E402
 from models.project_setting import ProjectSetting  # noqa: E402
 from models.token_log import TokenLog  # noqa: E402
 from models.user import User  # noqa: E402
-from settings import ai_router  # noqa: E402
+from settings import ai_kernel as ai_router  # noqa: E402
 
 USER_ID = "ai_layers_user"
 _CFG_PATH = os.path.join(_tmp_data_root, "config.json")
@@ -1294,7 +1294,7 @@ class TestTitleCheckNormalization:
     def _introspect(self, monkeypatch, raw: dict):
         import json as _json
 
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         fake = _FakeClient(_json.dumps(raw, ensure_ascii=False))
 
@@ -1305,7 +1305,7 @@ class TestTitleCheckNormalization:
         return ar._normalize_introspect(raw)
 
     def test_three_fits_passthrough(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         for fit in ("ok", "mismatch", "generic"):
             out = ar._normalize_introspect(
@@ -1321,7 +1321,7 @@ class TestTitleCheckNormalization:
             assert out["title_check"]["suggestions"] == ([] if fit == "ok" else ["候选A"])
 
     def test_invalid_fit_dropped(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []},
@@ -1330,7 +1330,7 @@ class TestTitleCheckNormalization:
         assert "title_check" not in out  # 不得补 ok
 
     def test_missing_title_check_dropped(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []}, "verdict": "ok"}
@@ -1338,7 +1338,7 @@ class TestTitleCheckNormalization:
         assert "title_check" not in out
 
     def test_suggestions_clamped(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []}, "verdict": "weak",
@@ -1349,7 +1349,7 @@ class TestTitleCheckNormalization:
         assert len(s) == 3  # ≤3 条
 
     def test_suggestion_length_clamped(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []}, "verdict": "weak",
@@ -1359,7 +1359,7 @@ class TestTitleCheckNormalization:
 
     def test_verdict_unchanged_by_title_check(self):
         """verdict 只看六段 + 禁忌：标题不符也照原判（独立提示行）。"""
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []}, "verdict": "strong",
@@ -1372,7 +1372,7 @@ class TestJudgeChatUsageAccumulation:
     """重试的两次尝试都要记账（首次失败也烧钱，不能被覆盖）。"""
 
     def test_retry_accumulates_both_attempts(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             def __init__(self):
@@ -1399,7 +1399,7 @@ class TestJudgeChatUsageAccumulation:
         assert usage["tokens_out"] == 1200 + 400
 
     def test_single_attempt_unchanged(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             async def chat(self, usage=None, **kw):
@@ -1414,7 +1414,7 @@ class TestJudgeChatUsageAccumulation:
 
     def test_other_error_flushes_usage(self):
         """非空响应类错误：已烧的 token 也要记账后再抛。"""
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             async def chat(self, usage=None, **kw):
@@ -1429,7 +1429,7 @@ class TestJudgeChatUsageAccumulation:
         assert usage["tokens_in"] == 500
 
     def test_two_empty_attempts_accumulate_then_raise(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             async def chat(self, usage=None, **kw):

@@ -196,7 +196,7 @@ class TestStyleEndpoints:
 
 def _install_fake_distill(monkeypatch, payloads):
     """按调用序出 JSON 的假 AI 客户端（照 test_characters_ai._install_fake 手法）。"""
-    import settings.ai_router as ar
+    import settings.ai_kernel as ar
 
     calls = {"n": 0, "prompts": []}
 

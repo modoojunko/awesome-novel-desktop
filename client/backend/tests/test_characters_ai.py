@@ -104,7 +104,7 @@ def _install_fake(monkeypatch, payload, captured):
         return _FakeClient(payload, captured)
 
     monkeypatch.setattr("ai_client.get_ai_client_for_novel", _fake)
-    monkeypatch.setattr("settings.characters_ai.get_ai_client_for_novel", _fake)
+    monkeypatch.setattr("settings.characters_ai_kernel.get_ai_client_for_novel", _fake)
 
 
 class TestDraft:
@@ -122,7 +122,7 @@ class TestDraft:
             return _PickPayload(payloads, captured)
 
         monkeypatch.setattr("ai_client.get_ai_client_for_novel", _fake)
-        monkeypatch.setattr("settings.characters_ai.get_ai_client_for_novel", _fake)
+        monkeypatch.setattr("settings.characters_ai_kernel.get_ai_client_for_novel", _fake)
 
         r = c.post(f"/api/novels/{nid}/settings/ai/characters/{card.id}/draft",
                    json={"target": "dossier"})
@@ -204,7 +204,7 @@ class TestDraft:
             return _Boom({}, captured)
 
         monkeypatch.setattr("ai_client.get_ai_client_for_novel", _fake)
-        monkeypatch.setattr("settings.characters_ai.get_ai_client_for_novel", _fake)
+        monkeypatch.setattr("settings.characters_ai_kernel.get_ai_client_for_novel", _fake)
         r = c.post(f"/api/novels/{nid}/settings/ai/characters/{card.id}/draft",
                    json={"target": "persona"})
         assert r.status_code == 200
@@ -292,7 +292,7 @@ class TestCheck:
             return _Boom({}, captured)
 
         monkeypatch.setattr("ai_client.get_ai_client_for_novel", _fake)
-        monkeypatch.setattr("settings.characters_ai.get_ai_client_for_novel", _fake)
+        monkeypatch.setattr("settings.characters_ai_kernel.get_ai_client_for_novel", _fake)
         r = c.post(f"/api/novels/{nid}/settings/ai/characters/{card.id}/check", json={})
         assert r.status_code == 200  # 降级不 400
         data = r.json()["data"]
@@ -316,7 +316,9 @@ class TestGating:
         # 模拟免费用户：覆盖 require_ai_access 的依赖为抛 403
         from fastapi import HTTPException
 
-        from settings.characters_ai import require_ai_access as _unused  # noqa: F401
+        from settings.characters_ai_kernel import (
+            require_ai_access as _unused,  # noqa: F401
+        )
 
         def _forbidden():
             raise HTTPException(403, "该功能属于 PRO 套餐")
@@ -450,7 +452,7 @@ class TestBootstrap:
         async def _fake_record(db, **kw):
             calls.append(kw)
 
-        monkeypatch.setattr("settings.characters_ai.record_usage", _fake_record)
+        monkeypatch.setattr("settings.characters_ai_kernel.record_usage", _fake_record)
 
         class _TimeoutClient:
             async def chat(self, **kwargs):
@@ -460,7 +462,7 @@ class TestBootstrap:
             return _TimeoutClient()
 
         monkeypatch.setattr("ai_client.get_ai_client_for_novel", _fake)
-        monkeypatch.setattr("settings.characters_ai.get_ai_client_for_novel", _fake)
+        monkeypatch.setattr("settings.characters_ai_kernel.get_ai_client_for_novel", _fake)
 
         r = c.post(f"/api/novels/{nid}/settings/ai/characters/bootstrap", json={})
         assert r.status_code == 502
@@ -594,7 +596,7 @@ class TestCardGeneric:
         async def _fake_record(db, **kw):
             calls.append(kw)
 
-        monkeypatch.setattr("settings.characters_ai.record_usage", _fake_record)
+        monkeypatch.setattr("settings.characters_ai_kernel.record_usage", _fake_record)
 
         class _TimeoutClient:
             async def chat(self, **kwargs):
@@ -604,7 +606,7 @@ class TestCardGeneric:
             return _TimeoutClient()
 
         monkeypatch.setattr("ai_client.get_ai_client_for_novel", _fake)
-        monkeypatch.setattr("settings.characters_ai.get_ai_client_for_novel", _fake)
+        monkeypatch.setattr("settings.characters_ai_kernel.get_ai_client_for_novel", _fake)
 
         card = asyncio.run(_add_card(nid, name="", role="配角"))
         r = c.post(f"/api/novels/{nid}/settings/ai/characters/bootstrap",
@@ -809,7 +811,7 @@ class TestDraftAll:
 
             return _T()
 
-        monkeypatch.setattr("settings.characters_ai.get_ai_client_for_novel", _fake)
+        monkeypatch.setattr("settings.characters_ai_kernel.get_ai_client_for_novel", _fake)
         r = c.post(
             f"/api/novels/{nid}/settings/ai/characters/draft-all",
             json={"role": "配角"},

@@ -143,7 +143,7 @@ async def _coro_raise():
 class TestJudgeChatFinallyFlush:
     def test_error_after_partial_usage_flushes(self):
         """首次尝试烧 token 后抛不可重试异常，caller usage 仍拿到已烧 token。"""
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             def __init__(self):
@@ -164,7 +164,7 @@ class TestJudgeChatFinallyFlush:
 
     def test_timeout_after_partial_usage_flushes(self):
         """首次尝试烧 token 后超时（AITimeoutError），caller usage 仍拿到已烧 token。"""
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             async def chat(self, **kw):
@@ -178,7 +178,7 @@ class TestJudgeChatFinallyFlush:
         assert usage == {"tokens_in": 42, "tokens_out": 3}
 
     def test_success_still_flushes(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             async def chat(self, **kw):
@@ -282,7 +282,7 @@ class TestEndpointFailureAccounting:
         async def _failing_client(novel_id=None):
             return _FailingClient(fail=True)
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _failing_client)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _failing_client)
         with TestClient(client) as c:
             project_id = self._make_project(c)
             c.put(
@@ -305,7 +305,7 @@ class TestEndpointFailureAccounting:
         async def _zero_client(novel_id=None):
             return _FailingClient(tokens=0, fail=False)
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _zero_client)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _zero_client)
         with TestClient(client) as c:
             project_id = self._make_project(c)
             c.put(
@@ -395,7 +395,7 @@ class TestZeroTokenFailRecorded:
             return _Boom()
 
         monkeypatch.setattr("ai_client.get_ai_client_for_novel", _fake)
-        monkeypatch.setattr("settings.characters_ai.get_ai_client_for_novel", _fake)
+        monkeypatch.setattr("settings.characters_ai_kernel.get_ai_client_for_novel", _fake)
 
         from auth_local.deps import require_ai_access, require_novel_model
         from auth_local.middleware import get_current_user
