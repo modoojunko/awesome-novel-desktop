@@ -1354,6 +1354,7 @@ async def _preview_write_character_fields(args: dict, project):
         key
         for key, value in fields.items()
         if key not in allowed
+        and not key.startswith(("dossier.", "cog."))
         or (key in ("dossier", "cog") and not isinstance(value, _Mapping))
     ]
     if bad:
@@ -1373,35 +1374,38 @@ async def _preview_write_character_fields(args: dict, project):
         raise PreviewRejected("找不到当前作品，无法确认要修改的角色。")
     before: dict[str, Any] = {}
     label = "角色"
-    if project is not None:
-        from sqlalchemy import select
+    from sqlalchemy import select
 
-        from models.character import Character
+    from models.character import Character
 
-        async with async_session() as db:
-            stmt = select(Character).where(Character.novel_id == project.id)
-            row = (
-                await db.scalar(stmt.where(Character.id == cid))
-                if cid
-                else await db.scalar(stmt.where(Character.name == name))
-            )
-            if row is None:
-                raise PreviewRejected(f"没找到角色「{name or cid}」。")
-            import json as _json
+    async with async_session() as db:
+        stmt = select(Character).where(Character.novel_id == project.id)
+        row = (
+            await db.scalar(stmt.where(Character.id == cid))
+            if cid
+            else await db.scalar(stmt.where(Character.name == name))
+        )
+        if row is None:
+            raise PreviewRejected(f"没找到角色「{name or cid}」。")
+        import json as _json
 
-            label = str(row.name or name or cid)
-            for k, v in fields.items():
-                if k == "name":
-                    before[k] = row.name
-                elif k == "role":
-                    before[k] = row.role
-                elif k == "persona":
-                    before[k] = row.persona
-                elif k == "aliases":
-                    before[k] = _json.loads(row.aliases or "[]")
-                elif k in ("dossier", "cog"):
-                    raw = _json.loads(getattr(row, k) or "{}")
-                    before[k] = {sk: raw.get(sk) for sk in v}
+        label = str(row.name or name or cid)
+        for k, v in fields.items():
+            if k == "name":
+                before[k] = row.name
+            elif k == "role":
+                before[k] = row.role
+            elif k == "persona":
+                before[k] = row.persona
+            elif k == "aliases":
+                before[k] = _json.loads(row.aliases or "[]")
+            elif k in ("dossier", "cog"):
+                raw = _json.loads(getattr(row, k) or "{}")
+                before[k] = {sk: raw.get(sk) for sk in v}
+            elif k.startswith(("dossier.", "cog.")):
+                bucket, sub = k.split(".", 1)
+                raw = _json.loads(getattr(row, bucket) or "{}")
+                before[k] = raw.get(sub, "")
     return {
         "tool": "write_character_fields",
         "entity": f"character:{label}",

@@ -671,6 +671,13 @@ async def _character_preview_scenario(factory, tmp_path, monkeypatch):
     assert changes["aliases"]["before"] == ["阿甲"]
     assert changes["dossier"]["before"] == {"background": "旧背景"}
 
+    dotted = await _preview(
+        "write_character_fields",
+        {"name": "甲", "fields": {"dossier.background": "点号旧背景"}},
+        project,
+    )
+    assert _change_map(dotted)["dossier.background"]["before"] == "旧背景"
+
     bad_args = [
         {},
         {"name": "甲"},
