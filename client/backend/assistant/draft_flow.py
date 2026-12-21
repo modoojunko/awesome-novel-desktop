@@ -10,8 +10,9 @@ user message and no page-specific interview prose.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any
 
 from assistant import agent_question_service as question_service
 
@@ -368,16 +369,16 @@ async def run_choice(
 
 
 __all__ = [
+    "AskResult",
+    "ChoiceResult",
     "DraftAdapter",
     "DraftOption",
     "DraftSlot",
     "DraftSpec",
-    "AskResult",
-    "ChoiceResult",
     "ask_slots",
     "draft_adapter_ids",
     "get_draft_adapter",
     "register_draft",
-    "run_draft",
     "run_choice",
+    "run_draft",
 ]

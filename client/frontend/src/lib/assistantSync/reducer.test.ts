@@ -1256,6 +1256,47 @@ describe("book overview, history and read-only", () => {
     expect(cleared.required).toBeNull();
   });
 
+  it("book_overview success does not clear an unrelated pending snapshot requirement", () => {
+    const base = freshSnapshotState();
+    const requiredState: AssistantSyncState = {
+      ...base,
+      required: {
+        target: "snapshot",
+        reason: "session_cursor_stale",
+        sessionId: "s-current",
+      },
+    };
+    const overview = syncReducer(requiredState, {
+      type: "book_overview",
+      response: clone(fixture.book_overview),
+    });
+    expect(overview.required).toEqual(requiredState.required);
+
+    // 同一 session 的 thread snapshot 才应完成该重取要求。
+    const snapshot = syncReducer(overview.state, {
+      type: "thread_snapshot",
+      response: clone(fixture.thread_snapshot),
+    });
+    expect(snapshot.required).toBeNull();
+  });
+
+  it("unrelated thread snapshot does not clear another session's snapshot requirement", () => {
+    const base = freshSnapshotState();
+    const requiredState: AssistantSyncState = {
+      ...base,
+      required: {
+        target: "snapshot",
+        reason: "session_cursor_stale",
+        sessionId: "s-other",
+      },
+    };
+    const snapshot = syncReducer(requiredState, {
+      type: "thread_snapshot",
+      response: clone(fixture.thread_snapshot),
+    });
+    expect(snapshot.required).toEqual(requiredState.required);
+  });
+
   it("archived snapshot is read-only and does not move the thread's current pointer", () => {
     const archived = clone(fixture.thread_snapshot);
     archived.snapshot!.session = {

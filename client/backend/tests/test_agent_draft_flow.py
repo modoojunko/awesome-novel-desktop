@@ -121,10 +121,9 @@ async def test_cancelled_question_does_not_generate():
 
 
 def test_adapter_registry_is_explicit_and_rejects_duplicates():
-    import assistant.tools_settings  # noqa: F401 - registers settings.intro
-    import assistant.tools_cards  # noqa: F401 - registers settings.arc/style
     import assistant.tools  # noqa: F401 - registers settings.world
-
+    import assistant.tools_cards  # noqa: F401 - registers settings.arc/style
+    import assistant.tools_settings  # noqa: F401 - registers settings.intro
     from assistant.draft_flow import draft_adapter_ids, get_draft_adapter
 
     ids = set(draft_adapter_ids())
@@ -148,7 +147,6 @@ def test_adapter_registry_is_explicit_and_rejects_duplicates():
 
 @pytest.mark.asyncio
 async def test_oneshot_adapter_never_opens_empty_question_and_reports_stage():
-    from assistant.tools import ToolContext
 
     class OneCtx:
         def __init__(self):
@@ -344,7 +342,6 @@ async def test_ask_slots_returns_normalized_answers_without_generate():
 
 @pytest.mark.asyncio
 async def test_run_choice_maps_ui_label_to_option_id_and_can_skip_dock_with_explicit_input():
-    from assistant.draft_flow import run_choice
 
     async def waiter(payload):
         question = payload["questions"][0]
@@ -377,7 +374,6 @@ async def test_run_choice_maps_ui_label_to_option_id_and_can_skip_dock_with_expl
 
 @pytest.mark.asyncio
 async def test_run_choice_skip_or_invalid_never_picks_default_action():
-    from assistant.draft_flow import run_choice
 
     async def waiter(payload):
         return ToolResult(

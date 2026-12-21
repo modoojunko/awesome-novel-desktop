@@ -25,8 +25,6 @@ from assistant.card_digest import (
     flatten_fields,
     one_line,
 )
-from assistant.prompt_text import layers
-from assistant.tools import Tool, ToolContext, ToolResult, _clip, report_tool_progress
 from assistant.draft_flow import (
     DraftAdapter,
     DraftOption,
@@ -35,9 +33,11 @@ from assistant.draft_flow import (
     ask_slots,
     get_draft_adapter,
     register_draft,
-    run_draft,
     run_choice,
+    run_draft,
 )
+from assistant.prompt_text import layers
+from assistant.tools import Tool, ToolContext, ToolResult, _clip, report_tool_progress
 
 # 发散单次候选上限（评估纪要：发散频控，防刷屏）
 DIVERGE_MAX_CANDIDATES = 3

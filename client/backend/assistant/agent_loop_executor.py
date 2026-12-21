@@ -97,14 +97,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from assistant import agent_approval_hub, write_gate
 from assistant import agent_approval_hub as approval_hub
 from assistant import agent_approval_service as approval_service
 from assistant import agent_artifact_service as artifact_service
 from assistant import agent_compaction_service as compaction_service
 from assistant import agent_context_source_service as context_source_service
+from assistant import agent_question_service as question_service
 from assistant import agent_repository as repo
 from assistant import identity as identity_mod
-from assistant import write_gate
 from assistant.agent_budget_service import (
     BudgetExhaustedError,
     BudgetStatus,
@@ -120,8 +121,6 @@ from assistant.agent_context_service import (
     tool_manifest_hash,
 )
 from assistant.agent_fence_service import WorkerCommitRejectedError
-from assistant import agent_question_service as question_service
-from assistant import agent_approval_hub
 from assistant.agent_plan_snapshot import finalize_plan_for_terminal
 from assistant.agent_policy import (
     DEFAULT_POLICY_ENGINE,
@@ -1776,7 +1775,7 @@ class _RunLoopExecution:
                     return ToolResult(ok=False, summary="用户没有回答就停止了。")
                 try:
                     await asyncio.wait_for(event.wait(), timeout=0.1)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         finally:
             hub.unregister(question_id, event)

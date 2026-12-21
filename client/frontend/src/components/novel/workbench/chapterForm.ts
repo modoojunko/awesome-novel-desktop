@@ -257,6 +257,20 @@ export function ogFormToAssistantFlat(form: OgForm): Record<string, unknown> {
   };
 }
 
+/**
+ * 可见助手写回只覆盖上面 12 个后端字段；标题和「读者获得」（micro_payoffs）
+ * 是作家可编辑但不属于助手快照 specs 的表单字段。它们 dirty 时必须连带拦下
+ * 整次章纲刷新，不能只快照助手可捕获字段后 reload 覆盖掉这两项。
+ */
+export function ogUncapturedDirtyFields(form: OgForm, snapshot: OgForm): string[] {
+  const dirty: string[] = [];
+  if (form.title !== snapshot.title) dirty.push("title");
+  if (JSON.stringify(form.payoffs) !== JSON.stringify(snapshot.payoffs)) {
+    dirty.push("payoffs");
+  }
+  return dirty;
+}
+
 /** 保留 existing 中未知扩展键（后端 forward-compat），只覆写表单覆盖的字段 */
 export function ogToPartial(
   form: OgForm,

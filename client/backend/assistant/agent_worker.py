@@ -52,10 +52,10 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from assistant import agent_approval_service as approval_service
-from assistant import agent_question_service as question_service
 from assistant import agent_artifact_service as artifact_service
 from assistant import agent_fence_service as fence_service
 from assistant import agent_plan_snapshot as plan_snapshot_service
+from assistant import agent_question_service as question_service
 from assistant import agent_queue_service as queue_service
 from assistant import agent_repository as repo
 from assistant.agent_fence_service import WorkerCommitRejectedError

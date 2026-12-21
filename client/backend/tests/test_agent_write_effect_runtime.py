@@ -32,9 +32,9 @@ from models.agent_runtime import (
     AgentMessage,
     AgentWriteEffect,
 )
+from models.character import Character
 from models.project import Novel
 from models.project_setting import ProjectSetting
-from models.character import Character
 from models.volume import Volume
 
 
@@ -978,6 +978,11 @@ async def _approved_settings_write_scenario(
     else:  # pragma: no cover
         raise AssertionError(kind)
 
+    # tools_settings 的 preview builder 在模块导入时绑定了 async_session；
+    # 测试的独立 SQLite factory 必须同时注入，否则会去默认库查不到角色而拒绝预览。
+    from assistant import tools_settings as tools_settings_mod
+
+    monkeypatch.setattr(tools_settings_mod, "async_session", factory)
     async with factory() as db:
         novel = await db.get(Novel, "n1")
         assert novel is not None

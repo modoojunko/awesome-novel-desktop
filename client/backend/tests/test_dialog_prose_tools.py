@@ -11,7 +11,6 @@ import tempfile
 import uuid
 
 import pytest
-
 from sqlalchemy import select
 
 from assistant.tools import ToolContext, _read_write_prompt
@@ -970,7 +969,7 @@ def test_书级文风过滤_用本书题材且排除跨题材副本():
 async def _seed_with_existing_prose() -> tuple[ToolContext, str, list[str]]:
     from chapters.store import save_chapter
 
-    uid, nid, ctx, ids = await _seed()
+    uid, _nid, ctx, ids = await _seed()
     await save_chapter(ctx.root_path, "vol-1-ch-1", {"prose": "林野已经写下的正文段落。"})
     return ctx, uid, ids
 

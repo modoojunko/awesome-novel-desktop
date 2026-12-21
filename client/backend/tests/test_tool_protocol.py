@@ -435,8 +435,10 @@ async def test_text_loop_injects_loaded_contract_only_after_loader_success(monke
                     '{"action":"tool","tool":"draft_prose_plan",'
                     '"args":{"chapter_ref":"vol-1-ch-7"}}'
                 ),
-                '方案看过了。\n===ACT===\n'
-                '{"action":"final","tool":"","args":{}}',
+                (
+                    '方案看过了。\n===ACT===\n'
+                    '{"action":"final","tool":"","args":{}}'
+                ),
             ]
             self.systems: list[str] = []
 

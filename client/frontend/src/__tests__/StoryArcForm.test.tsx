@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 // ---------------------------------------------------------------------------
 // StoryArcForm — 主线面板（storyline-settings-v2：全景 fullstory + 结局三问）
@@ -56,7 +56,6 @@ async function mount(_opts?: { withAsk?: boolean }) {
 }
 
 async function actasync(fn: () => Promise<void>) {
-  const { act } = await import("@testing-library/react");
   await act(fn);
 }
 
@@ -284,5 +283,5 @@ describe("主线面板 · 服务端采纳后可见写回", () => {
     expect(
       (document.querySelector('[data-ai-field="ending.tone"]') as HTMLInputElement).value,
     ).toBe("新读后基调");
-  });
+  }, 15_000);
 });

@@ -8,7 +8,7 @@
      写类只允许白名单实体域（书内卷字段/知识库条目）。
 """
 
-from assistant.tools import TOOL_REGISTRY, tool_catalog_text, get_tool
+from assistant.tools import TOOL_REGISTRY, get_tool, tool_catalog_text
 
 
 def test_names_unique():
@@ -57,8 +57,10 @@ def test_write_surface_is_fenced():
         "archive_chapter", "unarchive_chapter",
         "add_volume", "add_chapter",
         # 字段级页面写（c-agent-page-ops）：全过 write_gate 两层授权
-        "write_chapter_fields", "write_settings_field",
-    }
+            "write_chapter_fields", "write_settings_field",
+            # 设定域服务端写回工具（c-settings-unified-protocol）
+            "write_character_fields", "write_style_fields", "write_story_arc",
+        }
     names = {t.name for t in writes}
     assert names <= allowed, f"写面越界：{names - allowed}"
     # 硬地板结构性缺席：删全书/批量删章/改档位永不注册

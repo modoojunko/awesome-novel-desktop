@@ -56,6 +56,7 @@ import {
   ogGaps,
   chapterAssistantFieldsToOgForm,
   ogFormToAssistantFlat,
+  ogUncapturedDirtyFields,
   ogToForm,
   ogToPartial,
   type OgForm,
@@ -395,6 +396,20 @@ export default function ChapterWorkspace({
         });
     };
     if (ogDirty) {
+      let uncaptured: string[] = [];
+      try {
+        uncaptured = ogUncapturedDirtyFields(
+          ogFormRef.current,
+          JSON.parse(ogSnapRef.current) as OgForm,
+        );
+      } catch {
+        // 快照解析失败按不可安全刷新处理
+        uncaptured = ["payoffs"];
+      }
+      if (uncaptured.length > 0) {
+        toast.info("助手刚更新了这一章——这页有你的未保存修改（读者获得/标题），刷新已被拦下。");
+        return;
+      }
       const captured = captureLocalDraftSnapshotsForRefresh(
         "章纲",
         `${projectId}:${chapterRef}`,

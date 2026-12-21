@@ -227,7 +227,9 @@ async def lifespan(app: FastAPI):
 
     # ── 工具产物采纳分类修复：旧版把 genre.core_promise 卡误判 read_only ──
     try:
-        from assistant.agent_artifact_service import repair_core_promise_readonly_artifacts
+        from assistant.agent_artifact_service import (
+            repair_core_promise_readonly_artifacts,
+        )
 
         _repaired = await repair_core_promise_readonly_artifacts()
         if _repaired:

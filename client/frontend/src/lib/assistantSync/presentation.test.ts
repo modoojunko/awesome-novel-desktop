@@ -218,4 +218,52 @@ describe("语义目标 presentation 层", () => {
     await queue.replay();
     expect(play).toHaveBeenCalledTimes(3); // 两次初始失败 + 返回补播尝试一次
   });
+
+  it("隐藏期间同目标的新采纳覆盖旧 pending，返回后只补播最新值", async () => {
+    let visible = false;
+    const play = vi.fn(async () => visible);
+    const queue = createPendingPresentationQueue(play, () => visible);
+    const stale = {
+      target: "style",
+      value: { role: "旧文风" },
+      domain: "settings" as const,
+    };
+    const latest = {
+      target: "style",
+      value: { role: "新文风" },
+      domain: "settings" as const,
+    };
+    expect(await queue.play(stale)).toBe(false);
+    expect(await queue.play(latest)).toBe(false);
+    expect(queue.pendingCount()).toBe(1);
+    visible = true;
+    play.mockClear();
+    await queue.replay();
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledWith(latest);
+    expect(queue.pendingCount()).toBe(0);
+  });
+
+  it("旧 pending 在新采纳成功后移除，不会在下次 replay 再播旧值", async () => {
+    let visible = false;
+    const play = vi.fn(async (_effect: { value: unknown }) => visible);
+    const queue = createPendingPresentationQueue(play, () => visible);
+    await queue.play({
+      target: "style",
+      value: { role: "旧文风" },
+      domain: "settings",
+    });
+    expect(queue.pendingCount()).toBe(1);
+    visible = true;
+    const latest = {
+      target: "style",
+      value: { role: "新文风" },
+      domain: "settings" as const,
+    };
+    expect(await queue.play(latest)).toBe(true);
+    expect(queue.pendingCount()).toBe(0);
+    play.mockClear();
+    await queue.replay();
+    expect(play).not.toHaveBeenCalled();
+  });
 });

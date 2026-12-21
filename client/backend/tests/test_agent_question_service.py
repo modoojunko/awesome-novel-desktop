@@ -9,11 +9,11 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import models  # noqa: F401
+from assistant import agent_command_service as command_service
 from assistant import agent_question_service as svc
 from assistant import agent_repository as repo
-from assistant import agent_command_service as command_service
 from db import Base
-from models.agent_runtime import AgentEvent, AgentQuestion
+from models.agent_runtime import AgentEvent
 
 
 def _engine(path):

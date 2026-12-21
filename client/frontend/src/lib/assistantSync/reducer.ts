@@ -1125,8 +1125,9 @@ function applyThreadSnapshot(
     );
   }
 
-  // 成功载入快照满足所有重取要求（snapshot 覆盖 session + user/book/thread scope）。
-  state = { ...state, required: null };
+  // 成功载入这份快照只满足匹配的 snapshot 要求；不能用 unrelated 会话/线程的
+  // 快照清掉其它 sessionId/scope 的待重取要求（否则会静默跳过缺口）。
+  state = clearSnapshotRequirement(state, snapshot.session?.id, scopeId);
   // snapshot 之后仍留下（序号在 snapshot 版本之后）的乱序缓冲要继续排空。
   if (snapshot.session) state = drainSessionBuffered(state, snapshot.session.id);
   state = drainScopeBuffered(state, "user", snapshot.user_id);
@@ -1261,7 +1262,9 @@ function applyBookOverview(
       overview.scopes.book.version < prevBook.scopeCursor.scope_seq)
   ) {
     // user/book 中的某一个更旧：整体不做回退式覆盖；只清 requirement（若目标匹配）。
-    return response.overview ? clearOverviewRequirement(prev) : prev;
+    return response.overview
+      ? clearOverviewRequirement(prev, response.overview.novel_id)
+      : prev;
   }
 
   let state: AssistantSyncState = prev;
@@ -1317,7 +1320,7 @@ function applyBookOverview(
   for (const threadOverview of overview.threads ?? []) {
     state = upsertThreadFromOverview(state, overview, threadOverview);
   }
-  state = { ...state, required: null };
+  state = clearOverviewRequirement(state, novelId);
   state = drainScopeBuffered(state, "user", userId);
   state = drainScopeBuffered(state, "book", novelId);
   for (const threadOverview of overview.threads ?? []) {
@@ -1329,8 +1332,40 @@ function applyBookOverview(
   return state;
 }
 
-function clearOverviewRequirement(state: AssistantSyncState): AssistantSyncState {
-  if (state.required?.target !== "overview") return state;
+function clearSnapshotRequirement(
+  state: AssistantSyncState,
+  snapshotSessionId?: string | null,
+  snapshotThreadScopeId?: string,
+): AssistantSyncState {
+  const required = state.required;
+  if (required?.target !== "snapshot") return state;
+  if (required.sessionId) {
+    if (required.sessionId !== snapshotSessionId) return state;
+  } else if (
+    required.scopeId &&
+    required.scopeId !== snapshotThreadScopeId
+  ) {
+    return state;
+  }
+  return { ...state, required: null };
+}
+
+function clearOverviewRequirement(
+  state: AssistantSyncState,
+  novelId?: string,
+): AssistantSyncState {
+  const required = state.required;
+  if (required?.target !== "overview") return state;
+  if (novelId) {
+    if (required.novelId && required.novelId !== novelId) return state;
+    if (
+      required.scopeType === "book" &&
+      required.scopeId &&
+      required.scopeId !== novelId
+    ) {
+      return state;
+    }
+  }
   return { ...state, required: null };
 }
 

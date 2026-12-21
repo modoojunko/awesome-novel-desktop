@@ -59,7 +59,6 @@ from assistant.tool_call_salvage import (
 from assistant.tool_contracts import (
     format_arg_error,
     prepare_tool_args,
-    validate_args,
     validate_result,
 )
 from assistant.tools import TOOL_REGISTRY, ToolContext, ToolResult, get_tool, run_tool
@@ -371,7 +370,10 @@ class AgentLoop:
         self.lazy_tools = bool(lazy_tools)
         self._loaded_tool_names: set[str] = set()
         if self.lazy_tools:
-            from assistant.tool_contracts import lazy_tool_catalog_text, lazy_tool_index_text
+            from assistant.tool_contracts import (
+                lazy_tool_catalog_text,
+                lazy_tool_index_text,
+            )
 
             thread = str(getattr(self.tool_ctx, "thread", "") or "")
             if self.harness == "native":
@@ -964,7 +966,7 @@ class AgentLoop:
                 except (AITimeoutError, AIThinkingTimeoutError) as e:
                     stream_error = _stream_failure_text(e)
                     break
-                except Exception as e:  # noqa: BLE001——模型连接失败等也以 error 事件收尾，
+                except Exception as e:  # noqa: BLE001 - 模型连接失败等也以 error 事件收尾，
                     # SHALL NOT 静默断流（c-prose-stream-silent-hang 同口径）
                     stream_error = _stream_failure_text(e)
                     break
@@ -1405,7 +1407,7 @@ class AgentLoop:
             except ToolsUnsupportedError:
                 # 交给 run() 切文本兜底重试本轮（不在这里当普通模型失败收口）
                 raise
-            except Exception as e:  # noqa: BLE001——同 text 分支口径
+            except Exception as e:  # noqa: BLE001 - 同 text 分支口径
                 stream_error = _stream_failure_text(e)
             if self._cancelled() and not stream_done:
                 # _interruptible 在等 chunk 时收到取消会直接返回，不会进事件循环；

@@ -12,8 +12,9 @@ cancelled。所有状态变化在同一事务追加 ``question.changed`` durable
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -404,15 +405,15 @@ def format_answer_for_model(question: AgentQuestion) -> str:
 __all__ = [
     "COMMAND_QUESTION_ANSWER",
     "EVENT_QUESTION_CHANGED",
+    "STATUS_ANSWERED",
+    "STATUS_CANCELLED",
+    "STATUS_PENDING",
+    "STATUS_SKIPPED",
     "QuestionNotFoundError",
     "QuestionRevisionConflictError",
     "QuestionServiceError",
     "QuestionStateConflictError",
     "QuestionValidationError",
-    "STATUS_ANSWERED",
-    "STATUS_CANCELLED",
-    "STATUS_PENDING",
-    "STATUS_SKIPPED",
     "answer_question",
     "cancel_pending_for_run",
     "create_question",

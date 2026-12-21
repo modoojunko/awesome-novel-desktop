@@ -1161,7 +1161,9 @@ async def _write_style_fields(ctx: ToolContext, fields: dict[str, Any] | None = 
         return ToolResult(ok=False, summary="运行时写上下文缺失，文风这一步没有写入。")
     receipt_id, tool_call_id, run_id, tx = rt
     from assistant import agent_write_effect_service as effect_service
-    from assistant.agent_style_effect_adapter import write_style_fields_with_runtime_receipt
+    from assistant.agent_style_effect_adapter import (
+        write_style_fields_with_runtime_receipt,
+    )
 
     async def _writer(db, _now):
         return await write_style_fields_with_runtime_receipt(
@@ -1338,6 +1340,8 @@ async def _write_character_fields(
 
 
 async def _preview_write_character_fields(args: dict, project):
+    from collections.abc import Mapping as _Mapping
+
     cid = str(args.get("character_id") or "").strip()
     name = str(args.get("name") or "").strip()
     fields = args.get("fields") if isinstance(args.get("fields"), dict) else {}
@@ -1345,11 +1349,33 @@ async def _preview_write_character_fields(args: dict, project):
         raise PreviewRejected("没说要改哪个角色（给 character_id 或 name）。")
     if not fields:
         raise PreviewRejected("没说要改这个角色的哪些字段。")
+    allowed = {"name", "role", "persona", "aliases", "dossier", "cog"}
+    bad = [
+        key
+        for key, value in fields.items()
+        if key not in allowed
+        or (key in ("dossier", "cog") and not isinstance(value, _Mapping))
+    ]
+    if bad:
+        raise PreviewRejected("不支持的角色字段：" + "、".join(sorted(map(str, bad))))
+    if "name" in fields and not str(fields.get("name") or "").strip():
+        raise PreviewRejected("角色名不能写成空。")
+    if "role" in fields and str(fields.get("role") or "").strip() not in (
+        "主角",
+        "配角",
+        "反派",
+        "路人",
+    ):
+        raise PreviewRejected("角色类型只能是 主角/配角/反派/路人。")
+    if "aliases" in fields and not isinstance(fields.get("aliases"), list):
+        raise PreviewRejected("角色别名必须是字符串数组。")
+    if project is None:
+        raise PreviewRejected("找不到当前作品，无法确认要修改的角色。")
     before: dict[str, Any] = {}
     label = "角色"
     if project is not None:
-        from collections.abc import Mapping as _Mapping
         from sqlalchemy import select
+
         from models.character import Character
 
         async with async_session() as db:
@@ -1359,26 +1385,23 @@ async def _preview_write_character_fields(args: dict, project):
                 if cid
                 else await db.scalar(stmt.where(Character.name == name))
             )
-            if row is not None:
-                import json as _json
+            if row is None:
+                raise PreviewRejected(f"没找到角色「{name or cid}」。")
+            import json as _json
 
-                label = str(row.name or name or cid)
-                for k, v in fields.items():
-                    if k == "name":
-                        before[k] = row.name
-                    elif k == "role":
-                        before[k] = row.role
-                    elif k == "persona":
-                        before[k] = row.persona
-                    elif k == "aliases":
-                        before[k] = _json.loads(row.aliases or "[]")
-                    elif k in ("dossier", "cog") and isinstance(v, _Mapping):
-                        raw = _json.loads(getattr(row, k) or "{}")
-                        before[k] = {sk: raw.get(sk) for sk in v}
-                if row is None:
-                    raise PreviewRejected(f"没找到角色「{name or cid}」。")
-    if not before:
-        before = {k: "" for k in fields}
+            label = str(row.name or name or cid)
+            for k, v in fields.items():
+                if k == "name":
+                    before[k] = row.name
+                elif k == "role":
+                    before[k] = row.role
+                elif k == "persona":
+                    before[k] = row.persona
+                elif k == "aliases":
+                    before[k] = _json.loads(row.aliases or "[]")
+                elif k in ("dossier", "cog"):
+                    raw = _json.loads(getattr(row, k) or "{}")
+                    before[k] = {sk: raw.get(sk) for sk in v}
     return {
         "tool": "write_character_fields",
         "entity": f"character:{label}",

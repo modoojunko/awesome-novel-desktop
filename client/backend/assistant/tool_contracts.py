@@ -613,11 +613,15 @@ def lazy_tool_index_text(thread: str = "") -> str:
     core = [name for name in CORE_LAZY_TOOL_NAMES if name in names]
     lines = [
         f"── 工具索引（缓加载；本页 {len(names)} 个）──",
-        "参数协议不随系统常驻。只有基础工具与显式加载过的工具可调用；"
-        f"其他工具先调 `{TOOL_LOADER_NAME}`（names 或 query）获取完整说明，加载成功后的下一步才可调用。",
+        (
+            "参数协议不随系统常驻。只有基础工具与显式加载过的工具可调用；"
+            f"其他工具先调 `{TOOL_LOADER_NAME}`（names 或 query）获取完整说明，加载成功后的下一步才可调用。"
+        ),
         f"基础工具（始终可调用）：{', '.join(core)}",
-        f"{TOOL_LOADER_NAME}：names=[\"工具名\"] 加载说明（一次最多 4 个）；"
-        "query=\"关键词\" 搜索候选（不加载）。",
+        (
+            f"{TOOL_LOADER_NAME}：names=[\"工具名\"] 加载说明（一次最多 4 个）；"
+            "query=\"关键词\" 搜索候选（不加载）。"
+        ),
     ]
     for kind in ("read", "card", "write"):
         group = [

@@ -1922,6 +1922,79 @@ def test_clear_archived_session_guards_idempotent_and_keeps_current(tmp_path):
     _run(tmp_path, _clear_archived_scenario)
 
 
+async def _clear_archived_fenced_scenario(factory):
+    async with factory() as db:
+        current = await repo.create_session(
+            db, user_id="u1", novel_id="n1", thread_key="tab",
+            make_current=True, now=_t(0),
+        )
+        archived = await repo.create_session(
+            db, user_id="u1", novel_id="n1", thread_key="tab",
+            make_current=False, now=_t(1),
+        )
+        await repo.append_message(
+            db, current.id, role="user", content="当前会话消息", user_id="u1"
+        )
+        await repo.append_message(
+            db, archived.id, role="user", content="归档会话消息", user_id="u1"
+        )
+        await fence.acquire_fence(
+            db,
+            scope_type="user",
+            scope_id="u1",
+            kind=fence.FENCE_KIND_BACKUP_RESTORE,
+            owner="test",
+            cancel_active_runs=False,
+            now=_t(2),
+        )
+        await db.commit()
+        archived_id = archived.id
+
+    async with factory() as db:
+        with pytest.raises(queue.QueueMaintenanceBlockedError):
+            await cmd.dispatch_command(
+                db,
+                command_id="clear-fenced",
+                user_id="u1",
+                command_type="clear_archived_session",
+                payload={"session_id": archived_id},
+                now=_t(3),
+            )
+        await db.rollback()
+        assert await repo.get_command(db, "clear-fenced") is None
+        assert await _count(db, AgentMessage) == 2
+        session = await repo.get_session(db, archived_id)
+        assert session.cleared_at is None
+
+    async with factory() as db:
+        await fence.release_fence(
+            db,
+            scope_type="user",
+            scope_id="u1",
+            auto_dispatch=False,
+            now=_t(4),
+        )
+        await db.commit()
+    async with factory() as db:
+        receipt = await cmd.dispatch_command(
+            db,
+            command_id="clear-fenced",
+            user_id="u1",
+            command_type="clear_archived_session",
+            payload={"session_id": archived_id},
+            now=_t(5),
+        )
+        await db.commit()
+        assert receipt.result["outcome"] == "cleared"
+        session = await repo.get_session(db, archived_id)
+        assert session.cleared_at is not None
+        assert await _count(db, AgentMessage) == 1
+
+
+def test_clear_archived_session_blocked_by_maintenance_fence(tmp_path):
+    _run(tmp_path, _clear_archived_fenced_scenario)
+
+
 # ── 10. /auth ────────────────────────────────────────────────────────
 
 

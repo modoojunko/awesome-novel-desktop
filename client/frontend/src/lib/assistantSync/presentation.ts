@@ -69,13 +69,18 @@ export function createPendingPresentationQueue(
 ): PendingPresentationQueue {
   let pending: PresentationEffect[] = [];
   let replaying = false;
+  let playTicket = 0;
+  const latestTicket = new Map<string, number>();
   return {
     async play(effect) {
+      const ticket = ++playTicket;
+      latestTicket.set(effect.target, ticket);
       const played = await play(effect);
+      // 同目标只认最新一次采纳：旧请求即使更晚返回也不能覆盖/补播新值。
+      if (latestTicket.get(effect.target) !== ticket) return played;
+      pending = pending.filter((item) => item.target !== effect.target);
       if (!played && !isVisible(effect.target)) {
-        if (!pending.some((item) => item.target === effect.target)) {
-          pending.push(effect);
-        }
+        pending.push(effect);
       }
       return played;
     },
@@ -83,16 +88,13 @@ export function createPendingPresentationQueue(
       if (replaying || pending.length === 0) return;
       replaying = true;
       try {
-        const rest: PresentationEffect[] = [];
-        for (const effect of pending) {
-          if (!isVisible(effect.target)) {
-            rest.push(effect);
-            continue;
-          }
+        const snapshot = [...pending];
+        for (const effect of snapshot) {
+          // pending 可能在上一轮 await 期间被新采纳替换；只处理仍是最新的条目。
+          if (!pending.includes(effect) || !isVisible(effect.target)) continue;
           const played = await play(effect).catch(() => false);
-          if (!played) rest.push(effect);
+          if (played) pending = pending.filter((item) => item !== effect);
         }
-        pending = rest;
       } finally {
         replaying = false;
       }

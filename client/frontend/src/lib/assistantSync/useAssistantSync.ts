@@ -210,20 +210,30 @@ export function useAssistantSyncSelector<T>(
   const cacheRef = useRef<{
     store: AssistantSyncStore;
     state: AssistantSyncState;
+    selector: (state: AssistantSyncState) => T;
+    isEqual: (a: T, b: T) => boolean;
     selected: T;
   } | null>(null);
   const getSnapshot = useCallback(() => {
     const state = store.getState();
     const cache = cacheRef.current;
-    if (cache && cache.store === store && cache.state === state) {
+    const selector = selectorRef.current;
+    const isEqual = equalRef.current;
+    if (
+      cache &&
+      cache.store === store &&
+      cache.state === state &&
+      cache.selector === selector &&
+      cache.isEqual === isEqual
+    ) {
       return cache.selected;
     }
-    const next = selectorRef.current(state);
-    if (cache && cache.store === store && equalRef.current(cache.selected, next)) {
-      cacheRef.current = { store, state, selected: cache.selected };
+    const next = selector(state);
+    if (cache && cache.store === store && isEqual(cache.selected, next)) {
+      cacheRef.current = { store, state, selector, isEqual, selected: cache.selected };
       return cache.selected;
     }
-    cacheRef.current = { store, state, selected: next };
+    cacheRef.current = { store, state, selector, isEqual, selected: next };
     return next;
   }, [store]);
   return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);

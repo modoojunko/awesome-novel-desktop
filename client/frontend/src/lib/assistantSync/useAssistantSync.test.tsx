@@ -24,6 +24,7 @@ import {
 } from "./chatAdapter";
 import {
   useAssistantSyncControlView,
+  useAssistantSyncSelector,
   useAssistantSyncSession,
   useAssistantSyncStore,
   useChatMessageBridge,
@@ -183,6 +184,21 @@ describe("useAssistantSyncSession（按会话订阅 + 稳定 view）", () => {
     expect(result.current.remountKey).not.toBe(key);
     expect(result.current.remountKey).toContain("s-archived");
     expect(result.current.view.hasSession).toBe(false);
+  });
+
+  it("selector 闭包依赖改变但 store 未更新时立即重算，不返回旧缓存值", () => {
+    const store = createAssistantSyncStore(snapshotState());
+    const { result, rerender } = renderHook(
+      ({ sessionId }: { sessionId: string }) =>
+        useAssistantSyncSelector(
+          store,
+          (state) => state.sessions[sessionId]?.id ?? null,
+        ),
+      { initialProps: { sessionId: "s-current" } },
+    );
+    expect(result.current).toBe("s-current");
+    rerender({ sessionId: "s-archived" });
+    expect(result.current).toBeNull();
   });
 
   it("无关 state（其他 session 的 transient）不换 view 引用", () => {

@@ -26,6 +26,7 @@ from assistant.tools import TOOL_REGISTRY, PreviewRejected, get_tool
 from db import Base
 from models.agent_runtime import AgentWriteEffect
 from models.chapter import Chapter, ChapterContent, ChapterRequiredChange
+from models.character import Character
 from models.kb import KbEntry, KbEntryTag, KbLibrary
 from models.project import Novel
 from models.volume import Volume
@@ -85,6 +86,19 @@ async def _seed_preview_fixture(factory, tmp_path) -> dict:
             )
         )
         await db.flush()
+        db.add(
+            Character(
+                id="char-1",
+                novel_id="n1",
+                seq=1,
+                name="甲",
+                role="配角",
+                persona="旧人设",
+                aliases='["阿甲"]',
+                dossier='{"background":"旧背景"}',
+                cog="{}",
+            )
+        )
         volume = Volume(
             project_id="n1",
             volume_no=1,
@@ -221,7 +235,7 @@ def _change_map(preview: dict) -> dict:
 
 def test_every_write_tool_has_preview_builder():
     write_tools = [tool for tool in TOOL_REGISTRY if tool.kind == "write"]
-    assert len(write_tools) == 11
+    assert len(write_tools) == 14
     assert [tool.name for tool in write_tools if tool.preview_builder is None] == []
 
 
@@ -625,6 +639,68 @@ def test_prepare_approval_inputs_carries_entity_and_target_versions(
     _run(
         tmp_path,
         lambda factory: _prepared_card_scenario(
+            factory, tmp_path, monkeypatch
+        ),
+    )
+
+
+async def _character_preview_scenario(factory, tmp_path, monkeypatch):
+    monkeypatch.setattr(db_mod, "async_session", factory)
+    from assistant import tools_settings
+
+    monkeypatch.setattr(tools_settings, "async_session", factory)
+    await _seed_preview_fixture(factory, tmp_path)
+    project = SimpleNamespace(id="n1")
+
+    card = await _preview(
+        "write_character_fields",
+        {
+            "name": "甲",
+            "fields": {
+                "persona": "新人设",
+                "aliases": ["阿甲", "小甲"],
+                "dossier": {"background": "新背景"},
+            },
+        },
+        project,
+    )
+    assert card["entity"] == "character:甲"
+    changes = _change_map(card)
+    assert changes["persona"]["before"] == "旧人设"
+    assert changes["persona"]["after"] == "新人设"
+    assert changes["aliases"]["before"] == ["阿甲"]
+    assert changes["dossier"]["before"] == {"background": "旧背景"}
+
+    bad_args = [
+        {},
+        {"name": "甲"},
+        {"name": "不存在的角色", "fields": {"persona": "x"}},
+        {"character_id": "missing-id", "fields": {"persona": "x"}},
+        {"name": "甲", "fields": {"bogus": "x"}},
+        {"name": "甲", "fields": {"dossier": "not-a-map"}},
+        {"name": "甲", "fields": {"aliases": "not-a-list"}},
+        {"name": "甲", "fields": {"role": "工具人"}},
+        {"name": "甲", "fields": {"name": "   "}},
+    ]
+    for args in bad_args:
+        with pytest.raises(PreviewRejected):
+            await _preview("write_character_fields", args, project)
+
+    # preview 只读：角色字段与版本均未变化。
+    async with factory() as db:
+        row = await db.get(Character, "char-1")
+        assert row is not None
+        assert row.persona == "旧人设"
+        assert json.loads(row.aliases) == ["阿甲"]
+        assert row.rev == 1
+
+
+def test_write_character_fields_preview_rejects_unknown_target_and_fields(
+    tmp_path, monkeypatch
+):
+    _run(
+        tmp_path,
+        lambda factory: _character_preview_scenario(
             factory, tmp_path, monkeypatch
         ),
     )

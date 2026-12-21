@@ -523,8 +523,8 @@ register_character_effect_adapter()
 
 
 __all__ = [
-    "ENTITY_TYPE_CHARACTER",
     "CREATED_FIELD",
+    "ENTITY_TYPE_CHARACTER",
     "CharacterEffectAdapter",
     "create_character_with_effect",
     "register_character_effect_adapter",

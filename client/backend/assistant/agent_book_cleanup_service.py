@@ -59,8 +59,8 @@ from models.agent_runtime import (
     AgentInteraction,
     AgentMaintenanceFence,
     AgentMessage,
-    AgentQuestion,
     AgentMigrationPending,
+    AgentQuestion,
     AgentRequest,
     AgentRun,
     AgentScopeEvent,
@@ -705,6 +705,19 @@ async def clear_archived_session(
         novel = await db.get(Novel, session.novel_id)
         if novel is not None and novel.user_id != user_id:
             raise SessionClearNotFoundError("会话不存在或不属于该用户")
+        # 清空归档会话也是破坏性写操作：备份恢复/迁移持有 active maintenance
+        # fence 时拒绝，不能绕过其它命令共用的维护互斥（含直接 service 调用方）。
+        fence = await repo.get_active_maintenance_fence(db, "user", user_id)
+        if fence is None:
+            fence = await repo.get_active_maintenance_fence(db, "book", session.novel_id)
+        if fence is not None:
+            raise queue_service.QueueMaintenanceBlockedError(
+                scope_type=fence.scope_type,
+                scope_id=fence.scope_id,
+                fence_id=fence.id,
+                kind=fence.kind,
+                generation=fence.generation,
+            )
         thread = await repo.get_thread(
             db, session.user_id, session.novel_id, session.thread_key
         )
