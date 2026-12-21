@@ -1077,7 +1077,7 @@ def validate_tool_contracts() -> list[str]:
                 return
             errs.append(f"{name}: {path or '<root>'} 缺少 type 且无 description")
             return
-        if typ not in (
+        valid_types = (
             "object",
             "array",
             "string",
@@ -1085,7 +1085,13 @@ def validate_tool_contracts() -> list[str]:
             "number",
             "boolean",
             "null",
-        ):
+        )
+        if isinstance(typ, list):
+            if not typ or any(item not in valid_types for item in typ):
+                errs.append(f"{name}: {path or '<root>'} 缺少合法 type")
+                return
+            typ = None
+        elif typ not in valid_types:
             errs.append(f"{name}: {path or '<root>'} 缺少合法 type")
             return
         enum = node.get("enum")
@@ -1229,10 +1235,9 @@ def _check_type(spec: dict[str, Any], value: Any, path: str, errs: list[str]) ->
     if not expected:
         return
     actual = _type_name(value)
-    ok = (
-        expected == actual
-        or (expected == "number" and actual == "integer")
-        or (expected == "object" and actual == "object")
+    allowed = expected if isinstance(expected, list) else [expected]
+    ok = actual in allowed or (
+        "number" in allowed and actual in ("integer", "number")
     )
     if not ok:
         errs.append(f"{path} 类型应为 {expected}，实际为 {actual}")

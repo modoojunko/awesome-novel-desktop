@@ -391,6 +391,11 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
     }
     if action in ("payoff", "check"):
         params["required"] = ["hook_id", "description"]
+    if action == "payoff":
+        params["properties"]["planned_chapter_id"] = {
+            "type": ["string", "null"],
+            "description": "planned_chapter_id（null 表示清空计划收束章）",
+        }
 
     async def _fn(ctx: ToolContext, **kwargs: Any) -> ToolResult:
         if not await _project_ok(ctx):
@@ -405,6 +410,12 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
         }.get(action, "正在处理伏笔…")
         report_tool_progress(ctx, label)
         body = {key: kwargs[key] for key in body_fields if kwargs.get(key) not in (None, "")}
+        if (
+            action == "payoff"
+            and "planned_chapter_id" in kwargs
+            and kwargs["planned_chapter_id"] is None
+        ):
+            body["planned_chapter_id"] = None
         base_hook_snapshot = None
         if action == "payoff" and body.get("hook_id"):
             from assistant.agent_hook_effect_adapter import hook_snapshot
@@ -419,6 +430,13 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
             async with async_session() as db:
                 row = await db.get(NovelHook, str(body["hook_id"]))
                 if row is not None and row.novel_id == ctx.novel_id:
+                    # 可选参数省略＝沿用当前 hook 的保存值；显式传 null 才是清空。
+                    if "type" not in kwargs:
+                        body["type"] = row.type
+                    if "priority" not in kwargs:
+                        body["priority"] = row.priority
+                    if "planned_chapter_id" not in kwargs:
+                        body["planned_chapter_id"] = row.planned_chapter_id
                     base_hook_snapshot = hook_snapshot(row)
                     # 生成核吃的是面板当前（可能尚未自动保存）的值；base 快照
                     # 必须与本次生成使用的值同口径，避免随后 autosave 落库被误判 stale。

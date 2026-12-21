@@ -94,3 +94,10 @@ npx playwright test e2e/agent-dialog-full-lifecycle.spec.ts --reporter=list
 - 前端新增 `artifact_invalid_choice` 分类与专门错误文案。
 - 剩余直接写 hook 的归档/frontier 路径也推进 `updated_at`；hook 版本仍为 UTC-aware 微秒时间戳。
 - 验证：后端全量 **4406 passed**，前端全量 **2577 passed / 1 skipped**；ruff/tsc 通过。
+
+## 第五轮 re-review 修复（4080b2b3 之后）
+
+- hooks_payoff 区分“可选参数省略”与“显式清空”：schema 允许 planned_chapter_id 为 string|null；省略时从当前 hook DB 值补齐 type/priority/planned_chapter_id，显式 null 才清空。tool_contracts 的 type 校验支持 nullable type 数组；chatRegistry payoff chip 始终显式传 planned_chapter_id（null 也传）。
+- 避免模型只传 required 参数时 base 快照被默认值污染而立即 stale；清空计划收束章 chip 流程仍能正确生成并采纳。
+- artifact_invalid_choice 文案改为与卡种无关的“选中的候选无效或尚未勾选…”。
+- 验证：后端全量 **4406 passed**，前端全量 **2577 passed / 1 skipped**，ruff/tsc 通过。

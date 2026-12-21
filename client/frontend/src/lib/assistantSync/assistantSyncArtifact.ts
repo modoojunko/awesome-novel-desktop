@@ -27,7 +27,7 @@ export const ARTIFACT_ADOPT_CONFLICT_COPY =
 export const ARTIFACT_ADOPT_TARGET_CHANGED_COPY =
   "这张产物生成后目标内容已更新，请重新生成后再采纳；当前内容没有被覆盖。";
 export const ARTIFACT_ADOPT_INVALID_CHOICE_COPY =
-  "选中的伏笔候选无效或尚未勾选，请重新选择后再采纳。";
+  "选中的候选无效或尚未勾选，请重新选择后再采纳。";
 
 function fnvHash(input: string): string {
   let hash = 0x811c9dc5;

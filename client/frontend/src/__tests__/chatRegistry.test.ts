@@ -414,7 +414,7 @@ describe("chatRegistry 伏笔 AI 全走 Agent 指令（c-retire-settings-ai-rout
     }
   });
 
-  it("未指定计划收束章：payoff 省略 nullable 字段，五参仍通过 prime", () => {
+  it("未指定计划收束章：payoff 显式传 null，区分清空与省略", () => {
     const noPlanned: ChatPageScope = {
       ...scope,
       hooksSelection: { ...hook, planned_chapter_id: null },
@@ -429,7 +429,7 @@ describe("chatRegistry 伏笔 AI 全走 Agent 指令（c-retire-settings-ai-rout
       type: "mystery",
       priority: 1,
       code: "#H-0001",
+      planned_chapter_id: null,
     });
-    expect("planned_chapter_id" in (payoff.args ?? {})).toBe(false);
   });
 });

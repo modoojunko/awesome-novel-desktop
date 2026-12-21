@@ -73,7 +73,8 @@ export function hooksSelectionArgs(
     priority: hook.priority,
     code: hook.code,
   };
-  if (action === "payoff" && hook.planned_chapter_id) {
+  if (action === "payoff") {
+    // 显式传 null 表示“清空计划收束章”，与“未提供该可选参数”区分开。
     args.planned_chapter_id = hook.planned_chapter_id;
   }
   return args;
