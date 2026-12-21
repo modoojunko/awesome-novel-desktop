@@ -86,3 +86,11 @@ npx playwright test e2e/agent-dialog-full-lifecycle.spec.ts --reporter=list
 - HooksLedgerPanel 刷新增加本地编辑代数：GET 在途若发生新编辑/建行则丢弃旧响应重试，超时不再无条件覆盖 pending；`Aui2Dock` hook effect 刷新依赖补 `projectId`。
 - Dock 候选内提示改为多选/伏笔文案；`assistantSyncArtifact` 增加多选 payload/幂等键与 target_changed 分类测试；后端 stale 测试补 stale/adoptable 视图断言。
 - 验证：后端全量 **4406 passed**，前端全量 **2577 passed / 1 skipped**，ruff、tsc、design lint 通过。
+
+## 第四轮 re-review 修复（ca08f084 之后）
+
+- hooks payoff 的 artifact 视图 stale 判定改为与采纳写链同一判据：比较 payload 的 `base_hook_snapshot` 与当前 hook 快照（含 hook 不存在/归属不符）；stale hooks payoff 不再 `adoptable=true`，关闭“删除 hook 后仍可采纳但必败”的死路。
+- `hooks_payoff` base 快照 overlay 与生成核实际取值同口径：description 去首尾空白并截断、type/priority 归一；`planned_chapter_id` 缺省/清空时显式置 None，避免清空计划章后 autosave 误报 stale。
+- 前端新增 `artifact_invalid_choice` 分类与专门错误文案。
+- 剩余直接写 hook 的归档/frontier 路径也推进 `updated_at`；hook 版本仍为 UTC-aware 微秒时间戳。
+- 验证：后端全量 **4406 passed**，前端全量 **2577 passed / 1 skipped**；ruff/tsc 通过。

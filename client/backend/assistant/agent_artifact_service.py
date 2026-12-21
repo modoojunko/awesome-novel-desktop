@@ -424,17 +424,34 @@ async def artifact_view_state(
     db: AsyncSession, *, novel_id: str, artifact: AgentArtifact
 ) -> tuple[bool, bool]:
     """返回 (stale, adoptable) 的 service 计算视图（只读，不写状态）。"""
-    current = await current_target_version(
-        db, novel_id=novel_id, target_key=artifact.target_key
-    )
-    # stale 只对尚未采纳的 draft 有意义：adopted 后 target_version 与当前版本
-    # 天然不同（正是这次采纳推进了版本），不能把已采纳卡误标旧版。
-    stale = (
-        artifact.status == ARTIFACT_STATUS_DRAFT
-        and _is_stale(artifact, current)
-    )
     payload = decode_payload(artifact.payload_json)
     target = classify_adopt_target(artifact.kind, payload)
+    # stale 只对尚未采纳的 draft 有意义：adopted 后 target_version 与当前版本
+    # 天然不同（正是这次采纳推进了版本），不能把已采纳卡误标旧版。
+    stale = False
+    if artifact.status == ARTIFACT_STATUS_DRAFT:
+        if target is not None and target.flavor == "hooks" and target.field == "payoff":
+            base = payload.get("base_hook_snapshot")
+            if isinstance(base, Mapping):
+                from assistant.agent_hook_effect_adapter import hook_snapshot
+                from models.hook import NovelHook
+
+                row = await db.get(NovelHook, str(payload.get("hook_id") or ""))
+                stale = (
+                    row is None
+                    or row.novel_id != novel_id
+                    or hook_snapshot(row) != dict(base)
+                )
+            else:
+                current = await current_target_version(
+                    db, novel_id=novel_id, target_key=artifact.target_key
+                )
+                stale = _is_stale(artifact, current)
+        else:
+            current = await current_target_version(
+                db, novel_id=novel_id, target_key=artifact.target_key
+            )
+            stale = _is_stale(artifact, current)
     adoptable = (
         artifact.status == ARTIFACT_STATUS_DRAFT
         and target is not None

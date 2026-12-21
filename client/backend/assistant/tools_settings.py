@@ -410,6 +410,11 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
             from assistant.agent_hook_effect_adapter import hook_snapshot
             from db import async_session
             from models.hook import NovelHook
+            from settings.hooks_model import (
+                DESCRIPTION_MAX,
+                HOOK_TYPE_KEYS,
+                normalize_priority,
+            )
 
             async with async_session() as db:
                 row = await db.get(NovelHook, str(body["hook_id"]))
@@ -417,9 +422,25 @@ def _make_hooks_tool(action: str, desc: str, *, name: str | None = None) -> Tool
                     base_hook_snapshot = hook_snapshot(row)
                     # 生成核吃的是面板当前（可能尚未自动保存）的值；base 快照
                     # 必须与本次生成使用的值同口径，避免随后 autosave 落库被误判 stale。
-                    for key in ("description", "type", "priority", "planned_chapter_id"):
-                        if key in body:
-                            base_hook_snapshot[key] = body[key]
+                    base_hook_snapshot["description"] = str(
+                        body.get("description") or ""
+                    ).strip()[:DESCRIPTION_MAX]
+                    base_hook_snapshot["type"] = (
+                        body.get("type")
+                        if body.get("type") in HOOK_TYPE_KEYS
+                        else HOOK_TYPE_KEYS[0]
+                    )
+                    try:
+                        base_hook_snapshot["priority"] = normalize_priority(
+                            body.get("priority")
+                        )
+                    except ValueError:
+                        base_hook_snapshot["priority"] = 2
+                    # 清空计划收束章时 chip args/schema 会省略该 nullable 字段；
+                    # 生成核按“未定期”使用它，base 快照也必须同步为 None。
+                    base_hook_snapshot["planned_chapter_id"] = (
+                        body.get("planned_chapter_id") or None
+                    )
         try:
             result = await hooks_ai_action(
                 ctx.novel_id, action, ctx.user_id, body or None

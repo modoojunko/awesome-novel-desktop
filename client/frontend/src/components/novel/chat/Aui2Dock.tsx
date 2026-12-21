@@ -101,6 +101,7 @@ import {
 import {
   ARTIFACT_ADOPT_ALREADY_COPY,
   ARTIFACT_ADOPT_CONFLICT_COPY,
+  ARTIFACT_ADOPT_INVALID_CHOICE_COPY,
   ARTIFACT_ADOPT_NOT_ADOPTABLE_COPY,
   ARTIFACT_ADOPT_NOT_FOUND_COPY,
   ARTIFACT_ADOPT_TARGET_CHANGED_COPY,
@@ -871,6 +872,8 @@ function ArtifactCard(props: { data: ArtifactCardViewData; id?: string }) {
         setAdoptError(ARTIFACT_ADOPT_CONFLICT_COPY);
       } else if (failure === "target_changed") {
         setAdoptError(ARTIFACT_ADOPT_TARGET_CHANGED_COPY);
+      } else if (failure === "invalid_choice") {
+        setAdoptError(ARTIFACT_ADOPT_INVALID_CHOICE_COPY);
       } else {
         setAdoptError(
           (e as Error)?.message || "采纳没有完成，请稍后重试。",
@@ -1122,6 +1125,7 @@ function ArtifactAdoptDock({
       else if (failure === "not_found") setNotice(ARTIFACT_ADOPT_NOT_FOUND_COPY);
       else if (failure === "conflict") setError(ARTIFACT_ADOPT_CONFLICT_COPY);
       else if (failure === "target_changed") setError(ARTIFACT_ADOPT_TARGET_CHANGED_COPY);
+      else if (failure === "invalid_choice") setError(ARTIFACT_ADOPT_INVALID_CHOICE_COPY);
       else {
         setError((caught as Error)?.message || "采纳没有完成，请稍后重试。");
       }
