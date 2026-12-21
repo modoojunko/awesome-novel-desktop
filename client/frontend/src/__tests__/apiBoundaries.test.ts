@@ -121,7 +121,7 @@ describe("request() 403 member_required", () => {
     const onBlock = (e: Event) => seen.push((e as CustomEvent<{ message: string }>).detail.message);
     window.addEventListener("member-block", onBlock);
     fetchMock.mockResolvedValue(jsonRes(403, { detail: { reason: "member_required", message: "AI 是会员功能" } }));
-    const err = (await mod.request("/novels/1/settings/ai/arc/draft", { method: "POST" }).catch((e) => e)) as Error & {
+    const err = (await mod.request("/novels/1/assistant/turn", { method: "POST" }).catch((e) => e)) as Error & {
       reason?: string;
       status?: number;
     };
@@ -135,7 +135,7 @@ describe("request() 403 member_required", () => {
     const spy = vi.fn();
     window.addEventListener("member-block", spy);
     fetchMock.mockResolvedValue(jsonRes(403, { detail: { reason: "member_required" } }));
-    await mod.request("/novels/1/settings/ai/arc/draft", { method: "POST", quiet: true }).catch(() => {});
+    await mod.request("/novels/1/assistant/turn", { method: "POST", quiet: true }).catch(() => {});
     window.removeEventListener("member-block", spy);
     expect(spy).not.toHaveBeenCalled();
   });

@@ -17,7 +17,7 @@ import PreviewView from "@/components/novel/workbench/PreviewView";
 import ManuscriptDownloadModal from "@/components/novel/workbench/ManuscriptDownloadModal";
 import type { RailChapterData } from "@/components/novel/workbench/railData";
 import { Aui2Dock } from "@/components/novel/chat/Aui2Dock";
-import type { ChatPageScope } from "@/lib/chatRegistry";
+import type { ChatPageScope, HooksSelection } from "@/lib/chatRegistry";
 import {
   AssistantPageBridgeProvider,
   dataDomainForAssistantEffect,
@@ -1326,6 +1326,7 @@ export default function NovelWorkspace() {
   // assistant-conversation-timeline：当前页面 -> 助手 host 的唯一页面桥。
   // 设定 set:<panel>、写作 ch:<tab>、卷纲 vol 共用；页面回调/输入上下文/
   // 呈现端口只在这里汇合，Aui2Dock 不再接收逐页 props。
+  const [hooksSelection, setHooksSelection] = useState<HooksSelection | null>(null);
   const assistantScope: ChatPageScope = {
     view,
     chapterRef,
@@ -1333,6 +1334,7 @@ export default function NovelWorkspace() {
     emptyBook: volumes.length === 0,
     settingPanel: settingsPanel,
     chapterTab: railData?.tab,
+    hooksSelection: railData?.tab === "hooks" ? hooksSelection : null,
   };
   const handleAssistantOpenAction = (action: string) => {
     // 富交互入口走既有链（spec：对话不吞弹窗）——与 ChatDock 同款分派
@@ -1344,9 +1346,6 @@ export default function NovelWorkspace() {
     if (action === "simulate") rd?.onSimulate?.();
     if (action === "fill_gaps") rd?.onFillGaps?.();
     if (action === "conflict_check") rd?.onAiCheck?.("volume_conflict");
-    // c-hooks-out-of-settings：伏笔 AI 四行在 dock chips——h2/h4 直开维护区弹窗
-    if (action === "hooks_payoff") rd?.onHooksAi?.("h2");
-    if (action === "hooks_check") rd?.onHooksAi?.("h4");
     if (action === "renwei") proseRef.current?.openRenweiCheck?.();
     if (action === "seam") proseRef.current?.openSeamWizard?.();
     if (action === "style_kb_fill") {
@@ -1675,6 +1674,8 @@ export default function NovelWorkspace() {
               onAIStateChange={setAIState}
               bookWords={bookWords}
               onRailData={setRailData}
+              onAskAssistant={askAssistant}
+              onHooksSelectionChange={setHooksSelection}
               onWriteProgress={setLastWrite}
               resumeSignal={resumeSignal ?? undefined}
               chatRefreshSeq={chatRefreshSeq}

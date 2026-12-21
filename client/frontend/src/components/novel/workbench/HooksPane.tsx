@@ -9,10 +9,11 @@
  *  卡，同日拍板「提案与账合并」）。只在章内挂载，卷视图保持只读投影。
  *  数据源：useHooksLedger（真表 novel_hooks 投影＋卷章树 id→章号解析；
  *  c-og-hooks-projection 抽出共享，章纲页两格投影同源）。 */
-import { useMemo, type Ref } from "react";
+import { useMemo } from "react";
 import { chapterNoOf, parseChapterRef } from "@/lib/chapterRef";
 import { useHooksLedger, type HookRow } from "@/hooks/useHooksLedger";
-import HooksLedgerPanel, { type HooksLedgerHandle } from "@/components/novel/workbench/HooksLedgerPanel";
+import HooksLedgerPanel from "@/components/novel/workbench/HooksLedgerPanel";
+import type { HooksSelection } from "@/lib/chatRegistry";
 
 export function HooksPane({
   projectId,
@@ -20,7 +21,8 @@ export function HooksPane({
   volumeScope,
   manage = false,
   archived = false,
-  panelRef,
+  onAskAssistant,
+  onSelectionChange,
 }: {
   projectId: string;
   chapterRef?: string;
@@ -30,8 +32,10 @@ export function HooksPane({
   manage?: boolean;
   /** 本章已归档：归档提案并入维护区（HooksLedgerPanel 内拉取＋轮询） */
   archived?: boolean;
-  /** 维护区句柄上抛（dock chips 经 railData 回调派发 AI 四能力，SettingsView 右栏先例） */
-  panelRef?: Ref<HooksLedgerHandle>;
+  /** 伏笔 AI → 统一助手（由 NovelWorkspace 沿章工作区传下） */
+  onAskAssistant?: (message: string) => void;
+  /** 当前选中伏笔上报（dock chips 的选中伏笔工具参数来源） */
+  onSelectionChange?: (hook: HooksSelection | null) => void;
 }) {
   const { hooks, chapters, error } = useHooksLedger(projectId);
 
@@ -168,10 +172,11 @@ export function HooksPane({
       <div className="hooks-pane" data-od-id="hooks-pane">
         <div className="hooks-manage" data-od-id="hooks-manage">
           <HooksLedgerPanel
-            ref={panelRef}
             projectId={projectId}
             chapterRef={chapterRef}
             archived={archived}
+            onAskAssistant={onAskAssistant}
+            onSelectionChange={onSelectionChange}
           />
         </div>
       </div>

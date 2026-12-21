@@ -1,6 +1,8 @@
 /** 「全书台账」维护区（c-hooks-out-of-settings）：原设定页伏笔卡整体迁入章内「伏笔」页签。
  *  能力原样承接：台账三分组＋描述搜索＋添加置顶＋伏笔卡＋删除撤销（ops token）＋自动保存
- *  （字段级防抖 PATCH＋串行队列）＋右栏 AI 四能力（弹窗出卡；h1/h3 有 dock 分派时走对话）。
+ *  （字段级防抖 PATCH＋串行队列）。AI 四能力（起草/埋坑体检/拟收束/查一致性）统一走
+ *  onAskAssistant → v2 Agent / 共享 Dock；本面板不再直连旧 hooks AI HTTP 路由、
+ *  也不再出旧 AiCardModal（c-retire-settings-ai-routes）。
  *  随宿主退役：设定确认门禁（≥1 条非空）/「已确认」徽标系/内容指纹基线/存草稿语义；
  *  三态徽标也随单界面收敛退役（真机反馈 2026-12-11 拍板：状态三档让作家自决策，
  *  「N 条待收束」由活跃分组计数自明），保存态面板脚自渲染。
@@ -8,20 +10,9 @@
  *  提案＝左列表「归档提案」分组（选中 → 右侧提案卡内采纳/驳回/重试），采纳即广播
  *  HOOKS_CHANGED_EVENT＋本地重载（新伏笔即时入列）；未归档章零提案 UI（零 chrome）。
  *  卷视图不挂本组件（单活编辑器）；ChapterWorkspace hooks 页签挂载。 */
-import {
-  forwardRef,
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   hooksApi,
-  type HookAuditCheck,
-  type HookCandidate,
-  type HooksCheckResult,
   type HookEntry,
   type HookPatchBody,
   type HookUndo,
@@ -44,12 +35,10 @@ import {
   priorityLabel,
   typeLabel,
 } from "@/lib/hooksModel";
-import { aiBlockReason } from "@/lib/ai";
 import { toast } from "@/lib/toast";
-import { flashField } from "@/lib/assistantFill";
 import { nodeLabel } from "@/lib/nodeTitle";
 import { Ico, P } from "@/components/icons";
-import AiCardModal from "@/components/novel/settings/AiCardModal";
+import { HOOKS_ASK_COMMANDS, type HooksSelection } from "@/lib/chatRegistry";
 
 interface Props {
   projectId: string;
@@ -57,59 +46,15 @@ interface Props {
   chapterRef?: string;
   /** 本章已归档：归档后提案区随维护区挂载（5s 轮询，ReconcilePane 同款节奏） */
   archived?: boolean;
+  /** 伏笔 AI → 统一助手（NovelWorkspace.askAssistant 沿章工作区传下） */
+  onAskAssistant?: (message: string) => void;
+  /** 当前选中伏笔上报（dock chips 的 hooks_payoff / hooks_check_one 参数来源） */
+  onSelectionChange?: (hook: HooksSelection | null) => void;
 }
 
 export type HookSaveState = "saved" | "saving" | "dirty" | "failed";
 
 type HookStatusValue = (typeof HOOK_STATUSES)[number];
-
-/** 右栏 AI 行动作（h1 起草 / h2 拟收束 / h3 体检 / h4 查一致性）。 */
-type HooksAiAction = "h1" | "h2" | "h3" | "h4";
-
-/** 起草候选（最近一版；「换一个」替换，勾选态随卡自持）。 */
-interface DraftSinkEntry {
-  candidates: HookCandidate[];
-  checked: boolean[];
-}
-
-interface AuditSinkEntry {
-  checks: HookAuditCheck[];
-  degraded: boolean;
-  degradedReasons: string[];
-  verdict: string;
-}
-
-/** 拟收束方案结果（批3）：作用域钉在生成时的那条伏笔上（换选中即作废）。 */
-interface PayoffSinkEntry {
-  hookId: string;
-  code: string;
-  resolvedChapterRef: string;
-  payoffNote: string;
-}
-
-/** 查一致性结果（批3）：三上下文行（简介/题材/世界 × 伏笔）。 */
-interface CheckSinkEntry {
-  hookId: string;
-  checks: HooksCheckResult["checks"];
-  degraded: boolean;
-  degradedReasons: string[];
-  verdict: string;
-}
-
-/** 采纳回执（面板内自管，8 秒自清）：精确撤销——
- *  draft＝只删本次采纳的那批 id；payoff＝把三字段改回采纳前值。 */
-type AiReceipt =
-  | { kind: "draft"; text: string; ids: string[] }
-  | {
-      kind: "payoff";
-      text: string;
-      hookId: string;
-      before: {
-        status: HookEntry["status"];
-        resolved_chapter_id: string | null;
-        payoff_note: string;
-      };
-    };
 
 const GROUP_LABEL: Record<HookStatusValue, string> = {
   active: "活跃",
@@ -161,16 +106,13 @@ function emptyHook(projectId: string, tempId: string): HookEntry {
   };
 }
 
-export interface HooksLedgerHandle {
-  /** AI 四能力派发（h1/h2/h3/h4）——dock chips 经 onOpenAction 路由至此（沿
-   *  SettingsView 右栏 → panelHandle.runAi 的既有架构；弹窗仍 AiCardModal 出卡） */
-  runAi: (key: string) => Promise<void>;
-}
-
-const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedgerPanel(
-  { projectId, chapterRef, archived = false },
-  ref,
-) {
+const HooksLedgerPanel = ({
+  projectId,
+  chapterRef,
+  archived = false,
+  onAskAssistant,
+  onSelectionChange,
+}: Props) => {
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<HookEntry[]>([]);
   const [vols, setVols] = useState<VolumeTreeEntry[]>([]);
@@ -483,367 +425,6 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
     [setField],
   );
 
-  // ── AI 行：h1 起草 / h2 拟收束 / h3 体检 / h4 查一致性 ─────────────────
-  // c-settings-ai-confirm-modal：结果统一进弹窗出卡（内嵌结果区退役）；每行缓存
-  // 最近一版，重开同一行直接展示缓存不再发请求，「换一个／重新检查」才重跑（D9）。
-  const [draftSinks, setDraftSinks] = useState<DraftSinkEntry | null>(null);
-  const [auditSinks, setAuditSinks] = useState<AuditSinkEntry | null>(null);
-  /** h2/h4 只留最近一次结果（重跑即替换；换选中条目即作废——作用域钉在生成时那条） */
-  const [payoffSink, setPayoffSink] = useState<PayoffSinkEntry | null>(null);
-  const [checkSink, setCheckSink] = useState<CheckSinkEntry | null>(null);
-  const [cardAction, setCardAction] = useState<HooksAiAction | null>(null);
-  const [cardOpen, setCardOpen] = useState(false);
-  const [cardCached, setCardCached] = useState(false);
-  const [cardError, setCardError] = useState("");
-  const [versions, setVersions] = useState<Partial<Record<HooksAiAction, number>>>({});
-  const [aiRunning, setAiRunning] = useState<HooksAiAction | null>(null);
-  /** 面板级在途锁（ref 同步判定）：无论调用方点几次，同时在飞的只有一个请求。 */
-  const aiBusyRef = useRef(false);
-  /** 采纳回执（面板内自管，8 秒自清）：精确撤销＝只回滚这次采纳 */
-  const [aiReceipt, setAiReceipt] = useState<AiReceipt | null>(null);
-  const aiReceiptTimerRef = useRef<number | null>(null);
-  const adoptingRef = useRef(false);
-  /** 报告行跳转关卡时置 true：跳过 Modal 关闭后的焦点还原（防抢走 jumpToHook 聚焦，D6） */
-  const cardSkipRestoreRef = useRef(false);
-
-  /** ref（vol-N-ch-M）→ 卷章树里的章 id；未建章/树里查不到返回 null（留空待补） */
-  const refToChapterId = useCallback(
-    (ref: string): string | null => {
-      for (const v of vols) {
-        const ch = v.chapters.find((c) => c.ref === ref);
-        if (ch) return ch.id;
-      }
-      return null;
-    },
-    [vols],
-  );
-
-  const runRequest = useCallback(
-    async (key: HooksAiAction) => {
-      aiBusyRef.current = true;
-      setAiRunning(key);
-      setCardError("");
-      // h2/h4 前置：无选中不空跑也不开卡（沿原守卫文案）
-      if (key === "h2" || key === "h4") {
-        if (creatingRef.current) await creatingRef.current.catch(() => {});
-        const cur = itemsRef.current.find((h) => h.id === selectedIdRef.current);
-        if (!cur || cur.id.startsWith("temp-")) {
-          toast.info(
-            key === "h2" ? "先选一条伏笔——收束方案对选中条目生效" : "先选一条伏笔——查一致性对选中条目生效",
-          );
-          aiBusyRef.current = false;
-          setAiRunning(null); // 早退必须复位：否则面板级 running 卡死，缓存重开渲染成幻影生成态
-          return;
-        }
-      }
-      setCardAction(key);
-      setCardOpen(true);
-      try {
-        if (key === "h1") {
-          const r = await hooksApi.draftAi(projectId);
-          const candidates = r.candidates ?? [];
-          setDraftSinks({ candidates, checked: candidates.map(() => true) });
-        } else if (key === "h2") {
-          // 作用域＝当前选中 hook：body 传当前编辑值（intro 先例——不读库旧文）
-          const cur = itemsRef.current.find((h) => h.id === selectedIdRef.current);
-          if (!cur || cur.id.startsWith("temp-")) {
-            setCardOpen(false);
-            toast.info("先选一条伏笔——收束方案对选中条目生效");
-            setAiRunning(null);
-            return;
-          }
-          const r = await hooksApi.payoffAi(projectId, {
-            hook_id: cur.id,
-            description: cur.description,
-            type: cur.type,
-            priority: cur.priority,
-            code: cur.code,
-            planned_chapter_id: cur.planned_chapter_id,
-          });
-          if (selectedIdRef.current !== cur.id) {
-            // 在途已切选中：丢弃失配响应（作用域钉生成时那条）；
-            // 弹窗已因占位提前打开，关门防空卡滞留（对齐 try 内二道守卫）
-            setCardOpen(false);
-            return;
-          }
-          setPayoffSink({
-            hookId: cur.id,
-            code: cur.code,
-            resolvedChapterRef: r.resolved_chapter_ref,
-            payoffNote: r.payoff_note,
-          });
-        } else if (key === "h3") {
-          const r = await hooksApi.auditAi(projectId);
-          setAuditSinks({
-            checks: r.checks ?? [],
-            degraded: !!r.degraded,
-            degradedReasons: r.degraded_reasons ?? [],
-            verdict: r.verdict ?? "",
-          });
-        } else {
-          const cur = itemsRef.current.find((h) => h.id === selectedIdRef.current);
-          if (!cur || cur.id.startsWith("temp-")) {
-            setCardOpen(false);
-            toast.info("先选一条伏笔——查一致性对选中条目生效");
-            setAiRunning(null);
-            return;
-          }
-          const r = await hooksApi.checkAi(projectId, {
-            hook_id: cur.id,
-            description: cur.description,
-            type: cur.type,
-            priority: cur.priority,
-            code: cur.code,
-          });
-          if (selectedIdRef.current !== cur.id) {
-            setCardOpen(false); // 同上：丢弃失配响应并关门防空卡滞留
-            return;
-          }
-          setCheckSink({
-            hookId: cur.id,
-            checks: r.checks ?? [],
-            degraded: !!r.degraded,
-            degradedReasons: r.degraded_reasons ?? [],
-            verdict: r.verdict ?? "",
-          });
-        }
-        setCardCached(false);
-        setVersions((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
-      } catch (e) {
-        const reason = aiBlockReason(e);
-        // N7 门控出口（SettingsView.handleAiBlocked 同口径）：免费＝统一升级出口
-        // （member-block 全局事件），未配 Key＝跳模型配置，缺模型＝指路
-        if (reason === "member_required") {
-          window.dispatchEvent(
-            new CustomEvent("member-block", {
-              detail: {
-                message:
-                  (e as Error).message ||
-                  "伏笔 AI 是会员功能——开通后可起草候选、拟收束方案与埋坑体检",
-              },
-            }),
-          );
-        } else if (reason === "no_key") {
-          window.location.hash = "/config";
-        }
-        const msg =
-          reason === "no_key"
-            ? "先去「模型配置」添加 API Key"
-            : reason === "missing_model" || reason === "invalid"
-              ? "先在本书选择模型"
-              : (e as Error).message || "生成失败，请重试";
-        // 有缓存（regen 路径）：留卡＋错误条（对齐 Genre/World）；无缓存首跑失败：关门+toast
-        const hasCache =
-          (key === "h1" && !!draftSinks) ||
-          (key === "h2" && !!payoffSink) ||
-          (key === "h3" && !!auditSinks) ||
-          (key === "h4" && !!checkSink);
-        if (hasCache) setCardError(msg);
-        else {
-          setCardOpen(false);
-          toast.info(msg);
-        }
-      } finally {
-        aiBusyRef.current = false;
-        setAiRunning(null);
-      }
-    },
-    [projectId, draftSinks, payoffSink, auditSinks, checkSink],
-  );
-
-  const runAi = useCallback(
-    async (key: string) => {
-      if (aiBusyRef.current) return; // 已有在途请求：忽略重复触发
-      if (key !== "h1" && key !== "h2" && key !== "h3" && key !== "h4") return;
-      const hasCache =
-        (key === "h1" && !!draftSinks) ||
-        (key === "h2" && !!payoffSink) ||
-        (key === "h3" && !!auditSinks) ||
-        (key === "h4" && !!checkSink);
-      if (hasCache) {
-        // 重开＝展示缓存，不重复生成（D9）
-        setCardCached(true);
-        setCardError("");
-        setCardAction(key);
-        setCardOpen(true);
-        return;
-      }
-      await runRequest(key);
-    },
-    [draftSinks, payoffSink, auditSinks, checkSink, runRequest],
-  );
-
-  /** 采纳所选候选：走批1 乐观行队列建行（保留「POST 回踩清本地输入」竞态修复语义） */
-  const adoptCandidates = useCallback(
-    async (entry: DraftSinkEntry) => {
-      if (adoptingRef.current) return; // 采纳在途去重：POST 期间双击不建重复行
-      adoptingRef.current = true;
-      try {
-      const chosen = entry.candidates.filter((_, i) => entry.checked[i] ?? true);
-      if (chosen.length === 0) {
-        toast.info("先勾选至少一条候选");
-        return;
-      }
-      let ids: string[];
-      try {
-        ids = await createRows(
-          chosen.map((c) => ({
-            description: c.description,
-            type: c.type,
-            priority: c.priority,
-          })),
-        );
-      } catch {
-        toast.error("采纳失败，请重试");
-        return;
-      }
-      // 采纳后聚焦引入章节选择器——「选一下引入章节就算埋好了」
-      window.setTimeout(() => inSelectRef.current?.focus(), 0);
-      // 回执精确撤销：只回滚本次采纳的这批 id，不影响用户此前的其他编辑
-      setAiReceipt({
-        kind: "draft",
-        text: `已采纳「起草伏笔」：${ids.length} 条加入活跃组，章位待补 · 8 秒内可点撤销`,
-        ids,
-      });
-      if (aiReceiptTimerRef.current) window.clearTimeout(aiReceiptTimerRef.current);
-      aiReceiptTimerRef.current = window.setTimeout(() => setAiReceipt(null), 8000);
-      // 确认写回＝弹窗自动关；采纳后聚焦引入章节选择器——走 skipRestore 防 Modal
-      // 200ms 焦点还原抢走聚焦（与报告行跳转出口同法，D6）
-      cardSkipRestoreRef.current = true;
-      setCardOpen(false);
-      flashField(document.querySelector('[data-ai-field="hooks"]'));
-      toast.success(`已加入 ${ids.length} 条——选一下引入章节就算埋好了`);
-      } finally {
-        adoptingRef.current = false;
-      }
-    },
-    [createRows],
-  );
-
-  /** 采纳拟收束方案（批3）：先 flush 在途编辑（用户等待期改的字段先落库，避免
-   *  采纳后被队列旧值回踩），再 PATCH {status, resolved_chapter_id, payoff_note}；
-   *  已有收束记录时按钮已明示「覆盖并收束」，撤销兜底（三字段改回采纳前值）。 */
-  const adoptPayoff = useCallback(
-    async (entry: PayoffSinkEntry) => {
-      const prev = itemsRef.current.find((h) => h.id === entry.hookId);
-      if (!prev || prev.id.startsWith("temp-")) {
-        toast.error("这条伏笔不在台账里，无法采纳");
-        return;
-      }
-      const before = {
-        status: prev.status,
-        resolved_chapter_id: prev.resolved_chapter_id,
-        payoff_note: prev.payoff_note,
-      };
-      if (timerRef.current) window.clearTimeout(timerRef.current);
-      await flushQueue();
-      const chapterId = refToChapterId(entry.resolvedChapterRef);
-      try {
-        await hooksApi.patch(projectId, entry.hookId, {
-          status: "resolved",
-          resolved_chapter_id: chapterId,
-          payoff_note: entry.payoffNote,
-        });
-      } catch {
-        toast.error("采纳失败，请重试");
-        return;
-      }
-      await reloadList();
-      selectedIdRef.current = entry.hookId;
-      setSelectedId(entry.hookId);
-      setPayoffSink(null);
-      flashField(document.querySelector('[data-ai-field="hooks"]'));
-      setAiReceipt({
-        kind: "payoff",
-        text: `已采纳「拟收束方案」：${entry.code} 移入已收束${
-          chapterId ? "" : "（建议章未建，收束章节留空待补）"
-        } · 8 秒内可点撤销`,
-        hookId: entry.hookId,
-        before,
-      });
-      if (aiReceiptTimerRef.current) window.clearTimeout(aiReceiptTimerRef.current);
-      aiReceiptTimerRef.current = window.setTimeout(() => setAiReceipt(null), 8000);
-      setCardOpen(false); // 确认写回＝弹窗自动关
-      toast.success("已收束——收束记录已写入");
-    },
-    [projectId, flushQueue, refToChapterId, reloadList],
-  );
-
-  /** 精确撤销本次采纳：draft＝逐条 DELETE（行已被用户手动删的跳过）；
-   *  payoff＝三字段改回采纳前值（不影响其他行与其他编辑）。 */
-  const undoAdopt = useCallback(async () => {
-    const rec = aiReceipt;
-    if (!rec) return;
-    if (rec.kind === "payoff") {
-      try {
-        await hooksApi.patch(projectId, rec.hookId, {
-          status: rec.before.status,
-          resolved_chapter_id: rec.before.resolved_chapter_id,
-          payoff_note: rec.before.payoff_note,
-        });
-      } catch {
-        toast.error("撤销失败——这条伏笔可能已被删除，请手动核对");
-        return;
-      }
-      if (aiReceiptTimerRef.current) window.clearTimeout(aiReceiptTimerRef.current);
-      setAiReceipt(null);
-      const rest = await reloadList();
-      if (!rest.some((h) => h.id === selectedIdRef.current)) {
-        selectedIdRef.current = rest[0]?.id ?? "";
-        setSelectedId(rest[0]?.id ?? "");
-      }
-      toast.success("已撤销，恢复采纳前内容");
-      return;
-    }
-    let failed = 0;
-    for (const id of rec.ids) {
-      try {
-        await hooksApi.remove(projectId, id);
-      } catch {
-        failed += 1;
-      }
-    }
-    if (aiReceiptTimerRef.current) window.clearTimeout(aiReceiptTimerRef.current);
-    setAiReceipt(null);
-    const rest = await reloadList();
-    if (!rest.some((h) => h.id === selectedIdRef.current)) {
-      selectedIdRef.current = rest[0]?.id ?? "";
-      setSelectedId(rest[0]?.id ?? "");
-    }
-    toast.success(
-      failed ? `已撤销（${rec.ids.length - failed}/${rec.ids.length} 条，其余请手动核对）` : "已撤销，只回滚这次采纳",
-    );
-  }, [aiReceipt, projectId, reloadList]);
-
-  /** 换选中条目即作废拟收束方案结果（作用域钉在生成时的那条；沿原型 selectHook） */
-  useEffect(() => {
-    setPayoffSink((prev) => (prev && prev.hookId !== selectedId ? null : prev));
-  }, [selectedId]);
-
-  /** 体检行跳转：先 flush 在途保存，再选中该伏笔＋聚焦 goto 字段＋滚动可见 */
-  const jumpToHook = useCallback(
-    (hookId: string, gotoField: string | null) => {
-      if (timerRef.current) window.clearTimeout(timerRef.current);
-      void flushQueue().then(() => {
-        selectedIdRef.current = hookId;
-        setSelectedId(hookId);
-        if (!gotoField) return;
-        // 等选中行的字段渲染后再聚焦（收束记录区只在已收束态展开）
-        window.setTimeout(() => {
-          const el = gotoField === "payoff" ? howInputRef.current : planSelectRef.current;
-          el?.scrollIntoView({ block: "center", behavior: "smooth" });
-          el?.focus();
-        }, 60);
-      });
-    },
-    [flushQueue],
-  );
-
-  // ── 句柄：runAi 上抛（dock chips 经 railData 回调派发，SettingsView 右栏先例）──
-  useImperativeHandle(ref, () => ({
-    runAi,
-  }));
-
   // ── 章节引用显示：树内查 label；悬挂 id 显示「章节已删」；空显示占位 ──────
   const chLabel = useCallback(
     (id: string | null): string => {
@@ -880,6 +461,32 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
   }, [vols]);
 
   const selected = items.find((h) => h.id === selectedId) ?? null;
+  // 选中伏笔上报宿主 → assistantScope.hooksSelection：dock 的拟收束/查一致性
+  // chips 据此带 hook_id/description/... 工具参数（临时行未落库前不上报）。
+  useEffect(() => {
+    if (!selected || selected.id.startsWith("temp-")) {
+      onSelectionChange?.(null);
+      return;
+    }
+    onSelectionChange?.({
+      id: selected.id,
+      code: selected.code,
+      description: selected.description,
+      type: selected.type,
+      priority: selected.priority,
+      planned_chapter_id: selected.planned_chapter_id,
+    });
+  }, [
+    selected?.id,
+    selected?.code,
+    selected?.description,
+    selected?.type,
+    selected?.priority,
+    selected?.planned_chapter_id,
+    onSelectionChange,
+  ]);
+  useEffect(() => () => onSelectionChange?.(null), [onSelectionChange]);
+
   /** 选中提案（非空时右侧出提案卡，接管伏笔卡位；行被后台刷新掉即回落） */
   const propSel = propRows.find((r) => r.id === propSelId) ?? null;
 
@@ -1426,7 +1033,8 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
                   type="button"
                   className="text-btn"
                   data-od-id="btn-empty-ai"
-                  onClick={() => void runAi("h1")}
+                  disabled={!onAskAssistant}
+                  onClick={() => onAskAssistant?.(HOOKS_ASK_COMMANDS.draft)}
                 >
                   让 AI 从简介＋主线起草几条候选
                 </button>
@@ -1434,20 +1042,8 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
               </p>
             </div>
           )}
-
-          {/* AI 结果统一进弹窗出卡（c-settings-ai-confirm-modal）：编辑区零 AI 按钮 */}
         </div>
       </div>
-
-      {/* 采纳回执（面板内自管）：精确撤销只回滚本次采纳，8 秒自清 */}
-      {aiReceipt && (
-        <div className="hk-receipt" data-od-id="receipt-hooks-ai" role="status" aria-live="polite">
-          <span>{aiReceipt.text}</span>
-          <button type="button" className="hk-receipt-undo" onClick={() => void undoAdopt()}>
-            撤销
-          </button>
-        </div>
-      )}
 
       {/* 回执：面板内自管（不经 SettingsView 回执通道），最近一条，8 秒自清 */}
       {receipt && (
@@ -1459,10 +1055,8 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
         </div>
       )}
 
-      {/* AI 出卡确认弹窗：四行共用（关闭即弃；缓存重开免请求；报告行跳转＝关卡＋聚焦，
-          走 skipRestore 防 Modal 焦点还原抢走聚焦，D6） */}
-      {/* 面板脚（沿现役 panel-foot 词汇）：保存态一行；确认按钮不随迁（确认流随设定域退役）
-          ——AI 入口不在编辑区（零 AI 按钮纪律），四行在 dock chips（h1/h3 对话、h2/h4 经 handle 直开） */}
+      {/* 面板脚（沿现役 panel-foot 词汇）：保存态一行；确认按钮不随迁（确认流随设定域退役）。
+          AI 入口在右侧助手 dock chips（起草/埋坑体检/拟收束/查一致性） */}
       <div className="hk-foot">
         <span className="note">改动自动保存 · AI 入口在右侧助手（起草/拟收束/体检/查一致性）</span>
         <span className={`save-state ${saveState}`} data-testid="hooks-save-state">
@@ -1470,201 +1064,8 @@ const HooksLedgerPanel = forwardRef<HooksLedgerHandle, Props>(function HooksLedg
         </span>
       </div>
 
-      <AiCardModal
-        open={cardOpen && cardAction !== null}
-        card={
-          cardAction === "h1" && draftSinks
-            ? {
-                label: "让助手办 · 起草伏笔（勾选后采纳）",
-                kind: "pick",
-                adoptText: "采纳所选 · 加入活跃",
-                cached: cardCached,
-                canAdopt: draftSinks.checked.some(Boolean),
-                node: (
-                  <>
-                    {draftSinks.candidates.map((c, i) => (
-                      <label className="cand" key={i} data-testid="hook-candidate" data-od-id="hook-candidate">
-                        <input
-                          type="checkbox"
-                          checked={draftSinks.checked[i] ?? true}
-                          onChange={(e) =>
-                            setDraftSinks({
-                              ...draftSinks,
-                              checked: draftSinks.checked.map((v, k) =>
-                                k === i ? e.target.checked : v,
-                              ),
-                            })
-                          }
-                        />
-                        <span>
-                          <span className="c-tag">
-                            候选 {i + 1} · {typeLabel(c.type)} · {priorityLabel(c.priority)}
-                          </span>
-                          {c.description}
-                        </span>
-                      </label>
-                    ))}
-                    <span className="aa-note" data-testid="hook-adopt-count" data-od-id="hook-adopt-count">
-                      将加入 {draftSinks.checked.filter(Boolean).length} 条
-                    </span>
-                  </>
-                ),
-                adopt: () => void adoptCandidates(draftSinks),
-              }
-            : cardAction === "h2" && payoffSink
-              ? {
-                  label: `让助手办 · 拟收束方案（对 ${payoffSink.code} 生效）`,
-                  kind: "struct",
-                  cached: cardCached,
-                  node: (
-                    <div>
-                      <p className="cand" style={{ margin: "0 0 6px" }}>
-                        <span className="c-tag">建议收束章 {payoffSink.resolvedChapterRef}</span>
-                        {payoffSink.payoffNote}
-                      </p>
-                      {(items.find((h) => h.id === payoffSink.hookId)?.resolved_chapter_id ||
-                        items.find((h) => h.id === payoffSink.hookId)?.payoff_note.trim()) && (
-                        <span className="aa-note">已有收束记录——采纳将覆盖它（可撤销）</span>
-                      )}
-                    </div>
-                  ),
-                  adoptText: (() => {
-                    const cur = items.find((h) => h.id === payoffSink.hookId);
-                    return cur?.resolved_chapter_id || cur?.payoff_note.trim()
-                      ? "覆盖并收束"
-                      : "采纳 · 写入收束记录";
-                  })(),
-                  adopt: () => void adoptPayoff(payoffSink),
-                }
-              : cardAction === "h3" && auditSinks
-                ? {
-                    label: auditSinks.degraded ? "AI 体检 · 埋坑体检（纯台账自检）" : "AI 体检 · 埋坑体检",
-                    kind: "report",
-                    cached: cardCached,
-                    node: (
-                      <>
-                        {auditSinks.degraded && (
-                          <p className="opt" style={{ margin: "0 0 6px" }}>
-                            {auditSinks.degradedReasons.join("、")}
-                            {auditSinks.verdict ? `——${auditSinks.verdict}` : "——只提醒不拦确认"}
-                          </p>
-                        )}
-                        {auditSinks.checks.map((c) => {
-                          const hook = items.find((h) => h.id === c.hook_id);
-                          const labelOf = (x: HookAuditCheck) =>
-                            x.status === "ok"
-                              ? "在期"
-                              : x.status === "miss"
-                                ? "超期"
-                                : x.goto_field === "payoff"
-                                  ? "无留痕"
-                                  : "未定期";
-                          return (
-                            <button
-                              type="button"
-                              key={c.hook_id}
-                              className="chk-line click"
-                              data-testid="audit-row"
-                              data-od-id="audit-row"
-                              data-hook-id={c.hook_id}
-                              onClick={() => {
-                                // 跳转出口：关卡（跳过焦点还原）＋选中聚焦（D6）
-                                cardSkipRestoreRef.current = true;
-                                setCardOpen(false);
-                                jumpToHook(c.hook_id, c.goto_field);
-                              }}
-                            >
-                              <span className="chk-name">
-                                {c.code}
-                                {hook?.description ? ` ${hook.description.slice(0, 10)}` : ""}
-                              </span>
-                              <span className={`chk-res ${c.status}`}>{labelOf(c)}</span>
-                              <span className="chk-note">{c.note}</span>
-                            </button>
-                          );
-                        })}
-                        {!auditSinks.degraded && auditSinks.checks.length > 0 && (
-                          <p className="opt" style={{ margin: "8px 0 0", fontSize: 11.5 }}>
-                            只提醒不拦确认
-                            {auditSinks.checks.some((c) => c.goto_field)
-                              ? "；点一行可跳去对应伏笔补填"
-                              : ""}
-                            。
-                          </p>
-                        )}
-                      </>
-                    ),
-                  }
-                : cardAction === "h4" && checkSink
-                  ? {
-                      label: checkSink.degraded
-                        ? "AI 体检 · 查一致性（输入不全）"
-                        : "AI 体检 · 查一致性",
-                      kind: "report",
-                      cached: cardCached,
-                      node: (
-                        <>
-                          {checkSink.degraded && (
-                            <p className="opt" style={{ margin: "0 0 6px" }}>
-                              {checkSink.degradedReasons.join("、")}
-                              {checkSink.verdict ? `——${checkSink.verdict}` : "——只提醒不拦确认"}
-                            </p>
-                          )}
-                          {checkSink.checks.map((c) => (
-                            <button
-                              type="button"
-                              key={c.name}
-                              className="chk-line click"
-                              data-testid="check-row"
-                              data-od-id="check-row"
-                              data-check={c.name}
-                              onClick={() => {
-                                // 跳回这条伏笔的描述改：关卡（跳过焦点还原）＋聚焦描述字段
-                                cardSkipRestoreRef.current = true;
-                                setCardOpen(false);
-                                if (selectedIdRef.current !== checkSink.hookId) {
-                                  if (timerRef.current) window.clearTimeout(timerRef.current);
-                                  void flushQueue().then(() => {
-                                    selectedIdRef.current = checkSink.hookId;
-                                    setSelectedId(checkSink.hookId);
-                                    window.setTimeout(() => {
-                                      descInputRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
-                                      descInputRef.current?.focus();
-                                    }, 60);
-                                  });
-                                  return;
-                                }
-                                window.setTimeout(() => {
-                                  descInputRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
-                                  descInputRef.current?.focus();
-                                }, 0);
-                              }}
-                            >
-                              <span className="chk-name">{c.name}</span>
-                              <span className={`chk-res ${c.status}`}>
-                                {c.status === "ok" ? "达标" : c.status === "warn" ? "风险" : "对不上"}
-                              </span>
-                              <span className="chk-note">{c.note}</span>
-                            </button>
-                          ))}
-                          <p className="opt" style={{ margin: "8px 0 0", fontSize: 11.5 }}>
-                            风险不拦确认；点一行跳回这条伏笔的描述改。
-                          </p>
-                        </>
-                      ),
-                    }
-                  : null
-        }
-        running={aiRunning !== null}
-        error={aiRunning === null ? cardError : undefined}
-        version={cardAction ? versions[cardAction] : undefined}
-        onClose={() => setCardOpen(false)}
-        onRegenerate={cardAction ? () => void runRequest(cardAction) : undefined}
-        skipRestoreRef={cardSkipRestoreRef}
-        data-testid="hooks-ai-card"
-      />
     </div>
   );
-});
+};
 
 export default HooksLedgerPanel;

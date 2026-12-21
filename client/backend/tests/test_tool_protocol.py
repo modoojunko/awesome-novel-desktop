@@ -161,7 +161,7 @@ def test_all_tools_follow_unified_protocol_shape_and_runtime_accept_own_examples
     from assistant.tool_contracts import validate_tool_contracts
 
     assert validate_tool_contracts() == []
-    assert len(TOOL_REGISTRY) == len(CONTRACTS) == 69
+    assert len(TOOL_REGISTRY) == len(CONTRACTS) == 71
     for tool in TOOL_REGISTRY:
         contract = CONTRACTS[tool.name]
         assert contract.description.strip()

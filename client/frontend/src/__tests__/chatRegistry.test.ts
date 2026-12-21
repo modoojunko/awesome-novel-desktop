@@ -256,6 +256,9 @@ describe("chatRegistry chips×工具必填参数护栏", () => {
     settings_genre_battlefield: [],
     settings_hooks_draft: [],
     settings_hooks_check: [],
+    // 选中的伏笔经 scope.hooksSelection 带齐（无选中→chip 置灰，不会 prime）
+    hooks_payoff: ["hook_id", "description"],
+    hooks_check_one: ["hook_id", "description"],
   };
 
   /** 全量收集 command 型 chip（open 型由宿主开弹窗，不走工具，跳过） */
@@ -282,7 +285,8 @@ describe("chatRegistry chips×工具必填参数护栏", () => {
     for (const [from, scope] of scopes) {
       const reg = matchRegistration(scope);
       for (const chip of reg?.chips(scope) ?? []) {
-        if (!chip.open && chip.command) out.push({ chip, from });
+        // disabled（如伏笔页未选条目）点击不会提交，不计入待 prime 的 command chip
+        if (!chip.open && chip.command && !chip.disabled) out.push({ chip, from });
       }
     }
     // 面板按钮单一文案源（autoAsk 纯文本不发 hint）也盘一遍：同一份对象若被
@@ -341,5 +345,72 @@ describe("chatRegistry chips×工具必填参数护栏", () => {
     expect(chip.command).toBe("生成本章正文。");
     expect(chip.no_prime).toBe(true);
     expect(chip.args).toBeUndefined();
+  });
+});
+
+describe("chatRegistry 伏笔 AI 全走 Agent 指令（c-retire-settings-ai-routes）", () => {
+  const hook = {
+    id: "h1",
+    code: "#H-0001",
+    description: "谁在暗中跟着她",
+    type: "mystery",
+    priority: 1,
+    planned_chapter_id: "c2",
+  };
+  const scope: ChatPageScope = {
+    view: "workbench",
+    chapterRef: "vol-1-ch-2",
+    volumeSelId: null,
+    emptyBook: false,
+    chapterTab: "hooks",
+    hooksSelection: hook,
+  };
+
+  it("起草/埋坑体检 chips 发 Agent 自然语言命令，不带旧 open 弹窗", () => {
+    const chips = matchRegistration(scope)!.chips(scope);
+    for (const key of ["settings_hooks_draft", "settings_hooks_check"]) {
+      const chip = chips.find((c) => c.key === key)!;
+      expect(chip.open).toBeUndefined();
+      expect(chip.command.length).toBeGreaterThan(0);
+      expect(chip.disabled).toBeFalsy();
+    }
+  });
+
+  it("选中伏笔时：payoff 带齐六参（含 planned_chapter_id），check 带五参；发自然语言命令", () => {
+    const chips = matchRegistration(scope)!.chips(scope);
+    const payoff = chips.find((c) => c.key === "hooks_payoff")!;
+    const check = chips.find((c) => c.key === "hooks_check_one")!;
+    expect(payoff.open).toBeUndefined();
+    expect(check.open).toBeUndefined();
+    expect(payoff.disabled).toBeFalsy();
+    expect(check.disabled).toBeFalsy();
+    expect(payoff.command).toContain("谁在暗中跟着她");
+    expect(check.command).toContain("谁在暗中跟着她");
+    expect(payoff.args).toEqual({
+      hook_id: "h1",
+      description: "谁在暗中跟着她",
+      type: "mystery",
+      priority: 1,
+      code: "#H-0001",
+      planned_chapter_id: "c2",
+    });
+    expect(check.args).toEqual({
+      hook_id: "h1",
+      description: "谁在暗中跟着她",
+      type: "mystery",
+      priority: 1,
+      code: "#H-0001",
+    });
+  });
+
+  it("未选中伏笔：payoff/check 置灰指路，不发空参 prime", () => {
+    const noSel: ChatPageScope = { ...scope, hooksSelection: null };
+    const chips = matchRegistration(noSel)!.chips(noSel);
+    for (const key of ["hooks_payoff", "hooks_check_one"]) {
+      const chip = chips.find((c) => c.key === key)!;
+      expect(chip.disabled).toBe(true);
+      expect(chip.hint).toContain("先");
+      expect(chip.args).toBeUndefined();
+    }
   });
 });

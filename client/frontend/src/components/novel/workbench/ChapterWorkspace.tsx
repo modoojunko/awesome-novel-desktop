@@ -31,7 +31,7 @@ import { charactersApi } from "@/lib/charactersApi";
 import type { CastInfo } from "./CastHover";
 import { SettingsChangelogPane } from "./SettingsChangelogPane";
 import { HooksPane } from "./HooksPane";
-import type { HooksLedgerHandle } from "./HooksLedgerPanel";
+import type { HooksSelection } from "@/lib/chatRegistry";
 import { RelationsGraphPane } from "./RelationsGraphPane";
 import { DOSSIER_CHANGED_EVENT, dossierApi } from "@/lib/dossierApi";
 import {
@@ -139,6 +139,10 @@ interface ChapterWorkspaceProps {
   bookWords: number;
   /** 右栏本章进度数据实时上抛（字数/目标/归档随 store 变化） */
   onRailData: (data: RailChapterData | null) => void;
+  /** 章内 AI 入口统一转发助手（c-retire-settings-ai-routes：伏笔 AI 经它发指令） */
+  onAskAssistant?: (message: string) => void;
+  /** 当前选中伏笔上报（dock 的 hooks_payoff / hooks_check_one chips 参数） */
+  onHooksSelectionChange?: (hook: HooksSelection | null) => void;
   /** 生成启动信号（计数器递增）：切正文页签 + 聚焦（真 bug #2） */
   aiWriteSignal: number;
   /** 助手导航信号（c-agent-nav）：agent switch_tab → 真实切页签（seq 递增触发、tab 定目标；缺省＝无信号） */
@@ -175,6 +179,8 @@ export default function ChapterWorkspace({
   onAIStateChange,
   bookWords,
   onRailData,
+  onAskAssistant,
+  onHooksSelectionChange,
   aiWriteSignal,
   chatNavSeq,
   chatNavTab,
@@ -1386,9 +1392,6 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
 
   // ── 右栏进度数据上抛（ref 防 effect 依赖抖动；切章/卸载置空） ──────────
   const onRailDataRef = useRef(onRailData);
-  /** 伏笔维护区 AI 句柄（c-hooks-out-of-settings）：dock chips 的 h2/h4 open 动作
-   *  经 railData 回调直开 AiCardModal（SettingsView 右栏 → handle.runAi 架构移植） */
-  const hooksAiRef = useRef<HooksLedgerHandle | null>(null);
   useEffect(() => {
     onRailDataRef.current = onRailData;
   }, [onRailData]);
@@ -1436,7 +1439,6 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
       onFillGaps: () => handleFillGaps(),
       gapsLoading,
       onAiCheck: setAiCheckKind,
-      onHooksAi: (action) => hooksAiRef.current?.runAi(action),
     });
     return () => onRailDataRef.current(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1657,14 +1659,15 @@ const [ogForm, setOgForm] = useState<OgForm>(EMPTY_OG_FORM);
       {chTab === "hooks" && (
         <div className="hooks-wrap" data-od-id="hooks-wrap">
           {/* c-hooks-out-of-settings＋真机拍板 12-11：维护区独占页签（提案并入维护区
-              分组，不再单开提案区）；AI 四行入口在 dock chips——h2/h4 经
-              railData.onHooksAi 直开弹窗（onAiCheck 先例） */}
+              分组，不再单开提案区）；AI 四行入口统一走 dock Agent 指令（选中伏笔
+              经 onSelectionChange 上榜），旧 AiCardModal/直调链已退役 */}
           <HooksPane
             projectId={projectId}
             chapterRef={chapterRef}
             manage
             archived={archived}
-            panelRef={hooksAiRef}
+            onAskAssistant={onAskAssistant}
+            onSelectionChange={onHooksSelectionChange}
           />
         </div>
       )}

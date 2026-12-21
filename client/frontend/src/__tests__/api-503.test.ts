@@ -127,7 +127,7 @@ describe("request() 503 · 对象 detail 分流", () => {
         vi.fn().mockResolvedValue(res503(OBJ_BODY(reason, `先处理 ${reason}`))),
       );
 
-      const err = await request("/novels/p1/settings/ai/genre/track").catch((e) => e);
+      const err = await request("/novels/p1/assistant/turn").catch((e) => e);
       expect(err.status).toBe(503);
       expect(err.reason).toBe(reason);
       expect(err.message).toBe(`先处理 ${reason}`);
