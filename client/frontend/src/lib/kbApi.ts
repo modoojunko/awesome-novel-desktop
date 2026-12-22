@@ -518,6 +518,21 @@ export const kbApi = {
         method: "DELETE",
       }),
     ),
+  /** 书级知识三方差异预览（c-agent-kb-memory 1.3/1.5）：唯一书级知识同步入口使用。 */
+  bookScopeSyncPreview: (novelId: string) =>
+    unwrap<BookScopeSyncPreview>(
+      request(`${BASE}/book-scope/sync-preview?novel_id=${encodeURIComponent(novelId)}`),
+    ),
+
+  /** 只应用作者显式选择的差异项；冲突行必须逐条给出 keep_local/adopt_source/save_as_new。 */
+  bookScopeSyncApply: (novelId: string, decisions: BookSyncDecision[]) =>
+    unwrap<BookSyncApplyResult>(
+      request(`${BASE}/book-scope/sync-apply`, {
+        method: "POST",
+        body: JSON.stringify({ novel_id: novelId, decisions }),
+      }),
+    ),
+
   /** 书级知识副本（c-kb-book-scope）：存量书补平＋「库有 N 条新增」差异计数 */
   bookScopeImport: (novelId: string) =>
     unwrap<{ imported: number; skipped: number }>(
@@ -621,4 +636,69 @@ export interface BookScopeProgressEvent {
   imported?: number;
   skipped?: number;
   message?: string;
+}
+
+
+// ── 书级知识同步（c-agent-kb-memory 1.3/1.5）──────────────────────────────
+export type BookSyncGroupKey =
+  | "added"
+  | "updated"
+  | "source_removed"
+  | "hidden"
+  | "restored"
+  | "conflict";
+export type BookSyncConflictAction = "keep_local" | "adopt_source" | "save_as_new";
+export type BookSyncContent = Record<string, unknown>;
+
+export interface BookSyncItem {
+  id: string;
+  group: BookSyncGroupKey;
+  group_label: string;
+  copy_id: string;
+  source_key: string;
+  source_layer: string;
+  title: string;
+  source_version: number;
+  baseline_version: number;
+  local_modified: boolean;
+  source_state: string;
+  before: BookSyncContent | null;
+  after: BookSyncContent | null;
+  local: BookSyncContent | null;
+  actions: string[];
+  default_selected: boolean;
+}
+
+export interface BookSyncGroup {
+  key: BookSyncGroupKey;
+  label: string;
+  count: number;
+  items: BookSyncItem[];
+}
+
+export interface BookScopeSyncPreview {
+  novel_id: string;
+  include_baseline: boolean;
+  groups: BookSyncGroup[];
+  pending_count: number;
+  has_changes: boolean;
+  summary: string;
+}
+
+export interface BookSyncDecision {
+  copy_id?: string;
+  source_key?: string;
+  action: string;
+  group?: string;
+}
+
+export interface BookSyncApplyResult {
+  novel_id: string;
+  synced: number;
+  kept_local: number;
+  saved_as_new: number;
+  skipped: number;
+  message: string;
+  saved_as_new_names: string[];
+  results: unknown[];
 }

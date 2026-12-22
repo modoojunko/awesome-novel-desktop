@@ -417,3 +417,100 @@ describe("RestoreModal 手动路径输入（浏览器模式兜底）", () => {
     expect(screen.getByText("/tmp/manual.zip")).toBeTruthy();
   });
 });
+
+describe("RestoreModal · 助手数据预览/旧备份缺段（runtime-sqlite 4.3）", () => {
+  it("旧备份缺段：本机已有/为空两种固定文案，不声称已清空助手数据", async () => {
+    const fetchFor = (local: boolean) =>
+      fetchMock.mockImplementation(async (url: string) => {
+        if (String(url).includes("/backup/import/parse")) {
+          return okJson({
+            ...PARSE_OK,
+            assistant_present: false,
+            local_assistant_present: local,
+            assistant_message: local
+              ? "此备份不含助手记录；本机现有助手对话、决策、记忆与画像未改动。"
+              : "此备份不含助手记录，本机助手数据仍为空。",
+          });
+        }
+        return { ok: true, status: 200, json: async () => [] };
+      });
+    armBridge();
+    fetchFor(true);
+    mount();
+    await pickAssets();
+    fireEvent.click(screen.getByText("下一步"));
+    await waitFor(() =>
+      expect(screen.getByTestId("restore-assistant-message").textContent).toBe(
+        "此备份不含助手记录；本机现有助手对话、决策、记忆与画像未改动。",
+      ),
+    );
+    expect(screen.getByTestId("restore-assistant-preview").textContent).not.toContain("已清空");
+    expect(screen.queryByText(/已清空助手数据/)).toBeNull();
+  });
+
+  it("不含助手记录且本机为空：另一固定文案；字段缺失也可按 assistant 对象兜底", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes("/backup/import/parse")) {
+        return okJson({
+          ...PARSE_OK,
+          assistant: { assistant_present: false, local_assistant_present: false },
+        });
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    });
+    armBridge();
+    mount();
+    await pickAssets();
+    fireEvent.click(screen.getByText("下一步"));
+    await waitFor(() =>
+      expect(screen.getByTestId("restore-assistant-message").textContent).toBe(
+        "此备份不含助手记录，本机助手数据仍为空。",
+      ),
+    );
+  });
+
+  it("含助手记录：显示只补充文案；勾选画像覆盖需确认，persist 带 overwrite_writer_profile=true", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes("/backup/import/parse")) {
+        return okJson({
+          ...PARSE_OK,
+          assistant_present: true,
+          local_assistant_present: true,
+          assistant_message: "此备份包含助手记录，将补充到本机；不会删除本机现有助手记录。",
+          assistant: {
+            assistant_present: true,
+            writer_profile_option_available: true,
+            writer_profile_option_label: "用备份画像覆盖本机画像",
+            writer_profile_confirm: "将替换本机当前作家画像，替换前的内容不会保留。",
+          },
+        });
+      }
+      if (String(url).includes("/backup/import/persist")) {
+        return okJson({
+          results: [{ book_id: "b1", status: "ok" }],
+          warnings: [],
+          reattach: { mode: "none", attached: 0 },
+          assistant_summary: "此备份包含助手记录，已补充到本机；未删除本机现有助手记录。",
+        });
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    });
+    armBridge();
+    mount();
+    await pickAssets();
+    fireEvent.click(screen.getByText("下一步"));
+    await waitFor(() => expect(screen.getByTestId("restore-assistant-message")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("restore-overwrite-profile"));
+    fireEvent.click(screen.getByText("确认恢复"));
+    await waitFor(() => expect(screen.getByTestId("restore-assistant-summary")).toBeTruthy());
+    expect(confirmSpy).toHaveBeenCalledWith("将替换本机当前作家画像，替换前的内容不会保留。");
+    const persist = fetchMock.mock.calls.find(([u]) => String(u).includes("/backup/import/persist"))!;
+    const body = JSON.parse(String((persist[1] as RequestInit).body));
+    expect(body.overwrite_writer_profile).toBe(true);
+    expect(screen.getByTestId("restore-assistant-summary").textContent).toContain(
+      "此备份包含助手记录，已补充到本机",
+    );
+    confirmSpy.mockRestore();
+  });
+});

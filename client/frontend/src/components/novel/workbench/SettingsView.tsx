@@ -16,20 +16,21 @@ import ImportNotice from "./ImportNotice";
 import { DataEnter } from "./DataEnter";
 import { toast } from "@/lib/toast";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { AutoWriteSkippedError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
-import { useSerialSave } from "@/hooks/useSerialSave";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { FillAbortedError } from "@/lib/assistantFill";
 import {
   visibleTarget,
   type VisibleFieldRegistry,
 } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 import { revealAndFlashField } from "@/lib/fieldFocus";
 import { type SettingSaveHandle } from "@/components/novel/settings/FormField";
 import WorldSettingPanel from "@/components/novel/settings/world/WorldSettingPanel";
 import type { WorldPanelHandle } from "@/components/novel/settings/world/WorldSettingPanel";
 import StyleSettingForm, { type StylePanelHandle } from "@/components/novel/settings/StyleSettingForm";
-import BookScopeStrip from "@/components/novel/settings/BookScopeStrip";
 import ImportChoiceModal from "@/components/novel/settings/ImportChoiceModal";
 import { kbApi } from "@/lib/kbApi";
+import { clearAllLocalDraftSnapshots } from "@/lib/localDraftSnapshots";
 import KbSourceStrip from "@/components/novel/settings/KbSourceStrip";
 import { type CharAiCtx } from "@/lib/characterModel";
 import CharacterManager, { type CharGateHint } from "@/components/novel/settings/CharacterManager";
@@ -41,19 +42,17 @@ import GenreSettingForm, {
   type GenreHandle,
   type GenreAiField,
 } from "@/components/novel/settings/GenreSettingForm";
-import { INTRO_SEGMENTS, INTRO_FORMULA, DONT_DO, INTRO_MAX_LEN, TABOO_RULES } from "@/lib/introTemplate";
+import { INTRO_SEGMENTS, INTRO_FORMULA, DONT_DO, INTRO_MAX_LEN } from "@/lib/introTemplate";
 import { GENRE_DEFINITION } from "@/lib/genreVocab";
 import { useModelStatus } from "@/hooks/useModelStatus";
 import { upgradeHintOf } from "@/lib/features";
 import type { AiState } from "@/types/api-config";
-import AiCardModal, { type AiCardState } from "@/components/novel/settings/AiCardModal";
 import {
   ChangeReceiptBar,
   RestoreHint,
-  useChangeReceipt,
   type ChangeReceiptState,
 } from "@/components/novel/settings/ChangeReceipt";
-import { introAi, aiBlockReason, type IntroAiAction, type DraftAnswers } from "@/lib/ai";
+type IntroAiAction = "introspect" | "fill" | "polish" | "draft";
 
 // ── 面板注册表（顺序/命名与原型 navItems 一致；settingsKey 对后端口径）──
 // 顺序＝用户 2026-10-26 拍板「作家写小说，先定题材，才想如何写简介」：00 模型设定
@@ -130,6 +129,8 @@ export interface SettingsViewProps {
   /** 文风面板 AI 分发（c-style-dock-chips）：dock open 芯片 → 面板句柄 runAi。
    *  seq 变更即派发一次（homeSeq 同款信号协议）；面板不在文风时空操作。 */
   styleAi?: { seq: number; key: string };
+  /** 写作记忆面板里打开控制中心 › 作家画像（画像管理弹窗）。 */
+  onOpenWriterProfile?: () => void;
 }
 
 /** 旧面板键 → 新面板键（外部 jump 载荷兼容）；默认＝设定首项「题材」（c-genre-first-order） */
@@ -145,12 +146,19 @@ function normalizePanel(v: string | undefined): string {
 export default function SettingsView({
   projectId, initialPanel, homeSeq, settingsStatus, confirmedStatus, charStale, confirmSetting,
   onRefreshConfirmState, onDirtyChange, onGoWrite, novelName, onPanelChange,
-  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry, styleAi,
+  onAskAssistant, refreshSeq = 0, refreshNote = false, onRefreshNoteSeen, visibleRegistry: visibleRegistryProp, styleAi,
+  onOpenWriterProfile,
 }: SettingsViewProps) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [panel, setPanel] = useState(() => normalizePanel(initialPanel));
   useEffect(() => {
     onPanelChange?.(panel);
   }, [panel, onPanelChange]);
+
+  // 4.2：settings 卸载（切视图/关闭）时，挂载期草稿动作与快速刷新 detached
+  // snapshot 一并丢弃；不写任何持久存储、不在刷新后假恢复。
+  useEffect(() => () => clearAllLocalDraftSnapshots(), []);
   /** 改动回执（用户 2026-09-10）：三面板里"一键改变内容"的动作在脚部留一条 + 一步撤销。 */
   const [receipt, setReceipt] = useState<ChangeReceiptState | null>(null);
   const handleReceiptChange = useCallback((r: ChangeReceiptState | null) => setReceipt(r), []);
@@ -218,45 +226,6 @@ export default function SettingsView({
   const genreRef = useRef<GenreHandle>(null);
   const introRef = useRef<IntroHandle>(null);
   const worldRef = useRef<WorldPanelHandle>(null);
-  // 可见写回注册（c-agent-visible-page-fill）：只在简介面板注册 story:synopsis；
-  // applier 再查 isReady（加载完成且无加载错误），未就绪返回 null 让 dock 回落后台写。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "intro") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "story", "synopsis"),
-      async (value, meta) => {
-        const h = introRef.current;
-        if (!h || !h.isReady()) return null;
-        return await h.streamSynopsis(String(value ?? ""), meta?.label, undefined, meta?.auto);
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 题材面板：七个字段分别注册；applier 内再查面板可达（不可见返回 null 回落后台写）。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "genre") return;
-    const fields = [
-      "theme",
-      "sub_genre",
-      "core_promise",
-      "promise_note",
-      "forbidden_list",
-      "cost_ratio",
-      "battlefield",
-    ];
-    const offs = fields.map((field) =>
-      visibleRegistry.register(
-        visibleTarget(projectId, "settings", "genre", field),
-        async (value, meta) => {
-          const h = genreRef.current;
-          if (!h) return null;
-          return await h.applyAssistantField(field, value, meta);
-        },
-      ),
-    );
-    return () => offs.forEach((off) => off());
-  }, [panel, projectId, visibleRegistry]);
-
   // 圈字段（c-agent-field-point）：作家问「哪个没填/在哪」时 agent 调
   // point_page_field，focus_field effect 按面板落到这里——滚动红框闪动。
   // 面板没开（未注册）不闪，agent 话术兜底位置。sub_genre 与大类共用级联
@@ -273,50 +242,6 @@ export default function SettingsView({
         return revealAndFlashField(el) ? "ok" : null;
       },
     );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 角色面板：草案卡（draft_character）注册 target，面板可见时建卡/选中/逐字人设。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "chars") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "chars", "draft"),
-      async (value, meta) => {
-        const h = formRef.current as unknown as {
-          applyCharacterDraft?: (
-            draft: Record<string, unknown>,
-            meta?: { label?: string; auto?: boolean },
-          ) => Promise<string | null>;
-        } | null;
-        if (!h?.applyCharacterDraft) return null;
-        return await h.applyCharacterDraft((value as Record<string, unknown>) ?? {}, meta);
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 世界面板：八个字段分别注册；条目合并/上限由面板 applier 负责。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "world") return;
-    const fields = [
-      "stage",
-      "power",
-      "cost",
-      "no_power",
-      "history",
-      "factions",
-      "constraints",
-      "extra",
-    ];
-    const offs = fields.map((field) =>
-      visibleRegistry.register(
-        visibleTarget(projectId, "settings", "world", field),
-        async (value, meta) => {
-          const h = worldRef.current;
-          if (!h) return null;
-          return await h.applyAssistantField(field, value, meta);
-        },
-      ),
-    );
-    return () => offs.forEach((off) => off());
   }, [panel, projectId, visibleRegistry]);
 
   // 圈字段：世界面板八格都有 data-ai-field，直接查询（与可见写回同解析）。
@@ -342,33 +267,6 @@ export default function SettingsView({
         if (!h || !h.isReady()) return null;
         const el = document.querySelector('[data-ai-field="synopsis"]');
         return revealAndFlashField(el) ? "ok" : null;
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-
-  // 主线面板：arc 卡（起草/校准共用）注册 story:arc；applier 只应用卡里出现的字段。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "arc") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "story", "arc"),
-      async (value, meta) => {
-        const h = arcFormRef.current;
-        if (!h) return null;
-        return await h.applyAssistantField("arc", value, meta);
-      },
-    );
-  }, [panel, projectId, visibleRegistry]);
-  // 文风可见写回注册（c-style-quant-retire-draft-style）：只在文风面板注册
-  // settings:style:fields 聚合目标（draft_style 卡采纳链）——applyAssistantFields
-  // 内做「有值不覆盖」裁决与护栏合并，面板不可见不注册（dock 回落后台写回）。
-  useEffect(() => {
-    if (!visibleRegistry || panel !== "style") return;
-    return visibleRegistry.register(
-      visibleTarget(projectId, "settings", "style", "fields"),
-      async (value) => {
-        const h = styleFormRef.current;
-        if (!h?.applyAssistantFields) return null;
-        return await h.applyAssistantFields(value as Record<string, unknown>);
       },
     );
   }, [panel, projectId, visibleRegistry]);
@@ -644,7 +542,7 @@ export default function SettingsView({
       <aside className="col-tree">
         <div className="tree-head">
           <span className="t">
-            设定 · <b>{SETTINGS_ITEMS.length}</b> 项 + 1 工具
+            设定 · <b>{SETTINGS_ITEMS.length}</b> 项 + 3 工具
           </span>
         </div>
         <div className="settings-progress">
@@ -756,8 +654,6 @@ export default function SettingsView({
           >
             {panel === "genre" && (
               <>
-                {/* 书级知识副本补平入口（c-kb-book-scope 批D）：题材命中未导入时给一键导入 */}
-                <BookScopeStrip key={kbNewCount} projectId={projectId} />
                 <GenreSettingForm
                 ref={genreRef}
                 projectId={projectId}
@@ -779,8 +675,8 @@ export default function SettingsView({
                 ref={introRef}
                 novelName={novelName}
                 projectId={projectId}
+                onAskAssistant={onAskAssistant}
                 onDirtyChange={handleDirtyChange}
-                onReceiptChange={handleReceiptChange}
               />
             )}
             {panel === "arc" && (
@@ -824,7 +720,6 @@ export default function SettingsView({
                   projectId={projectId}
                   settingKey="style"
                   onDirtyChange={handleDirtyChange}
-                  onReceiptChange={handleReceiptChange}
                 />
               </>
             )}
@@ -919,202 +814,34 @@ export default function SettingsView({
   );
 }
 
-// ── 简介面板（SynopsisCard 收编为第 2 项：x/500 计数为 spec#3 顺手修）──────
-/** 起草三问的答案（全部可跳过）——关弹窗不丢，换一批沿用。 */
-type DraftAnswerState = Required<DraftAnswers>;
-
-const DRAFT_QUESTION_FIELDS: Array<{
-  key: keyof DraftAnswerState;
-  label: string;
-  placeholder: string;
-}> = [
-  {
-    key: "protagonist",
-    label: "主角是谁、什么处境",
-    placeholder: "例：外门杂役，被赶出宗门，只剩一身旧伤",
-  },
-  {
-    key: "taste",
-    label: "想写什么样的味道 / 困境",
-    placeholder: "例：每一步都在还债，越挣扎欠得越多",
-  },
-  {
-    key: "musts",
-    label: "必须保留 / 必须避开（可空）",
-    placeholder: "例：必须保留宗门考试；不要系统金手指",
-  },
-];
-
-/** 起草第一步：先问三个小问题（都可跳过），答案由父层 ref 持久化。 */
-function DraftInterviewForm({
-  initial,
-  onChange,
-  onSubmit,
-}: {
-  initial: DraftAnswerState;
-  onChange: (v: DraftAnswerState) => void;
-  onSubmit: () => void;
-}) {
-  const [v, setV] = useState<DraftAnswerState>(initial);
-  const set = (key: keyof DraftAnswerState) => (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const next = { ...v, [key]: e.target.value };
-    setV(next);
-    onChange(next);
-  };
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        onSubmit();
-      }}
-    >
-      <p style={{ margin: "0 0 10px", fontSize: 12.5, color: "var(--muted)" }}>
-        三个问题都可以跳过；答得越具体，候选越接近你心里那本书。
-      </p>
-      {DRAFT_QUESTION_FIELDS.map((f) => (
-        <label key={f.key} style={{ display: "block", margin: "0 0 10px" }}>
-          <span style={{ display: "block", fontSize: 12.5, marginBottom: 4 }}>{f.label}</span>
-          <textarea
-            value={v[f.key]}
-            onChange={set(f.key)}
-            placeholder={f.placeholder}
-            rows={2}
-            maxLength={200}
-            data-testid={`draft-q-${f.key}`}
-            style={{
-              width: "100%",
-              resize: "vertical",
-              border: "1px solid var(--border)",
-              borderRadius: 8,
-              padding: "6px 8px",
-              font: "inherit",
-              background: "var(--surface)",
-              color: "var(--fg)",
-            }}
-          />
-        </label>
-      ))}
-      <button type="submit" className="btn btn-primary btn-sm" data-testid="draft-form-submit">
-        生成 3 个候选
-      </button>
-    </form>
-  );
-}
-
-/** 起草第二步：三条候选并列，选一条后由 footer「填入所选简介」落框。
- *  选中态在本组件内（视觉），同时经 onPick 同步到面板 ref（写回源）；
- *  重开/重出由调用方重建本组件并换 key 强制重挂，initialPick 让高亮与写回同源。 */
-function DraftCandidatePicker({
-  candidates,
-  initialPick,
-  onPick,
-  onEditQuestions,
-}: {
-  candidates: Array<{ label: string; synopsis: string }>;
-  initialPick: number;
-  onPick: (i: number) => void;
-  onEditQuestions: () => void;
-}) {
-  const [picked, setPicked] = useState(initialPick);
-  return (
-    <div>
-      {candidates.map((c, i) => (
-        <button
-          key={i}
-          type="button"
-          data-testid={`draft-card-${i}`}
-          aria-pressed={picked === i}
-          onClick={() => {
-            setPicked(i);
-            onPick(i);
-          }}
-          style={{
-            display: "block",
-            width: "100%",
-            textAlign: "left",
-            margin: "0 0 8px",
-            padding: "8px 10px",
-            borderRadius: 8,
-            border: picked === i ? "1.5px solid var(--accent)" : "1px solid var(--border)",
-            background: picked === i ? "var(--accent-soft)" : "transparent",
-            cursor: "pointer",
-            color: "inherit",
-            font: "inherit",
-          }}
-        >
-          <span
-            style={{
-              display: "block",
-              fontSize: 12,
-              fontWeight: 600,
-              color: picked === i ? "var(--accent)" : "var(--muted)",
-              marginBottom: 4,
-            }}
-          >
-            {i + 1} · {c.label}
-          </span>
-          <span style={{ display: "block", fontSize: 13, lineHeight: 1.7 }}>{c.synopsis}</span>
-        </button>
-      ))}
-      <p style={{ margin: "2px 0 0", fontSize: 11.5, color: "var(--muted)" }}>
-        选中后点「填入所选简介」；不满意「换一个」重出 3 条，或
-        <a
-          href="#"
-          onClick={(e) => {
-            e.preventDefault();
-            onEditQuestions();
-          }}
-        >
-          改一下问题
-        </a>
-      </p>
-    </div>
-  );
-}
-
 export interface IntroHandle extends SettingSaveHandle {
   isEmpty: () => boolean;
   focus: () => void;
-  /** 运行 AI 能力（体检/补缺失/润色）——结果进弹窗出卡（c-settings-ai-confirm-modal）。 */
+  /** 旧 AI 入口统一转发到共享助手；页面只做手动编辑与共享采纳后的填入表现。 */
   runAi: (action: IntroAiAction) => Promise<void>;
-  /** 是否已体检（补缺失的前置守卫，D14/O-3）。 */
-  hasIntrospected: () => boolean;
-  /** 采纳卡流式写回（c-intro-stream-adopt）：正文逐字填进输入框，填完调保存接口；
-   *  resolve＝落库回执（不可见/自动写跳过返回 null），reject＝保存失败（内容已填在框里）。 */
-  streamSynopsis: (
-    text: string,
-    label?: string,
-    recordText?: string,
-    auto?: boolean,
-  ) => Promise<string | null>;
   /** 面板数据已加载且无加载错误（可见写回注册门禁）。 */
   isReady: () => boolean;
 }
 
-/** 标题对照三态的展示文案（只提示，不代改书名）。 */
-const TITLE_FIT_LABEL: Record<"ok" | "mismatch" | "generic", string> = {
-  ok: "标题对照：一致",
-  mismatch: "标题对照：与简介不符",
-  generic: "标题对照：标题无信息",
-};
-
-const IntroPanel = forwardRef<
+export const IntroPanel = forwardRef<
   IntroHandle,
   {
     projectId: string;
     novelName?: string;
     onDirtyChange?: (dirty: boolean) => void;
-    onReceiptChange?: (r: ChangeReceiptState | null) => void;
+    onAskAssistant?: (message: string) => void;
+    /** 服务端写成功后，按当前可见面板播放填入动画（不再写库）。 */
+    visibleRegistry?: VisibleFieldRegistry;
   }
->(function IntroPanel({ projectId, novelName, onDirtyChange, onReceiptChange }, ref) {
+>(function IntroPanel({ projectId, novelName: _novelName, onDirtyChange, onAskAssistant, visibleRegistry: visibleRegistryProp }, ref) {
+    const visibleRegistry =
+      useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
     const [synopsis, setSynopsis] = useState("");
     const [saving, setSaving] = useState(false);
     const taRef = useRef<HTMLTextAreaElement>(null);
     // P3-4：用户已手动输入时，晚到的挂载 fetch 不得覆盖输入
     const editedRef = useRef(false);
     const { snapshotLoaded, markSaved, markDirty, getSnapshot } = useDirtyState(synopsis, onDirtyChange);
-    // 改动回执（用户 2026-09-10）：AI 采纳＝一键覆盖整段 → 脚部回执 + 一步撤销
-    const { record: recordChange } = useChangeReceipt(onReceiptChange);
     /** 简介的「打开时原值」：自己敲的字 → 失焦后给「恢复到打开时的原文」。 */
     const baseTextRef = useRef("");
     const [textHint, setTextHint] = useState(false);
@@ -1123,39 +850,11 @@ const IntroPanel = forwardRef<
     useLayoutEffect(() => {
       synopsisRef.current = synopsis;
     });
-    // 简介采纳流式写回（c-agent-visible-page-fill）：共享 hook 负责逐字/保存/回执撤销；
-    // 这里只补「加载完成门禁」与「填入中只读」。
+    // 简介采纳可见呈现（c-agent-visible-page-fill）：服务端已写，共享 hook 只负责
+    // 逐字动画/4.2·4.4 草稿快照；不再经 saveFields 二次保存、不登记会写回的撤销回执。
     const [filling, setFilling] = useState(false);
     const loadedRef = useRef(false);
     const loadErrorRef = useRef(false);
-    // 前置守卫（O-3）：补缺失必须先体检拿到缺失段
-    const introspectedRef = useRef(false);
-
-    /** 字段级保存：只提交 synopsis；快照用保存的 payload（不用 await 后的 state）。
-     *  串行队列：与手点「存草稿/确认完成」共用，避免旧请求覆盖新值。 */
-    const saveSynopsis = useSerialSave(
-      useCallback(
-        async (fields: Record<string, unknown>) => {
-          const text = String(fields.synopsis ?? "").slice(0, INTRO_MAX_LEN);
-          await api.updateStory(projectId, text);
-          baseTextRef.current = text;
-          setSynopsis(text);
-          snapshotLoaded(text);
-        },
-        [projectId, snapshotLoaded],
-      ),
-    );
-
-    const streamSynopsisRef = useRef<
-      | ((
-          text: string,
-          label?: string,
-          recordText?: string,
-          auto?: boolean,
-        ) => Promise<string | null>)
-      | null
-    >(null);
-
     const { applyPatchVisible } = useAssistantFieldFill({
       specs: { synopsis: { kind: "text", maxLen: INTRO_MAX_LEN } },
       read: () => ({ synopsis: synopsisRef.current }),
@@ -1165,8 +864,6 @@ const IntroPanel = forwardRef<
         setSynopsis(String(patch.synopsis ?? ""));
         setTextHint(false);
       },
-      saveFields: saveSynopsis,
-      record: (text, revert) => recordChange(text, () => {}, revert),
       resolveElement: () => taRef.current,
       resetKey: projectId,
       isFieldDirty: () => {
@@ -1183,7 +880,6 @@ const IntroPanel = forwardRef<
           loadedRef.current = true;
           if (!cancelled && !editedRef.current) {
             setSynopsis(r.synopsis ?? "");
-            baseRef.current = r.synopsis ?? "";
             baseTextRef.current = r.synopsis ?? "";
             snapshotLoaded(r.synopsis ?? "");
           }
@@ -1219,377 +915,78 @@ const IntroPanel = forwardRef<
 
 
     const [guideOpen, setGuideOpen] = useState(false);
-    // AI 出卡确认弹窗（c-settings-ai-confirm-modal）：每个能力缓存最近一版结果，
-    // 重开同一行直接展示缓存不再发请求，「换一个」才重新生成（D9）；采纳＝确认后整段替换输入框。
-    const [cards, setCards] = useState<Partial<Record<IntroAiAction, AiCardState>>>({});
-    const [versions, setVersions] = useState<Partial<Record<IntroAiAction, number>>>({});
-    const [cardAction, setCardAction] = useState<IntroAiAction | null>(null);
-    const [cardOpen, setCardOpen] = useState(false);
-    const [cardError, setCardError] = useState("");
-    /** 运行态：点完立刻开弹窗给「生成中」占位，避免用户以为没反应（D14）。 */
-    const [aiRunning, setAiRunning] = useState<IntroAiAction | null>(null);
-    /** 面板级在途锁（ref 同步判定）：无论调用方点几次，同时在飞的只有一个请求。 */
-    const aiBusyRef = useRef(false);
-
-    /** 手写内容＝合成基准：手动编辑时更新；采纳结果不回写基准（防多次采纳叠加）。 */
-    const baseRef = useRef("");
-
-    /** 采纳成功后收尾：关弹窗（确认写回＝弹窗自动关）。 */
-    const closeCard = useCallback(() => setCardOpen(false), []);
-
-    /** 缓存命中：只开弹窗展示既有结果，不发请求（D9）。 */
-    const openCached = useCallback((action: IntroAiAction) => {
-      setCards((prev) => (prev[action] ? { ...prev, [action]: { ...prev[action]!, cached: true } } : prev));
-      setCardError("");
-      setCardAction(action);
-      setCardOpen(true);
-    }, []);
-
-    /** 起草三问答案（关弹窗不丢）与三卡选中下标（每批复位到第一条、重开保持上次选中）。
-     *  选中下标只存 ref（adopt 闭包读最新），视觉由候选卡内的本地 state 跟随 initialPick；
-     *  候选数据/批次号/当前卡形态也存 ref——「重开走缓存」要按最新状态重建卡，不能复用旧
-     *  元素快照（否则高亮与写回失配的 P2 会从另一条路径回来）。 */
-    const draftAnswersRef = useRef<DraftAnswerState>({ protagonist: "", taste: "", musts: "" });
-    const draftPickRef = useRef(0);
-    const draftCandsRef = useRef<Array<{ label: string; synopsis: string }>>([]);
-    const draftBatchRef = useRef(0);
-    const draftCardIsFormRef = useRef(false);
-    /** runDraft 晚于 openDraftForm 定义（互相引用），经 ref 取最新实现。 */
-    const runDraftRef = useRef<() => void>(() => {});
-
-    /** 起草第一步：开弹窗出三问表单（不发请求；2026-10-29 拍板：只凭题材信息量不足）。 */
-    const openDraftForm = useCallback(() => {
-      draftCardIsFormRef.current = true;
-      setCardError("");
-      setCardAction("draft");
-      setCardOpen(true);
-      setCards((prev) => ({
-        ...prev,
-        draft: {
-          label: "AI 起草 · 先回答三个小问题",
-          kind: "text",
-          cached: false,
-          uiOnly: true,
-          node: (
-            <DraftInterviewForm
-              initial={draftAnswersRef.current}
-              onChange={(v) => {
-                draftAnswersRef.current = v;
-              }}
-              onSubmit={() => runDraftRef.current()}
-            />
-          ),
-        },
-      }));
-    }, []);
-
-    /** 三候选卡（按 ref 最新数据重建；initialPick 让高亮与写回同源，批次 key 强制重挂）。 */
-    const showDraftResults = useCallback((cached: boolean, initialPick: number) => {
-      draftCardIsFormRef.current = false;
-      const cands = draftCandsRef.current;
-      setCardError("");
-      setCardAction("draft");
-      setCardOpen(true);
-      setCards((prev) => ({
-        ...prev,
-        draft: {
-          label: "AI 起草 · 挑一条填入",
-          kind: "text",
-          adoptText: "填入所选简介",
-          cached,
-          node: (
-            <DraftCandidatePicker
-              key={`draft-batch-${draftBatchRef.current}`}
-              candidates={cands}
-              initialPick={initialPick}
-              onPick={(i) => {
-                draftPickRef.current = i;
-              }}
-              onEditQuestions={openDraftForm}
-            />
-          ),
-          adopt: cands.length
-            ? () => {
-                const picked = cands[Math.min(draftPickRef.current, cands.length - 1)] ?? cands[0];
-                const next = picked.synopsis.slice(0, INTRO_MAX_LEN);
-                closeCard();
-                void streamSynopsisRef.current?.(next, picked.label).catch((e) => {
-                  toast.error((e as Error)?.message || "简介没保存上——内容还在，重试一次");
-                });
-              }
-            : undefined,
-        },
-      }));
-    }, [openDraftForm, closeCard]);
-
-    const runRequest = useCallback(
-      async (action: IntroAiAction, content: string, answers?: DraftAnswers) => {
-        aiBusyRef.current = true;
-        setAiRunning(action);
-        setCardError("");
-        setCardAction(action);
-        setCardOpen(true);
-        try {
-          const r = await introAi(action, { title: novelName ?? "", content, answers }, projectId);
-          if (action === "introspect") {
-            introspectedRef.current = true;
-            const segs = r.six_segments ?? [];
-            const hits = r.taboo?.hits ?? [];
-            setCards((prev) => ({
-              ...prev,
-              [action]: {
-                label: "AI 体检 · 六段逐项",
-                kind: "report",
-                cached: false,
-                node: (
-                  <>
-                    {/* 行名按模板单源顺序渲染（后端只提供 status/note），保证与六段模板逐字一致 */}
-                    <div className="chk-grid">
-                    {INTRO_SEGMENTS.map((seg) => {
-                      const s = segs.find((x) => x.name === seg.name);
-                      return (
-                        <div className="chk-line" key={seg.name}>
-                          <span className="chk-name">{seg.name}</span>
-                          <span className={`chk-res ${s?.status === "ok" ? "ok" : "miss"}`}>
-                            {s?.status === "ok" ? "达标" : "缺失"}
-                          </span>
-                          <span className="chk-note">{s?.note ?? s?.excerpt ?? ""}</span>
-                        </div>
-                      );
-                    })}
-                    </div>
-                    <p style={{ margin: "8px 0 0", fontSize: 11.5, color: "var(--muted)" }}>
-                      禁忌扫描：
-                      {hits.length
-                        ? hits.map((h) => h.rule).join(" / ")
-                        : `无 ${TABOO_RULES.join(" / ")}`}
-                      {r.verdict ? ` · 结论：${r.verdict}` : ""}
-                    </p>
-                    {/* 标题对照（D21）：只提示、不提供改书名入口——改不改由作者自己决定 */}
-                    {r.title_check && (
-                      <div className="title-check" data-od-id="intro-title-check">
-                        <span className={`tc-res ${r.title_check.fit === "ok" ? "ok" : "warn"}`}>
-                          {TITLE_FIT_LABEL[r.title_check.fit]}
-                        </span>
-                        {r.title_check.note && <span className="tc-note">{r.title_check.note}</span>}
-                        {r.title_check.suggestions.length > 0 && (
-                          <span className="tc-sug">
-                            可考虑：
-                            {r.title_check.suggestions.map((s) => (
-                              <span className="tc-chip" key={s}>
-                                {s}
-                              </span>
-                            ))}
-                            <span className="tc-tip">（仅供参考，改不改由你定）</span>
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ),
-              },
-            }));
-          } else if (action === "fill") {
-            const miss = r.missing ?? [];
-            setCards((prev) => ({
-              ...prev,
-              [action]: {
-                label: "补全缺失 · 候选如下，采纳才插入",
-                kind: "text",
-                adoptText: "采纳 · 替换为补全后的简介",
-                cached: false,
-                node: (
-                  <div>
-                    {miss.length ? (
-                      miss.map((m) => (
-                        <p key={m.name} style={{ margin: "4px 0" }}>
-                          <b>{m.name}</b>：{m.candidate}
-                        </p>
-                      ))
-                    ) : (
-                      <p style={{ margin: 0 }}>无需补，六段都齐了。</p>
-                    )}
-                  </div>
-                ),
-                adopt: miss.length
-                  ? () => {
-                      // 采纳＝**清空原输入、用「手写基准 + 本次候选」整段重写**：
-                      // 基准只在手动编辑时更新，故连续采纳不同候选不会层层叠加
-                      const base = baseRef.current.trim();
-                      const add = miss
-                        .map((m) => m.candidate)
-                        .join("")
-                        .trim();
-                      const next = (base ? `${base}。${add}` : add).slice(0, INTRO_MAX_LEN);
-                      closeCard();
-                      void streamSynopsisRef
-                        .current?.(
-                          next,
-                          "补缺失",
-                          `已采纳「补全缺失」，简介 ${synopsisRef.current.length} 字 → ${next.length} 字`,
-                        )
-                        .then(() => {
-                          toast.success(
-                            next.length >= INTRO_MAX_LEN
-                              ? "已写进简介并保存（到 500 字上限，尾部截断）"
-                              : "已写进简介并保存，可继续改",
-                          );
-                        })
-                        .catch((e) => {
-                          toast.error(
-                            (e as Error)?.message || "简介没保存上——内容还在，重试一次",
-                          );
-                        });
-                    }
-                  : undefined,
-              },
-            }));
-          } else if (action === "draft") {
-            const cands = r.candidates ?? [];
-            // 每批复位：选中第一条；数据与批次号更新后按最新状态重建卡
-            draftCandsRef.current = cands;
-            draftBatchRef.current += 1;
-            draftPickRef.current = 0;
-            showDraftResults(false, 0);
-          } else {
-            const polished = r.polished ?? "";
-            setCards((prev) => ({
-              ...prev,
-              [action]: {
-                label: "润色 · 前后对照，采纳才替换",
-                kind: "text",
-                adoptText: "采纳 · 替换简介",
-                cached: false,
-                node: (
-                  <div>
-                    <p style={{ margin: "4px 0", color: "var(--muted)" }}>原句：{r.original ?? ""}</p>
-                    <p style={{ margin: "4px 0" }}>
-                      <b>润后</b>：{polished}
-                    </p>
-                  </div>
-                ),
-                adopt: polished
-                  ? () => {
-                      const next = polished.slice(0, INTRO_MAX_LEN);
-                      closeCard();
-                      void streamSynopsisRef
-                        .current?.(
-                          next,
-                          "润色",
-                          `已采纳「润色」，简介 ${synopsisRef.current.length} 字 → ${next.length} 字`,
-                        )
-                        .then(() => toast.success("已写进简介并保存，可随时改"))
-                        .catch((e) => {
-                          toast.error(
-                            (e as Error)?.message || "简介没保存上——内容还在，重试一次",
-                          );
-                        });
-                    }
-                  : undefined,
-              },
-            }));
-          }
-          setVersions((prev) => ({ ...prev, [action]: (prev[action] ?? 0) + 1 }));
-        } catch (e: unknown) {
-          const reason = aiBlockReason(e);
-          const msg =
-            reason === "member_required"
-              ? "AI 是会员功能，开通套餐后解锁"
-              : reason === "no_key"
-                ? (e as Error).message || "先去「模型配置」添加 API Key"
-                : reason === "missing_model" || reason === "invalid"
-                  ? "先在本书选择模型"
-                  : (e as Error).message || "暂不可用，请重试";
-          if (cards[action]) {
-            setCardError(msg); // 有缓存：错误体进弹窗，旧版仍在
-          } else if (reason === "member_required" || reason === "no_key" || reason === "missing_model" || reason === "invalid") {
-            setCardOpen(false); // 无缓存＋门控类：关弹窗走 toast 分流
-            toast.info(msg);
-          } else {
-            setCardError(msg); // 其余失败：弹窗滞留展示错误体（可换一个重试）
-          }
-        } finally {
-          aiBusyRef.current = false;
-          setAiRunning(null);
-        }
+    const adoptGenRef = useRef(0);
+    useEffect(
+      () => () => {
+        adoptGenRef.current += 1;
       },
-      [novelName, projectId, closeCard, cards, showDraftResults],
+      [projectId],
     );
-
-    /** 起草请求：三问答案随请求走（runRequest 的 draft 分支渲染三候选卡）。 */
-    const runDraft = useCallback(() => {
-      void runRequest("draft", synopsisRef.current, draftAnswersRef.current);
-    }, [runRequest]);
-    useEffect(() => {
-      runDraftRef.current = runDraft;
-    }, [runDraft]);
 
     const runAi = useCallback(
       async (action: IntroAiAction) => {
-        if (aiBusyRef.current) return; // 已有在途请求：忽略重复触发
-        const content = synopsis;
-        if (action === "introspect" && !content.trim()) {
-          toast.info("先写两句简介，体检才有东西可查");
-          return;
-        }
-        if (action === "fill" && !introspectedRef.current) {
-          toast.info("先点「体检」，AI 才知道缺哪段");
-          return;
-        }
-        if (action === "draft") {
-          // 起草两段式：表单卡重开＝回表单；结果卡重开＝按最新选中态重建候选卡（D9）
-          if (cards.draft) {
-            if (draftCardIsFormRef.current) openDraftForm();
-            else showDraftResults(true, draftPickRef.current);
-          } else {
-            openDraftForm();
-          }
-          return;
-        }
-        if (cards[action]) {
-          openCached(action); // 重开＝展示缓存，不重复生成（D9）
-          return;
-        }
-        await runRequest(action, content);
+        const messages: Record<IntroAiAction, string> = {
+          introspect: "给简介做一次体检——按六段模板指出缺哪段、哪里不清。",
+          fill: "先体检简介，再把缺的段落补齐成候选。",
+          polish: "润色简介，保留已有事实和作者语气。",
+          draft: "按当前题材、世界观和主线，帮我起草几条简介候选。",
+        };
+        onAskAssistant?.(messages[action] ?? messages.draft);
       },
-      [synopsis, cards, openCached, runRequest, openDraftForm, showDraftResults],
+      [onAskAssistant],
     );
 
-    /** 采纳卡写回：共享 hook 逐字填空 → 字段级保存 → 回执撤销。 */
-    const streamSynopsis = useCallback(
-      async (text: string, label?: string, recordText?: string, auto?: boolean) => {
+    /** v2 adopt 服务端已写：只把权威正文逐字呈现进简介输入框（不重复写库）。 */
+    const presentSynopsis = useCallback(
+      async (text: string, label?: string) => {
         const full = String(text ?? "").slice(0, INTRO_MAX_LEN);
-        if (!full.trim()) throw new Error("这条候选是空的，没法写进简介");
-        const prev = synopsisRef.current;
+        if (!full.trim()) return null;
+        const gen = adoptGenRef.current;
         setFilling(true);
         try {
-          return await applyPatchVisible(
-            { synopsis: full },
-            {
-              label,
-              receipt: "已写进简介并保存。",
-              recordText:
-                recordText ??
-                `已采纳「AI 起草${label ? ` · ${label}` : ""}」，简介 ${prev.length} 字 → ${full.length} 字`,
-              announce: "已写进简介。",
-              source: auto ? "auto" : "adopt",
-            },
-          );
-        } catch (e) {
-          if (e instanceof AutoWriteSkippedError) {
-            toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-            return null;
+          let receipt: string;
+          try {
+            receipt = await applyPatchVisible(
+              { synopsis: full },
+              {
+                label,
+                receipt: "已写进简介并保存。",
+                announce: "已写进简介。",
+              },
+            );
+          } catch (e) {
+            if (e instanceof FieldNotVisibleError || e instanceof FillAbortedError) {
+              if (gen === adoptGenRef.current) {
+                editedRef.current = true;
+                setSynopsis(full);
+                setTextHint(false);
+                baseTextRef.current = full;
+                snapshotLoaded(full);
+              }
+              return "已写进简介并保存。";
+            }
+            throw e;
           }
-          throw e;
+          if (gen === adoptGenRef.current) {
+            baseTextRef.current = full;
+            setTextHint(false);
+            snapshotLoaded(full);
+          }
+          return receipt;
         } finally {
           setFilling(false);
         }
       },
-      [applyPatchVisible],
+      [applyPatchVisible, snapshotLoaded],
     );
+
     useEffect(() => {
-      streamSynopsisRef.current = streamSynopsis;
-    }, [streamSynopsis]);
+      if (!visibleRegistry) return;
+      return visibleRegistry.register(
+        visibleTarget(projectId, "settings", "story", "synopsis"),
+        (value, meta) => presentSynopsis(String(value ?? ""), meta?.label),
+      );
+    }, [visibleRegistry, projectId, presentSynopsis]);
 
     useImperativeHandle(
       ref,
@@ -1599,18 +996,10 @@ const IntroPanel = forwardRef<
         focus: () => taRef.current?.focus(),
         runAi,
         markDirty,
-        streamSynopsis,
         isReady: () => loadedRef.current && !loadErrorRef.current,
-        clearAi: () => {
-          setCards({});
-          setVersions({});
-          setCardAction(null);
-          setCardOpen(false);
-          setCardError("");
-        },
-        hasIntrospected: () => introspectedRef.current,
+        clearAi: () => undefined,
       }),
-      [save, synopsis, runAi, markDirty, streamSynopsis],
+      [save, synopsis, runAi, markDirty],
     );
 
     return (
@@ -1635,7 +1024,6 @@ const IntroPanel = forwardRef<
             readOnly={filling}
             onChange={(e) => {
               editedRef.current = true;
-              baseRef.current = e.target.value; // 手动编辑＝新的合成基准
               setSynopsis(e.target.value);
             }}
             onBlur={() => setTextHint(synopsis !== baseTextRef.current)}
@@ -1644,7 +1032,6 @@ const IntroPanel = forwardRef<
             show={textHint}
             onRestore={() => {
               editedRef.current = true;
-              baseRef.current = baseTextRef.current;
               setSynopsis(baseTextRef.current);
               setTextHint(false);
             }}
@@ -1684,33 +1071,6 @@ const IntroPanel = forwardRef<
             </div>
           )}
         </div>
-
-        {/* AI 出卡确认弹窗：四能力共用（关闭即弃；缓存重开免请求） */}
-        <AiCardModal
-          open={cardOpen && cardAction !== null}
-          card={cardAction ? cards[cardAction] ?? null : null}
-          running={cardAction !== null && aiRunning === cardAction}
-          error={cardAction !== null && aiRunning !== cardAction ? cardError : undefined}
-          version={cardAction ? versions[cardAction] : undefined}
-          onClose={() => setCardOpen(false)}
-          onRegenerate={
-            cardAction
-              ? () => {
-                  const content = synopsis;
-                  if (cardAction === "introspect" && !content.trim()) {
-                    toast.info("先写两句简介，体检才有东西可查");
-                    return;
-                  }
-                  void runRequest(
-                    cardAction,
-                    content,
-                    cardAction === "draft" ? draftAnswersRef.current : undefined,
-                  );
-                }
-              : undefined
-          }
-          data-testid="intro-ai-card"
-        />
 
         <p className="opt" style={{ fontSize: 12, margin: "-6px 0 16px" }}>
           简介会作为后续设定和写作的依据。

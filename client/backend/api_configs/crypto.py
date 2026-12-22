@@ -215,3 +215,30 @@ def decrypt_api_key(stored: str) -> str:
         return f.decrypt(stored[4:].encode("utf-8")).decode("utf-8")
     except InvalidToken:
         return ""
+
+
+def encrypt_sensitive_text(plaintext: str) -> bytes:
+    """Encrypt a bounded dynamic-context snapshot with the shared DB Fernet key.
+
+    Same key source as API-key crypto (``app_meta.fernet_key``); returns raw
+    Fernet token bytes for ``agent_context_sources.rendered_text_encrypted``.
+    Empty input returns ``b""``. Raises RuntimeError before crypto init so
+    startup-order bugs stay loud (caller decides whether a snapshot is optional).
+    """
+    if not plaintext:
+        return b""
+    return _get_fernet().encrypt(plaintext.encode("utf-8"))
+
+
+def decrypt_sensitive_text(token: bytes | None) -> str | None:
+    """Decrypt a context snapshot; unavailable key/corrupt token returns None.
+
+    Read paths degrade to "not reconstructable" rather than crashing replay or
+    snapshot reads (unlike ``decrypt_api_key`` which returns empty string).
+    """
+    if not token:
+        return None
+    try:
+        return _get_fernet().decrypt(bytes(token)).decode("utf-8")
+    except (InvalidToken, UnicodeDecodeError, RuntimeError, TypeError, ValueError):
+        return None

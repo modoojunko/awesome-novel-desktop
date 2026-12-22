@@ -14,6 +14,17 @@ interface ParseBook {
   path: string;
   source_zip: string;
 }
+interface AssistantPreview {
+  assistant_present?: boolean;
+  backup_assistant_present?: boolean;
+  local_assistant_present?: boolean;
+  message?: string;
+  writer_profile_present?: boolean;
+  local_writer_profile_present?: boolean;
+  writer_profile_option_available?: boolean;
+  writer_profile_option_label?: string;
+  writer_profile_confirm?: string;
+}
 interface ParseData {
   books: ParseBook[];
   config: {
@@ -23,11 +34,38 @@ interface ParseData {
   } | null;
   warnings: string[];
   schema_version: number | null;
+  assistant_present?: boolean;
+  local_assistant_present?: boolean;
+  assistant_message?: string;
+  assistant?: AssistantPreview;
 }
 interface PersistSummary {
   results: { book_id: string; status: string }[];
   warnings: string[];
   reattach: { mode: string; attached: number };
+  assistant_present?: boolean;
+  assistant_summary?: string;
+  assistant?: { summary?: string; message?: string };
+}
+
+/** 旧备份缺段/含助手记录的服务端预览文案；旧后端缺字段时用固定两文案兜底。 */
+function restoreAssistantMessage(parseData: ParseData): string {
+  const direct = parseData.assistant_message || parseData.assistant?.message;
+  if (direct) return direct;
+  const present =
+    parseData.assistant_present ?? parseData.assistant?.assistant_present;
+  if (present === true) {
+    return "此备份包含助手记录，将补充到本机；不会删除本机现有助手记录。";
+  }
+  if (present === false) {
+    const local =
+      parseData.local_assistant_present ??
+      parseData.assistant?.local_assistant_present;
+    return local
+      ? "此备份不含助手记录；本机现有助手对话、决策、记忆与画像未改动。"
+      : "此备份不含助手记录，本机助手数据仍为空。";
+  }
+  return "";
 }
 
 type Step = "pick" | "preview" | "working" | "done";
@@ -58,6 +96,7 @@ export default function RestoreModal({
   /** 错误块标题：解析与恢复失败共用同一块，文案不能固定成「解析失败」（评审 P2） */
   const [errTitle, setErrTitle] = useState("解析失败");
   const [summary, setSummary] = useState<PersistSummary | null>(null);
+  const [overwriteProfile, setOverwriteProfile] = useState(false);
 
   const paths = [assetsPath, configPath].filter((p): p is string => !!p);
 
@@ -75,6 +114,7 @@ export default function RestoreModal({
       // 走 api 封装（自动带 Authorization；裸 fetch 曾致 401，与下载成稿同一缺陷）
       const d = await api.post("/backup/import/parse", { paths });
       setParseData(d.data);
+      setOverwriteProfile(false);
       // 同名书副本标记：对照现有书目（解析与恢复之间的确认信息）
       try {
         // quiet：可选富化（失败已被显式吞掉）＝静默预取，401 不得踢出用户
@@ -94,12 +134,19 @@ export default function RestoreModal({
   };
 
   const confirmRestore = async () => {
+    if (overwriteProfile) {
+      const confirmText =
+        parseData?.assistant?.writer_profile_confirm ||
+        "将替换本机当前作家画像，替换前的内容不会保留。";
+      if (!window.confirm(confirmText)) return;
+    }
     setError(null);
     setStep("working");
     try {
       const d = await api.post("/backup/import/persist", {
         paths,
         include_config: !!configPath,
+        overwrite_writer_profile: overwriteProfile,
       });
       setSummary(d.data);
       setStep("done");
@@ -229,6 +276,31 @@ export default function RestoreModal({
               )}
             </div>
           )}
+          {(() => {
+            const assistantMessage = restoreAssistantMessage(parseData);
+            if (!assistantMessage) return null;
+            return (
+              <div
+                data-testid="restore-assistant-preview"
+                style={{ marginBottom: 12, fontSize: 12.5, color: "var(--muted)" }}
+              >
+                <div style={{ fontWeight: 500, marginBottom: 4 }}>助手数据</div>
+                <div data-testid="restore-assistant-message">{assistantMessage}</div>
+                {parseData.assistant?.writer_profile_option_available && (
+                  <label style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                    <input
+                      type="checkbox"
+                      data-testid="restore-overwrite-profile"
+                      checked={overwriteProfile}
+                      onChange={(e) => setOverwriteProfile(e.target.checked)}
+                    />
+                    {parseData.assistant.writer_profile_option_label ||
+                      "用备份画像覆盖本机画像"}
+                  </label>
+                )}
+              </div>
+            );
+          })()}
           {parseData.warnings.length > 0 && (
             <div style={{ marginBottom: 12 }}>
               {parseData.warnings.map((w) => (
@@ -288,6 +360,18 @@ export default function RestoreModal({
                   <span style={{ fontSize: 12.5 }}>{f.book_id}</span>
                 </div>
               ))}
+            </div>
+          )}
+          {(summary.assistant_summary ||
+            summary.assistant?.summary ||
+            summary.assistant?.message) && (
+            <div
+              data-testid="restore-assistant-summary"
+              style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 12 }}
+            >
+              {summary.assistant_summary ||
+                summary.assistant?.summary ||
+                summary.assistant?.message}
             </div>
           )}
           {summary.warnings.length > 0 && (

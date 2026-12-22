@@ -112,9 +112,10 @@ def sync_env(monkeypatch):
                 await db.execute(delete(_T))
                 await db.execute(delete(_E))
                 await db.execute(delete(_O))
-                meta = await db.get(AppMeta, bl.VERSION_KEY)
-                if meta:
-                    await db.delete(meta)
+                for key in bl.META_KEYS:
+                    meta = await db.get(AppMeta, key)
+                    if meta:
+                        await db.delete(meta)
                 await db.commit()
 
         asyncio.run(_go())

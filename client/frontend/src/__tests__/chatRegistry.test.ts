@@ -50,11 +50,24 @@ describe("chatRegistry 每页注册制", () => {
     ).toBe("workbench.chapter");
   });
 
-  it("设定·角色面板命中专属注册", () => {
+  it("设定·角色面板走统一设定注册，使用角色专属 chips", () => {
+    const scope: ChatPageScope = {
+      view: "advanced-settings",
+      chapterRef: null,
+      volumeSelId: null,
+      emptyBook: false,
+      settingPanel: "chars",
+    };
+    const reg = matchRegistration(scope);
     expect(
-      matchRegistration({ view: "advanced-settings", chapterRef: null, volumeSelId: null, emptyBook: false, settingPanel: "chars" })
-        ?.id,
-    ).toBe("settings.chars");
+      reg?.id,
+    ).toBe("settings.default");
+    expect(reg?.chips(scope).map((c) => c.key)).toEqual([
+      "draft_character",
+      "diverge_character_group",
+      "draft_names",
+      "check_consistency",
+    ]);
     expect(
       matchRegistration({ view: "advanced-settings", chapterRef: null, volumeSelId: null, emptyBook: false, settingPanel: "genre" })
         ?.id,
@@ -123,14 +136,19 @@ describe("chatRegistry 每页注册制", () => {
 describe("chatRegistry 补面（c-agent-decision-archive 覆盖债）", () => {
   const base = { chapterRef: null, volumeSelId: null, emptyBook: false };
 
-  it("settings.chars：开场白＋起草/体检 chips", () => {
+  it("settings.chars：角色面板不再误用主线注册，使用 SETTINGS_PANEL_CHIPS.chars", () => {
     const scope = { view: "advanced-settings" as const, ...base, settingPanel: "chars" };
     const reg = matchRegistration(scope)!;
-    expect(reg.id).toBe("settings.chars");
-    expect(reg.greeting(scope)).toContain("主角最终变成什么样");
+    expect(reg.id).toBe("settings.default");
+    expect(reg.greeting(scope)).toBeNull();
     const keys = reg.chips(scope).map((c) => c.key);
-    expect(keys).toContain("draft_arc");
-    expect(keys).toContain("check_consistency");
+    expect(keys).toEqual([
+      "draft_character",
+      "diverge_character_group",
+      "draft_names",
+      "check_consistency",
+    ]);
+    expect(keys).not.toContain("draft_arc");
   });
 
   it("archives.preview：预览页查知识库 chips；threadKeyOf=preview", () => {
@@ -229,6 +247,8 @@ describe("chatRegistry chips×工具必填参数护栏", () => {
     draw_plot_cards: [],
     review_cast: [],
     kb_search: [],
+    // ai_write 不是后端工具：dialog 编排形态下 key 只是旧直开入口名（保
+    // data-testid），点 chip 不能 prime（no_prime 恒真，见下方专测）。
     ai_write: [],
     settings_genre_core_promise: [],
     settings_genre_forbidden_list: [],
@@ -236,6 +256,9 @@ describe("chatRegistry chips×工具必填参数护栏", () => {
     settings_genre_battlefield: [],
     settings_hooks_draft: [],
     settings_hooks_check: [],
+    // 选中的伏笔经 scope.hooksSelection 带齐（无选中→chip 置灰，不会 prime）
+    hooks_payoff: ["hook_id", "description"],
+    hooks_check_one: ["hook_id", "description"],
   };
 
   /** 全量收集 command 型 chip（open 型由宿主开弹窗，不走工具，跳过） */
@@ -262,7 +285,8 @@ describe("chatRegistry chips×工具必填参数护栏", () => {
     for (const [from, scope] of scopes) {
       const reg = matchRegistration(scope);
       for (const chip of reg?.chips(scope) ?? []) {
-        if (!chip.open && chip.command) out.push({ chip, from });
+        // disabled（如伏笔页未选条目）点击不会提交，不计入待 prime 的 command chip
+        if (!chip.open && chip.command && !chip.disabled) out.push({ chip, from });
       }
     }
     // 面板按钮单一文案源（autoAsk 纯文本不发 hint）也盘一遍：同一份对象若被
@@ -291,18 +315,121 @@ describe("chatRegistry chips×工具必填参数护栏", () => {
     }
   });
 
-  it("起草主线 chips 全带 action=draft；四颗现想型 chips 声明 no_prime", () => {
+  it("起草主线 chips 全带 action=draft；五颗现想型 chips 声明 no_prime", () => {
     const arcs = allCommandChips().filter(({ chip }) => chip.key === "draft_arc");
-    expect(arcs.length).toBeGreaterThanOrEqual(3); // chars 注册＋arc/default 面板（含单一源重复面）
+    expect(arcs.length).toBeGreaterThanOrEqual(2); // arc 面板＋default 面板
     for (const { chip, from } of arcs) {
       expect(chip.args, `draft_arc（${from}）`).toEqual({ action: "draft" });
     }
     const noPrime = allCommandChips().filter(({ chip }) => chip.no_prime).map(({ chip }) => chip.key);
     expect([...new Set(noPrime)].sort()).toEqual([
+      "ai_write", // 生成正文（key 非后端工具，prime 必被域校验打回）
       "diverge_character_group", // d-i < d-r：字典序 diverge 在 draft 前
       "draft_character",
       "draft_names",
       "draft_volume_expand",
     ]);
+  });
+
+  it("生成正文 chip（dialog 形态）必须 no_prime：ai_write 不是后端工具", () => {
+    // 12-14 真机实锤：点「生成正文」→ tool_hint 发 ai_write → 首步域校验
+    // 打回「不在本页签的流程里」，模型复读拒绝话术、取材一步没走。
+    const scope: ChatPageScope = {
+      view: "workbench",
+      chapterRef: "vol-1-ch-1",
+      volumeSelId: null,
+      emptyBook: false,
+      chapterTab: "prose",
+    };
+    const chip = matchRegistration(scope)!.chips(scope).find((c) => c.key === "ai_write")!;
+    expect(chip.command).toBe("生成本章正文。");
+    expect(chip.no_prime).toBe(true);
+    expect(chip.args).toBeUndefined();
+  });
+});
+
+describe("chatRegistry 伏笔 AI 全走 Agent 指令（c-retire-settings-ai-routes）", () => {
+  const hook = {
+    id: "h1",
+    code: "#H-0001",
+    description: "谁在暗中跟着她",
+    type: "mystery",
+    priority: 1,
+    planned_chapter_id: "c2",
+  };
+  const scope: ChatPageScope = {
+    view: "workbench",
+    chapterRef: "vol-1-ch-2",
+    volumeSelId: null,
+    emptyBook: false,
+    chapterTab: "hooks",
+    hooksSelection: hook,
+  };
+
+  it("起草/埋坑体检 chips 发 Agent 自然语言命令，不带旧 open 弹窗", () => {
+    const chips = matchRegistration(scope)!.chips(scope);
+    for (const key of ["settings_hooks_draft", "settings_hooks_check"]) {
+      const chip = chips.find((c) => c.key === key)!;
+      expect(chip.open).toBeUndefined();
+      expect(chip.command.length).toBeGreaterThan(0);
+      expect(chip.disabled).toBeFalsy();
+    }
+  });
+
+  it("选中伏笔时：payoff 带齐六参（含 planned_chapter_id），check 带五参；发自然语言命令", () => {
+    const chips = matchRegistration(scope)!.chips(scope);
+    const payoff = chips.find((c) => c.key === "hooks_payoff")!;
+    const check = chips.find((c) => c.key === "hooks_check_one")!;
+    expect(payoff.open).toBeUndefined();
+    expect(check.open).toBeUndefined();
+    expect(payoff.disabled).toBeFalsy();
+    expect(check.disabled).toBeFalsy();
+    expect(payoff.command).toContain("谁在暗中跟着她");
+    expect(check.command).toContain("谁在暗中跟着她");
+    expect(payoff.args).toEqual({
+      hook_id: "h1",
+      description: "谁在暗中跟着她",
+      type: "mystery",
+      priority: 1,
+      code: "#H-0001",
+      planned_chapter_id: "c2",
+    });
+    expect(check.args).toEqual({
+      hook_id: "h1",
+      description: "谁在暗中跟着她",
+      type: "mystery",
+      priority: 1,
+      code: "#H-0001",
+    });
+  });
+
+  it("未选中伏笔：payoff/check 置灰指路，不发空参 prime", () => {
+    const noSel: ChatPageScope = { ...scope, hooksSelection: null };
+    const chips = matchRegistration(noSel)!.chips(noSel);
+    for (const key of ["hooks_payoff", "hooks_check_one"]) {
+      const chip = chips.find((c) => c.key === key)!;
+      expect(chip.disabled).toBe(true);
+      expect(chip.hint).toContain("先");
+      expect(chip.args).toBeUndefined();
+    }
+  });
+
+  it("未指定计划收束章：payoff 显式传 null，区分清空与省略", () => {
+    const noPlanned: ChatPageScope = {
+      ...scope,
+      hooksSelection: { ...hook, planned_chapter_id: null },
+    };
+    const payoff = matchRegistration(noPlanned)!
+      .chips(noPlanned)
+      .find((c) => c.key === "hooks_payoff")!;
+    expect(payoff.disabled).toBeFalsy();
+    expect(payoff.args).toEqual({
+      hook_id: "h1",
+      description: "谁在暗中跟着她",
+      type: "mystery",
+      priority: 1,
+      code: "#H-0001",
+      planned_chapter_id: null,
+    });
   });
 });

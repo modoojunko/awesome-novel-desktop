@@ -84,6 +84,17 @@ def test_strict_final_action():
     assert a.reply == "主线还差一句。"
 
 
+def test_empty_final_action_is_protocol_error():
+    for raw in (
+        '{"thought": "收口", "action": "final", "reply": ""}',
+        '{"thought": "收口", "action": "final"}',
+        f"{ACT_SENTINEL}\n" + '{"action": "final"}',
+    ):
+        action = parse_action(raw)
+        assert action.kind == "protocol_error"
+        assert action.reply == ""
+
+
 def test_repair_chinese_punctuation_and_single_quotes():
     raw = "{'thought'：'看看名册'，'action'：'tool'，'tool'：'read_settings'，'args'：{'area'：'cast'}，'reply'：''}"
     a = parse_action(raw)

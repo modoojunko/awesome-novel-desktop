@@ -1,10 +1,11 @@
 /** 「设定」页签：本章变化（可编辑）＋截至本章（投影，只读）。
  *  数据源：本章出场引用行的 state_change（archive-reconcile 落点）＋
- *  出场角色的关系（origin_chapter 标注）＋书级设定条目（world history/
+ *  出场角色的关系（dossier 累计态，已按章截点）＋书级设定条目（world history/
  *  factions/extra，origin=章 ref，按章序过滤到当前章）。 */
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { chapterNoOf } from "@/lib/chapterRef";
+import { dossierApi } from "@/lib/dossierApi";
 
 interface CastRow {
   character_name: string;
@@ -13,18 +14,11 @@ interface CastRow {
 }
 
 interface RelationRow {
-  owner_id: string;
-  other_id: string;
+  owner: string;
+  other: string;
   rel_type: string;
-  stance: string;
-  note: string;
-  origin_chapter_id: string | null;
-}
-
-interface ChapterLite {
-  id: string;
+  change_note: string;
   ref: string;
-  chapter: number;
 }
 
 /** 书级设定条目（world v2：history/extra=(key,value)；factions=name/note） */
@@ -43,8 +37,6 @@ export function SettingsChangelogPane({
 }) {
   const [cast, setCast] = useState<CastRow[]>([]);
   const [relations, setRelations] = useState<RelationRow[]>([]);
-  const [chapters, setChapters] = useState<ChapterLite[]>([]);
-  const [nameById, setNameById] = useState<Record<string, string>>({});
   const [lore, setLore] = useState<LoreRow[]>([]);
   const [stale, setStale] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,43 +87,21 @@ export function SettingsChangelogPane({
     let cancelled = false;
     (async () => {
       try {
-        const chars = (await api.get(`/novels/${projectId}/characters`)) as Array<{
-          id: string;
-          name: string;
-        }>;
-        const map: Record<string, string> = {};
-        for (const c of chars) map[c.id] = c.name;
-        if (!cancelled) setNameById(map);
-      } catch {
-        /* 名字解析失败不阻断 */
-      }
-      try {
-        const rels = (await api.get(`/novels/${projectId}/characters/relations`)) as
-          | RelationRow[]
-          | { relations?: RelationRow[] };
-        const list = Array.isArray(rels) ? rels : (rels.relations ?? []);
-        if (!cancelled) setRelations(list);
+        // 「截至本章」关系投影与写章消费同一折叠单源（story_state_upto）。
+        // 用书级 dossier preview，而不是角色卡关系图（两者不是同一份数据）。
+        const preview = await dossierApi.preview(projectId, chapterRef);
+        const rows = (preview.domains?.relations ?? [])
+          .map((row) => ({
+            owner: String(row.owner ?? ""),
+            other: String(row.other ?? ""),
+            rel_type: String(row.rel_type ?? ""),
+            change_note: String(row.change_note ?? ""),
+            ref: String(row.ref ?? ""),
+          }))
+          .filter((row) => row.owner || row.other);
+        if (!cancelled) setRelations(rows);
       } catch {
         if (!cancelled) setRelations([]);
-      }
-      try {
-        const tree = (await api.get(`/novels/${projectId}/volumes`)) as Array<{
-          id: string;
-          ref?: string;
-          name?: string;
-          chapters?: Array<{ id?: string; chapter: number; ref?: string }>;
-        }>;
-        const flat: ChapterLite[] = [];
-        for (const v of tree) {
-          for (const c of v.chapters ?? []) {
-            const ref = c.ref ?? `${v.name ?? v.ref}-ch-${c.chapter}`;
-            const cid = c.id ?? ref;
-            flat.push({ id: cid, ref, chapter: c.chapter });
-          }
-        }
-        if (!cancelled) setChapters(flat);
-      } catch {
-        /* 树加载失败不阻断 */
       }
       try {
         const world = (await api.get(`/novels/${projectId}/settings/world`)) as {
@@ -156,38 +126,19 @@ export function SettingsChangelogPane({
     return () => {
       cancelled = true;
     };
-  }, [projectId]);
+  }, [projectId, chapterRef]);
 
   const chapterNo = useMemo(() => {
     return chapterNoOf(chapterRef);
   }, [chapterRef]);
 
-  const chapterId = useMemo(() => {
-    // 与后端一致：本章 id 由章节列表按 ref 反查（chapters/{ref} 响应里未带 id 时）
-    const hit = chapters.find((c) => {
-      const m = chapterRef.match(/^(vol-\d+)-/);
-      return m && c.chapter === chapterNo;
-    });
-    return hit?.id ?? null;
-  }, [chapters, chapterRef, chapterNo]);
-
-  const originName = (id: string | null): string | null => {
-    if (!id) return null;
-    const hit = chapters.find((c) => c.id === id);
-    return hit ? `第 ${hit.chapter} 章` : null;
+  const originName = (ref: string): string | null => {
+    if (!ref) return null;
+    const n = chapterNoOf(ref);
+    return n ? `第 ${n} 章` : ref;
   };
 
-  // 截至本章：来源章号 ≤ 本章的关系（投影语义；本/更早章均显示）
-  const relsUntil = useMemo(
-    () =>
-      relations.filter((r) => {
-        const ch = chapters.find((c) => c.id === r.origin_chapter_id);
-        return !ch || ch.chapter <= chapterNo;
-      }),
-    [relations, chapters, chapterNo],
-  );
-
-  const hasChanges = cast.some((c) => c.state_change) || relsUntil.length > 0;
+  const hasChanges = cast.some((c) => c.state_change) || relations.length > 0;
 
   // 截至本章：来源章 ≤ 本章的书级设定条目（origin 为章 ref；空=开书，恒显示）
   const loreUntil = useMemo(
@@ -227,20 +178,19 @@ export function SettingsChangelogPane({
       ))}
 
       <p className="seg-title">截至本章的关系变化</p>
-      {relsUntil.length === 0 && (
+      {relations.length === 0 && (
         <p className="vempty">还没有随章节积累的关系变化。</p>
       )}
-      {relsUntil.map((r, i) => (
-        <div className="change-row" key={`${r.owner_id}-${r.other_id}-${i}`}>
+      {relations.map((r, i) => (
+        <div className="change-row" key={`${r.owner}-${r.other}-${i}`}>
           <span className="who">
-            {nameById[r.owner_id] ?? r.owner_id} ↔ {nameById[r.other_id] ?? r.other_id}
+            {r.owner} ↔ {r.other}
           </span>
           <span className="what">
             {r.rel_type}
-            {r.stance ? ` · ${r.stance}` : ""}
-            {r.note ? `（${r.note}）` : ""}
+            {r.change_note ? `（${r.change_note}）` : ""}
           </span>
-          <span className="origin">{originName(r.origin_chapter_id) ?? "开书"}</span>
+          <span className="origin">{originName(r.ref) ?? "开书"}</span>
         </div>
       ))}
 

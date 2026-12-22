@@ -146,3 +146,68 @@ async def test_summarize_failure_silent():
         db, user_id=uid, novel_id="n1", complete_fn=bad_complete
     )
     assert "error" in result  # 静默降级，不冒泡
+
+
+@pytest.mark.asyncio
+async def test_paused_blocks_tool_writes_but_manual_edit_still_allowed():
+    uid = "u_pause_write"
+    async with async_session() as db:
+        await profile_mod.set_paused(db, uid, paused=True)
+        blocked = await profile_mod.update_sections(
+            db, user_id=uid, novel_id="n1",
+            updates={"style": ["自动写入不应生效"]}, kind="chat_collect",
+        )
+        assert blocked["ok"] is False and blocked["skipped"] == "paused"
+        assert blocked["paused"] is True
+        assert "暂停" in blocked["notice"]
+        assert "自动写入不应生效" not in json.dumps(
+            await profile_mod.load_sections(db, uid), ensure_ascii=False
+        )
+        manual = await profile_mod.update_sections(
+            db, user_id=uid, novel_id="n1",
+            updates={"style": ["作者手动编辑可以"]}, kind="manual",
+        )
+        assert manual["ok"] is True
+        assert "作者手动编辑可以" in json.dumps(
+            await profile_mod.load_sections(db, uid), ensure_ascii=False
+        )
+        await profile_mod.set_paused(db, uid, paused=False)
+
+
+@pytest.mark.asyncio
+async def test_sensitive_profile_update_creates_proposal_then_approval_writes():
+    uid = "u_sens_proposal"
+    async with async_session() as db:
+        res = await profile_mod.update_sections(
+            db, user_id=uid, novel_id="n1",
+            updates={"income": "稿费五位数"},
+        )
+        assert res["ok"] is True and res["sensitive"] is True
+        assert res.get("pending") is True and res.get("interaction_id")
+        iid = res["interaction_id"]
+        from models.agent_runtime import AgentInteraction
+
+        row = await db.get(AgentInteraction, iid)
+        assert row is not None and row.user_id == uid
+        assert row.kind == "profile_proposal" and row.status == "pending"
+        assert "稿费五位数" not in json.dumps(
+            await profile_mod.load_sections(db, uid), ensure_ascii=False
+        )
+
+    async with async_session() as db:
+        from assistant import agent_interaction_service as interactions
+
+        approved = await interactions.approve_interaction(
+            db, iid, user_id=uid,
+            final_text=json.dumps({"income": "改后：合同信息"}, ensure_ascii=False),
+        )
+        await db.commit()
+        assert approved.status == "approved"
+        sections = await profile_mod.load_sections(db, uid)
+        assert "改后：合同信息" in json.dumps(sections, ensure_ascii=False)
+        # 作者手动编辑敏感字段不生成第二张卡
+        manual = await profile_mod.update_sections(
+            db, user_id=uid, novel_id="n1",
+            updates={"identity": "作者本人手填"}, kind="manual",
+        )
+        assert manual["ok"] is True and "pending" not in manual

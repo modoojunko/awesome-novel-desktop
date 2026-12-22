@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 // ---------------------------------------------------------------------------
 // StoryArcForm — 主线面板（storyline-settings-v2：全景 fullstory + 结局三问）
@@ -26,6 +26,10 @@ vi.mock("@/lib/api", () => ({ api: apiState }));
 vi.mock("@/lib/toast", () => ({ toast: toastState }));
 
 import StoryArcForm from "@/components/novel/settings/StoryArcForm";
+import {
+  createVisibleFieldRegistry,
+  visibleTarget,
+} from "@/lib/visibleFieldRegistry";
 
 const EMPTY = {
   fullstory: "",
@@ -52,7 +56,6 @@ async function mount(_opts?: { withAsk?: boolean }) {
 }
 
 async function actasync(fn: () => Promise<void>) {
-  const { act } = await import("@testing-library/react");
   await act(fn);
 }
 
@@ -240,39 +243,45 @@ describe("主线面板 · 加载失败守卫（c-silent-data-guards）", () => {
   });
 });
 
-describe("主线可见写回（c-agent-visible-page-fill）", () => {
-  it("arc 卡：全景+结局三问可见填入并字段级保存", async () => {
-    vi.stubGlobal("matchMedia", (q: string) => ({
-      matches: true,
-      media: q,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }));
-    const { ref } = await mount();
-    for (const field of ["fullstory", "ending.scene", "ending.hero", "ending.tone"]) {
-      const el = document.querySelector(`[data-ai-field="${field}"]`) as HTMLElement;
-      Object.defineProperty(el, "getClientRects", { value: () => [{ width: 1, height: 1 }] });
-      el.scrollIntoView = vi.fn();
-    }
+describe("主线面板 · 服务端采纳后可见写回", () => {
+  beforeEach(() => {
+    apiState.fetchStoryArc.mockResolvedValue(EMPTY);
+    apiState.updateStoryArc.mockResolvedValue({ ok: true, has_content: false });
+  });
+
+  it("story.arc 填入：全景与结局三问更新到页面控件", async () => {
+    const registry = createVisibleFieldRegistry();
+    render(
+      <StoryArcForm
+        projectId="p1"
+        visibleRegistry={registry}
+        onAskAssistant={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(screen.queryByText("加载主线卡…")).toBeNull());
     let receipt: string | null = null;
     await actasync(async () => {
-      receipt = await ref.current.applyAssistantField("arc", {
-        fullstory: "新主线",
-        ending: { scene: "最后一幕", hero: "主角终态", tone: "余味" },
-      });
+      receipt = await registry.apply(
+        visibleTarget("p1", "settings", "story", "arc"),
+        {
+          fullstory: "被采纳的主线全景",
+          ending: { scene: "新最后一幕", hero: "新主角终态", tone: "新读后基调" },
+        },
+        { label: "主线草稿" },
+      );
     });
-    expect(receipt).toBe("已写进主线并保存。");
-    expect(apiState.updateStoryArc).toHaveBeenCalledWith("p1", {
-      fullstory: "新主线",
-      ending: { scene: "最后一幕", hero: "主角终态", tone: "余味" },
-    });
+    expect(receipt).toBeTruthy();
     expect(
       (document.querySelector('[data-ai-field="fullstory"]') as HTMLTextAreaElement).value,
-    ).toBe("新主线");
-    vi.unstubAllGlobals();
-  });
+    ).toBe("被采纳的主线全景");
+    expect(
+      (document.querySelector('[data-ai-field="ending.scene"]') as HTMLInputElement).value,
+    ).toBe("新最后一幕");
+    expect(
+      (document.querySelector('[data-ai-field="ending.hero"]') as HTMLInputElement).value,
+    ).toBe("新主角终态");
+    expect(
+      (document.querySelector('[data-ai-field="ending.tone"]') as HTMLInputElement).value,
+    ).toBe("新读后基调");
+  }, 15_000);
 });

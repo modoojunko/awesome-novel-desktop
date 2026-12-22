@@ -27,8 +27,8 @@ from auth_local.deps import (
 )
 from auth_local.middleware import get_current_user
 from db import Base, async_session, engine, get_db
-from main import app
 from models.user import User
+from tests.legacy_ai_test_app import app
 
 
 def _run_async(coro):
@@ -116,7 +116,7 @@ def client(monkeypatch):
 
     # 建书期 suggest-meta 走豁免路径（仍用 get_ai_client）；题材字段走本书模型
     monkeypatch.setattr("novels.router.get_ai_client", _fake_get_client)
-    monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _fake_get_client)
+    monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _fake_get_client)
     with TestClient(app) as c:
         yield c
 

@@ -196,7 +196,7 @@ class TestRelations:
         b = c.post(f"/api/novels/{nid}/characters", json={"name": "乙"}).json()["data"]
         c.put(
             f"/api/novels/{nid}/characters/{a['id']}/relations/{b['id']}",
-            json={"rel_type": "同盟", "stance": "试探"},
+            json={"rel_type": "同盟", "stance": "试探", "note": "交接旧案"},
         )
         r = c.get(f"/api/novels/{nid}/characters/graph")
         assert r.status_code == 200, r.text
@@ -204,6 +204,8 @@ class TestRelations:
         assert {n["name"] for n in data["nodes"]} == {"甲", "乙"}
         assert len(data["edges"]) == 1
         assert data["edges"][0]["rel_type"] == "同盟"
+        assert data["edges"][0]["note"] == "交接旧案"
+        assert data["edges"][0]["origin_chapter_id"] is None
 
     def test_relation_delete_and_undo(self, client):
         c, nid = client

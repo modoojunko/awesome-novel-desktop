@@ -34,12 +34,14 @@ from ai_state import compute_ai_state, effective_model, parse_models  # noqa: E4
 from auth_local.deps import require_ai_access, require_novel_model  # noqa: E402
 from auth_local.middleware import get_current_user  # noqa: E402
 from db import Base, async_session, engine, get_db  # noqa: E402
-from main import app  # noqa: E402
+from filesystem.db_storage import write_yaml_in_session  # noqa: E402
 from models.api_config import ApiConfig  # noqa: E402
 from models.project import Novel  # noqa: E402
+from models.project_setting import ProjectSetting  # noqa: E402
 from models.token_log import TokenLog  # noqa: E402
 from models.user import User  # noqa: E402
-from settings import ai_router  # noqa: E402
+from settings import ai_kernel as ai_router  # noqa: E402
+from tests.legacy_ai_test_app import app  # noqa: E402
 
 USER_ID = "ai_layers_user"
 _CFG_PATH = os.path.join(_tmp_data_root, "config.json")
@@ -605,6 +607,151 @@ class TestIntroAi:
         assert fake.last_kwargs["temperature"] == 0.7
 
 
+class TestIntroSynopsisAdopt:
+    """面板 AI 简介采纳：服务端唯一写入口，不调模型；幂等/校验/越权。"""
+
+    def _novel(self) -> str:
+        cid = _run_async(_make_config(["gpt-4o"]))
+        return _run_async(_make_novel(cid, "gpt-4o"))
+
+    def _seed_story(self, nid: str, synopsis: str = "旧简介") -> None:
+        async def _write() -> None:
+            async with async_session() as session:
+                novel = await session.get(Novel, nid)
+                await write_yaml_in_session(
+                    session,
+                    novel.root_path,
+                    "story.yaml",
+                    {"synopsis": synopsis, "genre": "悬疑"},
+                )
+                await session.commit()
+
+        _run_async(_write())
+
+    def _story_state(self, nid: str) -> tuple[dict, int]:
+        async def _read() -> tuple[dict, int]:
+            async with async_session() as session:
+                novel = await session.get(Novel, nid)
+                row = await session.get(ProjectSetting, (novel.root_path, "story"))
+                return json.loads(row.content), int(row.version)
+
+        return _run_async(_read())
+
+    def _adopt(self, client, nid: str, value):
+        return client.post(
+            f"/api/novels/{nid}/settings/ai/intro/adopt",
+            json={"value": value},
+        )
+
+    def test_adopt_writes_once_bumps_version_and_never_calls_model(
+        self, client, monkeypatch
+    ):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+
+        async def _no_model(_novel_id):
+            raise AssertionError("adopt must not call the model")
+
+        monkeypatch.setattr(ai_router, "get_ai_client_for_novel", _no_model)
+        r = self._adopt(client, nid, "  新简介  ")
+        assert r.status_code == 200, r.text
+        assert r.json() == {
+            "ok": True,
+            "value": "新简介",
+            "before": "旧简介",
+            "version": 2,
+            "changed": True,
+        }
+        story, version = self._story_state(nid)
+        assert story["synopsis"] == "新简介"
+        assert story["genre"] == "悬疑"  # 只改 synopsis，不覆盖同文件其它键
+        assert version == 2
+        assert client.get(f"/api/novels/{nid}/story").json()["synopsis"] == "新简介"
+
+    def test_adopt_same_value_replay_is_idempotent(self, client):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+
+        first = self._adopt(client, nid, "新简介")
+        assert first.status_code == 200, first.text
+        assert first.json()["changed"] is True
+        assert first.json()["version"] == 2
+
+        replay = self._adopt(client, nid, "新简介")
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == {
+            "ok": True,
+            "value": "新简介",
+            "before": "新简介",
+            "version": 2,
+            "changed": False,
+        }
+        story, version = self._story_state(nid)
+        assert story["synopsis"] == "新简介"
+        assert version == 2
+
+        third = self._adopt(client, nid, "第三版")
+        assert third.status_code == 200, third.text
+        assert third.json()["changed"] is True
+        assert third.json()["version"] == 3
+        assert self._story_state(nid)[1] == 3
+
+    def test_adopt_rejects_empty_and_overlong_without_writing(self, client):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+        payloads = (
+            {"value": ""},
+            {"value": "   "},
+            {},
+            {"value": None},
+            {"value": 12},
+            {"value": "字" * 501},
+        )
+        for payload in payloads:
+            r = client.post(
+                f"/api/novels/{nid}/settings/ai/intro/adopt", json=payload
+            )
+            assert r.status_code == 400, (payload, r.text)
+        story, version = self._story_state(nid)
+        assert story["synopsis"] == "旧简介"
+        assert version == 1
+
+    def test_adopt_accepts_exact_max_length(self, client):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+        value = "字" * 500
+        r = self._adopt(client, nid, value)
+        assert r.status_code == 200, r.text
+        assert r.json()["value"] == value
+        assert r.json()["changed"] is True
+
+    def test_adopt_other_users_or_missing_novel_is_404(self, client):
+        nid = self._novel()
+        self._seed_story(nid, "旧简介")
+
+        async def _make_foreign() -> str:
+            async with async_session() as session:
+                novel = Novel(
+                    user_id="someone_else",
+                    name="别人的书",
+                    slug=f"foreign-{uuid.uuid4().hex[:8]}",
+                    root_path=f"{_tmp_data_root}/foreign-{uuid.uuid4().hex[:8]}",
+                )
+                session.add(novel)
+                await session.commit()
+                await session.refresh(novel)
+                return novel.id
+
+        foreign_id = _run_async(_make_foreign())
+        r = self._adopt(client, foreign_id, "别人的简介")
+        assert r.status_code == 404, r.text
+        r = self._adopt(client, "does-not-exist", "简介")
+        assert r.status_code == 404, r.text
+        story, version = self._story_state(nid)
+        assert story["synopsis"] == "旧简介"
+        assert version == 1
+
+
 class TestIntroDraft:
     """c-intro-draft-interview：起草＝三问＋三候选——空简介放行、注入题材五格与作者补充、
     不吃已有文本、旧单稿契约平滑包裹。"""
@@ -1147,7 +1294,7 @@ class TestTitleCheckNormalization:
     def _introspect(self, monkeypatch, raw: dict):
         import json as _json
 
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         fake = _FakeClient(_json.dumps(raw, ensure_ascii=False))
 
@@ -1158,7 +1305,7 @@ class TestTitleCheckNormalization:
         return ar._normalize_introspect(raw)
 
     def test_three_fits_passthrough(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         for fit in ("ok", "mismatch", "generic"):
             out = ar._normalize_introspect(
@@ -1174,7 +1321,7 @@ class TestTitleCheckNormalization:
             assert out["title_check"]["suggestions"] == ([] if fit == "ok" else ["候选A"])
 
     def test_invalid_fit_dropped(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []},
@@ -1183,7 +1330,7 @@ class TestTitleCheckNormalization:
         assert "title_check" not in out  # 不得补 ok
 
     def test_missing_title_check_dropped(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []}, "verdict": "ok"}
@@ -1191,7 +1338,7 @@ class TestTitleCheckNormalization:
         assert "title_check" not in out
 
     def test_suggestions_clamped(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []}, "verdict": "weak",
@@ -1202,7 +1349,7 @@ class TestTitleCheckNormalization:
         assert len(s) == 3  # ≤3 条
 
     def test_suggestion_length_clamped(self):
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []}, "verdict": "weak",
@@ -1212,7 +1359,7 @@ class TestTitleCheckNormalization:
 
     def test_verdict_unchanged_by_title_check(self):
         """verdict 只看六段 + 禁忌：标题不符也照原判（独立提示行）。"""
-        import settings.ai_router as ar
+        import settings.ai_kernel as ar
 
         out = ar._normalize_introspect(
             {"six_segments": [], "taboo": {"hits": []}, "verdict": "strong",
@@ -1225,7 +1372,7 @@ class TestJudgeChatUsageAccumulation:
     """重试的两次尝试都要记账（首次失败也烧钱，不能被覆盖）。"""
 
     def test_retry_accumulates_both_attempts(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             def __init__(self):
@@ -1252,7 +1399,7 @@ class TestJudgeChatUsageAccumulation:
         assert usage["tokens_out"] == 1200 + 400
 
     def test_single_attempt_unchanged(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             async def chat(self, usage=None, **kw):
@@ -1267,7 +1414,7 @@ class TestJudgeChatUsageAccumulation:
 
     def test_other_error_flushes_usage(self):
         """非空响应类错误：已烧的 token 也要记账后再抛。"""
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             async def chat(self, usage=None, **kw):
@@ -1282,7 +1429,7 @@ class TestJudgeChatUsageAccumulation:
         assert usage["tokens_in"] == 500
 
     def test_two_empty_attempts_accumulate_then_raise(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             async def chat(self, usage=None, **kw):

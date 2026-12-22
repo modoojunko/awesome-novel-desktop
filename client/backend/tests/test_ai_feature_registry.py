@@ -163,6 +163,11 @@ def test_required_keys_have_consumers():
     for route in _decorated_endpoints():
         key = route.endpoint.__ai_feature__
         counts[key] = counts.get(key, 0) + 1
+    # 旧 /settings/ai/* HTTP 路由退役后，settings-ai-fields 仍由统一助手工具消费。
+    from assistant.tools import TOOL_REGISTRY
+    for tool in TOOL_REGISTRY:
+        if tool.feature_key:
+            counts[tool.feature_key] = counts.get(tool.feature_key, 0) + 1
     missing = [k for k in REQUIRED_CONSUMERS if counts.get(k, 0) == 0]
     assert not missing, f"关键档位 key 无任何端点消费点: {missing}"
 

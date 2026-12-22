@@ -44,6 +44,21 @@ describe("request() 401 踢出口径", () => {
     expect(window.location.hash).toBe("#/login");
   });
 
+  it("普通 401：清 token+username、固定过期提示，但不广播 deleted 清理事件", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(res401()));
+    let cleanupEvents = 0;
+    const onCleanup = () => {
+      cleanupEvents += 1;
+    };
+    window.addEventListener("account-cleanup-refresh", onCleanup);
+    await request("/novels").catch(() => {});
+    window.removeEventListener("account-cleanup-refresh", onCleanup);
+    expect(localStorage.getItem("auth_token")).toBeNull();
+    expect(localStorage.getItem("auth_username")).toBeNull();
+    expect(sessionStorage.getItem("auth_notice")).toBe("登录已过期，请重新登录。");
+    expect(cleanupEvents).toBe(0);
+  });
+
   it("quiet 401：凭据保留、不导航，错误照抛（探测类零全局副作用）", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(res401()));
 

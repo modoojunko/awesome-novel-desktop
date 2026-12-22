@@ -277,7 +277,7 @@ class _FakeEmptyAnthropic:
 
 class TestJudgeChatRetry:
     def test_retries_once_on_empty_then_succeeds(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             def __init__(self):
@@ -295,7 +295,7 @@ class TestJudgeChatRetry:
         assert c.n == 2
 
     def test_other_errors_not_retried(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             def __init__(self):
@@ -311,7 +311,7 @@ class TestJudgeChatRetry:
         assert c.n == 1
 
     def test_empty_twice_still_raises(self):
-        from settings.ai_router import _judge_chat
+        from settings.ai_kernel import _judge_chat
 
         class _C:
             def __init__(self):

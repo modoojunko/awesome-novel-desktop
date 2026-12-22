@@ -44,10 +44,8 @@ export interface RailChapterData {
   /** chapter-rewrite：下游「基于旧设定」章计数（NovelWorkspace 由树计算注入） */
   staleDownstream?: number;
   /** 章纲缺项补全（AI 产物回填章纲表单） */
-  onFillGaps?: () => void;
+  onFillGaps?: () => void | Promise<void>;
   gapsLoading?: boolean;
   /** 六类案头检查（就地弹窗） */
   onAiCheck?: (kind: AiCheckKind) => void;
-  /** 伏笔维护区 AI 直开（c-hooks-out-of-settings）：h2/h4 chips 经 onOpenAction 路由至 handle.runAi */
-  onHooksAi?: (action: "h2" | "h4") => void;
 }

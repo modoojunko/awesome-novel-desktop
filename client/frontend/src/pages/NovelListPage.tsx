@@ -119,6 +119,10 @@ const SORT_OPTIONS: { key: ShelfSortKey; label: string }[] = [
   { key: "title", label: "书名" },
 ];
 
+export function novelDeleteDescription(hasCover: boolean): string {
+  return `此操作不可撤销。所有卷、章节和设定将被永久删除${hasCover ? "；当前封面也会一并删除" : ""}；该书的助手对话、书级记忆与决策也会一并删除，无法恢复。`;
+}
+
 export default function NovelListPage() {
   return (
     <AuthGuard>
@@ -1035,11 +1039,7 @@ function NovelList() {
         <DeleteConfirmModal
           title="小说"
           confirmText={deleteTarget.name}
-          description={
-            deleteTarget.cover
-              ? "此操作不可撤销。所有卷、章节和设定将被永久删除；当前封面也会一并删除。"
-              : undefined
-          }
+          description={novelDeleteDescription(Boolean(deleteTarget.cover))}
           onConfirm={handleDelete}
           onCancel={() => setDeleteTarget(null)}
         />

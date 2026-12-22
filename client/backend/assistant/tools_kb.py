@@ -12,53 +12,266 @@ from typing import Any
 
 from sqlalchemy import select
 
-from assistant.tools import Tool, ToolContext, ToolResult, _clip, _jsonable
+from assistant.tools import (
+    PreviewRejected,
+    Tool,
+    ToolContext,
+    ToolResult,
+    _clip,
+)
 
 _KB_ITEM_BUDGET = 500
 
 
-async def _kb_search(ctx: ToolContext, q: str = "", genre: str = "", concept: str = "") -> ToolResult:
-    """按关键词/题材/概念检索知识库条目（只读；官方层需 kb-official）。"""
+async def _kb_search(
+    ctx: ToolContext, q: str = "", genre: str = "", concept: str = "",
+    cursor: str = "", limit: int = 10,
+) -> ToolResult:
+    """按关键词/题材/概念检索知识库（只读；官方层需 kb-official）。
+
+    c-agent-kb-memory 2.1：走 KnowledgeService 合并域（账号/书级副本/实例/官方
+    baseline+overlay），返回稳定 entry_id、标题、摘要、来源；cursor 绑定检索
+    revision，翻页期间数据变化会要求从第一页重查，不静默跳行。
+    """
     from auth_local.deps import ai_access_granted
     from db import async_session
-    from kb.router import _entry_dict
-    from kb.service import list_entries
+    from kb.knowledge_service import (
+        KnowledgeCursorInvalid,
+        KnowledgeRevisionChanged,
+        KnowledgeService,
+    )
+    from migration.fts_index import FtsIndexNeedsRebuild
 
-    async with async_session() as session:
-        entries, _cursor = await list_entries(
-            session,
-            user_id=ctx.user_id,
-            genre=str(genre or "").strip(),
-            concept=str(concept or "").strip(),
-            q=str(q or "").strip(),
-            limit=10,
-            include_baseline=ai_access_granted("kb-official"),
-        )
-    if not entries:
-        return ToolResult(ok=True, summary="（知识库没有匹配的条目）")
+    try:
+        limit = max(1, min(int(limit or 10), 30))
+    except (TypeError, ValueError):
+        limit = 10
+    try:
+        async with async_session() as session:
+            page = await KnowledgeService(session, user_id=ctx.user_id).search(
+                str(q or "").strip(),
+                genre=str(genre or "").strip(),
+                concept=str(concept or "").strip(),
+                novel_id=str(getattr(ctx, "novel_id", "") or ""),
+                include_baseline=ai_access_granted("kb-official"),
+                limit=limit,
+                cursor=str(cursor or "").strip(),
+            )
+    except (KnowledgeRevisionChanged, KnowledgeCursorInvalid) as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    except FtsIndexNeedsRebuild as exc:
+        return ToolResult(ok=False, summary=str(exc))
+
+    meta = {
+        "entry_ids": [h.entry_id for h in page.items],
+        "sources": [h.source for h in page.items],
+        "next_cursor": page.next_cursor,
+        "revision": page.revision,
+    }
+    if not page.items:
+        return ToolResult(ok=True, summary="（知识库没有匹配的条目）", meta=meta)
     lines = []
-    for e in entries:
-        it = _entry_dict(e)
-        lines.append(
-            f"- [{it.get('genre')}/{it.get('concept')}] {it.get('title') or it.get('id')}"
-            f"（{_clip(str(it.get('instruction') or ''), 120)}）"
+    for h in page.items:
+        line = (
+            f"- id={h.entry_id} source={h.source} "
+            f"title={h.title or '（无标题）'}"
         )
-    return ToolResult(ok=True, summary=_clip("\n".join(lines), _KB_ITEM_BUDGET * 2))
+        if h.genre or h.concept:
+            line += f"｜{h.genre}/{h.concept}"
+        if h.when:
+            line += f"｜适用条件={json.dumps(h.when, ensure_ascii=False)}"
+        if h.parent_entry_id:
+            line += f"｜所属条目={h.parent_entry_id}"
+        line += f"｜摘要：{_clip(str(h.summary or ''), 120)}"
+        lines.append(line)
+    if page.next_cursor:
+        lines.append(
+            "（还有更多结果：用同一组查询参数并传 "
+            f"cursor={page.next_cursor} 再调 kb_search 继续）"
+        )
+    return ToolResult(
+        ok=True, summary=_clip("\n".join(lines), _KB_ITEM_BUDGET * 3), meta=meta,
+    )
 
 
-async def _kb_read(ctx: ToolContext, entry_id: str) -> ToolResult:
-    """读一条知识库条目全文。"""
+async def _kb_read(ctx: ToolContext, entry_id: str, scope: str = "merged") -> ToolResult:
+    """读一条知识条目/实例全文（只读）。
+
+    scope（c-agent-kb-memory 2.1）：
+    - merged（默认）：账号条目 / 本书书级副本 / 实例 / 官方 baseline+overlay
+      （官方层按 kb-official 档位门禁；overlay 生效）；
+    - baseline：只读实时官方基线条目（含当前用户 overlay；需 kb-official）；
+    - instance：按 kb_search 返回的实例 id 读实例正文（join 所属条目校验）。
+    返回 JSON（含 id/entry_id/source/title/instruction/when/payload…）；不存在或
+    跨账号/跨书 id 一律「不存在或无权访问」，不泄露内容。
+    """
+    from auth_local.deps import ai_access_granted
     from db import async_session
-    from kb.router import _entry_dict
-    from kb.service import get_entry
+    from kb.knowledge_service import KnowledgeService
 
     entry_id = str(entry_id or "").strip()
+    scope = str(scope or "merged").strip().lower()
+    if not entry_id:
+        return ToolResult(ok=False, summary="缺少 entry_id。")
+    if scope not in ("merged", "baseline", "instance"):
+        return ToolResult(
+            ok=False, summary="scope 只支持 merged / baseline / instance。"
+        )
+    entitled = bool(ai_access_granted("kb-official"))
     async with async_session() as session:
-        entry = await get_entry(session, user_id=ctx.user_id, entry_id=entry_id)
-    if entry is None:
-        return ToolResult(ok=False, summary=f"条目不存在：{entry_id}")
-    data = _entry_dict(entry)
-    return ToolResult(ok=True, summary=_clip(json.dumps(data, ensure_ascii=False, default=str), _KB_ITEM_BUDGET * 2))
+        svc = KnowledgeService(session, user_id=ctx.user_id)
+        rec = None
+        if scope == "baseline":
+            if not entitled:
+                return ToolResult(
+                    ok=False,
+                    summary="官方写作知识库是 PRO 档（kb-official）能力；当前账号无权读取，升级后可查看。",
+                )
+            rec = await svc.read(
+                entry_id, include_baseline=True, sources=("baseline", "overlay")
+            )
+        elif scope == "instance":
+            rec = await svc.read(
+                entry_id,
+                novel_id=str(getattr(ctx, "novel_id", "") or ""),
+                include_baseline=entitled,
+                sources=("instance",),
+            )
+        else:
+            rec = await svc.read(
+                entry_id,
+                novel_id=str(getattr(ctx, "novel_id", "") or ""),
+                include_baseline=entitled,
+            )
+            if rec is None and not entitled:
+                # 不泄露官方内容，但把「存在但需升级」与「真不存在」分开。
+                official = await svc.read(
+                    entry_id, include_baseline=True,
+                    sources=("baseline", "overlay"),
+                )
+                if official is not None:
+                    return ToolResult(
+                        ok=False,
+                        summary="该条目属于官方写作知识库（kb-official）；升级后可查看，当前未返回内容。",
+                    )
+    if rec is None:
+        return ToolResult(ok=False, summary=f"条目不存在或无权访问：{entry_id}")
+    data = rec.as_dict()
+    data["id"] = rec.entry_id
+    return ToolResult(
+        ok=True,
+        summary=_clip(
+            json.dumps(data, ensure_ascii=False, default=str),
+            _KB_ITEM_BUDGET * 3,
+        ),
+    )
+
+
+def _kb_validation_summary(gate: Any, detail: Any) -> str:
+    """把 GateResult/detail 转成模型可读的错误（不泄露内部 tuple/异常）。"""
+    data = detail if isinstance(detail, dict) else {}
+    code = str(data.get("code") or "")
+    if code == "rev_conflict":
+        return (
+            f"条目已被修改（当前 rev={data.get('current_rev')}），"
+            "请先用 kb_read 重新读取后再更新；未覆盖任何内容。"
+        )
+    if code == "not_found":
+        return "条目不存在或不属于当前账号。"
+    if code == "payload":
+        return f"条目内容校验未通过：{data.get('message') or 'payload 不合法'}"
+    errors = getattr(gate, "errors", None) or {}
+    if isinstance(errors, dict) and errors:
+        return "条目校验未通过：" + "；".join(str(v) for v in errors.values())
+    return "条目校验未通过。"
+
+
+def _kb_runtime_ready(ctx: ToolContext) -> bool:
+    return (
+        getattr(ctx, "runtime_write_transaction", None) is not None
+        and bool(str(getattr(ctx, "runtime_run_id", "") or ""))
+    )
+
+
+async def _kb_create_entry_runtime(
+    ctx: ToolContext, genre: str, concept: str, title: str,
+    payload: dict[str, Any], instruction: str, example: str,
+) -> ToolResult:
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_kb_effect_adapter import create_kb_entry_with_runtime_receipt
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await create_kb_entry_with_runtime_receipt(
+            db, run_id=run_id, user_id=ctx.user_id,
+            genre=genre, concept=concept, title=title, payload=payload,
+            instruction=instruction, example=example,
+            tool_call_id=tool_call_id, receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            ),
+            "entry_id": str(result.get("entity_id") or ""),
+            "rev": int(result.get("rev") or 0),
+        },
+    )
+
+
+async def _kb_update_entry_runtime(
+    ctx: ToolContext, entry_id: str, fields: dict[str, Any],
+    rev: int | None,
+) -> ToolResult:
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_kb_effect_adapter import update_kb_entry_with_runtime_receipt
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await update_kb_entry_with_runtime_receipt(
+            db, run_id=run_id, user_id=ctx.user_id,
+            entry_id=entry_id, fields=fields, rev=rev,
+            tool_call_id=tool_call_id, receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            ),
+            "entry_id": str(result.get("entity_id") or entry_id),
+            "rev": int(result.get("rev") or 0),
+        },
+    )
 
 
 async def _kb_create_entry(
@@ -70,20 +283,32 @@ async def _kb_create_entry(
     instruction: str = "",
     example: str = "",
 ) -> ToolResult:
-    """新建知识库条目（写类：write_gate 授权梯度；走既有 create_entry 校验链）。"""
-    from db import async_session
-    from kb.service import create_entry
+    """新建知识库条目（写类：write_gate 授权梯度；走既有 create_entry 校验链）。
 
-    if not str(genre or "").strip() or not str(concept or "").strip():
+    2.2：create_entry 返回真实 (entry, gate, error) 实体（不再把 tuple 当条目）；
+    参数/闸门失败先返回可读错误且不落行；运行时由 executor 注入的事务入口完成
+    业务写 + effect + 回执同事务。
+    """
+    genre = str(genre or "").strip()
+    concept = str(concept or "").strip()
+    if not genre or not concept:
         return ToolResult(ok=False, summary="genre 与 concept 必填（先 read_settings/kb_search 确认题材与概念归属）。")
     if not isinstance(payload, dict) or not payload:
         return ToolResult(ok=False, summary="payload 必须是非空对象（条目内容）。")
+    if _kb_runtime_ready(ctx):
+        return await _kb_create_entry_runtime(
+            ctx, genre, concept, str(title or ""), payload,
+            str(instruction or ""), str(example or ""),
+        )
+    from db import async_session
+    from kb.service import create_entry
+
     async with async_session() as session:
-        entry = await create_entry(
+        entry, gate, detail = await create_entry(
             session,
             user_id=ctx.user_id,
-            genre=str(genre).strip(),
-            concept=str(concept).strip(),
+            genre=genre,
+            concept=concept,
             title=str(title or "").strip(),
             payload=payload,
             instruction=str(instruction or ""),
@@ -91,18 +316,31 @@ async def _kb_create_entry(
             src_kind="assistant",
             src_ref="c-writing-agent",
         )
+    if entry is None or detail is not None or not getattr(gate, "ok", False):
+        return ToolResult(ok=False, summary=_kb_validation_summary(gate, detail))
     return ToolResult(
         ok=True,
-        summary=f"已新建知识库条目（{genre}/{concept}）：{_clip(str(title) or str(entry.id), 60)}",
-        meta={"write_log": {"entity": f"kb:{entry.id}", "fields": {"genre": genre, "concept": concept, "payload": payload}, "previous": None}},
+        summary=(
+            f"已新建知识库条目（{entry.genre}/{entry.concept}）："
+            f"{_clip(str(entry.title) or entry.id, 60)}"
+            f"（id: {entry.id}，rev: {entry.rev}）"
+        ),
+        meta={
+            "entry_id": entry.id,
+            "rev": int(entry.rev or 0),
+        },
     )
 
 
-async def _kb_update_entry(ctx: ToolContext, entry_id: str, fields: dict[str, Any]) -> ToolResult:
-    """改知识库条目（写类：授权梯度；既有闸门 GateResult＋乐观并发原样生效）。"""
-    from db import async_session
-    from kb.service import get_entry, update_entry
+async def _kb_update_entry(
+    ctx: ToolContext, entry_id: str, fields: dict[str, Any],
+    rev: int | None = None,
+) -> ToolResult:
+    """改知识库条目（写类：授权梯度；既有闸门 GateResult＋乐观并发原样生效）。
 
+    2.2：显式 rev 可选；未给时使用刚读到的 rev（同样做 CAS）。冲突/闸门失败返回
+    可操作错误，不静默覆盖作者编辑。运行时走同一个 lease/fence 事务写 effect。
+    """
     entry_id = str(entry_id or "").strip()
     fields = fields or {}
     if not fields:
@@ -111,34 +349,240 @@ async def _kb_update_entry(ctx: ToolContext, entry_id: str, fields: dict[str, An
     bad = [k for k in fields if k not in allowed]
     if bad:
         return ToolResult(ok=False, summary=f"字段不在白名单：{bad}（可改：{list(allowed)}）")
+    if "payload" in fields and not isinstance(fields["payload"], dict):
+        return ToolResult(ok=False, summary="payload 必须是对象。")
+    try:
+        rev_value = None if rev is None else int(rev)
+    except (TypeError, ValueError):
+        return ToolResult(ok=False, summary="rev 必须是整数。")
+    if _kb_runtime_ready(ctx):
+        return await _kb_update_entry_runtime(ctx, entry_id, dict(fields), rev_value)
+
+    from db import async_session
+    from kb.service import get_entry, update_entry
 
     async with async_session() as session:
-        from kb.router import _entry_dict
-
         entry = await get_entry(session, user_id=ctx.user_id, entry_id=entry_id)
         if entry is None:
             return ToolResult(ok=False, summary=f"条目不存在：{entry_id}")
-        prev = _entry_dict(entry)
-        previous = {k: prev.get(k) for k in fields}
-        entry2, gate, _detail = await update_entry(
+        expected_rev = rev_value if rev_value is not None else int(entry.rev or 0)
+        entry2, gate, detail = await update_entry(
             session, user_id=ctx.user_id, entry_id=entry_id,
-            **{k: fields[k] for k in fields},
+            rev=expected_rev, **{k: fields[k] for k in fields},
         )
-        if gate is not None and not getattr(gate, "ok", True):
-            return ToolResult(ok=False, summary=f"闸门未通过：{getattr(gate, 'reasons', '') or '条目校验未过'}")
-        if entry2 is None:
-            return ToolResult(ok=False, summary="更新失败（并发冲突或条目已删）。")
+    if entry2 is None or detail is not None or not getattr(gate, "ok", False):
+        return ToolResult(ok=False, summary=_kb_validation_summary(gate, detail))
     return ToolResult(
         ok=True,
-        summary=f"已更新条目 {entry_id}：{'、'.join(fields)}",
+        summary=(
+            f"已更新条目 {entry_id}（id: {entry2.id}，rev {expected_rev}→{entry2.rev}）："
+            f"{'、'.join(fields)}"
+        ),
         meta={
-            "write_log": {
-                "entity": f"kb:{entry_id}",
-                "fields": fields,
-                "previous": {k: _jsonable(v) for k, v in previous.items()},
-            }
+            "entry_id": entry2.id,
+            "rev": int(entry2.rev or 0),
         },
     )
+
+
+_KB_PREVIEW_LABELS = {
+    "title": "标题",
+    "instruction": "补充说明",
+    "payload": "条目内容",
+    "example": "例句",
+    "negative_example": "反例",
+    "genre": "题材",
+}
+
+
+def _kb_preview_value(entry, field: str):
+    if field == "payload":
+        try:
+            value = json.loads(entry.payload_json or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+    return getattr(entry, field, "")
+
+
+async def _preview_kb_create_entry(args: dict, project):
+    """KB 新建授权卡：用真实 create_entry 校验链空跑后回滚，不落库。"""
+    from db import async_session
+    from kb.service import create_entry
+    from models.project import Novel
+
+    genre = str(args.get("genre") or "").strip()
+    concept = str(args.get("concept") or "").strip()
+    payload = args.get("payload")
+    if not genre or not concept:
+        raise PreviewRejected(
+            "genre 与 concept 必填（先 read_settings/kb_search 确认题材与概念归属）。"
+        )
+    if not isinstance(payload, dict) or not payload:
+        raise PreviewRejected("payload 必须是非空对象（条目内容）。")
+    title = str(args.get("title") or "").strip()
+    instruction = str(args.get("instruction") or "")
+    example = str(args.get("example") or "")
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        # 只验证、不提交：create_entry(commit=False) 在本次 session 内 flush，
+        # 随后统一 rollback——授权卡不产生任何业务写/默认库/标签副作用。
+        entry, gate, detail = await create_entry(
+            db,
+            user_id=project_row.user_id,
+            genre=genre,
+            concept=concept,
+            title=title,
+            payload=payload,
+            instruction=instruction,
+            example=example,
+            src_kind="assistant",
+            src_ref="c-writing-agent",
+            commit=False,
+        )
+        if entry is None or detail is not None or not getattr(gate, "ok", False):
+            await db.rollback()
+            raise PreviewRejected(_kb_validation_summary(gate, detail))
+        changes = [
+            {
+                "field": "genre",
+                "label": _KB_PREVIEW_LABELS["genre"],
+                "before": "",
+                "after": entry.genre or "",
+            },
+            {
+                "field": "concept",
+                "label": "概念",
+                "before": "",
+                "after": entry.concept,
+            },
+            {
+                "field": "title",
+                "label": _KB_PREVIEW_LABELS["title"],
+                "before": "",
+                "after": entry.title,
+            },
+            {
+                "field": "payload",
+                "label": _KB_PREVIEW_LABELS["payload"],
+                "before": {},
+                "after": _kb_preview_value(entry, "payload"),
+            },
+        ]
+        if instruction:
+            changes.append(
+                {
+                    "field": "instruction",
+                    "label": _KB_PREVIEW_LABELS["instruction"],
+                    "before": "",
+                    "after": instruction,
+                }
+            )
+        if example:
+            changes.append(
+                {
+                    "field": "example",
+                    "label": _KB_PREVIEW_LABELS["example"],
+                    "before": "",
+                    "after": example,
+                }
+            )
+        await db.rollback()
+    return {
+        "tool": "kb_create_entry",
+        "entity": "kb_entry:new",
+        "changes": changes,
+    }
+
+
+async def _preview_kb_update_entry(args: dict, project):
+    """KB 更新授权卡：同 update_entry 校验链空跑，展示字段前后与 rev CAS。"""
+    from db import async_session
+    from kb.service import get_entry, update_entry
+    from models.project import Novel
+
+    entry_id = str(args.get("entry_id") or "").strip()
+    raw_fields = args.get("fields")
+    if not isinstance(raw_fields, dict) or not raw_fields:
+        raise PreviewRejected("没有要改的字段。")
+    allowed = (
+        "title",
+        "instruction",
+        "payload",
+        "example",
+        "negative_example",
+        "genre",
+    )
+    bad = [key for key in raw_fields if key not in allowed]
+    if bad:
+        raise PreviewRejected(
+            f"字段不在白名单：{bad}（可改：{list(allowed)}）"
+        )
+    if "payload" in raw_fields and not isinstance(
+        raw_fields["payload"], dict
+    ):
+        raise PreviewRejected("payload 必须是对象。")
+    raw_rev = args.get("rev")
+    try:
+        rev_value = None if raw_rev is None else int(raw_rev)
+    except (TypeError, ValueError):
+        raise PreviewRejected("rev 必须是整数。") from None
+    if not entry_id:
+        raise PreviewRejected("没说要改哪一条知识库条目。")
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        entry = await get_entry(
+            db, user_id=project_row.user_id, entry_id=entry_id
+        )
+        if entry is None:
+            raise PreviewRejected("条目不存在或不属于当前账号。")
+        before = {
+            key: _kb_preview_value(entry, key) for key in raw_fields
+        }
+        expected_rev = (
+            rev_value if rev_value is not None else int(entry.rev or 0)
+        )
+        entry2, gate, detail = await update_entry(
+            db,
+            user_id=project_row.user_id,
+            entry_id=entry_id,
+            rev=expected_rev,
+            commit=False,
+            **{key: raw_fields[key] for key in raw_fields},
+        )
+        if (
+            entry2 is None
+            or detail is not None
+            or not getattr(gate, "ok", False)
+        ):
+            await db.rollback()
+            raise PreviewRejected(_kb_validation_summary(gate, detail))
+        after = {
+            key: _kb_preview_value(entry2, key) for key in raw_fields
+        }
+        await db.rollback()
+    changes = [
+        {
+            "field": key,
+            "label": _KB_PREVIEW_LABELS.get(key, key),
+            "before": before[key],
+            "after": after[key],
+        }
+        for key in raw_fields
+    ]
+    return {
+        "tool": "kb_update_entry",
+        "entity": f"kb_entry:{entry_id}",
+        "changes": changes,
+    }
 
 
 # ── 写法候选检索（c-agent-dialog-prose）：按本章剧情确定性检索题材写法条目 ─────
@@ -374,12 +818,12 @@ async def _kb_search_craft(
         ).scalars().first()
         book_scope = None
         genre = ""
-        if copy_exists is None:
-            from filesystem.paths import KEY_TO_PATH
-            from filesystem.storage import get_storage
+        # 题材名始终从本书 story 取（书域也要）：书级文风/文笔的题材贴合度与
+        # 全书级草稿过滤都需要真实 genre，不能因副本存在就置空导致题材条目被排除。
+        from kb.book_scope import novel_genre
 
-            story = await get_storage().read_yaml(ctx.root_path, KEY_TO_PATH["story"]) or {}
-            genre = str(story.get("genre") or "").strip()
+        genre = await novel_genre(ctx.root_path)
+        if copy_exists is None:
             if not genre:
                 return ToolResult(
                     ok=True,
@@ -604,9 +1048,14 @@ KB_TOOLS: tuple[Tool, ...] = (
                 "q": {"type": "string", "description": "关键词"},
                 "genre": {"type": "string", "description": "题材（可空）"},
                 "concept": {"type": "string", "description": "概念（可空）"},
+                "cursor": {"type": "string", "description": "分页游标（上一页回执里的 cursor；同查询使用）"},
+                "limit": {"type": "integer", "description": "返回条数（默认10，最多30）"},
             },
         },
-        description="检索作家的知识库条目（按关键词/题材/概念；只读）。",
+        description=(
+            "检索知识库（账号/本书书级副本/实例/官方基线合并域；只读）。"
+            "每条返回 id、标题、摘要与来源 source；多页时用回执里的 cursor 继续。"
+        ),
         fn=_kb_search,
     ),
     Tool(
@@ -615,11 +1064,19 @@ KB_TOOLS: tuple[Tool, ...] = (
         parameters={
             "type": "object",
             "properties": {
-                "entry_id": {"type": "string", "description": "条目 id"},
+                "entry_id": {"type": "string", "description": "条目/实例 id（从 kb_search 结果取）"},
+                "scope": {
+                    "type": "string",
+                    "enum": ["merged", "baseline", "instance"],
+                    "description": "merged=合并域（默认）；baseline=只读官方基线；instance=按实例 id 读实例",
+                },
             },
             "required": ["entry_id"],
         },
-        description="读一条知识库条目全文（只读）。",
+        description=(
+            "读一条知识条目/实例全文（只读）。scope=merged 读账号/本书书级副本/实例/"
+            "官方合并域，baseline 只读官方基线（需 kb-official），instance 按实例 id 读实例正文。"
+        ),
         fn=_kb_read,
     ),
     Tool(
@@ -635,11 +1092,13 @@ KB_TOOLS: tuple[Tool, ...] = (
                 "title": {"type": "string", "description": "标题"},
                 "payload": {"type": "object", "description": "条目内容（对象）"},
                 "instruction": {"type": "string", "description": "补充说明（可空）"},
+                "example": {"type": "string", "description": "例句（可空）"},
             },
             "required": ["genre", "concept", "title", "payload"],
         },
         description="新建知识库条目（受作家授权梯度管控；写入后有回执可撤销）。",
         fn=_kb_create_entry,
+        preview_builder=_preview_kb_create_entry,
     ),
     Tool(
         name="kb_update_entry",
@@ -654,16 +1113,30 @@ KB_TOOLS: tuple[Tool, ...] = (
                     "type": "object",
                     "description": "要改的字段",
                     "properties": {
-                        "title": {"type": "string"},
-                        "instruction": {"type": "string"},
-                        "payload": {"type": "object"},
+                        "title": {"type": "string", "description": "新标题"},
+                        "instruction": {
+                            "type": "string",
+                            "description": "条目正文/写作指令",
+                        },
+                        "payload": {
+                            "type": "object",
+                            "description": "结构化的条目内容对象",
+                        },
+                        "example": {"type": "string", "description": "正例"},
+                        "negative_example": {
+                            "type": "string",
+                            "description": "反例",
+                        },
+                        "genre": {"type": "string", "description": "所属题材"},
                     },
                 },
+                "rev": {"type": "integer", "description": "条目当前 rev（来自 kb_read；可空＝使用刚读到的 rev 做 CAS）"},
             },
             "required": ["entry_id", "fields"],
         },
         description="改知识库条目（受作家授权梯度管控；既有闸门校验原样生效；写入后有回执可撤销）。",
         fn=_kb_update_entry,
+        preview_builder=_preview_kb_update_entry,
     ),
 Tool(
         name="kb_search_craft",

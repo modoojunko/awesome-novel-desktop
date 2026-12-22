@@ -729,7 +729,9 @@ async def apply_accept(db, row: ChapterReconcile) -> None:
             )
             if target is None or target.status != "active":
                 continue
-            target.mentioned_chapter_id = row.chapter_id
+            if target.mentioned_chapter_id != row.chapter_id:
+                target.mentioned_chapter_id = row.chapter_id
+                target.updated_at = datetime.now(UTC).replace(tzinfo=None)
 
         for item in payload.get("planted") or []:
             desc = str(item.get("description", "")).strip()[:300]

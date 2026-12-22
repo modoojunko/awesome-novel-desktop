@@ -48,11 +48,55 @@ def validate_paths(zf: zipfile.ZipFile) -> None:
             raise ValueError(f"非法路径: {name}")
 
 
+_ASSISTANT_LIST_KEYS = (
+    "agent_threads", "agent_sessions", "agent_messages", "agent_artifacts",
+    "agent_compactions", "agent_approvals", "agent_interactions",
+    "book_agent_memory", "book_decisions",
+)
+
+
+def _stable_backup_origin(raw: bytes) -> str:
+    """老/手工 v10 包缺 ``backup_origin_id`` 时的稳定兜底身份。
+
+    同一份包（同字节）反复导入得到同一 origin，绑定仍幂等；真实导出总带
+    manifest 的显式 origin（不依赖这个兜底）。
+    """
+    import hashlib
+
+    return "bkp_" + hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _assistant_section_has_records(section) -> bool:
+    if not isinstance(section, dict):
+        return False
+    for key in _ASSISTANT_LIST_KEYS:
+        rows = section.get(key)
+        if isinstance(rows, list) and rows:
+            return True
+    return False
+
+
+def _load_book_assistant_section(zf: zipfile.ZipFile, book_dir: str) -> dict | None:
+    """读取 ``agent/assistant.yaml``；缺段/坏段返回 None（旧包兼容）。"""
+    name = f"{book_dir}agent/assistant.yaml"
+    if name not in set(zf.namelist()):
+        return None
+    try:
+        data = yaml.safe_load(zf.read(name))
+    except (yaml.YAMLError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def parse_package(paths: list[str]) -> dict:
     books = []
     config_data = None
     warnings = []
     schema_version = None
+    explicit_origin = None
+    asset_origin = None
+    config_origin = None
+    assistant_present = False
 
     for ps in paths:
         p = Path(ps)
@@ -69,14 +113,32 @@ def parse_package(paths: list[str]) -> dict:
         names = set(zf.namelist())
 
         if kind == "assets":
-            meta = yaml.safe_load(zf.read("backup.yaml"))
+            raw_meta = zf.read("backup.yaml")
+            meta = yaml.safe_load(raw_meta)
             sv = meta.get("format_version", 0) if meta else 0
             schema_version = max(schema_version or 0, sv)
+            origin = (meta or {}).get("backup_origin_id") or _stable_backup_origin(raw_meta)
+            if (meta or {}).get("backup_origin_id") and explicit_origin is None:
+                explicit_origin = origin
+            if asset_origin is None:
+                asset_origin = origin
+            asset_has_assistant = False
             for entry in meta.get("books", []):
                 slug = entry.get("slug", "")
                 book_dir = f"projects/{slug}/"
                 proj_data = yaml.safe_load(zf.read(f"{book_dir}project.yaml"))
-                books.append({"name": proj_data.get("name", ""), "path": book_dir, "source_zip": ps})
+                section = _load_book_assistant_section(zf, book_dir)
+                book_assistant = _assistant_section_has_records(section)
+                if book_assistant:
+                    asset_has_assistant = True
+                books.append({
+                    "name": proj_data.get("name", ""), "path": book_dir,
+                    "source_zip": ps, "assistant_present": book_assistant,
+                })
+            # 内容为实：manifest 的 has_assistant_records 只是登记标志；段被
+            # 删除/为空的 v10 包按“旧备份缺段”处理（不得宣称恢复了助手记录）。
+            if asset_has_assistant:
+                assistant_present = True
         elif kind == "single":
             pn = "project.yaml" if "project.yaml" in names else "project.json"
             proj_data = yaml.safe_load(zf.read(pn))
@@ -85,7 +147,8 @@ def parse_package(paths: list[str]) -> dict:
             schema_version = max(schema_version or 0, sv or 0)
             books.append({"name": proj_data.get("name", ""), "path": "", "source_zip": ps})
         elif kind == "config":
-            config_data = yaml.safe_load(zf.read("config.yaml"))
+            raw_config = zf.read("config.yaml")
+            config_data = yaml.safe_load(raw_config)
             # 角色库段（v8）：头像字节从 zip 独立条目读入（旧包无该段＝无键）。
             if isinstance(config_data, dict) and isinstance(
                 config_data.get("character_library"), list
@@ -111,6 +174,21 @@ def parse_package(paths: list[str]) -> dict:
                     blob_name = f"kb/entry-avatars/{row['entry_id']}-{row.get('variant')}.webp"
                     if blob_name in names:
                         row["data"] = zf.read(blob_name)
+            if isinstance(config_data, dict):
+                origin = config_data.get("backup_origin_id") or _stable_backup_origin(raw_config)
+                if config_data.get("backup_origin_id") and explicit_origin is None:
+                    explicit_origin = origin
+                if config_origin is None:
+                    config_origin = origin
+                assistant = config_data.get("assistant")
+                if isinstance(assistant, dict):
+                    profile = assistant.get("writer_profile")
+                    interactions = assistant.get("interactions")
+                    if (
+                        (isinstance(profile, dict) and bool(profile))
+                        or (isinstance(interactions, list) and bool(interactions))
+                    ):
+                        assistant_present = True
 
     # 格式契约演进规则（backup-restore spec）：高于本应用支持的格式版本一律拒绝，
     # 防止新格式包被旧应用静默半恢复。v0（无版本号）按兼容模式全量回吃。
@@ -119,10 +197,23 @@ def parse_package(paths: list[str]) -> dict:
             f"备份包格式版本较高（v{int(schema_version)}），请先升级应用到最新版本再恢复"
         )
 
-    return {"books": books, "config": config_data, "warnings": warnings, "schema_version": schema_version}
+    backup_origin_id = explicit_origin or asset_origin or config_origin
+    return {
+        "books": books, "config": config_data, "warnings": warnings,
+        "schema_version": schema_version,
+        "backup_origin_id": backup_origin_id,
+        "assistant_present": bool(assistant_present),
+        "has_assistant_records": bool(assistant_present),
+    }
 
 
-async def persist_package(db, user_id: str, paths: list[str], include_config: bool = True) -> dict:
+async def persist_package(
+    db,
+    user_id: str,
+    paths: list[str],
+    include_config: bool = True,
+    overwrite_writer_profile: bool = False,
+) -> dict:
     """逐书落库+可选配置恢复；书为原子单元（单书 SAVEPOINT），失败可单独重试。
 
     每书成功即显式提交——SQLite 下无真 BEGIN 时最外层 SAVEPOINT 的 RELEASE 恰好
@@ -130,12 +221,53 @@ async def persist_package(db, user_id: str, paths: list[str], include_config: bo
     挂回（backup-restore spec）：active 配置唯一→全挂；书内模型名命中恰一个
     配置→挂之；否则置空待选。收尾提交让配置恢复（含 config-only 包）与挂回
     在返回前确定持久化；挂回异常则冒泡，已落书保持，挂回不生效。
+
+    助手数据（v10）：只补充不清理，同身份经 ``agent_backup_bindings`` 幂等跳过；
+    旧包/v10 空段不写不删本机助手数据；画像默认跳过、仅
+    ``overwrite_writer_profile=True``（预览里作者显式确认）才覆盖本机画像。
     """
+    from backup.assistant_restore import (
+        build_assistant_report,
+        detect_local_assistant_present,
+        merge_assistant_stats,
+        new_assistant_stats,
+        restore_account_interactions,
+        restore_book_assistant,
+        restore_writer_profile,
+    )
+
     results = []
     info = parse_package(paths)
+    local_assistant_present = await detect_local_assistant_present(db, user_id)
+    backup_assistant_present = bool(info.get("assistant_present"))
+    assistant_origin = info.get("backup_origin_id")
+    assistant_stats = new_assistant_stats()
+
+    config_assistant = None
+    config_version = 0
+    backup_profile_present = False
+    writer_profile_action = "absent"
+    config_included = bool(include_config and info.get("config"))
+    if isinstance(info.get("config"), dict):
+        config_version = int(info["config"].get("format_version") or 0)
+        if config_version >= 10:
+            candidate = info["config"].get("assistant")
+            if isinstance(candidate, dict):
+                config_assistant = candidate
+                profile = candidate.get("writer_profile")
+                backup_profile_present = isinstance(profile, dict) and bool(profile)
 
     if info["config"] and include_config:
         await _restore_config(db, user_id, info["config"])
+        if config_assistant is not None and backup_profile_present and assistant_origin:
+            writer_profile_action = await restore_writer_profile(
+                db,
+                backup_origin_id=assistant_origin,
+                user_id=user_id,
+                profile_payload=config_assistant.get("writer_profile"),
+                stats=assistant_stats,
+                overwrite=bool(overwrite_writer_profile),
+            )
 
     novel_ids: list[str] = []
     for ps in paths:
@@ -150,21 +282,132 @@ async def persist_package(db, user_id: str, paths: list[str], include_config: bo
         validate_paths(zf)
 
         if kind == "assets":
-            meta = yaml.safe_load(zf.read("backup.yaml"))
+            meta = yaml.safe_load(zf.read("backup.yaml")) or {}
+            package_version = int(meta.get("format_version") or 0)
+            package_origin = meta.get("backup_origin_id") or assistant_origin
             for entry in meta.get("books", []):
                 slug = entry.get("slug", "")
                 book_dir = f"projects/{slug}/"
+                book_stats = new_assistant_stats()
+
+                # v10 助手段（单书交付包不走这里）：先读段/来源书 id，用于幂等
+                # 目标书复用（同一备份的失败重试落在同一目标书、仅补缺失项）。
+                section = None
+                source_novel_id = ""
+                if package_version >= 10:
+                    section = _load_book_assistant_section(zf, book_dir)
+                    if section is not None and _assistant_section_has_records(section):
+                        proj_early = yaml.safe_load(
+                            zf.read(f"{book_dir}project.yaml")
+                        ) or {}
+                        source_novel_id = str(
+                            proj_early.get("id") or proj_early.get("slug") or slug
+                        )
+                    else:
+                        section = None
+
+                reuse_novel_id = None
+                if section is not None and source_novel_id and package_origin:
+                    try:
+                        from assistant.agent_backup_binding_service import (
+                            KIND_NOVEL,
+                            get_binding,
+                        )
+                        from models.project import Novel as _Novel
+
+                        existing_novel = await get_binding(
+                            db,
+                            backup_origin_id=package_origin,
+                            kind=KIND_NOVEL,
+                            source_id=source_novel_id,
+                            user_id=user_id,
+                        )
+                        if existing_novel is not None and existing_novel.target_id:
+                            candidate = await db.get(_Novel, existing_novel.target_id)
+                            if (
+                                candidate is not None
+                                and candidate.user_id == user_id
+                                and candidate.status != "deleted"
+                            ):
+                                reuse_novel_id = candidate.id
+                    except Exception as exc:  # noqa: BLE001 — 只影响复用判定
+                        book_stats["issues"].append(f"助手目标书解析失败：{exc}")
+
+                if reuse_novel_id is not None:
+                    # 同一备份重试（首次可能部分失败）：不新建重复作品，只在原目标
+                    # 书上补缺失助手项；已绑定项由 binding 幂等跳过。
+                    try:
+                        async with db.begin_nested():
+                            await restore_book_assistant(
+                                db,
+                                backup_origin_id=package_origin,
+                                user_id=user_id,
+                                novel_id=reuse_novel_id,
+                                source_novel_id=source_novel_id,
+                                section=section,
+                                stats=book_stats,
+                            )
+                        await db.commit()
+                        novel_ids.append(reuse_novel_id)
+                        merge_assistant_stats(assistant_stats, book_stats)
+                        results.append({
+                            "book_id": book_dir, "status": "ok",
+                            "novel_id": reuse_novel_id, "warnings": [],
+                            "assistant": book_stats, "reused": True,
+                        })
+                    except Exception:
+                        results.append({"book_id": book_dir, "status": "failed"})
+                    continue
+
                 try:
                     async with db.begin_nested():
                         book_warnings: list[str] = []
                         novel_id = await _import_single_book(
                             db, zf, book_dir, user_id, warnings=book_warnings
                         )
+                        # 助手私有数据只来自 v10 完整备份的资产包；单书交付包永不恢复。
+                        if section is not None and source_novel_id:
+                            try:
+                                from assistant.agent_backup_binding_service import (
+                                    KIND_NOVEL,
+                                    register_binding,
+                                )
+
+                                async with db.begin_nested():
+                                    await register_binding(
+                                        db,
+                                        backup_origin_id=package_origin,
+                                        kind=KIND_NOVEL,
+                                        source_id=source_novel_id,
+                                        target_id=novel_id,
+                                        user_id=user_id,
+                                        novel_id=novel_id,
+                                    )
+                            except Exception as exc:  # noqa: BLE001
+                                book_warnings.append(
+                                    f"助手目标书映射未建立（不影响作品恢复）：{exc}"
+                                )
+                            try:
+                                async with db.begin_nested():
+                                    await restore_book_assistant(
+                                        db,
+                                        backup_origin_id=package_origin,
+                                        user_id=user_id,
+                                        novel_id=novel_id,
+                                        source_novel_id=source_novel_id,
+                                        section=section,
+                                        stats=book_stats,
+                                    )
+                            except Exception as exc:  # noqa: BLE001
+                                book_stats["issues"].append(
+                                    f"助手数据恢复异常（不影响作品恢复）：{exc}"
+                                )
                     await db.commit()
                     novel_ids.append(novel_id)
+                    merge_assistant_stats(assistant_stats, book_stats)
                     results.append({
                         "book_id": book_dir, "status": "ok", "novel_id": novel_id,
-                        "warnings": book_warnings,
+                        "warnings": book_warnings, "assistant": book_stats,
                     })
                 except Exception:
                     results.append({"book_id": book_dir, "status": "failed"})
@@ -184,6 +427,20 @@ async def persist_package(db, user_id: str, paths: list[str], include_config: bo
                 })
             except Exception:
                 results.append({"book_id": pn, "status": "failed"})
+
+    # 账号级（无会话）终态确认交互在书恢复之后重绑/恢复（config 包在书之前已解析）。
+    if config_included and config_assistant is not None and assistant_origin:
+        try:
+            await restore_account_interactions(
+                db,
+                backup_origin_id=assistant_origin,
+                user_id=user_id,
+                interactions=config_assistant.get("interactions") or [],
+                stats=assistant_stats,
+            )
+            await db.flush()
+        except Exception as exc:  # noqa: BLE001
+            assistant_stats["issues"].append(f"账号级助手交互恢复异常：{exc}")
 
     reattach = (
         await _reattach_configs(db, user_id, novel_ids)
@@ -217,13 +474,28 @@ async def persist_package(db, user_id: str, paths: list[str], include_config: bo
     # 逐书容错提示（伏笔章引用解析失败等）并进总 warnings——「置 NULL＋warning
     # 计数、不丢行」的契约要能在恢复摘要里看到
     book_level = [w for r in results for w in r.get("warnings", [])]
+    assistant_report = build_assistant_report(
+        assistant_present=backup_assistant_present,
+        local_assistant_present=local_assistant_present,
+        stats=assistant_stats,
+        writer_profile_action=writer_profile_action,
+        backup_profile_present=backup_profile_present,
+        config_included=config_included,
+    )
     return {
         "results": results,
         "warnings": info.get("warnings", []) + book_level,
         "reattach": reattach,
+        "assistant": assistant_report,
+        "assistant_present": assistant_report["assistant_present"],
+        "local_assistant_present": assistant_report["local_assistant_present"],
+        "assistant_summary": assistant_report["summary"],
+        "assistant_imported": assistant_report["imported"],
+        "assistant_skipped": assistant_report["skipped"],
+        "assistant_failed": assistant_report["failed"],
+        "writer_profile_result": assistant_report["writer_profile_result"],
+        "writer_profile_action": assistant_report["writer_profile_result"],
     }
-
-
 
 
 async def _import_characters(

@@ -370,7 +370,17 @@ def _action_from_parsed(
             raw=raw,
         )
     if action == "final":
-        return Action(kind="final", thought=thought, reply=reply, raw=raw)
+        if reply.strip():
+            return Action(kind="final", thought=thought, reply=reply, raw=raw)
+        # final 必须有可读正文。空 final 若当 completed 收口，调用方会把工具
+        # 调用前的旁白当成最终回答（实锤：主线页二次调用只产出思考 + 空
+        # reply，认真旁白被重复成答案）。交协议重试，重试仍坏则走兜底文案。
+        return Action(
+            kind="protocol_error",
+            thought=thought,
+            reply="",
+            raw=raw,
+        )
     if action == "tool" and not tool:
         # 声称调工具但没给工具名——有 reply 则当收口，否则降级
         if reply:

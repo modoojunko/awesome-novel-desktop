@@ -32,7 +32,6 @@ from auth_local.deps import (  # noqa: E402
     require_project_limit,
 )
 from auth_local.middleware import get_current_user  # noqa: E402
-from main import app  # noqa: E402
 from settings.world_model import (  # noqa: E402
     V2_EMPTY,
     lore_apply_entries,
@@ -44,6 +43,7 @@ from settings.world_model import (  # noqa: E402
     world_is_filled,
     world_summary_text,
 )
+from tests.legacy_ai_test_app import app  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -379,7 +379,7 @@ class TestLoreRoutes:
         async def _fake_load_chapter(root_path, ref):
             return {"content": "第12章正文……", "volume": 1, "chapter": 12, "title": "x"}
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _fake_get_client)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _fake_get_client)
         monkeypatch.setattr("workflow.engine.load_chapter", _fake_load_chapter)
         r = client.post(f"/api/novels/{pid}/settings/ai/world/lore-suggest",
                         json={"chapter_ref": "vol-1-ch-12"})
@@ -413,7 +413,7 @@ class TestCheckDegraded:
             return _Fake()
 
         monkeypatch.setattr(
-            "settings.ai_router.get_ai_client_for_novel", _fake_get_client
+            "settings.ai_kernel.get_ai_client_for_novel", _fake_get_client
         )
         r = client.post(f"/api/novels/{pid}/settings/ai/world/check", json={})
         assert r.status_code == 200, r.text
@@ -454,7 +454,7 @@ class TestDraftShape:
 
     def test_default_text_shape(self, client, pid, monkeypatch):
         monkeypatch.setattr(
-            "settings.ai_router.get_ai_client_for_novel", self._fake_client({})
+            "settings.ai_kernel.get_ai_client_for_novel", self._fake_client({})
         )
         r = client.post(f"/api/novels/{pid}/settings/ai/world/draft",
                         json={"topic": "力量体系"})
@@ -464,7 +464,7 @@ class TestDraftShape:
 
     def test_kv_shape_normalizes(self, client, pid, monkeypatch):
         monkeypatch.setattr(
-            "settings.ai_router.get_ai_client_for_novel",
+            "settings.ai_kernel.get_ai_client_for_novel",
             self._fake_client({"名目": {"value": [
                 {"key": "不可推翻的事", "value": "死者不可复生"},
                 {"key": "", "value": "缺 key 回退取名目前十字"},
@@ -483,7 +483,7 @@ class TestDraftShape:
 
     def test_kv_shape_caps_at_ten(self, client, pid, monkeypatch):
         monkeypatch.setattr(
-            "settings.ai_router.get_ai_client_for_novel",
+            "settings.ai_kernel.get_ai_client_for_novel",
             self._fake_client({"名目": {"value": [
                 {"key": f"铁律{i}", "value": "一句话"} for i in range(12)
             ]}}),
@@ -495,7 +495,7 @@ class TestDraftShape:
 
     def test_faction_shape_normalizes(self, client, pid, monkeypatch):
         monkeypatch.setattr(
-            "settings.ai_router.get_ai_client_for_novel",
+            "settings.ai_kernel.get_ai_client_for_novel",
             self._fake_client({"势力名": {"value": [
                 {"name": "丹阁", "note": "要为残卷讨一个说法"},
                 {"name": "", "note": "无名者丢弃"},
@@ -517,7 +517,7 @@ class TestDraftShape:
 
     def test_kv_empty_result_502(self, client, pid, monkeypatch):
         monkeypatch.setattr(
-            "settings.ai_router.get_ai_client_for_novel",
+            "settings.ai_kernel.get_ai_client_for_novel",
             self._fake_client({"名目": {"value": []}}),
         )
         r = client.post(f"/api/novels/{pid}/settings/ai/world/draft",
@@ -547,7 +547,7 @@ class TestDraftShape:
         """c-world-draft-input：作者底稿随请求进 prompt（多行保留，花括号剥除）。"""
         prompts: list = []
         monkeypatch.setattr(
-            "settings.ai_router.get_ai_client_for_novel", self._capturing_client(prompts)
+            "settings.ai_kernel.get_ai_client_for_novel", self._capturing_client(prompts)
         )
         r = client.post(f"/api/novels/{pid}/settings/ai/world/draft",
                         json={"topic": "力量体系",
@@ -563,7 +563,7 @@ class TestDraftShape:
         """不带 current 的旧调用：模板回落「（作者还没写）」而非 KeyError。"""
         prompts: list = []
         monkeypatch.setattr(
-            "settings.ai_router.get_ai_client_for_novel", self._capturing_client(prompts)
+            "settings.ai_kernel.get_ai_client_for_novel", self._capturing_client(prompts)
         )
         r = client.post(f"/api/novels/{pid}/settings/ai/world/draft",
                         json={"topic": "力量的代价"})
@@ -574,7 +574,7 @@ class TestDraftShape:
         """条目格底稿不受 300 截断（限 2400）——尾部条目必须进 prompt（评审 P2 配套）。"""
         prompts: list = []
         monkeypatch.setattr(
-            "settings.ai_router.get_ai_client_for_novel",
+            "settings.ai_kernel.get_ai_client_for_novel",
             self._capturing_client(prompts, {"value": [{"key": "新增铁律", "value": "一句话"}]}),
         )
         seed = "\n".join(f"条目{i:02d}：{'设定内容' * 10}" for i in range(12))  # ≈1200 字 >300
@@ -639,7 +639,7 @@ class TestReviewRegression:
             "rules": {"world": "灵力体系", "personal": "代价是寿数", "society": "凡人不知修士"},
         }
         # 直接写存储（模拟存量旧书），再走 GET → PUT 往返
-        from main import app  # noqa: F401
+        from tests.legacy_ai_test_app import app  # noqa: F401
 
         # 经 API 写入 v1 形状（兼容旧客户端路径）
         r = client.put(f"/api/novels/{pid}/settings/world", json=raw_v1)
@@ -717,7 +717,7 @@ class TestReviewRegression:
         async def _fake_get_client(novel_id=None):
             return _Fake()
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _fake_get_client)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _fake_get_client)
         r = client.post(f"/api/novels/{pid}/settings/ai/world/draft",
                         json={"topic": "势力", "shape": "faction"})
         assert r.status_code == 200, r.text
@@ -736,7 +736,7 @@ class TestReviewRegression:
         async def _fake_get_client(novel_id=None):
             return _Boom()
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _fake_get_client)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _fake_get_client)
         r = client.post(f"/api/novels/{pid}/settings/ai/world/check", json={})
         assert r.status_code == 200, r.text
         data = r.json()
@@ -764,7 +764,7 @@ class TestReviewRegression:
         async def _fake_get_client(novel_id=None):
             return _Fake()
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _fake_get_client)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _fake_get_client)
         r = client.post(f"/api/novels/{pid}/settings/ai/world/check", json={})
         assert r.status_code == 200, r.text
         data = r.json()
@@ -824,7 +824,7 @@ class TestTestReviewAdds:
         async def _fake_get_client(novel_id=None):
             return _Fake()
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _fake_get_client)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _fake_get_client)
         r = client.post(f"/api/novels/{pid}/settings/ai/world/check", json={})
         assert r.status_code == 200, r.text
         names = [i["name"] for i in r.json()["items"]]
@@ -848,7 +848,7 @@ class TestTestReviewAdds:
         async def _fake_get_client(novel_id=None):
             return _Fake()
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _fake_get_client)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _fake_get_client)
         r = client.post(f"/api/novels/{pid}/settings/ai/world/check", json={})
         assert r.status_code == 200, r.text
         data = r.json()
@@ -872,7 +872,7 @@ class TestTestReviewAdds:
         async def _fake_get_client(novel_id=None):
             return _Fake()
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _fake_get_client)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _fake_get_client)
         r = client.post(f"/api/novels/{pid}/settings/ai/world/draft",
                         json={"topic": "势力", "shape": "faction"})
         assert r.status_code == 200, r.text

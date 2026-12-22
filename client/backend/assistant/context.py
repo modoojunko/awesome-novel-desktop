@@ -5,7 +5,8 @@
      brief（书名/题材/进度）。逐字节稳定（前缀缓存判例 write/router.py:191-193）。
   L2 页面级活注入 —— 附加到末条 user 消息（openwriter context_provider 模式）：
      当前页面、聚焦对象、作家画像相关项。
-  L3 滑窗＋compact —— compact.py 的 apply_to_outbound（工具结果最先牺牲）。
+  L3 外发窗口 —— v2 runtime 的摘要由 agent_context_service 以 covered_through_seq
+    投影进消息列表；本模块只做提醒行插入与协议形态过滤。
 
 预注入只留 brief；细节由 agent 按需 read_*（design：全量预注入对 8 步循环是 8 倍
 重复计费）。
@@ -16,7 +17,6 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from assistant.compact import apply_to_outbound
 from assistant.compact import estimate_tokens as _estimate_tokens
 
 # 书级 brief 预算（字符；write/chapter_writer.py 按字预算同风格）
@@ -169,12 +169,11 @@ def latest_reminder_text(now: datetime | None = None) -> str:
 def build_outbound_window(
     transcript: list[dict[str, Any]],
     *,
-    compaction_state: Any,
     keep_tokens: int | None = None,
     native: bool = False,
     reminder: str = "",
 ) -> tuple[list[dict[str, Any]], int]:
-    """L3：转写 → 外发窗口（compact 应用）＋返回估算 tokens（供下一步触发判定）。
+    """L3：转写 → 外发窗口（提醒行插入＋协议过滤）＋返回估算 tokens。
 
     native=True（c-agent-harness tasks 4.2）：保留 openai 原生形态——assistant 的
     tool_calls 与 role=tool 结果行原样携带（API 校验链必需）；文本协议口径不变
@@ -182,7 +181,7 @@ def build_outbound_window(
     reminder 非空（c-agent-latest-reminder）：在**最后一条 user 消息之前**插入
     `{"role":"latest_reminder","content":...}`——只进当前外发窗口，不进历史/compact。
     """
-    outbound = apply_to_outbound(transcript, compaction_state)
+    outbound = transcript
     if reminder:
         row = {"role": "latest_reminder", "content": reminder}
         last_user = -1

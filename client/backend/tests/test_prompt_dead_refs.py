@@ -25,7 +25,7 @@ def test_backfill_outlines_no_dead_placeholders():
 
 
 def test_arc_material_has_no_name_rules():
-    from settings import ai_router
+    from settings import ai_kernel as ai_router
 
     src = inspect.getsource(ai_router._arc_material)
     # 断言钉字典键字面量 '"name_rules"'——注入只可能是这个形态；注释/其他命名不误红

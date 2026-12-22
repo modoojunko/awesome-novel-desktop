@@ -228,16 +228,22 @@ async def batch_create_hooks(
     return out
 
 
-async def create_hook(session: AsyncSession, novel_id: str, body: dict) -> NovelHook:
+async def create_hook(
+    session: AsyncSession, novel_id: str, body: dict, *, commit: bool = True
+) -> NovelHook:
     """新增：seq 同事务取号。description 允许空串（台账先落行后编辑；
     门禁/readiness 只认 trim 非空行，空行不进判定）。"""
     novel = await _load_novel(session, novel_id)
     fields = await _apply_fields(session, novel_id, {}, body, creating=True)
     novel.hook_seq_high += 1
     h = NovelHook(novel_id=novel_id, seq=novel.hook_seq_high, **fields)
+    h.updated_at = datetime.now(UTC).replace(tzinfo=None)
     session.add(h)
-    await session.commit()
-    await session.refresh(h)
+    if commit:
+        await session.commit()
+        await session.refresh(h)
+    else:
+        await session.flush()
     return h
 
 
@@ -291,7 +297,12 @@ async def _apply_fields(
 
 
 async def patch_hook(
-    session: AsyncSession, novel_id: str, hook_id: str, body: dict
+    session: AsyncSession,
+    novel_id: str,
+    hook_id: str,
+    body: dict,
+    *,
+    commit: bool = True,
 ) -> NovelHook:
     """部分字段更新（白名单见 _PATCHABLE）。
 
@@ -302,8 +313,17 @@ async def patch_hook(
     fields = await _apply_fields(session, novel_id, hook_to_dict(h), body, creating=False)
     for key, value in fields.items():
         setattr(h, key, value)
-    await session.commit()
-    await session.refresh(h)
+    if fields:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        old = h.updated_at
+        if old is not None and now <= old:
+            now = old + timedelta(microseconds=1)
+        h.updated_at = now
+    if commit:
+        await session.commit()
+        await session.refresh(h)
+    else:
+        await session.flush()
     return h
 
 
@@ -366,10 +386,14 @@ async def restore_hook(
         "resolved_chapter_id": before.get("resolved_chapter_id"),
         "mentioned_chapter_id": before.get("mentioned_chapter_id"),
         "payoff_note": before.get("payoff_note", ""),
+        "planned_volume_no": before.get("planned_volume_no"),
     }
     existing = await session.get(NovelHook, hook_id)
+    restored_at = now
+    if existing is not None and existing.updated_at is not None and restored_at <= existing.updated_at:
+        restored_at = existing.updated_at + timedelta(microseconds=1)
     if existing is None:
-        session.add(NovelHook(id=hook_id, novel_id=novel_id, **values))
+        session.add(NovelHook(id=hook_id, novel_id=novel_id, **values, updated_at=restored_at))
         await session.flush()
         # 计数器不能倒退（防复用；恢复行的 seq 必 ≤ high，这里只兜底）
         novel = await session.get(Novel, novel_id)
@@ -379,6 +403,7 @@ async def restore_hook(
         # 幂等重放：行已存在（重复 restore）→ 按前像覆盖回写
         for key, value in values.items():
             setattr(existing, key, value)
+        existing.updated_at = restored_at
     op.undone_at = op.undone_at or now
     await session.commit()
     return await session.get(NovelHook, hook_id)
@@ -394,5 +419,8 @@ async def mark_hooks_mentioned(session: AsyncSession, novel_id: str, chapter_id:
             NovelHook.status == "active",
             NovelHook.introduced_chapter_id == chapter_id,
         )
-        .values(mentioned_chapter_id=chapter_id)
+        .values(
+            mentioned_chapter_id=chapter_id,
+            updated_at=datetime.now(UTC).replace(tzinfo=None),
+        )
     )

@@ -339,31 +339,6 @@ def kinds_last(events):
 
 
 @pytest.mark.asyncio
-async def test_compaction_triggered_and_persisted(monkeypatch):
-    # 强制触发 compact；complete_fn 走 FakeClient.chat
-    monkeypatch.setattr(loop_mod.compact_mod, "should_compact", lambda *a, **k: True)
-    saved: dict = {}
-
-    async def on_compaction(state):
-        saved["state"] = state
-
-    client = FakeClient([_final("好。")], summary="这是压缩后的摘要。")
-    loop = AgentLoop(
-        client=client,
-        system="sys",
-        transcript=[{"role": "user", "content": "历史一"}, {"role": "assistant", "content": "历史一答"}],
-        tool_ctx=None,
-        config=LoopConfig(),
-        on_compaction=on_compaction,
-        context_window=10,  # 窗口极小→触发线极低→边界落在首轮之后
-    )
-    events = [e async for e in loop.run("继续")]
-    assert "state" in saved
-    assert saved["state"].summary_text == "这是压缩后的摘要。"
-    assert events[0]["type"] == "run_start"
-
-
-@pytest.mark.asyncio
 async def test_generator_close_is_clean():
     """消费端中途断开（aclose，review 判例 2026-11-14）：finally 不得在
     GeneratorExit 期间再 yield（否则 RuntimeError ignored-GeneratorExit）。"""
@@ -718,6 +693,39 @@ async def test_protocol_error_without_narration_uses_failure_copy():
 
 
 @pytest.mark.asyncio
+async def test_empty_final_retries_once_instead_of_completing_blank():
+    client = FakeClient(['{"thought": "收口", "action": "final", "reply": ""}', _final("实际回答。")])
+    loop = AgentLoop(
+        client=client,
+        system="sys",
+        transcript=[{"role": "user", "content": "主线这页现在填了什么？"}],
+        tool_ctx=None,
+        config=LoopConfig(),
+    )
+    events = [e async for e in loop.run("主线这页现在填了什么？")]
+    assert len(client.calls) == 2
+    assert loop.result.final_reply == "实际回答。"
+    assert any(e["type"] == "narration" and e["text"] == "实际回答。" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_empty_final_twice_never_completes_as_blank():
+    client = FakeClient(['{"action": "final"}', '{"action": "final"}'])
+    loop = AgentLoop(
+        client=client,
+        system="sys",
+        transcript=[{"role": "user", "content": "主线这页现在填了什么？"}],
+        tool_ctx=None,
+        config=LoopConfig(),
+    )
+    events = [e async for e in loop.run("主线这页现在填了什么？")]
+    assert len(client.calls) == 2
+    assert loop.result.final_reply == loop_mod._PROTOCOL_FAIL_REPLY
+    assert loop.result.degraded is True
+    assert any(e["type"] == "narration" and e.get("text") for e in events)
+
+
+@pytest.mark.asyncio
 async def test_action_slot_tool_name_repairs_and_executes(monkeypatch):
     async def fake_run_tool(ctx, name, args):
         assert name == "draft_arc"
@@ -957,3 +965,28 @@ async def test_bad_tool_result_envelope_coerced_to_tool_error(monkeypatch):
     step_end = next(e for e in events if e["type"] == "step_end")
     assert step_end["ok"] is False
     assert "格式异常" in step_end["resultNote"]
+
+
+def test_resolve_step_max_tokens_defaults_to_32k_and_uses_model_limit(monkeypatch):
+    """PR #1209：助手单步输出上限按当前模型解析（与写正文同源 32K 默认）。"""
+    monkeypatch.delenv("ASSISTANT_STEP_MAX_TOKENS", raising=False)
+    # 常量在 import 时读 env；钉平避免外部 shell 设了运维开关时测试误红。
+    monkeypatch.setattr(loop_mod, "STEP_MAX_TOKENS", 32768)
+
+    class _NoLimitClient:
+        pass
+
+    class _ModelLimitClient:
+        max_output_tokens = 131072
+
+    assert loop_mod.resolve_step_max_tokens(_NoLimitClient()) == 32768
+    assert loop_mod.resolve_step_max_tokens(_ModelLimitClient()) == 131072
+
+
+def test_resolve_step_max_tokens_env_override(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_STEP_MAX_TOKENS", "8192")
+
+    class _ModelLimitClient:
+        max_output_tokens = 131072
+
+    assert loop_mod.resolve_step_max_tokens(_ModelLimitClient()) == 8192

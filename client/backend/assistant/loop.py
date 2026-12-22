@@ -10,9 +10,10 @@ story/character_agent.py:261）。不进 job_runner——全局单飞槽会被 8
   degraded：纠错重试一次，仍败则降级纯 chat 收口（degraded 记入结果）。
 
 护栏：回合墙钟（默认 1800s，env 可覆盖）＋作家停止钮——SHALL NOT 设步数/工具次数上限（boss 拍板 2026-11-15，coding agent 口径）；单步 first_content_timeout=90s
-（env fail-soft，判例 write/router.py:43-53）。compact：每步前按估算 tokens 判定
-（compaction.should_compact），build 失败降级 trim_state，状态经 on_compaction 持久化。
-转写即状态：step/tool_result 由调用方逐步落 assistant_messages，崩溃留下完整轨迹。
+（env fail-soft，判例 write/router.py:43-53）。压缩由 executor（v2 runtime）在
+pre_model/context-overflow hook 走 agent_compaction_service；loop 只保留
+context-overflow 错误识别与 hook 转发。转写即状态：step/tool_result 由调用方逐步
+落库，崩溃留下完整轨迹。
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from ai_client import (
     api_calls_begin,
     api_calls_drain,
 )
+from api_configs.model_limits import DEFAULT_MODEL_OUTPUT_TOKENS
 from assistant import compact as compact_mod
 from assistant.actions import (
     ACT_SENTINEL,
@@ -54,7 +56,11 @@ from assistant.tool_call_salvage import (
     looks_like_unparsed_tool_call,
     salvage_tool_calls,
 )
-from assistant.tool_contracts import format_arg_error, validate_args, validate_result
+from assistant.tool_contracts import (
+    format_arg_error,
+    prepare_tool_args,
+    validate_result,
+)
 from assistant.tools import TOOL_REGISTRY, ToolContext, ToolResult, get_tool, run_tool
 
 # 停止/打断的收口话术（openworker 同款语义：已产出保留，随时可以继续）
@@ -87,9 +93,30 @@ def _env_int(name: str, default: int) -> int:
 
 WALL_CLOCK_SECONDS = _env_float("ASSISTANT_TURN_DEADLINE", 1800.0)
 STEP_FIRST_CONTENT_TIMEOUT = _env_float("ASSISTANT_STEP_FIRST_CONTENT_TIMEOUT", 90.0)
-# 4096：默认开思考后 reasoning 与动作 JSON 共用 max_tokens——2048 可能被思考吃掉
-# 导致 JSON 截断（c-agent-thinking-bubbles）。env 仍可收紧。
-STEP_MAX_TOKENS = _env_int("ASSISTANT_STEP_MAX_TOKENS", 4096)
+# 单步输出上限：思考与动作 JSON 共用 max_tokens（c-agent-thinking-bubbles）。
+# 默认与写正文同源 32K（ApiConfig.model_output_limits，未显式配置统一 32K）；
+# 具体模型值由 router 经 AIClient.max_output_tokens 解析传入。
+# env ASSISTANT_STEP_MAX_TOKENS 显式设置时优先（运维收紧口）。
+STEP_MAX_TOKENS = _env_int("ASSISTANT_STEP_MAX_TOKENS", DEFAULT_MODEL_OUTPUT_TOKENS)
+
+
+def resolve_step_max_tokens(client: Any) -> int:
+    """助手单步输出上限（PR #1209）：env 显式覆盖 > 当前模型解析值 > 默认 32K。
+
+    与写正文共用模型级输出上限（ApiConfig.model_output_limits）：模型选什么、
+    上限配多少，助手对话同步生效；旧版固定 4096 会把带思考的长工具参数截断。
+    """
+    env_raw = (os.environ.get("ASSISTANT_STEP_MAX_TOKENS") or "").strip()
+    if env_raw:
+        try:
+            env_value = int(env_raw)
+        except ValueError:
+            env_value = 0
+        if env_value > 0:
+            return env_value
+    resolved = int(getattr(client, "max_output_tokens", 0) or 0)
+    return resolved if resolved > 0 else STEP_MAX_TOKENS
+
 
 _RETRY_NUDGE = (
     "刚才那步的格式坏了，重来一次。只写两段：一小段给作家看的话（可以为空），"
@@ -98,6 +125,16 @@ _RETRY_NUDGE = (
     '要收口就写 {"action": "final", "tool": "", "args": {}}。'
     "工具名按你原本要做的事选，别改成读设定；别用 DSML 或其它原生调用标记。"
 )
+
+
+def _stream_failure_text(exc: Exception) -> str:
+    """模型流失败给模型/持久错误卡的统一可读文案（不吐空冒号）。"""
+    if isinstance(exc, AIThinkingTimeoutError):
+        return f"模型思考超时，还没有开始输出正文（{exc}）"
+    if isinstance(exc, AITimeoutError):
+        return f"模型接口没有及时响应（{exc}）"
+    detail = str(exc).strip() or type(exc).__name__
+    return f"模型调用失败：{detail}"
 
 _PROTOCOL_FAIL_REPLY = "（刚才那一步没走通，我先停住。你再说一句，我重来。）"
 
@@ -222,6 +259,44 @@ class LoopResult:
     plan: dict | None = None
 
 
+@dataclass
+class LoopHooks:
+    """可选 durability hooks（c-agent-runtime-sqlite 2.2/2.2a）。
+
+    全部回调都是 awaitable，默认 None＝旧行为逐字节不变。executor 注入后，
+    循环会在**模型请求前**／**顶层工具副作用前**／**下一个 step 前** await 对应
+    回调；回调抛错即中止循环且不再调用模型/工具（fail-closed）。payload 只用于
+    checkpoint 元数据，不写进模型上下文。
+    """
+
+    # 进入下一个 step（含 compact 判定前）：{"runId", "step", "harness"}
+    next_step: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    # 每次模型 chat_stream 请求前（含文本协议重试）：{"runId","step","attempt","harness"}
+    pre_model: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    # 顶层工具实际执行前（gate 放行后）：{"runId","step","tool","args","tool_call_id"}
+    pre_tool: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    # 识别 context-overflow 后由 executor 强制压缩/裁剪；返回 True 则 loop 重试
+    # 当前步骤一次（executor 可原地替换 loop.transcript，loop 随后重建 messages）。
+    context_overflow: Callable[[dict[str, Any]], Awaitable[bool]] | None = None
+
+
+_CAPS_UNSET = object()
+
+
+def resolve_harness(client: Any, *, caps: Any = _CAPS_UNSET) -> str:
+    """native/text 双 harness 选择（与旧 __init__ 内联逻辑完全同源）。"""
+    env = (os.environ.get("ASSISTANT_HARNESS") or "").strip().lower()
+    if env in ("native", "text"):
+        return env
+    if caps is _CAPS_UNSET:
+        caps_fn = getattr(client, "capabilities", None)
+        caps = caps_fn() if callable(caps_fn) else None
+    if caps is not None:
+        return "native" if caps.native_tools else "text"
+    supports = getattr(client, "supports_native_tools", None)
+    return "native" if (supports and supports()) else "text"
+
+
 class AgentLoop:
     """一次执行 = 一次 run() 迭代。事件经 async generator 逐个 yield（SSE 序列化在
     router）；终态（转写/compact/用量）落在实例属性上供调用方取用。"""
@@ -234,7 +309,6 @@ class AgentLoop:
         fallback_system: str = "",
         transcript: list[dict[str, str]],
         tool_ctx: ToolContext,
-        compaction_state: Any = None,
         config: LoopConfig | None = None,
         # 批A 传 None；批B 接 write_gate——两种契约（向后兼容）：
         #   1) 协程返回 None=放行；返回事件列表（末项含 approved 布尔）＝先逐个
@@ -246,18 +320,19 @@ class AgentLoop:
             | Callable[[str, dict], AsyncIterator[dict[str, Any]]]
             | None
         ) = None,
-        # compact 状态持久化回调（session_store.save_compaction_state 适配）
-        on_compaction: Callable[[Any], Awaitable[None]] | None = None,
         # 每步用量回调（router 注入 record_usage 适配，短事务）
         on_usage: Callable[[int, int], Awaitable[None]] | None = None,
         # 协同取消（停止/打断/断连）：置位后循环在最近检查点收口（步界＋模型流
         # chunk 级＋gate 停车等待）——不硬杀任务，工具与落库链照常收尾
         cancel_event: asyncio.Event | None = None,
-        context_window: int | None = None,
         # c-agent-harness tasks 4.1："" = 自动路由（client.supports_native_tools，
         # env ASSISTANT_HARNESS 可强制）；"native"/"text" 显式钉死。文本协议分支
         # 为降级路径（能力矩阵外供应商），native 为主路径（spike 全过）
         harness: str = "",
+        # 内部工具缓加载（仅 executor 生产路径开启；独立单测默认 False 保持旧全量）
+        lazy_tools: bool = False,
+        # c-agent-runtime-sqlite 2.2/2.2a：可选持久检查点回调；None＝旧行为
+        hooks: LoopHooks | None = None,
     ) -> None:
         self.client = client
         # provider 能力描述（c-agent-native-tools）：harness 只读能力位，不认 vendor。
@@ -277,26 +352,51 @@ class AgentLoop:
         self.fallback_system = fallback_system
         self.transcript = transcript
         self.tool_ctx = tool_ctx
-        self.compaction_state = compaction_state
         self.cancel_event = cancel_event
         self.cfg = config or LoopConfig()
         self.gate_fn = gate_fn
-        self.on_compaction = on_compaction
         self.on_usage = on_usage
-        self.context_window = context_window
+        self.hooks = hooks
+        self._overflow_retried = False
+        # executor 压缩后原地替换 transcript 时递增；text 协议重试临时追加的
+        # retry nudge 只在 transcript 没被压缩时保留。
+        self.transcript_revision = 0
         # 显式参数 > env 强制 > provider 能力位自动（env 判定在 loop 层做一份——
         # 假客户端没有 capabilities/supports_native_tools 也要能被 env 抬进 native 测试）
-        env = (os.environ.get("ASSISTANT_HARNESS") or "").strip().lower()
         if harness:
             self.harness = harness
-        elif env in ("native", "text"):
-            self.harness = env
-        elif self._caps is not None:
-            self.harness = "native" if self._caps.native_tools else "text"
         else:
-            supports = getattr(client, "supports_native_tools", None)
-            self.harness = "native" if (supports and supports()) else "text"
+            self.harness = resolve_harness(client, caps=self._caps)
+        self.lazy_tools = bool(lazy_tools)
+        self._loaded_tool_names: set[str] = set()
+        if self.lazy_tools:
+            from assistant.tool_contracts import (
+                lazy_tool_catalog_text,
+                lazy_tool_index_text,
+            )
+
+            thread = str(getattr(self.tool_ctx, "thread", "") or "")
+            if self.harness == "native":
+                index = lazy_tool_index_text(thread)
+                if index and "工具索引（缓加载" not in self.system:
+                    self.system = f"{self.system}\n\n{index}"
+            elif "工具索引（缓加载" not in self.system:
+                catalog = lazy_tool_catalog_text(thread)
+                if catalog:
+                    self.system = f"{self.system}\n\n{catalog}"
+        else:
+            self.lazy_tools = False
         self.result = LoopResult()
+        self._active_run_id = ""
+
+    async def _hook(self, name: str, payload: dict[str, Any]) -> None:
+        """按名 await 可选 hook；抛出的异常原样上抛（调用方 fail-closed）。"""
+        hooks = self.hooks
+        if hooks is None:
+            return
+        fn = getattr(hooks, name, None)
+        if fn is not None:
+            await fn(payload)
 
     # -- 对外主入口 ------------------------------------------------------------
     def _cancelled(self) -> bool:
@@ -333,7 +433,9 @@ class AgentLoop:
         执行（域校验/授权/去重照走），结果回填后模型接管——作家意图不再依赖
         固定话术被模型猜中。None＝纯 agentic（自由输入）。"""
         run_id = uuid.uuid4().hex[:12]
+        self._active_run_id = run_id
         self.result = LoopResult()
+        self._overflow_retried = False
         # 工具参数格式重试账（per run，按工具名计数；成功执行/换工具不受影响）
         self._arg_retries: dict[str, int] = {}
         self._arg_errors = 0
@@ -437,7 +539,7 @@ class AgentLoop:
             self.transcript.append({"role": "user", "content": f"[system] {unavailable}"})
             yield {"type": "narration", "text": unavailable}
             return
-        violations = validate_args(tool, args)
+        args, violations = prepare_tool_args(tool, args)
         if violations:
             self.transcript.append(
                 {
@@ -445,13 +547,19 @@ class AgentLoop:
                     "content": f"[tool result] {format_arg_error(tool, violations)}",
                 }
             )
-            for ev in self._arg_error_events(run_id, 1, tool_name, args):
+            for ev in self._arg_error_events(
+                run_id, 1, tool_name, args,
+                tool_call_id=f"{run_id}-prime",
+                reason=violations[0] if violations else "",
+            ):
                 yield ev
             return
 
         denied_refusal = None
         step_result = None
-        async for kind, payload in self._emit_step(run_id, 1, tool_name, "", args):
+        async for kind, payload in self._emit_step(
+            run_id, 1, tool_name, "", args, tool_call_id=f"{run_id}-prime"
+        ):
             if kind == "event":
                 yield payload
             elif kind == "denied":
@@ -527,6 +635,46 @@ class AgentLoop:
             return None
         return tools_for_thread(thread)
 
+    def _thread_key(self) -> str:
+        return str(getattr(self.tool_ctx, "thread", "") or "")
+
+    def _run_protocol_loader(self, args: Any) -> ToolResult:
+        """执行内部缓加载工具，并把成功加载的工具加入本 run 可调用集合。"""
+        from assistant.tool_contracts import run_tool_loader
+
+        result, loaded = run_tool_loader(args, self._thread_key())
+        if result.ok and loaded:
+            self._loaded_tool_names.update(loaded)
+        return result
+
+    def _is_tool_loaded(self, name: str) -> bool:
+        if not self.lazy_tools:
+            return True
+        from assistant.tool_contracts import active_tool_names
+
+        return name in active_tool_names(self._thread_key(), self._loaded_tool_names)
+
+    def _lazy_unloaded_message(self, name: str) -> str:
+        from assistant.tool_contracts import CORE_LAZY_TOOL_NAMES, TOOL_LOADER_NAME
+
+        return (
+            f"工具 {name} 尚未加载，未执行。内部工具按需加载："
+            f"先调用 {TOOL_LOADER_NAME}(names=[\"{name}\"]) 获取完整说明，"
+            "成功后的下一步才能调用；也可先用 query 按关键词搜索索引。"
+            f"基础工具（始终可调用）：{', '.join(CORE_LAZY_TOOL_NAMES)}。"
+        )
+
+    def _system_for_model(self) -> str:
+        """text harness 每步把已加载工具完整契约补到 system；native 走 schemas。"""
+        if not self.lazy_tools or self.harness != "text":
+            return self.system
+        from assistant.tool_contracts import lazy_loaded_tool_docs
+
+        docs = lazy_loaded_tool_docs(self._loaded_tool_names, self._thread_key())
+        if not docs:
+            return self.system
+        return f"{self.system}\n\n{docs}"
+
     def _wall_clock_left(self, started: float) -> bool:
         return time.monotonic() - started <= self.cfg.wall_clock
 
@@ -537,29 +685,46 @@ class AgentLoop:
         }
 
     def _arg_error_events(
-        self, run_id: str, step_no: int | str, tool_name: str, args: dict[str, Any]
+        self,
+        run_id: str,
+        step_no: int | str,
+        tool_name: str,
+        args: dict[str, Any],
+        *,
+        tool_call_id: str = "",
+        reason: str = "",
     ) -> list[dict[str, Any]]:
-        """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。"""
+        """参数校验失败的工具步事件（不执行、不授权，仅可视化失败步）。
+
+        reason 非空时把具体违规写进结果行——截断类失败只显示「参数不符合格式」
+        作家看不懂（2026-12-14 实锤：长文本回传被输出上限截断）。"""
         from assistant.scopes import domain_of_thread
 
         step_id = f"{run_id}-{step_no}"
         domain = domain_of_thread(str(getattr(self.tool_ctx, "thread", "") or ""))
+        note = "参数不符合格式，未执行"
+        if reason:
+            note += "：" + " ".join(str(reason).split())[:120]
         start: dict[str, Any] = {
             "type": "step_start",
             "runId": run_id,
             "stepId": step_id,
             "tool": tool_name,
             "label": "参数不符合格式",
+            "args": args,
         }
         end: dict[str, Any] = {
             "type": "step_end",
             "runId": run_id,
             "stepId": step_id,
             "tool": tool_name,
-            "resultNote": "参数不符合格式，未执行",
+            "resultNote": note,
             "ok": False,
             "args": args,
         }
+        if tool_call_id:
+            start["tool_call_id"] = tool_call_id
+            end["tool_call_id"] = tool_call_id
         if domain:
             start["domain"] = domain
             end["domain"] = domain
@@ -572,6 +737,8 @@ class AgentLoop:
         tool_name: str,
         label: str,
         args: dict[str, Any],
+        *,
+        tool_call_id: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         """工具步共用件：授权梯度→step_start→执行→step_end→artifact→轨迹。
         返回 (result, denied_refusal)；denied_refusal 非 None 表示被拒（调用方回喂）。"""
@@ -579,7 +746,25 @@ class AgentLoop:
         # 下发（授权卡/升级卡），末项 gate_result.approved 决定是否执行。denied 时
         # 只给 agent 非诊断性拒绝语（完整理由仅在授权卡上给作家）。
         if self.gate_fn is not None:
-            gate = self.gate_fn(tool_name, args)
+            # 新 runtime gate 需要 tool_call_id 作为审批卡的消息归属；
+            # 旧 gate（router _gate_fn、测试 fake）只接收 (tool_name, args)，
+            # 经签名检查后保持原调用方式，不改变既有契约。
+            gate = None
+            try:
+                gate_params = inspect.signature(self.gate_fn).parameters.values()
+                accepts_call_id = any(
+                    param.name == "tool_call_id"
+                    or param.kind is inspect.Parameter.VAR_KEYWORD
+                    for param in gate_params
+                )
+            except (TypeError, ValueError):
+                accepts_call_id = False
+            if accepts_call_id:
+                gate = self.gate_fn(
+                    tool_name, args, tool_call_id=tool_call_id or None
+                )
+            else:
+                gate = self.gate_fn(tool_name, args)
             last: dict[str, Any] | None = None
             if inspect.isasyncgen(gate):
                 # 流式闸（授权卡先到再停车）：生成器 yield 的事件立即下发——
@@ -602,6 +787,18 @@ class AgentLoop:
             # 停止/打断在 gate 等待后到达：不执行工具，直接收口（步界检查点接力）
             yield ("denied", "已停止——这一步没有执行。")
             return
+        # 顶层工具副作用前 durability checkpoint（2.2）：抛错即不再执行工具。
+        if self.hooks is not None:
+            await self._hook(
+                "pre_tool",
+                {
+                    "runId": run_id,
+                    "step": step_no,
+                    "tool": tool_name,
+                    "args": args,
+                    "tool_call_id": tool_call_id,
+                },
+            )
         self.result.tool_calls += 1
         from assistant.scopes import domain_of_thread
 
@@ -613,7 +810,10 @@ class AgentLoop:
             "stepId": f"{run_id}-{step_no}",
             "tool": tool_name,
             "label": label[:80],
+            "args": args,
         }
+        if tool_call_id:
+            step_start["tool_call_id"] = tool_call_id
         if domain:
             step_start["domain"] = domain
         yield ("event", step_start)
@@ -641,6 +841,8 @@ class AgentLoop:
             "ok": result.ok,  # effect 收集口径：只对成功的写步触发前端刷新（router._consume）
             "args": args,  # effect target 来源（c-agent-nav：effect_target_from 指入参键）
         }
+        if tool_call_id:
+            step_end["tool_call_id"] = tool_call_id
         from assistant.scopes import domain_of_thread
 
         domain = domain_of_thread(str(getattr(self.tool_ctx, "thread", "") or ""))
@@ -648,14 +850,21 @@ class AgentLoop:
             step_end["domain"] = domain
         if api_calls:
             step_end["apiCalls"] = api_calls
-        write_log = result.meta.get("write_log")
-        if write_log:
-            step_end["writeLog"] = write_log
+        # 2.5：runtime 写工具在同一事务里已把 tool_result 回执落库（含 effect
+        # receipt_message_id）；把该回执 id 交给 executor 的 step_end 消费者，
+        # 避免它再追加一条重复的 tool_result 消息。
+        runtime_receipt = result.meta.get("runtime_receipt_message_id")
+        if runtime_receipt:
+            step_end["receipt_message_id"] = str(runtime_receipt)
         yield ("event", step_end)
         if result.card:
             yield ("event", {
                 "type": "artifact",
                 "runId": run_id,
+                "stepId": f"{run_id}-{step_no}",
+                # 产物归属：落 agent_artifacts.message_id 后，前端才能把卡放回
+                # 产生它的 assistant 消息所在时序，而不是永远追加到对话流末尾。
+                "tool_call_id": tool_call_id or f"{run_id}-{step_no}",
                 "cardId": f"{run_id}-{step_no}",
                 "kind": str(result.card.get("kind", "text")),
                 "payload": result.card.get("payload"),
@@ -676,28 +885,47 @@ class AgentLoop:
                 break
             step_no += 1
             self.result.steps = step_no
-
-            # ── compact 判定（估算 tokens ≥ 触发线才做；失败重试一次降 trim）──
-            notice = await self._maybe_compact()
-            if notice:
-                yield {"type": "narration", "text": notice}
+            if self.hooks is not None:
+                await self._hook(
+                    "next_step",
+                    {"runId": run_id, "step": step_no, "harness": "text"},
+                )
 
             # ── 一步：流式调用（thinking 实时透传；正文增量攒全量）─────────
             action, retry_left, stream_error = None, 1, ""
             full_text = ""
+            cancelled_hit = False
+            transcript_revision = self.transcript_revision
             messages, _ = build_outbound_window(
                 self.transcript,
-                compaction_state=self.compaction_state,
                 reminder=self.cfg.latest_reminder,
             )
-            cancelled_hit = False
             for attempt in range(1 + retry_left):
                 full_text = ""
                 streamed_upto, frozen = 0, False
+                if self.hooks is not None:
+                    await self._hook(
+                        "pre_model",
+                        {
+                            "runId": run_id,
+                            "step": step_no,
+                            "attempt": attempt + 1,
+                            "harness": "text",
+                        },
+                    )
+                # pre_model hook 若触发自动压缩并原地替换 transcript（revision
+                # 递增），重建外发窗口；否则保留上一轮协议重试临时追加的
+                # assistant/nudge messages（只在本步 retry 内有效，不入 transcript）。
+                if self.transcript_revision != transcript_revision:
+                    transcript_revision = self.transcript_revision
+                    messages, _ = build_outbound_window(
+                        self.transcript,
+                        reminder=self.cfg.latest_reminder,
+                    )
                 try:
                     async for ev in self.client.chat_stream(
                         model=self.cfg.model_alias,
-                        system=self.system,
+                        system=self._system_for_model(),
                         messages=messages,
                         max_tokens=self.cfg.step_max_tokens,
                         operation="assistant_step",
@@ -736,11 +964,11 @@ class AgentLoop:
                     if cancelled_hit:
                         break
                 except (AITimeoutError, AIThinkingTimeoutError) as e:
-                    stream_error = f"这一步想得太久（{e}）"
+                    stream_error = _stream_failure_text(e)
                     break
-                except Exception as e:  # noqa: BLE001——模型连接失败等也以 error 事件收尾，
+                except Exception as e:  # noqa: BLE001 - 模型连接失败等也以 error 事件收尾，
                     # SHALL NOT 静默断流（c-prose-stream-silent-hang 同口径）
-                    stream_error = f"模型调用失败：{e}"
+                    stream_error = _stream_failure_text(e)
                     break
 
                 action = parse_action(
@@ -750,11 +978,23 @@ class AgentLoop:
                 # 嵌入对象）先抢救；只认本线程允许的工具，未知名不执行。
                 if action.kind in ("degraded", "protocol_error") and full_text:
                     allowed_now = self._allowed_tools()
-                    known = {
-                        t.name
-                        for t in TOOL_REGISTRY
-                        if allowed_now is None or t.name in allowed_now
-                    }
+                    if self.lazy_tools:
+                        from assistant.tool_contracts import (
+                            TOOL_LOADER_NAME,
+                            active_tool_names,
+                        )
+
+                        known = set(
+                            active_tool_names(
+                                self._thread_key(), self._loaded_tool_names
+                            )
+                        ) | {TOOL_LOADER_NAME}
+                    else:
+                        known = {
+                            t.name
+                            for t in TOOL_REGISTRY
+                            if allowed_now is None or t.name in allowed_now
+                        }
                     salvaged = salvage_tool_calls(full_text, known)
                     if salvaged.calls:
                         first = salvaged.calls[0]
@@ -792,6 +1032,8 @@ class AgentLoop:
                 break
 
             if stream_error:
+                if await self._try_context_overflow_retry(stream_error):
+                    continue
                 yield {"type": "error", "message": stream_error}
                 break
             if action is None:  # 理论不可达（parse 恒返回 Action）
@@ -853,6 +1095,16 @@ class AgentLoop:
                 self.result.final_reply = action.reply
                 # degraded 遥测随动作透传（v2 纯文本兜底＝final 但协议未服从）
                 self.result.degraded = bool(action.degraded)
+                if not action.reply.strip():
+                    # 防御式守卫：parser 已把空 final 转 protocol_error；此处再
+                    # 拦一层，绝不让“空收口 + 上轮旁白”冒充 completed 回答。
+                    self.result.degraded = True
+                    yield {
+                        "type": "error",
+                        "message": "模型这一步没有返回可读内容。重试一次，或换一个更稳的模型。",
+                        "errorType": "EmptyModelOutput",
+                    }
+                    break
                 if action.reply:
                     # 扣尾/冻结窗补发（c-agent-narration-tail-loss）：stream_slice
                     # 的哨兵扣尾窗与 {/``` 冻结区不进 delta，而 dock 对整段
@@ -880,6 +1132,20 @@ class AgentLoop:
                         }
                     yield {"type": "narration", "text": action.reply}
                 break
+
+            # 内部缓加载协议工具：不是书内业务工具，不进 get_tool/授权链；
+            # 成功后由 _run_protocol_loader 把完整契约加入本 run 加载集合。
+            if self.lazy_tools and action.tool == "load_tool_contract":
+                result = self._run_protocol_loader(action.args)
+                self.transcript[-1]["_tool"] = {
+                    "name": action.tool,
+                    "args": action.args,
+                    "result": " ".join(result.summary.split())[:220],
+                }
+                self.transcript.append(
+                    {"role": "user", "content": f"[tool result] {result.summary}"}
+                )
+                continue
 
             # tool：未知工具按 final 降级（护栏；不假装调过）
             tool = get_tool(action.tool)
@@ -909,10 +1175,9 @@ class AgentLoop:
                 self.result.final_reply = guidance
                 yield {"type": "narration", "text": guidance}
                 break
-
             # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体错误＋
             # 该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
-            violations = validate_args(tool, action.args)
+            tool_args, violations = prepare_tool_args(tool, action.args)
             if violations:
                 self._arg_retries[action.tool] = (
                     self._arg_retries.get(action.tool, 0) + 1
@@ -931,7 +1196,12 @@ class AgentLoop:
                     }
                 )
                 for ev in self._arg_error_events(
-                    run_id, step_no, action.tool, action.args
+                    run_id,
+                    step_no,
+                    action.tool,
+                    tool_args,
+                    tool_call_id=f"{run_id}-{step_no}",
+                    reason=violations[0] if violations else "",
                 ):
                     yield ev
                 if (
@@ -948,9 +1218,13 @@ class AgentLoop:
                 continue
 
             self._arg_retries.pop(action.tool, None)
+            if self.lazy_tools:
+                # 兼容模型直接命中索引里的真实工具名：校验仍走完整隐藏契约；
+                # 成功走通后放进已加载集合，后续可随 tools 下发完整 schema。
+                self._loaded_tool_names.add(action.tool)
 
             # 连续同工具同参数＝模型原地重跑（抽卡连抽类）——劝退回喂不执行
-            if self._duplicate_call(action.tool, action.args):
+            if self._duplicate_call(action.tool, tool_args):
                 notice = "这一步和上一步完全相同（同工具同参数），产物已经交付——直接收口，或换一个做法。"
                 self.transcript.append({"role": "user", "content": f"[system] {notice}"})
                 yield {"type": "narration", "text": notice}
@@ -960,7 +1234,12 @@ class AgentLoop:
             denied_refusal = None
             step_result = None
             async for kind, payload in self._emit_step(
-                run_id, step_no, action.tool, action.thought, action.args
+                run_id,
+                step_no,
+                action.tool,
+                action.thought,
+                tool_args,
+                tool_call_id=f"{run_id}-{step_no}",
             ):
                 if kind == "event":
                     yield payload
@@ -989,7 +1268,7 @@ class AgentLoop:
             note = _step_note(step_result.summary if step_result else "")
             self.transcript[-1]["_tool"] = {
                 "name": action.tool,
-                "args": action.args,
+                "args": tool_args,
                 "result": note,
             }
             self.transcript.append(
@@ -997,64 +1276,24 @@ class AgentLoop:
             )
 
     # -- compact ----------------------------------------------------------------
-    async def _maybe_compact(self) -> str:
-        """自动压缩（openworker engine._compact_now 同口径）：keep 只留触发线的
-        KEEP_RECENT_FRACTION 份；summarizer 失败重试一次再降级裁剪。返回作家可见
-        回执（视图没变＝空串，不空发）。native harness 下按原生形态装配（带
-        tool_calls/tool 行）——compact 的抽取/渲染本就认识这些形态。"""
-        messages, tokens_est = build_outbound_window(
-            self.transcript, compaction_state=self.compaction_state,
-            native=(self.harness == "native"),
+    async def _try_context_overflow_retry(self, stream_error: str) -> bool:
+        """context-overflow 错误 → executor 强制压缩/裁剪后重试当前步骤一次。"""
+        if self._overflow_retried:
+            return False
+        if self.hooks is None or self.hooks.context_overflow is None:
+            return False
+        if not compact_mod.is_context_overflow(RuntimeError(stream_error)):
+            return False
+        self._overflow_retried = True
+        handled = await self.hooks.context_overflow(
+            {
+                "runId": self._active_run_id,
+                "step": self.result.steps,
+                "harness": self.harness,
+                "error": stream_error[:2000],
+            }
         )
-        if not compact_mod.should_compact(tokens_est, self.context_window):
-            return ""
-        prior = self.compaction_state
-        keep = int(
-            compact_mod.KEEP_RECENT_FRACTION
-            * compact_mod.trigger_tokens(self.context_window)
-        )
-
-        async def _complete(system: str, user_text: str) -> str:
-            return await self.client.chat(
-                model=self.cfg.model_alias,
-                system=system,
-                messages=[{"role": "user", "content": user_text}],
-                max_tokens=compact_mod.SUMMARY_MAX_TOKENS,
-                operation="assistant_compact",
-            )
-
-        async def _build():
-            return await compact_mod.build_state(
-                messages,
-                complete_fn=_complete,
-                keep_tokens=keep,
-                prior=prior,
-                model_used=self.cfg.model_alias,
-            )
-
-        state = None
-        failed = False
-        for _attempt in range(2):  # 首试＋无条件单次重试（openworker 同款）
-            try:
-                state = await _build()
-                failed = False
-                break
-            except Exception:  # 含上下文溢出 400；BLE001 豁免
-                failed = True
-        if state is not None:
-            self.compaction_state = state
-            if self.on_compaction is not None:
-                await self.on_compaction(state)
-            return "上下文快满了，我把更早的对话收进了摘要——细节需要时会自动重读。"
-        if failed:
-            state = compact_mod.trim_state(messages, prior=prior)
-            if state is None:
-                return ""
-            self.compaction_state = state
-            if self.on_compaction is not None:
-                await self.on_compaction(state)
-            return "摘要没压成，我把最旧的轮次裁掉了——需要更早的细节会自动重读。"
-        return ""
+        return bool(handled)
 
     # -- native 分支（c-agent-harness tasks 4.2：结构化 tool_calls → 授权 →
     #    执行 → tool 结果回填 → 循环至模型自然收口）──────────────────────────
@@ -1070,6 +1309,14 @@ class AgentLoop:
         ]
         step_no = self.result.steps
         while True:
+            if self.lazy_tools:
+                from assistant.tool_contracts import active_openai_specs
+
+                # 每步重算：上一轮 load_tool_contract 新加载的 contract 从
+                # 下一步才开始随 tools 下发（未加载工具不会出现 schema）。
+                schemas = active_openai_specs(
+                    self._thread_key(), self._loaded_tool_names
+                )
             if not self._wall_clock_left(started):
                 yield self._wall_clock_message()
                 break
@@ -1078,19 +1325,12 @@ class AgentLoop:
                 break
             step_no += 1
             self.result.steps = step_no
+            if self.hooks is not None:
+                await self._hook(
+                    "next_step",
+                    {"runId": run_id, "step": step_no, "harness": "native"},
+                )
 
-            # compact 判定（native 口径估算：外发窗口带 tool 形态，build_state
-            # 的 _render_span/_iter_tool_calls 原生认识 tool_calls/tool 行）
-            notice = await self._maybe_compact()
-            if notice:
-                yield {"type": "narration", "text": notice}
-
-            messages, _ = build_outbound_window(
-                self.transcript,
-                compaction_state=self.compaction_state,
-                native=True,
-                reminder=self.cfg.latest_reminder,
-            )
             full_text = ""
             step_reasoning = ""
             native_calls: list[dict] = []
@@ -1100,6 +1340,22 @@ class AgentLoop:
             frozen = False
             stream_done = False
             step_finish = ""
+            if self.hooks is not None:
+                await self._hook(
+                    "pre_model",
+                    {
+                        "runId": run_id,
+                        "step": step_no,
+                        "attempt": 1,
+                        "harness": "native",
+                    },
+                )
+            # 同 text：pre_model hook 可能触发压缩并替换 transcript，hook 后重建。
+            messages, _ = build_outbound_window(
+                self.transcript,
+                native=True,
+                reminder=self.cfg.latest_reminder,
+            )
             try:
                 async for ev in self._interruptible(
                     self.client.chat_stream(
@@ -1147,17 +1403,19 @@ class AgentLoop:
                         if self.on_usage is not None:
                             await self.on_usage(ev.tokens_in, ev.tokens)
             except (AITimeoutError, AIThinkingTimeoutError) as e:
-                stream_error = f"这一步想得太久（{e}）"
+                stream_error = _stream_failure_text(e)
             except ToolsUnsupportedError:
                 # 交给 run() 切文本兜底重试本轮（不在这里当普通模型失败收口）
                 raise
-            except Exception as e:  # noqa: BLE001——同 text 分支口径
-                stream_error = f"模型调用失败：{e}"
+            except Exception as e:  # noqa: BLE001 - 同 text 分支口径
+                stream_error = _stream_failure_text(e)
             if self._cancelled() and not stream_done:
                 # _interruptible 在等 chunk 时收到取消会直接返回，不会进事件循环；
                 # 这里补一次检查，否则 partial 会被当自然收口。
                 cancelled_hit = True
             if stream_error:
+                if await self._try_context_overflow_retry(stream_error):
+                    continue
                 yield {"type": "error", "message": stream_error}
                 break
             if cancelled_hit:
@@ -1172,11 +1430,23 @@ class AgentLoop:
 
             # native 端点把工具调用写成文本时：先 salvage（只认本线程允许的工具），
             # 成功则转结构化调用；失败且仍像工具调用 → 可重试错误，不假完成。
-            known = {
-                t.name
-                for t in TOOL_REGISTRY
-                if allowed is None or t.name in allowed
-            }
+            if self.lazy_tools:
+                from assistant.tool_contracts import (
+                    TOOL_LOADER_NAME,
+                    active_tool_names,
+                )
+
+                known = set(
+                    active_tool_names(
+                        self._thread_key(), self._loaded_tool_names
+                    )
+                ) | {TOOL_LOADER_NAME}
+            else:
+                known = {
+                    t.name
+                    for t in TOOL_REGISTRY
+                    if allowed is None or t.name in allowed
+                }
             if not native_calls and full_text:
                 salvaged = salvage_tool_calls(full_text, known, strict=True)
                 if salvaged.calls:
@@ -1322,6 +1592,25 @@ class AgentLoop:
                 raw_args = tc.get("arguments")
                 args = raw_args if isinstance(raw_args, dict) else {}
 
+                if self.lazy_tools and name == "load_tool_contract":
+                    loader_args: Any = args
+                    if not isinstance(raw_args, dict):
+                        raw_text = str(tc.get("args_raw") or "")
+                        if raw_text.strip():
+                            try:
+                                loader_args = json.loads(raw_text)
+                            except (TypeError, ValueError):
+                                loader_args = raw_text
+                    result = self._run_protocol_loader(loader_args)
+                    self.transcript.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": result.summary,
+                        }
+                    )
+                    continue
+
                 tool = get_tool(name)
                 if tool is None or (allowed is not None and name not in allowed):
                     # native 口径：tool 结果行回喂让模型自纠。未知工具与域外工具
@@ -1345,11 +1634,38 @@ class AgentLoop:
 
                 # 工具契约：执行前校验 args；不合声明不执行、不授权，回喂具体
                 # 错误＋该工具合法示例，模型可重试（同一工具最多 ARG_RETRY_LIMIT 次）。
-                violations = (
-                    validate_args(tool, raw_args)
-                    if isinstance(raw_args, dict)
-                    else ["arguments 不是 JSON 对象"]
-                )
+                if isinstance(raw_args, dict):
+                    args, violations = prepare_tool_args(tool, raw_args)
+                else:
+                    raw_text = str(tc.get("args_raw") or "")
+                    parsed_args: Any = None
+                    parsed_ok = False
+                    if raw_text.strip():
+                        try:
+                            parsed_args = json.loads(raw_text)
+                            parsed_ok = True
+                        except (TypeError, ValueError):
+                            parsed_ok = False
+                    if parsed_ok and isinstance(parsed_args, dict):
+                        # 字符串形态的合法对象（适配层未解析时兜底）
+                        args, violations = prepare_tool_args(tool, parsed_args)
+                    elif parsed_ok:
+                        # 合法 JSON 但不是对象（[]/null/"x" 等）：形状错，不是截断
+                        violations = ["arguments 不是 JSON 对象"]
+                    elif raw_text.strip():
+                        # JSON 解析失败＝形状坏掉；最常见是长参数撞输出上限被截断
+                        # （2026-12-14 实锤：draft_prose_plan 回传 7000+ 字组装稿，
+                        # 两次 tokens_out=4096 恰好截断，报错卡却只说「参数不符」）。
+                        violations = [
+                            (
+                                f"arguments 不是合法 JSON（收到 {len(raw_text)} 字，"
+                                "常见于输出被长度上限截断或引号/换行未转义）——"
+                                "长文本不要硬塞进参数：精简，或改用支持服务端组装的"
+                                "长稿工具（如 draft_prose_plan 只传 chapter_ref）"
+                            )
+                        ]
+                    else:
+                        violations = ["arguments 为空或不是 JSON 对象"]
                 if violations:
                     self._arg_retries[name] = self._arg_retries.get(name, 0) + 1
                     self._arg_errors += 1
@@ -1366,7 +1682,14 @@ class AgentLoop:
                             "content": format_arg_error(tool, violations),
                         }
                     )
-                    for ev in self._arg_error_events(run_id, call_step, name, args):
+                    for ev in self._arg_error_events(
+                        run_id,
+                        call_step,
+                        name,
+                        args,
+                        tool_call_id=call_id,
+                        reason=violations[0] if violations else "",
+                    ):
                         yield ev
                     if (
                         self._arg_retries[name] > ARG_RETRY_LIMIT
@@ -1400,10 +1723,14 @@ class AgentLoop:
                     continue
 
                 self._arg_retries.pop(name, None)
+                if self.lazy_tools:
+                    # 与 text 同理：允许模型按索引直接命中；仅真实执行成功
+                    # 才把该工具加入后续 tools 清单（加载器仍可提前取说明）。
+                    self._loaded_tool_names.add(name)
                 denied_refusal = None
                 step_result = None
                 async for kind, payload in self._emit_step(
-                    run_id, call_step, name, "", args
+                    run_id, call_step, name, "", args, tool_call_id=call_id
                 ):
                     if kind == "event":
                         yield payload

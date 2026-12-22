@@ -289,3 +289,79 @@ describe("带回向导：清理清单与只读隔离件", () => {
     );
   });
 });
+
+describe("1.5 本机旧版本数据 · 独立助手数据迁移区", () => {
+  beforeEach(() => {
+    getMock.mockReset();
+    postMock.mockReset();
+  });
+
+  it("候选 suppressed/receipt_acked 仍常驻显示；重试在结果区走既有 /start，不加第四块/第二入口", async () => {
+    routeApi({ code: 0, data: { state: "idle" } });
+    const previous = getMock.getMockImplementation();
+    getMock.mockImplementation((url: string, ...args: unknown[]) => {
+      if (String(url).includes("/backup/db-migration/assistant")) {
+        return Promise.resolve({
+          code: 0,
+          data: {
+            state: "partial_failed",
+            has_records: true,
+            total: 1,
+            latest: {
+              id: "r-assistant-1",
+              status: "partial_failed",
+              conversation_count: 2,
+              memory_count: 3,
+              decision_count: 4,
+              profile_count: 1,
+              unfinished_count: 2,
+              pending_count: 1,
+              unfinished: [
+                { kind: "conversation", source_id: "s1", reason: "缺少消息体", category: "unfinished" },
+                { kind: "memory", source_id: "m1", reason: "对应书尚未迁入", category: "pending" },
+              ],
+              error_message: "",
+              retryable: true,
+            },
+            records: [],
+            has_legacy_data: true,
+            retryable: true,
+            source_retained: true,
+          },
+        });
+      }
+      return previous ? previous(url, ...args) : Promise.resolve({ code: 0, data: {} });
+    });
+    render(
+      <LegacyMigrateModal
+        open
+        candidates={[cand({ suppressed: true, receipt_acked: true, carried: true })]}
+        quarantined={quarantined}
+        onClose={vi.fn()}
+        onDone={vi.fn()}
+      />,
+    );
+    expect(await screen.findByRole("button", { name: "立即迁移" })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByTestId("assistant-migration-headline").textContent).toBe(
+        "作品、模型配置、角色库已完成迁移；助手数据有 2 项未完成。已完成的内容可以使用；旧文件仍保留，重试不会重复导入。",
+      ),
+    );
+    expect(screen.getByTestId("assistant-migration-region")).toBeTruthy();
+    expect(screen.getByTestId("assistant-migration-boundary").textContent).toContain(
+      "作品、模型配置、角色库可在旧版本继续使用",
+    );
+    // 仍是三块原始候选/操作，不是第四块：只有一个“立即迁移”，没有助手专用迁移按钮。
+    expect(screen.getAllByRole("button", { name: "立即迁移" })).toHaveLength(1);
+    expect(screen.getByTestId("assistant-migration-retry")).toBeTruthy();
+    expect(screen.getByTestId("assistant-migration-unfinished-toggle").textContent).toContain(
+      "查看未完成项",
+    );
+    fireEvent.click(screen.getByTestId("assistant-migration-retry"));
+    await waitFor(() =>
+      expect(
+        postMock.mock.calls.filter(([url]) => String(url).includes("/start")),
+      ).toHaveLength(1),
+    );
+  });
+});

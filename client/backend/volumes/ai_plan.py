@@ -904,10 +904,13 @@ async def volume_check_core(
     archived = [c for c in chapters if c.get("archived")]
     if archived:
         last = archived[-1]
+        # get_volume 的章节视图用 chapter 承载本卷章号（旧单测/调用方可能仍传
+        # chapter_no）；两种形状都认，避免真实卷体检在 KeyError 上整工具失败。
+        last_no = last.get("chapter_no", last.get("chapter", last.get("global_no", "?")))
         # spec：P1 只取该卷末章的摘要与末段，SHALL NOT 整卷正文入包
         tail = await _last_chapter_tail(project.root_path, str(last.get("ref") or ""))
         written_brief = (
-            f"已写到第{last['chapter_no']}章「{last['title']}」｜{last.get('outline_summary') or '（无章纲）'}"
+            f"已写到第{last_no}章「{last['title']}」｜{last.get('outline_summary') or '（无章纲）'}"
             + (f"\n末段：{tail}" if tail else "")
         )
     else:
@@ -945,9 +948,10 @@ async def volume_check_core(
         )
         _rows = []
         for _c in chapters:
-            _b = pc.beat_of(int(_c["chapter_no"]), _pacing_cfg, vol.chapter_target)
+            _cno = int(_c.get("chapter_no", _c.get("chapter", _c.get("global_no", 0))))
+            _b = pc.beat_of(_cno, _pacing_cfg, vol.chapter_target)
             if _b:
-                _rows.append(f"第{_c['chapter_no']}章＝段{_b['seg']}·{_b['step_name']}")
+                _rows.append(f"第{_cno}章＝段{_b['seg']}·{_b['step_name']}")
         if _rows:
             _written_extra = "\n各章拍位（照此对表）：\n" + "；".join(_rows)
     _sys_t, _usr_t = load_layers("volume_check")

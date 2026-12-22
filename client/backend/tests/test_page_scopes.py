@@ -79,18 +79,19 @@ def test_discipline_per_thread(monkeypatch):
     # 卷纲=入口分人＋问最后一幕＋三向核对＋结构提案兜底；章纲=备料四样＋底座
     # 校准＋差不多追问＋分工铁律＋「哪部分要调整」收尾。
     vol_disc = discipline_of_thread("vol")
-    for kw in ("两条铁律", "严格按序", "最后一幕", "三向核对", "边走边看", "记「待定」", "add_volume", "draft_volume_expand", "跟作家说话全用日常话"):
+    for kw in ("两条铁律", "严格按序", "最后一幕", "三向核对", "边走边看", "记「待定」", "add_volume", "draft_volume_expand", "跟作家说话全用日常话", "ask_user_question"):
         assert kw in vol_disc, f"卷纲纪律缺特征串：{kw}"
     og_disc = discipline_of_thread("ch:og")
-    for kw in ("两条铁律", "把卷纲里已经定好的安排说给作家听", "假设前提", "材料里没有的不编", "哪部分要调整", "钩子账本", "read_settings(hooks)", "跟作家说话全用日常话", "结尾停在下件事马上要发生的那一刻"):
+    for kw in ("两条铁律", "把卷纲里已经定好的安排说给作家听", "假设前提", "材料里没有的不编", "哪部分要调整", "钩子账本", "read_settings(hooks)", "跟作家说话全用日常话", "结尾停在下件事马上要发生的那一刻", "ask_user_question"):
         assert kw in og_disc, f"章纲纪律缺特征串：{kw}"
     # 设定顺序与简介访谈（c-agent-intro-interview）：前项是后项的输入，起草当前项
     # 不预读后面的项；简介先问三问再出卡，不在对话里直接写。
     set_disc = discipline_of_thread("set:intro")
     for kw in (
         "题材→简介→世界→角色→主线", "不要预读后面的项", "想写个什么故事",
-        "先访谈", "basis=title", "settings_intro(draft) 的访谈回执", "answers",
-        "draft_arc 的 material",
+        "直接调 settings_genre_pick", "basis=description", "basis=title",
+        "统一问题面板", "同一轮等作家回答", "answers",
+        "skipped=true", "draft_arc 的 material",
     ):
         assert kw in set_disc
     # 默认域＝仅全局背景段（c-agent-writing-flow-context：背景全域注入，域纪律仍随域）
@@ -333,7 +334,13 @@ def test_chips_agent_tools_declared_in_their_threads():
         "ch:og": ["draft_chapter_split", "draft_chapter_plot", "check_consistency", "settings_og_fill"],
         "ch:settings": ["check_consistency"],
         "ch:relations": ["check_consistency"],
-        "ch:hooks": ["check_consistency"],
+        "ch:hooks": [
+            "check_consistency",
+            "settings_hooks_draft",
+            "settings_hooks_check",
+            "hooks_payoff",
+            "hooks_check_one",
+        ],
         "ch:actions": [],  # ch:style 页签随章级文风影子退役
         "ch:prose": [],
         "vol": ["draft_volume_expand", "draft_chapter_split", "check_consistency"],
@@ -341,7 +348,12 @@ def test_chips_agent_tools_declared_in_their_threads():
         "set:genre": ["settings_genre_core_promise", "settings_genre_forbidden_list",
                       "settings_genre_cost_ratio", "settings_genre_battlefield"],
         "set:intro": ["settings_intro"],
-        "set:foreshadow": ["settings_hooks_draft", "settings_hooks_check"],
+        "set:foreshadow": [
+            "settings_hooks_draft",
+            "settings_hooks_check",
+            "hooks_payoff",
+            "hooks_check_one",
+        ],
         "set:arc": ["draft_arc", "check_consistency"],
         "set:style": ["draft_style"],  # 按题材填文风＝open chip 不在表内
         "preview": [],

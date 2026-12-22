@@ -13,7 +13,6 @@ import { beatOf } from "@/lib/volumePacing";
 import { volumePacingApi } from "@/lib/volumePacingApi";
 import {
   toVolumeFormData,
-  volumeFieldsToPayload,
   volumeFormToPayload,
   type VolumeFormData,
 } from "../volume/form";
@@ -21,8 +20,10 @@ import {
   PLOT_STAGES,
   type VolumeDetail,
 } from "../volume/types";
-import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { captureLocalDraftSnapshotsForRefresh } from "@/lib/localDraftSnapshots";
 import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 import { revealAndFlashField } from "@/lib/fieldFocus";
 import { ResplitConfirmModal } from "./modals";
 import { RelationsGraphPane } from "./RelationsGraphPane";
@@ -69,6 +70,8 @@ interface VolumeWorkspaceProps {
   pacingRefreshSeq?: number;
   /** 回改这一章（5.6）：派生视图行／左树共用同一张本章卡 */
   onEditChapter: (ref: string) => void;
+  /** 4.2：助手写入 domain 刷新信号（卷详情/卷纲）；dirty 先快照再重载。 */
+  writeRefreshSeq?: number;
 }
 
 const TABS: Array<[VolumeTab, string]> = [
@@ -91,11 +94,14 @@ export default function VolumeWorkspace({
   backfill,
   onSaved,
   onSplitManual,
-  visibleRegistry,
+  visibleRegistry: visibleRegistryProp,
   outlineSeq,
   pacingJumpSeq,
   pacingRefreshSeq,
+  writeRefreshSeq,
 }: VolumeWorkspaceProps) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [detail, setDetail] = useState<VolumeDetail | null>(null);
   const [form, setForm] = useState<VolumeFormData | null>(null);
   const formLiveRef = useRef<VolumeFormData | null>(form);
@@ -165,6 +171,35 @@ export default function VolumeWorkspace({
     setTab("outline");
     void load();
   }, [load]);
+
+  // 4.2/2026-12-17：助手 write_volume_fields 后 volumes/chapters 域刷新要重载当前
+  // 卷详情（只刷树＝头部/卷纲还是旧值）。dirty 字段先深拷贝进本地草稿栈再 load，
+  // 由既有的「载入我的未保存草稿」写回；没有可快照字段则保留旧表单并提示。
+  const writeRefreshSeenRef = useRef(writeRefreshSeq ?? 0);
+  useEffect(() => {
+    const seq = writeRefreshSeq ?? 0;
+    if (seq === writeRefreshSeenRef.current) return;
+    writeRefreshSeenRef.current = seq;
+    const base = detail ? toVolumeFormData(detail) : null;
+    const cur = formLiveRef.current ?? base;
+    const dirty = Boolean(
+      base && cur && JSON.stringify(cur) !== JSON.stringify(base),
+    );
+    if (dirty) {
+      const captured = captureLocalDraftSnapshotsForRefresh(
+        "卷纲",
+        `${projectId}:${volumeRef}`,
+      );
+      if (captured > 0) {
+        void load();
+      } else {
+        toast.info("助手刚更新了这一卷——这页有你的未保存修改，刷新已被拦下。");
+      }
+      return;
+    }
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [writeRefreshSeq]);
 
   // 右栏「去补卷纲」出口：seq 递增即切回卷纲页签（c-split-to-chapters-tab）
   useEffect(() => {
@@ -341,37 +376,6 @@ export default function VolumeWorkspace({
     }
   };
 
-  /** 助手可见写回（c-agent-visible-page-fill）：只 PUT 本次字段，更新本地详情，
-   *  不关闭编辑器、不整卷重载。 */
-  const saveVolumePatch = useCallback(
-    async (fields: Record<string, unknown>) => {
-      const payload = volumeFieldsToPayload(fields);
-      if (Object.keys(payload).length === 0) throw new Error("没有可写入的卷字段");
-      await api.put(`/novels/${projectId}/volumes/${volumeRef}`, payload);
-      setDetail((prev) => (prev ? ({ ...prev, ...payload } as VolumeDetail) : prev));
-      setForm((prev) => {
-        if (!prev) return prev;
-        const next = { ...prev };
-        if ("title" in payload) next.title = String(payload.title ?? "");
-        if ("summary" in payload) next.summary = String(payload.summary ?? "");
-        if ("core_conflict" in payload) next.core_conflict = String(payload.core_conflict ?? "");
-        if ("ending" in payload) next.ending = String(payload.ending ?? "");
-        if ("antagonist_type" in payload) {
-          next.antagonist_type = String(payload.antagonist_type ?? "");
-        }
-        if ("antagonist_line" in payload) {
-          next.antagonist_line = String(payload.antagonist_line ?? "");
-        }
-        if ("chapter_target" in payload) {
-          next.chapter_target = payload.chapter_target == null ? "" : String(payload.chapter_target);
-        }
-        return next;
-      });
-      onVolumeMutated();
-    },
-    [projectId, volumeRef, onVolumeMutated],
-  );
-
   // ── 助手可见写回（c-agent-visible-page-fill）────────────────────────────
   const VOLUME_FIELD_IDS: Record<string, string> = {
     title: "vol-name",
@@ -412,12 +416,6 @@ export default function VolumeWorkspace({
     },
     [detail],
   );
-  const saveVolumeFields = useCallback(
-    async (patch: Record<string, unknown>) => {
-      await saveVolumePatch(patch);
-    },
-    [saveVolumePatch],
-  );
   const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       title: { kind: "text" },
@@ -430,9 +428,7 @@ export default function VolumeWorkspace({
     },
     read: readVolumeFlat,
     write: writeVolumeFlat,
-    saveFields: saveVolumeFields,
     resetKey: `${projectId}:${volumeRef}`,
-    resolveElement: (field) => document.getElementById(VOLUME_FIELD_IDS[field] ?? ""),
     isFieldDirty: (field) => {
       const base = detail ? toVolumeFormData(detail) : null;
       const cur = formLiveRef.current;
@@ -444,7 +440,7 @@ export default function VolumeWorkspace({
   const applyAssistantVolumeFields = useCallback(
     async (
       fields: Record<string, unknown>,
-      meta?: { label?: string; auto?: boolean },
+      meta?: { label?: string },
     ): Promise<string | null> => {
       if (!detail) return null;
       const alias: Record<string, string> = { name: "title", conflict: "core_conflict" };
@@ -464,16 +460,10 @@ export default function VolumeWorkspace({
         return await applyPatchVisible(flat, {
           label: meta?.label,
           receipt: "已写进卷纲并保存。",
-          recordText: "已写进卷纲并保存。",
           announce: "已写进卷纲。",
-          source: meta?.auto ? "auto" : "adopt",
         });
       } catch (e) {
         if (e instanceof FieldNotVisibleError) return null;
-        if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-          return null;
-        }
         throw e;
       }
     },
@@ -487,7 +477,6 @@ export default function VolumeWorkspace({
         await applyAssistantVolumeFields((value as Record<string, unknown>) ?? {}, meta),
     );
   }, [visibleRegistry, projectId, volumeRef, detail, applyAssistantVolumeFields]);
-
   // 圈字段（c-agent-field-point）：滚动到该格红框闪动；卷面板没开（未注册）不闪，
   // agent 话术兜底位置。
   useEffect(() => {

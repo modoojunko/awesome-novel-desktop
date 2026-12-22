@@ -177,6 +177,16 @@
   color: var(--ok);
 }
 
+.cd-badge.warn {
+  background: color-mix(in oklch, var(--warn) 14%, transparent);
+  color: var(--warn);
+}
+
+.cd-badge.err {
+  background: color-mix(in oklch, var(--err) 12%, transparent);
+  color: var(--err);
+}
+
 .cd-card-foot {
   padding: 8px 12px;
   border-top: 1px solid var(--border);
@@ -718,6 +728,68 @@ ul.cd-md-list { list-style: disc; }
   margin: 0; padding: 0 12px 9px;
   font-size: 11.5px; color: var(--muted); line-height: 1.6;
 }
+.cd-plan-head-right {
+  display: flex; align-items: center; justify-content: flex-end;
+  gap: 6px; flex-wrap: wrap;
+}
+.cd-plan-restart {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 0 12px 10px;
+}
+.cd-plan-restart-hint {
+  font-size: 11.5px; color: var(--muted); line-height: 1.6;
+}
+
+/* 记忆确认 / 敏感画像提案（3.5）：复用 .cd-card 骨架，不新增授权语义。 */
+.cd-interaction-proposal {
+  white-space: pre-wrap;
+  line-height: 1.7;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.cd-interaction-approved {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px 0;
+}
+.cd-interaction-final {
+  margin: 0; white-space: pre-wrap; line-height: 1.7; font-size: 13px;
+}
+.cd-interaction-original {
+  font-size: 11.5px; color: var(--muted);
+}
+.cd-interaction-original summary { cursor: pointer; }
+.cd-interaction-original-text {
+  margin: 4px 0 0; white-space: pre-wrap; line-height: 1.6;
+  font-size: 11.5px; color: var(--muted);
+}
+.cd-interaction-edit {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px 0;
+}
+.cd-interaction-textarea {
+  width: 100%; box-sizing: border-box; resize: vertical;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); color: var(--fg); font: inherit; font-size: 13px;
+  line-height: 1.6;
+}
+.cd-interaction-hint {
+  margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--muted);
+}
+.cd-interaction-actions {
+  display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 10px;
+}
+.cd-interaction-error {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 0 12px 10px; font-size: 12px; line-height: 1.6; color: var(--err);
+}
+.cd-interaction-notice {
+  padding: 0 12px 10px; font-size: 12px; line-height: 1.6; color: var(--muted);
+}
+.cd-interaction-superseded { padding: 0 12px 10px; }
+.cd-interaction-foot { flex-direction: column; align-items: flex-start; gap: 4px; }
+.cd-interaction-footnote {
+  margin: 0; font-size: 11px; line-height: 1.6; color: var(--muted);
+}
 .cd-help-note span { font-size: 11px; color: var(--muted); }
 
 /* 气泡质感三件（移植自 OpenWorker Transcript，MIT）：markdown 排版/长文折叠/hover 复制 */
@@ -1187,3 +1259,522 @@ aside.col-ai.as-off {
 .cd-plan-model { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cd-plan-model .mp-wrap { width: auto; }
 .cd-plan-model-pill { max-width: 260px; padding: 3px 8px; font-size: 12px; }
+
+/* c-agent-client-sync 3.2：v2 后台 run 摘要（灰度开关下才渲染） */
+.chatdock-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.chatdock-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chatdock-sync-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 队列 dock：紧贴 ChatAnywhere 输入框上缘的 DSH 风格紧凑条（不是消息气泡）。
+   多条默认折叠成 36px count 栏，单条直接露出 preview + 图标操作。 */
+.chatdock-queue.cdq {
+  box-sizing: border-box;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 16px 16px 0 0;
+  background: var(--surface);
+  box-shadow:
+    0 -12px 28px -24px color-mix(in oklch, var(--fg) 35%, transparent),
+    0 1px 0 color-mix(in oklch, var(--fg) 5%, transparent);
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.cdq-panel { min-width: 0; }
+.cdq-header {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cdq-header:hover:not(:disabled) { background: color-mix(in oklch, var(--fg) 5%, transparent); }
+.cdq-header:disabled { cursor: default; }
+.cdq-lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+.cdq-count {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cdq-state-chip {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in oklch, var(--border) 85%, transparent);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+.cdq-chevron { display: grid; flex: none; place-items: center; color: var(--muted); }
+.cdq-summary {
+  padding: 0 12px 7px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.cdq-sr {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+.cdq-list {
+  max-height: 180px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.cdq-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 3px 6px 3px 12px;
+}
+.cdq-row-single { padding-left: 12px; }
+.cdq-row + .cdq-row { box-shadow: inset 0 1px 0 var(--border); }
+.cdq-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  opacity: .86;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cdq-actions { display: flex; flex: none; align-items: center; gap: 2px; }
+.cdq-action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.cdq-action:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--fg) 8%, transparent);
+  color: var(--fg);
+}
+.cdq-action:disabled { cursor: default; opacity: .45; }
+.cdq-action svg { display: block; }
+.cdq-edit {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 0;
+}
+.cdq-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 8px;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  line-height: 1.45;
+}
+.cdq-edit-actions { justify-content: flex-end; }
+.cdq-continue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 12px 8px 12px;
+}
+.cdq-pill {
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--fg) 4%, transparent);
+  color: var(--fg);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 24px;
+  cursor: pointer;
+}
+.cdq-pill:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--fg) 8%, transparent);
+}
+.cdq-pill:disabled { cursor: default; opacity: .5; }
+.cdq-continue-hint {
+  flex: 1 1 100%;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.cdq-error, .cdq-notice {
+  padding: 0 12px 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.cdq-error { color: var(--warn); }
+.cdq-notice { color: var(--muted); }
+
+/* 6.4：尊重 prefers-reduced-motion——助手抽屉/队列的滑动、过渡、闪烁动画
+   一律退化为立即终值；不隐藏任何内容。 */
+@media (prefers-reduced-motion: reduce) {
+  .chatdock,
+  .chatdock *,
+  .chatdock *::before,
+  .chatdock *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 6.1 e2e 实锤：历史块作为 .chatdock.aui2 直系孩子被通用规则 flex:1 拉高，
+   内容溢出后被后面的 ChatAnywhere 盖住（清空确认弹层按钮点不到）。历史块
+   按内容高度排布并自滚动，不再和消息区抢同一段垂直空间。 */
+.chatdock.aui2 .chatdock-history {
+  flex: none;
+  max-height: 55%;
+  overflow-y: auto;
+}
+.chatdock-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chatdock-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.chatdock-history-confirm {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.chatdock-history-confirm > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ── ask_user_question：输入区上方的持久问答面板 ─────────────────────── */
+.chatdock.aui2 { position: relative; }
+.cd-composer-dock-stack {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  pointer-events: none;
+}
+.cd-question-layer { width: 100%; pointer-events: none; }
+.cd-adopt-layer { width: 100%; pointer-events: auto; }
+.cd-artifact-adopt-body {
+  margin: 9px 0 0;
+  padding-top: 9px;
+  border-top: 1px dashed color-mix(in oklch, var(--border) 85%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.cd-artifact-adopt-body > :first-child { margin-top: 0; }
+.cd-artifact-adopt-body > :last-child { margin-bottom: 0; }
+.cd-question-layer:not(:last-child),
+.cd-adopt-layer:not(:last-child) { margin-bottom: 8px; }
+.cd-queue-layer {
+  width: calc(100% - 8px);
+  margin: 0 4px 10px;
+  pointer-events: auto;
+}
+.cd-question-panel {
+  pointer-events: auto;
+  overflow: hidden;
+  border: 1px solid color-mix(in oklch, var(--accent) 22%, var(--border));
+  border-radius: 17px;
+  background: var(--surface);
+  box-shadow:
+    0 18px 42px -28px color-mix(in oklch, var(--fg) 42%, transparent),
+    0 2px 7px -3px color-mix(in oklch, var(--fg) 12%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.cd-question-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px 9px 14px;
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 82%, transparent);
+  background: color-mix(in oklch, var(--accent) 5.5%, transparent);
+}
+.cd-question-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: .05em;
+}
+.cd-question-mark {
+  width: 17px;
+  height: 17px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: Georgia, serif;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.cd-question-tools { display: flex; align-items: center; gap: 8px; }
+.cd-question-progress {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  background: color-mix(in oklch, var(--surface) 55%, transparent);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.cd-question-icon-btn {
+  width: 23px;
+  height: 23px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.cd-question-icon-btn:hover { background: var(--accent-soft); color: var(--accent-strong); }
+.cd-question-icon-btn svg { width: 14px; height: 14px; display: block; }
+.cd-question-scroll { max-height: min(47vh, 380px); overflow-y: auto; padding: 13px 14px 11px; }
+.cd-question-title {
+  margin: 0;
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.45;
+  letter-spacing: .005em;
+}
+.cd-question-topic { display: block; margin-bottom: 2px; color: var(--accent-strong); font-size: 10.5px; font-weight: 700; letter-spacing: .05em; }
+.cd-question-detail { margin: 5px 0 0; color: var(--muted); font-size: 11.5px; white-space: pre-wrap; }
+.cd-question-sub { margin: 4px 0 10px; color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+.cd-question-options { display: flex; flex-direction: column; gap: 7px; }
+.cd-question-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease;
+}
+.cd-question-option:hover:not(:disabled) {
+  border-color: color-mix(in oklch, var(--accent) 44%, var(--border));
+  background: color-mix(in oklch, var(--accent) 2.5%, transparent);
+}
+.cd-question-option.selected {
+  border-color: color-mix(in oklch, var(--accent) 65%, var(--border));
+  background: color-mix(in oklch, var(--accent) 6%, transparent);
+}
+.cd-question-option:disabled { cursor: default; opacity: .7; }
+.cd-question-radio {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  border: 1.5px solid color-mix(in oklch, var(--fg) 28%, transparent);
+  border-radius: 999px;
+  background: var(--surface);
+  display: inline-grid;
+  place-items: center;
+}
+.cd-question-radio.multi { border-radius: 4px; }
+.cd-question-option.selected .cd-question-radio { border-color: var(--accent); }
+.cd-question-option.selected .cd-question-radio::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.cd-question-radio.multi::after { border-radius: 2px !important; }
+.cd-question-option-text { min-width: 0; }
+.cd-question-option-title { display: block; color: var(--fg); font-size: 12.5px; font-weight: 600; line-height: 1.45; }
+.cd-question-option-desc { display: block; margin-top: 1px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.cd-question-recommended {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: 1px;
+}
+.cd-question-other {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 33px;
+  margin-top: 8px;
+  padding: 0 10px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+  background: var(--surface);
+  font-size: 11.5px;
+}
+.cd-question-other > span { flex: none; color: var(--fg); font-weight: 600; }
+.cd-question-other input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 11.5px;
+}
+.cd-question-other input::placeholder { color: color-mix(in oklch, var(--muted) 66%, transparent); }
+.cd-question-error { margin-top: 8px; color: var(--err); font-size: 11.5px; }
+.cd-question-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 50px;
+  padding: 8px 12px 9px 14px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in oklch, var(--surface) 96%, var(--bg));
+}
+.cd-question-skip {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 6px 4px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.cd-question-skip:hover:not(:disabled) { color: var(--accent-strong); }
+.cd-question-skip:disabled { opacity: .5; cursor: default; }
+.cd-question-foot-right { display: flex; align-items: center; gap: 9px; }
+.cd-question-picked { color: var(--muted); font-size: 10.5px; }
+.cd-question-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px 7px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  box-shadow: 0 4px 10px -6px color-mix(in oklch, var(--accent) 75%, transparent);
+}
+.cd-question-primary:hover:not(:disabled) { background: var(--accent-strong); }
+.cd-question-primary:disabled { cursor: default; background: #b5c5bd; box-shadow: none; }
+.cd-question-primary svg { width: 12px; height: 12px; }
+.cd-question-panel.collapsed .cd-question-head { border-bottom: 0; }
+
+/* 已回答问题进入对话历史的用户式回显（不是 pending 面板） */
+.cd-question-answer {
+  width: min(100%, 390px);
+  padding: 10px 13px 11px;
+  border: 1px solid color-mix(in oklch, var(--accent) 22%, transparent);
+  border-radius: 15px 15px 4px 15px;
+  background: color-mix(in oklch, var(--accent) 7%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+}
+.cd-question-answer-kicker { margin-bottom: 6px; color: var(--accent-strong); font-size: 10.5px; font-weight: 700; letter-spacing: .09em; }
+.cd-question-answer-row { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 3px 0; }
+.cd-question-answer-row + .cd-question-answer-row { border-top: 1px solid color-mix(in oklch, var(--accent) 12%, transparent); margin-top: 2px; padding-top: 6px; }
+.cd-question-answer-q { color: var(--muted); font-size: 11.5px; }
+.cd-question-answer-a { color: var(--fg); font-size: 12.5px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.chatdock.aui2[data-question-active="true"] [class$="-chat-anywhere-message-list"] {
+  padding-bottom: var(--cd-question-reserve, 0px);
+  box-sizing: border-box;
+}

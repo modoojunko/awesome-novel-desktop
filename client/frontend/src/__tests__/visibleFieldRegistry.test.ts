@@ -43,4 +43,18 @@ describe("visibleFieldRegistry", () => {
     expect(reg.has(target)).toBe(false);
     expect(await reg.apply(target, "x")).toBeNull();
   });
+
+  it("页面注册/注销会通知宿主，隐藏页采纳返回后能补播", async () => {
+    const reg = createVisibleFieldRegistry();
+    const events: string[] = [];
+    const off = reg.onChange!(() => events.push("changed"));
+    const target = visibleTarget("p1", "settings", "story", "arc");
+    const unregister = reg.register(target, vi.fn().mockResolvedValue("已呈现"));
+    expect(events).toEqual(["changed"]);
+    unregister();
+    expect(events).toEqual(["changed", "changed"]);
+    off();
+    reg.register(target, vi.fn());
+    expect(events).toEqual(["changed", "changed"]);
+  });
 });

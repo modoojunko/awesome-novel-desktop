@@ -36,8 +36,8 @@ from auth_local.deps import (
 )
 from auth_local.middleware import get_current_user
 from db import Base, async_session, engine, get_db
-from main import app
 from models.user import User
+from tests.legacy_ai_test_app import app
 
 _PRO_CFG_PATH = os.path.join(_tmp_data_root, "config.json")
 

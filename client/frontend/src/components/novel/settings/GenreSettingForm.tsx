@@ -19,11 +19,9 @@ import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { Ico, P } from "@/components/icons";
 import { useDirtyState } from "@/hooks/useDirtyState";
-import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
-import { useSerialSave } from "@/hooks/useSerialSave";
-import { genreAi, aiBlockReason, type GenreAiField } from "@/lib/ai";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import type { GenreAiField } from "@/lib/ai";
 import { settingsPanelCommand } from "@/lib/chatRegistry";
-import AiCardModal, { type AiCardState } from "./AiCardModal"; // 休眠：收编后仅「换一个」等旧路径残留，清理挂 c-agent-panel-consolidate 收尾
 import { RestoreHint, useChangeReceipt } from "./ChangeReceipt";
 import { type SettingSaveHandle } from "./FormField";
 import {
@@ -37,6 +35,8 @@ import {
 import { THEMES, subThemeEntry, themeEntry, type SubTheme } from "@/lib/themeCatalog";
 import { volumePacingApi, type PacingPresetsResult } from "@/lib/volumePacingApi";
 import { PACING_PRESET_DEFAULT_KEY } from "@/lib/volumePacingMeta";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 
 // ── Props / Handle ───────────────────────────────────────────────────────
 
@@ -52,6 +52,8 @@ interface GenreSettingFormProps {
   novelName?: string;
   /** 保存成功（题材落库后）：父层据此重新征询「从知识库导入 / 我自己设定」。 */
   onSaved?: (theme: string) => void;
+  /** 服务端写成功后，按当前可见面板播放字段填入动画（不再写库）。 */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 /** 题材面板句柄：save 落库；runAi 由右栏 AI 卡片调用（tasks 4.2）。 */
@@ -59,12 +61,6 @@ export type GenreHandle = SettingSaveHandle & {
   /** 运行某格 AI，结果进弹窗出卡（缓存重开免请求，D9）。
    *  opts.multi：02 专用「多给几个看点」（后端 multi_point=true，返回 1-3 条数组）。 */
   runAi: (field: GenreAiField, opts?: { multi?: boolean }) => Promise<void>;
-  /** 助手可见写回（c-agent-visible-page-fill）：只保存本次字段，未就绪/不可见返回 null。 */
-  applyAssistantField: (
-    field: string,
-    value: unknown,
-    meta?: { label?: string; auto?: boolean },
-  ) => Promise<string | null>;
 };
 
 export type { GenreAiField };
@@ -77,6 +73,16 @@ export const GENRE_AI_FIELDS: GenreAiField[] = [
 ];
 
 /** 五行 AI 的字段 → 结果区标题（原型 ZONE_LABEL 同文案）。 */
+const GENRE_FIELD_LABEL: Record<string, string> = {
+  theme: "题材",
+  sub_genre: "子类",
+  core_promise: "主要看什么",
+  promise_note: "主要看什么",
+  forbidden_list: "绝对禁止",
+  cost_ratio: "吃苦指数",
+  battlefield: "本小说斗什么",
+};
+
 const AI_LABEL: Record<GenreAiField, string> = {
   core_promise: "出爽点",
   forbidden_list: "划红线",
@@ -129,16 +135,6 @@ const EMPTY: GenrePayload = {
   forbidden_list: [],
   cost_ratio: null,
   battlefield: [],
-};
-
-const GENRE_FIELD_LABEL: Record<string, string> = {
-  theme: "题材",
-  sub_genre: "子类",
-  core_promise: "主要看什么",
-  promise_note: "主要看什么",
-  forbidden_list: "绝对禁止",
-  cost_ratio: "吃苦指数",
-  battlefield: "本小说斗什么",
 };
 
 /** 可见写回：把助手/工具给的字段值归一成面板的形状（core_promise 对象/数组拆成
@@ -355,9 +351,11 @@ function PointChooser({
 // ── Main ─────────────────────────────────────────────────────────────────
 
 const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function GenreSettingForm(
-  { projectId, settingKey, onDirtyChange, onReceiptChange, novelName, onSaved, onAskAssistant },
+  { projectId, settingKey, onDirtyChange, onReceiptChange, novelName, onSaved, onAskAssistant, visibleRegistry: visibleRegistryProp },
   ref,
 ) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -442,29 +440,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
     setData((prev) => ({ ...prev, ...cast }));
   }, []);
 
-  /** 字段级保存：以服务端当前卡为基线合并本次字段，不带走其它未保存编辑；
-   *  快照只合并本次字段。串行队列防手动保存与自动保存互相覆盖。 */
-  const saveFieldPayload = useSerialSave(
-    useCallback(
-      async (fields: Record<string, unknown>) => {
-        const cur = (await api.get(
-          `/novels/${projectId}/settings/${settingKey}`,
-        )) as Record<string, unknown> | null;
-        await api.put(`/novels/${projectId}/settings/${settingKey}`, {
-          ...(cur ?? {}),
-          ...fields,
-        });
-        if ("promise_note" in fields) {
-          noteBaseRef.current = String(fields.promise_note ?? "");
-          setNoteHint(false);
-        }
-        const snap = getSnapshot() as GenrePayload | null;
-        snapshotLoaded({ ...(snap ?? EMPTY), ...fields });
-      },
-      [projectId, settingKey, getSnapshot, snapshotLoaded],
-    ),
-  );
-
   const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       promise_note: { kind: "text", maxLen: GENRE_LIMITS.promiseNote },
@@ -477,8 +452,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
     },
     read: () => ({ ...dataRef.current }),
     write: writeFields,
-    saveFields: saveFieldPayload,
-    record: (text, revert) => recordChange(text, () => {}, revert),
     resetKey: projectId,
     isFieldDirty: (field) => {
       const snap = getSnapshot() as GenrePayload | null;
@@ -495,30 +468,39 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
     },
   });
 
-  const applyAssistantField = useCallback(
-    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
-      const next = normalizeGenreAssistantValue(field, value);
-      if (!next) return null;
-      const label = GENRE_FIELD_LABEL[field] ?? field;
-      try {
-        return await applyPatchVisible(next, {
-          label: meta?.label,
-          receipt: `已写进「${label}」并保存。`,
-          recordText: `已写进「${label}」并保存。`,
-          announce: `已写进${label}。`,
-          source: meta?.auto ? "auto" : "adopt",
-        });
-      } catch (e) {
-        if (e instanceof FieldNotVisibleError) return null;
-        if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-          return null;
-        }
-        throw e;
-      }
-    },
-    [applyPatchVisible],
-  );
+  useEffect(() => {
+    if (!visibleRegistry) return;
+    const fields = [
+      "theme",
+      "sub_genre",
+      "core_promise",
+      "promise_note",
+      "forbidden_list",
+      "cost_ratio",
+      "battlefield",
+    ];
+    const offs = fields.map((field) =>
+      visibleRegistry.register(
+        visibleTarget(projectId, "settings", "genre", field),
+        async (value, meta) => {
+          const next = normalizeGenreAssistantValue(field, value);
+          if (!next) return null;
+          const label = GENRE_FIELD_LABEL[field] ?? field;
+          try {
+            return await applyPatchVisible(next as Record<string, unknown>, {
+              label: meta?.label,
+              receipt: `已写进「${label}」并保存。`,
+              announce: `已写进${label}。`,
+            });
+          } catch (e) {
+            if (e instanceof FieldNotVisibleError) return null;
+            throw e;
+          }
+        },
+      ),
+    );
+    return () => offs.forEach((off) => off());
+  }, [visibleRegistry, projectId, applyPatchVisible]);
 
   // ── 01 题材选择器（Cascader 式）：展开态 / 搜索词 / 正在浏览的大类 / 键盘游标 ──
   const [themeOpen, setThemeOpen] = useState(false);
@@ -880,211 +862,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
     setCustomBattlefield("");
   }, [customBattlefield, data.battlefield, cand.battlefield]);
 
-  // ── AI 出卡确认弹窗（c-settings-ai-confirm-modal）：每格缓存最近一版结果，
-  //    重开同一行直接展示缓存不再发请求，「换一个」才重新生成（D9）；采纳＝确认后覆盖该格。────
-  const [cards, setCards] = useState<Partial<Record<GenreAiField, AiCardState>>>({});
-  const [versions, setVersions] = useState<Partial<Record<GenreAiField, number>>>({});
-  const [cardField, setCardField] = useState<GenreAiField | null>(null);
-  const [cardOpen, setCardOpen] = useState(false);
-  const [cardError, setCardError] = useState("");
-  /** 在途能力（弹窗 loading/换一个在途的判定源）。 */
-  const [running, setRunning] = useState<GenreAiField | null>(null);
-  /** 各格最近一次请求的 opts（「换一个」须按原模式重生成，multi 不丢）。 */
-  const [lastOpts, setLastOpts] = useState<Partial<Record<GenreAiField, { multi?: boolean }>>>({});
-  /** 面板级在途锁（ref 同步判定）：同时在飞的只有一个题材 AI 请求。 */
-  const aiBusyRef = useRef(false);
-  const closeCard = useCallback(() => setCardOpen(false), []);
-
-  /** 缓存命中：只开弹窗展示既有结果，不发请求（D9）。 */
-  const openCached = useCallback((field: GenreAiField) => {
-    setCards((prev) => (prev[field] ? { ...prev, [field]: { ...prev[field]!, cached: true } } : prev));
-    setCardError("");
-    setCardField(field);
-    setCardOpen(true);
-  }, []);
-
-  const runRequest = useCallback(
-    async (field: GenreAiField, opts?: { multi?: boolean }) => {
-      aiBusyRef.current = true;
-      setRunning(field);
-      setCardError("");
-      setCardField(field);
-      setCardOpen(true);
-      if (opts?.multi) setLastOpts((prev) => ({ ...prev, [field]: opts }));
-      const context: Record<string, unknown> = {
-        current:
-          field === "core_promise"
-            ? data.core_promise
-            : field === "forbidden_list"
-              ? data.forbidden_list
-              : field === "cost_ratio"
-                ? data.cost_ratio
-                : data.battlefield,
-        core_promise: data.core_promise,
-        forbidden_list: data.forbidden_list,
-        cost_ratio: data.cost_ratio,
-        battlefield: data.battlefield,
-      };
-      try {
-        const r = await genreAi(field, { title: novelName ?? "", context, multiPoint: opts?.multi }, projectId);
-        const v = r.value;
-        let node: React.ReactNode;
-        /** 确认键回调；多看点走勾选器内置采纳（footer 不出确认键）。 */
-        let adopt: (() => void) | undefined;
-        let kind: AiCardState["kind"] = "struct";
-        if (field === "core_promise") {
-          // 多看点（「多给几个看点」）：后端返回 1-3 条，作家勾选采纳（可多选/单选；不勾就自己写）。
-          const isMulti = Array.isArray(v);
-          const points = isMulti
-            ? (v as Array<{ value: string; note: string }>)
-            : [v as { value: string; note: string }];
-          if (isMulti && points.length > 0) {
-            // 勾选态由 PointChooser 自己持有（放外面会渲染成「点了没反应」）；
-            // 采纳走勾选器内置键——基准取采纳瞬间（dataRef，闭包 data 会过期）。
-            kind = "pick";
-            node = (
-              <PointChooser
-                points={points}
-                onAdopt={(p) => {
-                  const before = {
-                    core_promise: dataRef.current.core_promise,
-                    promise_note: dataRef.current.promise_note,
-                  };
-                  patch(p);
-                  setNoteHint(false);
-                  recordChange(
-                    `已采纳 ${p.core_promise ? "1 条看点" : "勾选的看点"}，覆盖「主要看什么」（${
-                      before.promise_note.length
-                    } 字 → ${p.promise_note.length} 字）`,
-                    () => {
-                      /* 值已落地 */
-                    },
-                    () => setData((cur) => ({ ...cur, ...before })),
-                  );
-                  closeCard();
-                  toast.success("已采纳，可继续改或再勾几条");
-                }}
-              />
-            );
-          } else {
-            const { value, note } = points[0];
-            kind = "text";
-            node = (
-              <>
-                <p style={{ margin: "4px 0" }}>
-                  <b>{value}</b>
-                </p>
-                {note && <p style={{ margin: "4px 0", color: "var(--muted)" }}>{note}</p>}
-              </>
-            );
-            adopt = () => {
-              // 一键覆盖这段文本 → 回执 + 一步撤销（撤销＝写回采纳前的两个字）
-              const before = {
-                core_promise: dataRef.current.core_promise,
-                promise_note: dataRef.current.promise_note,
-              };
-              patch({ core_promise: value, promise_note: note });
-              recordChange(
-                `已采纳 AI 建议，覆盖「主要看什么」（${before.promise_note.length} 字 → ${note.length} 字）`,
-                () => {
-                  /* 值由上面 patch 落地 */
-                },
-                () => {
-                  setData((cur) => ({ ...cur, ...before }));
-                  setNoteHint(false);
-                },
-              );
-              closeCard();
-              toast.success("已采纳，落回对应格，随时可改");
-            };
-          }
-        } else if (field === "forbidden_list") {
-          const list = (v as Array<{ tagId?: string; text?: string }>) ?? [];
-          const labels = list
-            .map((x) => (x.tagId ? labelFor(x.tagId, cand.forbidden) : (x.text ?? "")))
-            .filter(Boolean);
-          node = <p style={{ margin: 0 }}>{labels.join(" · ") || "（没有建议）"}</p>;
-          adopt = () => {
-            // 整表覆盖 → 记回执可一步撤销（撤销＝写回采纳时刻的该格）
-            const before = dataRef.current.forbidden_list;
-            patch({ forbidden_list: list });
-            recordChange(
-              `已采纳「绝对禁止」AI 建议（${before.length} 条 → ${list.length} 条），可撤销`,
-              () => { /* 值已落地 */ },
-              () => setData((cur) => ({ ...cur, forbidden_list: before })),
-            );
-            closeCard();
-            toast.success("已采纳，落回对应格，随时可改");
-          };
-        } else if (field === "cost_ratio") {
-          const n = v as number;
-          node = <p style={{ margin: 0 }}>建议 {n} 分 —— {costSentence(n).split("→ ")[1]}</p>;
-          adopt = () => {
-            const before = dataRef.current.cost_ratio;
-            patch({ cost_ratio: n });
-            recordChange(
-              before === null ? `已把吃苦指数从未设调到 ${n}` : `已把吃苦指数从 ${before} 调到 ${n}`,
-              () => { /* 值已落地 */ },
-              () => setData((cur) => ({ ...cur, cost_ratio: before })),
-            );
-            closeCard();
-            toast.success("已采纳，落回对应格，随时可改");
-          };
-        } else if (field === "battlefield") {
-          const list = (v as Array<{ tagId?: string; text?: string }>) ?? [];
-          const vals = list.map((x) => x.tagId ?? x.text ?? "").filter(Boolean);
-          node = (
-            <p style={{ margin: 0 }}>
-              {vals.map((x) => labelFor(x, cand.battlefield)).join(" · ") || "（没有建议）"}
-            </p>
-          );
-          adopt = () => {
-            const before = dataRef.current.battlefield;
-            patch({ battlefield: vals });
-            recordChange(
-              `已采纳「本小说斗什么」AI 建议（${before.length} 个 → ${vals.length} 个），可撤销`,
-              () => { /* 值已落地 */ },
-              () => setData((cur) => ({ ...cur, battlefield: before })),
-            );
-            closeCard();
-            toast.success("已采纳，落回对应格，随时可改");
-          };
-        }
-        setCards((prev) => ({
-          ...prev,
-          [field]: {
-            label: AI_LABEL[field],
-            kind,
-            node,
-            adopt,
-            adoptText: "采纳 · 覆盖",
-            cached: false,
-          },
-        }));
-        setVersions((prev) => ({ ...prev, [field]: (prev[field] ?? 0) + 1 }));
-      } catch (e: unknown) {
-        const reason = aiBlockReason(e);
-        const msg =
-          reason === "member_required"
-            ? (e as Error).message || "这是会员功能——开通后可用；标准（免费）写作能力完整"
-            : reason === "no_key"
-              ? (e as Error).message || "先去「模型配置」添加 API Key"
-              : reason === "missing_model" || reason === "invalid"
-                ? "先在本书选择模型"
-                : (e as Error).message || "AI 暂不可用，请重试";
-        if (cards[field]) setCardError(msg);
-        else {
-          setCardOpen(false);
-          toast.info(msg);
-        }
-      } finally {
-        aiBusyRef.current = false;
-        setRunning(null);
-      }
-    },
-    [data, novelName, projectId, patch, recordChange, closeCard, cards, cand.forbidden, cand.battlefield],
-  );
-
   // 收编（c-agent-panel-consolidate）：「AI 填」改「让助手办」——面板只组指令，
   // 生成与过目采纳全在对话卡（adopt 写回 settings，本面板刷新走宿主 refreshSeq）
   const runAi = useCallback(
@@ -1151,16 +928,9 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
       save,
       runAi,
       markDirty,
-      applyAssistantField,
-      clearAi: () => {
-        setCards({});
-        setVersions({});
-        setCardField(null);
-        setCardOpen(false);
-        setCardError("");
-      },
+      clearAi: () => undefined,
     }),
-    [save, runAi, markDirty, applyAssistantField],
+    [save, runAi, markDirty],
   );
 
   // 全书默认节奏（c-volume-pacing）：题材选中后出现；套路六选一＋每段几章，存书级偏好
@@ -1512,7 +1282,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
           {data.promise_note.length}/{GENRE_LIMITS.promiseNote}
           {data.core_promise ? ` · 标签：${data.core_promise}` : " · 也可以先点上面的起点，再改成你自己的说法"}
         </p>
-        {/* AI 建议在弹窗出卡过目（c-settings-ai-confirm-modal） */}
       </Mod>
 
       {/* 03 绝对禁止 → forbidden_list */}
@@ -1572,7 +1341,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
             }}
           />
         </div>
-        {/* AI 建议在弹窗出卡过目（c-settings-ai-confirm-modal） */}
       </Mod>
 
       {/* 04 吃苦指数 → cost_ratio */}
@@ -1615,7 +1383,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
           <span>5 断骨毁名</span>
           <span>10 命抵江山</span>
         </div>
-        {/* AI 建议在弹窗出卡过目（c-settings-ai-confirm-modal） */}
       </Mod>
 
       {/* 05 本小说斗什么 → battlefield */}
@@ -1675,7 +1442,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
             战场越多，主线越难聚焦，建议 1-2 个。
           </p>
         )}
-        {/* AI 建议在弹窗出卡过目（c-settings-ai-confirm-modal） */}
       </Mod>
 
 
@@ -1685,17 +1451,6 @@ const GenreSettingForm = forwardRef<GenreHandle, GenreSettingFormProps>(function
         </p>
       )}
 
-      {/* AI 出卡确认弹窗：四行共用（关闭即弃；缓存重开免请求；多看点的采纳在勾选器内） */}
-      <AiCardModal
-        open={cardOpen && cardField !== null}
-        card={cardField ? cards[cardField] ?? null : null}
-        running={cardField !== null && running === cardField}
-        error={cardField !== null && running !== cardField ? cardError : undefined}
-        version={cardField ? versions[cardField] : undefined}
-        onClose={() => setCardOpen(false)}
-        onRegenerate={cardField ? () => void runRequest(cardField, lastOpts[cardField]) : undefined}
-        data-testid="genre-ai-card"
-      />
     </div>
   );
 });

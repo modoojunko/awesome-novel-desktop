@@ -26,7 +26,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from config import DATA_ROOT
@@ -41,6 +41,7 @@ from db_lifecycle import (
     trace_carry_chain,
 )
 from migration.engine import completeness_from_history, is_complete_report
+from migration.exclusions import manifest_table_names
 from schema_version import (
     app_version,
     candidate_stamp,
@@ -69,10 +70,17 @@ SNOOZE_KEY = "migration.snoozed"
 # 与 snoozed 同纪律：绑当前库 app_meta（下一版建新库天然重评估）；绑候选身份指纹，
 # 源数据件变化＝新一次迁移，回执自然重开（不吞新数据的对拍同 SNOOZE_KEY）。
 RECEIPT_ACK_KEY = "migration.receipt_acked"
+# 助手迁移门槛（绑最近一次迁移源）：助手未完整（失败/部分失败/待补迁/进行中）时，
+# 即使三块搬运完整，清理/归档白名单也不得放行这个源。由 start 的助手阶段写入；
+# 只用于源保留门槛，不是告知/记录读模型（那走 /assistant 的 agent_migration_records）。
+ASSISTANT_GATE_KEY = "migration.assistant_gate"
 
 
 class StartBody(BaseModel):
     source_filename: str
+    # 助手迁移记录按账号归属（与 account_router 同源：config.json 的 username）；
+    # 可选显式覆盖仅用于测试/嵌入调用，既有前端只传 source_filename 即可。
+    user_id: str | None = None
 
 
 class DismissBody(BaseModel):
@@ -91,6 +99,205 @@ def _active_db_path() -> Path:
     from config import DATABASE_URL
 
     return Path(DATABASE_URL.split("///")[-1])
+
+
+def _assistant_account_id(explicit: str | None = None) -> str | None:
+    """当前本机账号（config.json 的 username，与 account_router 同源）。
+
+    迁移入口免登：不依赖登录头；本地 config 里仍有账号标识时即可按账号读取
+    助手迁移记录。退出登录会清 username，此时读不到任何账号的记录（不泄露）。
+    """
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    try:
+        from auth_local.middleware import get_local_config
+
+        return str(get_local_config().get("username") or "").strip() or None
+    except Exception:  # noqa: BLE001 — 旧/损坏 config 视为无当前账号
+        return None
+
+
+async def _read_assistant_summary(
+    *,
+    user_id: str | None,
+    legacy_db_filenames: list[str] | None = None,
+    include_records: bool = True,
+) -> dict:
+    """助手迁移告知/记录的只读视图；任何读失败都降级为未迁移骨架（不伪造成功）。"""
+    from assistant import agent_migration_entry_service as entry
+
+    try:
+        return await entry.read_assistant_summary(
+            user_id,
+            data_root=Path(DATA_ROOT),
+            legacy_db_filenames=legacy_db_filenames,
+            include_records=include_records,
+        )
+    except Exception as exc:  # noqa: BLE001 — 不因助手读失败破坏既有迁移接口
+        logger.exception("event=assistant_migration_summary_failed")
+        sources = await asyncio.to_thread(
+            entry.probe_assistant_sources, Path(DATA_ROOT), legacy_db_filenames
+        )
+        return entry.empty_summary(user_id, sources, read_error=str(exc))
+
+
+async def _assistant_blocks_cleanup() -> bool:
+    """助手迁移未完成/待补迁时，旧源清理（含归档）必须保守拒绝。"""
+    uid = _assistant_account_id()
+    from assistant import agent_migration_entry_service as entry
+
+    try:
+        return await entry.assistant_migration_blocks_cleanup(
+            uid, data_root=Path(DATA_ROOT)
+        )
+    except Exception as exc:  # noqa: BLE001 — 查不到状态时保守拦截（少删优于误删）
+        logger.warning("event=assistant_migration_cleanup_gate_failed error=%s", exc)
+        return True
+
+
+def _assistant_gate_blocks(stamp: str | None, source_filename: str | None) -> bool:
+    """同步白名单门槛：最近一次助手尝试未成功 → 对应源不可清理/归档。"""
+    raw = _app_meta_value(ASSISTANT_GATE_KEY)
+    if not raw:
+        return False
+    try:
+        gate = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return False
+    if not isinstance(gate, dict):
+        return False
+    if gate.get("status") in ("succeeded", "no_legacy_data"):
+        return False
+    if source_filename and gate.get("source_filename") == source_filename:
+        return True
+    return bool(stamp and gate.get("source_stamp") == stamp)
+
+
+async def _write_assistant_gate(
+    source_filename: str, status: str | None, record_id: str | None
+) -> None:
+    """把最近一次助手尝试状态绑到迁移源（清理白名单同源门槛）。"""
+    src = Path(DATA_ROOT) / source_filename
+    if not src.exists():
+        return
+    try:
+        payload = {
+            "source_filename": source_filename,
+            "source_stamp": candidate_stamp_hash(source_filename, src),
+            "record_id": record_id,
+            "status": status,
+        }
+        await _set_app_meta(ASSISTANT_GATE_KEY, json.dumps(payload, ensure_ascii=False))
+    except Exception as exc:  # noqa: BLE001 — 门槛写入失败：端点层仍会按记录拦截
+        logger.warning("event=assistant_migration_gate_write_failed error=%s", exc)
+
+
+async def _acquire_migration_fence(user_id: str, source_filename: str) -> str:
+    """旧数据迁移是维护操作：取得用户级 fence，取消活动 run、阻止新提交。
+
+    fence 跨越整个迁移 job（三块搬运＋助手导入）存活，由 job 线程结束时释放。
+    与其它维护操作一致，fence 冲突回可读错误；调用方负责释放已取得的 fence。
+    """
+    from assistant import agent_fence_service as fence_service
+    from db import async_session
+
+    async with async_session() as db:
+        acquisition = await fence_service.acquire_fence(
+            db,
+            scope_type="user",
+            scope_id=user_id,
+            kind=fence_service.FENCE_KIND_ASSISTANT_MIGRATION,
+            owner="migration.router",
+            note=f"legacy migration {source_filename}",
+            cancel_active_runs=True,
+            cancel_reason="assistant_migration",
+        )
+        await db.commit()
+        return acquisition.fence.id
+
+
+async def _release_migration_fence(fence_id: str | None) -> None:
+    """释放迁移 fence；按通用规则重绑有效待处理项的 generation。"""
+    if not fence_id:
+        return
+    from assistant import agent_fence_service as fence_service
+    from db import async_session
+
+    async with async_session() as db:
+        await fence_service.release_fence(
+            db, fence_id=fence_id, auto_dispatch=False
+        )
+        await db.commit()
+
+
+async def _run_assistant_after_carry(
+    *, account_id: str | None, source_filename: str, report: dict
+) -> None:
+    """三块迁移成功并记完成后的助手数据尝试（既有 start 同一次点击内）。
+
+    在 router 的任务线程里、三块迁移子进程/引擎跑完之后执行：父进程持有
+    ``db.async_session``/事件循环，助手 importer 是 async SQLAlchemy，不适合塞进
+    旧迁移子进程（子进程以 sqlite3 直连、退出会清 -wal/-shm）。助手失败只记录，
+    不向上抛，不阻塞/回滚三块成功结果。
+    """
+    import job_runner
+    from assistant import agent_migration_entry_service as entry
+
+    if not account_id:
+        logger.warning(
+            "event=assistant_migration_skipped source=%s reason=no_account",
+            source_filename,
+        )
+        return
+
+    def _on_start(view: dict) -> None:
+        job_runner.set_job(assistant_migration={
+            "user_id": account_id,
+            "state": view.get("status"),
+            "has_records": True,
+            "latest": view,
+        })
+
+    try:
+        view, import_report = await entry.run_assistant_migration_attempt(
+            user_id=account_id,
+            data_root=Path(DATA_ROOT),
+            source_filename=source_filename,
+            legacy_version=report.get("source_version"),
+            target_version=app_version(),
+            on_start=_on_start,
+        )
+    except Exception:  # noqa: BLE001 — 助手集成失败不阻断三块迁移
+        logger.exception(
+            "event=assistant_migration_integration_error source=%s",
+            source_filename,
+        )
+        summary = await _read_assistant_summary(
+            user_id=account_id,
+            legacy_db_filenames=[source_filename],
+            include_records=False,
+        )
+        job_runner.set_job(assistant_migration=summary)
+        report["assistant_migration"] = summary
+        await _write_assistant_gate(source_filename, "failed", None)
+        return
+
+    summary = await _read_assistant_summary(
+        user_id=account_id,
+        legacy_db_filenames=[source_filename],
+        include_records=False,
+    )
+    if import_report is not None:
+        # 完整 importer 报告（by_novel/errors/warnings...）只随本次任务状态展示；
+        # 永久记录保留状态/真实计数/未完成项/失败原因/重试关联。
+        summary["import_report"] = import_report.to_dict()
+    summary["record_id"] = view.get("id")
+    summary["status"] = view.get("status")
+    job_runner.set_job(assistant_migration=summary)
+    report["assistant_migration"] = summary
+    await _write_assistant_gate(
+        source_filename, view.get("status"), view.get("id")
+    )
 
 
 def _ro_uri(db) -> str:
@@ -186,6 +393,9 @@ def _migrated_stamps() -> set[str]:
     # 让白名单与现行扫描同键；都不命中＝文件已变，保守退回原串（对不上任何扫描
     # 项＝不可删，少删优于误删）。
     fname = str(last.get("source_filename") or "")
+    # 助手迁移未完整（失败/部分失败/待补迁/进行中）→ 这个源不进清理白名单。
+    if _assistant_gate_blocks(stamp, fname or None):
+        return set()
     if fname:
         src = Path(DATA_ROOT) / fname
         if src.exists():
@@ -289,8 +499,18 @@ async def candidates():
             and done_stamp in stamps
         it["suppressed"] = it["carried"] or snoozed_stamp in stamps
         it["receipt_acked"] = bool(acked_stamp) and acked_stamp in stamps
+    # 独立固定「助手数据迁移」告知区：不是第四块候选，不进 candidates 列表；
+    # 永久可读，不受 snoozed / receipt_acked / dismissed 抑制。
+    assistant_migration = await _read_assistant_summary(
+        user_id=_assistant_account_id(),
+        legacy_db_filenames=[
+            it["filename"] for it in items if not it.get("unreadable")
+        ],
+        include_records=True,
+    )
     return {"code": 0, "data": {"candidates": items, "quarantined": list_quarantined(root),
-                                "current_version": app_version()}}
+                                "current_version": app_version(),
+                                "assistant_migration": assistant_migration}}
 
 
 # 免登端点返回面收敛（MANIFEST_BOOK_CAP 同纪律）：清单封顶、total 保持真值，
@@ -389,8 +609,13 @@ async def retention():
     # keep 保留窗口随白名单收窄（c-db-version-hardening）失去意义：可删集至多一项，
     # 再套 keep=2 会把唯一可删项也保住＝清理功能死亡。置 0，保留窗口由白名单本身承载。
     # c-carry-candidates-perf：待删判定内含候选扫描（重活）——下放 Worker 线程。
+    # 助手迁移未完成/待补迁：三块完成也不进待删（旧源校验通过前不删）。
+    stamps = _migrated_stamps()
+    if await _assistant_blocks_cleanup():
+        stamps = set()
+        logger.info("event=migration_retention_blocked_by_assistant")
     items = await asyncio.to_thread(
-        deletable_candidates, root, _migrated_stamps(), 0, _active_db_path())
+        deletable_candidates, root, stamps, 0, _active_db_path())
     return {"code": 0, "data": {"items": items, "keep": 0}}
 
 
@@ -398,8 +623,12 @@ async def retention():
 async def cleanup(body: CleanupBody):
     """删除用户勾选的旧库（服务端再次收口：只认待删清单内的名字）。"""
     root = Path(DATA_ROOT)
+    stamps = _migrated_stamps()
+    if await _assistant_blocks_cleanup():
+        stamps = set()
+        logger.info("event=migration_cleanup_blocked_by_assistant")
     allowed = await asyncio.to_thread(
-        deletable_candidates, root, _migrated_stamps(), 0, _active_db_path())
+        deletable_candidates, root, stamps, 0, _active_db_path())
     allowed = {it["filename"] for it in allowed}
     deleted: list[str] = []
     refused: list[str] = []
@@ -433,6 +662,9 @@ async def archive(body: ArchiveBody):
     root = Path(DATA_ROOT)
     active = _active_db_path()
     allowed = await asyncio.to_thread(_archivable_names, root, active)
+    if await _assistant_blocks_cleanup():
+        allowed = set()
+        logger.info("event=migration_archive_blocked_by_assistant")
     archived: list[str] = []
     refused: list[str] = []
     for name in body.filenames:
@@ -516,6 +748,27 @@ async def start(body: StartBody):
         logger.warning("event=migration_precheck_rejected source=%s reason=%s entry=start",
                        body.source_filename, pc["reason"])
         raise HTTPException(422, {"message": _precheck_msg(pc["reason"])})
+    assistant_user_id = _assistant_account_id(body.user_id)
+    fence_id: str | None = None
+    if assistant_user_id:
+        from assistant import agent_fence_service as fence_service
+
+        try:
+            fence_id = await _acquire_migration_fence(
+                assistant_user_id, body.source_filename
+            )
+        except fence_service.MaintenanceFenceConflictError as exc:
+            logger.warning(
+                "event=migration_start_rejected source=%s reason=fence_conflict",
+                body.source_filename,
+            )
+            raise HTTPException(
+                409,
+                {
+                    "message": "有维护操作正在进行中，请稍后重试。",
+                    "code": "fence_conflict",
+                },
+            ) from exc
 
     def _run(payload: dict, user_id: str) -> None:
         """线程体：子进程跑完→读 report→记完成→run_thread 兜 state=done。
@@ -574,6 +827,23 @@ async def start(body: StartBody):
                     f"迁移子进程未产出报告（exit={proc.returncode}）：{tail}")
             return json.loads(out.read_text(encoding="utf-8"))
 
+        async def _after_carry(report: dict) -> None:
+            # 三块结果先按既有规则落完成记录；助手是同一动作内的后续步骤，
+            # 失败只写助手记录，不得回滚/阻塞上面的成功结果。
+            await _record_completion(body.source_filename, report)
+            try:
+                await _run_assistant_after_carry(
+                    account_id=assistant_user_id,
+                    source_filename=body.source_filename,
+                    report=report,
+                )
+            except Exception:  # noqa: BLE001 — 助手集成异常不影响三块任务完成
+                logger.exception(
+                    "event=assistant_migration_after_carry_error source=%s",
+                    body.source_filename,
+                )
+            job_runner.set_job(report=report)
+
         def _body() -> None:
             # c-upgrade-log：run_thread 兜底只把 str(e) 吞进 state=error、零落日志
             # ——堆栈必须在重抛前经 migration logger 落双档，否则无法定位。
@@ -581,29 +851,75 @@ async def start(body: StartBody):
                 report = _run_worker()
                 job_runner.set_job(report=report)
                 if report.get("status") == "ok":
-                    asyncio.run(_record_completion(body.source_filename, report))
+                    # 三块成功后，在父进程同一任务线程里推进助手 importer（async
+                    # SQLAlchemy 不走旧迁移子进程）。助手失败不冒泡到 job state。
+                    asyncio.run(_after_carry(report))
             except Exception:
                 logger.exception("event=migration_job_error source=%s", body.source_filename)
                 raise
+            finally:
+                asyncio.run(_release_migration_fence(fence_id))
 
         run_thread(_body)
 
-    started = job_runner.start("migration", _run, "local",
-                               target=body.source_filename,
-                               report=None, progress=None)
+    try:
+        started = job_runner.start("migration", _run, "local",
+                                   target=body.source_filename,
+                                   report=None, progress=None)
+    except BaseException:
+        await _release_migration_fence(fence_id)
+        raise
     if started is None:
+        await _release_migration_fence(fence_id)
         logger.warning("event=migration_start_rejected source=%s reason=job_busy running_kind=%s",
                        body.source_filename, running_kind())
         raise HTTPException(409, {"message": "已有任务在进行中", "running_kind": running_kind()})
+    started["assistant_migration"] = await _read_assistant_summary(
+        user_id=assistant_user_id,
+        legacy_db_filenames=[body.source_filename],
+        include_records=False,
+    )
     return {"code": 0, "data": started}
 
 
 @router.get("/status")
-async def status():
-    """透传 job_runner.status()——前端轮询 progress/report/state 三个字段。"""
+async def status(user_id: str | None = Query(default=None)):
+    """job_runner.status()＋按账号的助手迁移最新状态（永久读取，重启后仍在）。"""
     import job_runner
 
-    return {"code": 0, "data": job_runner.status()}
+    data = job_runner.status()
+    summary = await _read_assistant_summary(
+        user_id=_assistant_account_id(user_id),
+        include_records=False,
+    )
+    live = data.get("assistant_migration") if isinstance(data, dict) else None
+    if isinstance(live, dict):
+        live_latest = live.get("latest")
+        latest = summary.get("latest")
+        if (
+            isinstance(live_latest, dict)
+            and isinstance(latest, dict)
+            and live_latest.get("id")
+            and live_latest.get("id") == latest.get("id")
+            and live.get("import_report") is not None
+        ):
+            summary["import_report"] = live["import_report"]
+    if isinstance(data, dict):
+        data["assistant_migration"] = summary
+    return {"code": 0, "data": data}
+
+
+@router.get("/assistant")
+async def assistant_history(user_id: str | None = Query(default=None)):
+    """助手迁移告知/结果/历次记录（只读；按账号永久可读，不是迁移触发入口）。
+
+    不受 ``migration.snoozed`` / ``migration.receipt_acked`` / dismissed 影响；
+    没有记录时 ``state=not_migrated``（不伪造成功），并同时返回旧源探测。
+    """
+    return {"code": 0, "data": await _read_assistant_summary(
+        user_id=_assistant_account_id(user_id),
+        include_records=True,
+    )}
 
 
 @router.get("/diagnostics")
@@ -739,6 +1055,7 @@ async def _record_completion(source_filename: str, report: dict) -> None:
     history = [it for it in history if it.get("source_stamp") != stamp]
     skipped = report.get("tables_skipped") or report.get("skipped") or []
     fk = report.get("fk_violations") or []
+    excluded_names = sorted(manifest_table_names(report.get("excluded")))
     history.append({
         **{k: payload[k] for k in
            ("source_filename", "source_stamp", "source_version",
@@ -748,6 +1065,9 @@ async def _record_completion(source_filename: str, report: dict) -> None:
         "book_count_source": report.get("book_count_source"),
         "book_count_present": report.get("book_count_present"),
         "tables_skipped": len(skipped) if isinstance(skipped, list) else skipped,
+        # 已登记排除项明细（旧助手源表/FTS 派生结构；非 skipped、非损失），
+        # 供历史审计与后续同源判定复用；旧 history 条目无此字段仍兼容。
+        "excluded_tables": excluded_names,
         "fk_violations": len(fk) if isinstance(fk, list) else fk,
     })
     await _set_app_meta(HISTORY_KEY, json.dumps(history[-HISTORY_LIMIT:], ensure_ascii=False))

@@ -10,6 +10,6 @@
   "update_pubkeys": "{\"update-k1\":\"Ktq81Y4Qf9cPapmfbLw2h4SGGo1E72X3HaGUxOBU/EU=\"}",
   "components": {
     "db_filename": "novel-v0.45.1.db",
-    "backup_format_version": 9
+    "backup_format_version": 10
   }
 }

@@ -9,22 +9,18 @@
 import {
   forwardRef,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { type SettingSaveHandle } from "@/components/novel/settings/FormField";
-import { api } from "@/lib/api";
-import { toast } from "@/lib/toast";
-import { aiBlockReason } from "@/lib/ai";
-import AiCardModal, { type AiCardState } from "@/components/novel/settings/AiCardModal";
-import {
-  useChangeReceipt,
-  type ChangeReceiptState,
-} from "@/components/novel/settings/ChangeReceipt";
 import { useStoryArc, type ArcCtl, type ArcData } from "./useStoryArc";
-import { AutoWriteSkippedError, FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import { FieldNotVisibleError, useAssistantFieldFill } from "@/hooks/useAssistantFieldFill";
+import type { ChangeReceiptState } from "@/components/novel/settings/ChangeReceipt";
+import { visibleTarget, type VisibleFieldRegistry } from "@/lib/visibleFieldRegistry";
+import { useAssistantPageBridge } from "@/lib/assistantSync/assistantPageBridge";
 
 export type { ArcData } from "./useStoryArc";
 
@@ -44,12 +40,6 @@ export interface ArcFormHandle extends SettingSaveHandle {
   onAskAssistant?: (message: string) => void;
   /** 是否有 AI 结果在展示（供右栏行描述态） */
   hasAiSink: () => boolean;
-  /** 助手可见写回（c-agent-visible-page-fill）：arc 卡对象；未就绪/不可见返回 null。 */
-  applyAssistantField: (
-    field: string,
-    value: unknown,
-    meta?: { label?: string; auto?: boolean },
-  ) => Promise<string | null>;
 }
 
 interface Props {
@@ -60,25 +50,20 @@ interface Props {
   onReceiptChange?: (r: ChangeReceiptState | null) => void;
   /** 外部共享状态（SettingsView 持有）；缺省时自持（单测/独立使用） */
   ctl?: ArcCtl;
+  /** 服务端写成功后，按当前可见面板播放字段填入动画（不再写库）。 */
+  visibleRegistry?: VisibleFieldRegistry;
 }
 
 const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
-  { projectId, onDirtyChange, onReceiptChange, ctl: external, onAskAssistant },
+  { projectId, onDirtyChange, ctl: external, onAskAssistant, visibleRegistry: visibleRegistryProp },
   ref,
 ) {
+  const visibleRegistry =
+    useAssistantPageBridge()?.visibleRegistry ?? visibleRegistryProp;
   const own = useStoryArc(projectId, !external, onDirtyChange);
   const c = external ?? own;
   const { arc, saving } = c;
 
-  const { record: recordChange } = useChangeReceipt(onReceiptChange);
-  // 弹窗出卡：按能力分 key 缓存最近一版（重开免请求，D9）；同一时刻只开一张卡
-  const [cards, setCards] = useState<Partial<Record<ArcAiAction, AiCardState>>>({});
-  const [versions, setVersions] = useState<Partial<Record<ArcAiAction, number>>>({});
-  const [cardAction, setCardAction] = useState<ArcAiAction | null>(null);
-  const [cardOpen, setCardOpen] = useState(false);
-  const [cardError, setCardError] = useState("");
-  const [aiRunning, setAiRunning] = useState<ArcAiAction | null>(null);
-  const aiBusyRef = useRef(false);
   /** 采纳时刻的真实改前值（卡创建晚于 patch，闭包里的 arc 会过期） */
   const arcRef = useRef(arc);
   arcRef.current = arc;
@@ -102,21 +87,6 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
     [c],
   );
 
-  const saveFlatFields = useCallback(
-    async (fields: Record<string, unknown>) => {
-      const next: Partial<ArcData> = {};
-      if ("fullstory" in fields) next.fullstory = String(fields.fullstory ?? "");
-      const ending: Partial<ArcData["ending"]> = {};
-      for (const key of ["scene", "hero", "tone"] as const) {
-        const flat = `ending.${key}`;
-        if (flat in fields) ending[key] = String(fields[flat] ?? "");
-      }
-      if (Object.keys(ending).length > 0) next.ending = ending as ArcData["ending"];
-      await c.saveFields(next);
-    },
-    [c],
-  );
-
   const { applyPatchVisible } = useAssistantFieldFill({
     specs: {
       fullstory: { kind: "text" },
@@ -131,46 +101,50 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
       "ending.tone": arcRef.current.ending.tone,
     }),
     write: writeFlatFields,
-    saveFields: saveFlatFields,
-    record: (text, revert) => recordChange(text, () => {}, revert),
     resetKey: projectId,
     isFieldDirty: (field) => c.isFieldDirty(field),
     resolveElement: (field) => document.querySelector(`[data-ai-field="${field}"]`),
   });
 
-  const applyAssistantField = useCallback(
-    async (field: string, value: unknown, meta?: { label?: string; auto?: boolean }) => {
-      if (field !== "arc" || c.loading || c.loadError) return null;
-      const v = (value ?? {}) as Record<string, unknown>;
-      const endingRaw =
-        v.ending && typeof v.ending === "object"
-          ? (v.ending as Record<string, unknown>)
-          : v;
-      const flat: Record<string, unknown> = {};
-      if (typeof v.fullstory === "string") flat.fullstory = v.fullstory;
-      for (const key of ["scene", "hero", "tone"] as const) {
-        const text = String(endingRaw[key] ?? "").trim();
-        if (text) flat[`ending.${key}`] = text;
-      }
-      if (Object.keys(flat).length === 0) return null;
-      try {
-        return await applyPatchVisible(flat, {
-          label: meta?.label,
-          receipt: "已写进主线并保存。",
-          recordText: "已写进主线并保存。",
-          announce: "已写进主线。",
-          source: meta?.auto ? "auto" : "adopt",
-        });
-      } catch (e) {
-        if (e instanceof FieldNotVisibleError) return null;
-        if (e instanceof AutoWriteSkippedError) {
-          toast.info("AI 已写进书里；你正在改的地方没有覆盖，按你的版本保留。");
-          return null;
+  useEffect(() => {
+    if (!visibleRegistry) return;
+    return visibleRegistry.register(
+      visibleTarget(projectId, "settings", "story", "arc"),
+      async (value, meta) => {
+        if (c.loading || c.loadError) return null;
+        const v = (value ?? {}) as Record<string, unknown>;
+        const endingRaw =
+          v.ending && typeof v.ending === "object"
+            ? (v.ending as Record<string, unknown>)
+            : v;
+        const flat: Record<string, unknown> = {};
+        if (typeof v.fullstory === "string") flat.fullstory = v.fullstory;
+        for (const key of ["scene", "hero", "tone"] as const) {
+          const text = String(endingRaw[key] ?? "").trim();
+          if (text) flat[`ending.${key}`] = text;
         }
-        throw e;
-      }
+        if (Object.keys(flat).length === 0) return null;
+        try {
+          return await applyPatchVisible(flat, {
+            label: meta?.label,
+            receipt: "已写进主线并保存。",
+            announce: "已写进主线。",
+          });
+        } catch (e) {
+          if (e instanceof FieldNotVisibleError) return null;
+          throw e;
+        }
+      },
+    );
+  }, [visibleRegistry, projectId, applyPatchVisible, c.loading, c.loadError]);
+
+  // 旧弹窗与直调 REST 已退役：所有 AI 动作统一让助手办，生成/采纳在对话产物卡。
+  const runAi = useCallback(
+    async (action: ArcAiAction) => {
+      const command = ARC_ASK_COMMANDS[action];
+      onAskAssistant?.(command);
     },
-    [applyPatchVisible, c.loading, c.loadError],
+    [onAskAssistant],
   );
 
   useImperativeHandle(
@@ -178,206 +152,15 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
     () => ({
       save: () => c.save(),
       markDirty: undefined,
-      clearAi: () => {
-        setCards({});
-        setVersions({});
-        setCardAction(null);
-        setCardOpen(false);
-        setCardError("");
-      },
+      clearAi: () => undefined,
       runAi: (action) => runAi(action),
-      hasAiSink: () => Object.keys(cards).length > 0,
-      applyAssistantField,
+      hasAiSink: () => false,
     }),
-    [c, cards, applyAssistantField],
+    [c, runAi],
   );
 
   const patch = (p: Partial<ArcData>) => c.patch(p);
 
-
-  /** 采纳快照 + 回执一步撤销（沿 IntroPanel 模式）；确认后关弹窗 */
-  const adoptWithReceipt = useCallback(
-    (text: string, apply: () => void, revert: () => void) => {
-      recordChange(
-        text,
-        () => { /* 值在 apply 里落地 */ },
-        revert,
-      );
-      apply();
-      setCardOpen(false);
-      toast.success("已采纳，可继续改");
-    },
-    [recordChange],
-  );
-
-  /** 缓存命中：只开弹窗展示既有结果，不发请求（D9） */
-  const openCached = useCallback((action: ArcAiAction) => {
-    setCards((prev) => (prev[action] ? { ...prev, [action]: { ...prev[action]!, cached: true } } : prev));
-    setCardError("");
-    setCardAction(action);
-    setCardOpen(true);
-  }, []);
-
-  const runRequest = useCallback(
-    async (action: ArcAiAction) => {
-      aiBusyRef.current = true;
-      setAiRunning(action);
-      setCardError("");
-      setCardAction(action);
-      setCardOpen(true);
-      try {
-        const r = await api.runArcAi(projectId, action, {});
-        const v = r.value ?? {};
-        let entry: AiCardState;
-        if (action === "draft") {
-          entry = {
-            label: "让助手办 · 起草主线",
-            kind: "struct",
-            adoptText: "采纳 · 覆盖全景与结局",
-            node: (
-              <div>
-                <p style={{ margin: "4px 0" }}><b>从头到尾说什么</b>：{String(v.fullstory ?? "")}</p>
-                <p style={{ margin: "4px 0" }}><b>最后一幕</b>：{String(v.ending?.scene ?? "")}</p>
-                <p style={{ margin: "4px 0" }}><b>主角最终</b>：{String(v.ending?.hero ?? "")}</p>
-                <p style={{ margin: "4px 0" }}><b>读后感觉</b>：{String(v.ending?.tone ?? "")}</p>
-              </div>
-            ),
-            adopt: v.fullstory ? () => {
-              // 基准取「采纳时刻」（弹窗期间表单不可编辑，但采纳后的手改必须保得住）：
-              // revert 只回滚本采纳写过的字段（全景＋结局三问），不动作者其余手写
-              const before = arcRef.current;
-              adoptWithReceipt(
-                "已采纳「起草主线」，全景和结局都写进来了，可改",
-                () => c.patch({
-                  fullstory: String(v.fullstory ?? ""),
-                  ending: {
-                    scene: String(v.ending?.scene ?? ""),
-                    hero: String(v.ending?.hero ?? ""),
-                    tone: String(v.ending?.tone ?? ""),
-                  },
-                }),
-                () => c.patch({ fullstory: before.fullstory, ending: before.ending }),
-              );
-            } : undefined,
-            cached: false,
-          };
-        } else if (action === "calibrate") {
-          entry = {
-            label: "让助手办 · 结局校准",
-            kind: "struct",
-            adoptText: "采纳 · 覆盖结局三问",
-            node: (
-              <div>
-                <p style={{ margin: "4px 0" }}><b>最后一幕</b>：{String(v.scene ?? "")}</p>
-                <p style={{ margin: "4px 0" }}><b>主角最终</b>：{String(v.hero ?? "")}</p>
-                <p style={{ margin: "4px 0" }}><b>读后感觉</b>：{String(v.tone ?? "")}</p>
-                {v.note ? <p style={{ margin: "4px 0", color: "var(--muted)", fontSize: 12 }}>{String(v.note)}</p> : null}
-              </div>
-            ),
-            adopt: (v.scene || v.hero || v.tone) ? () => {
-              const before = arcRef.current.ending; // 采纳时刻基准（字段级回滚）
-              adoptWithReceipt(
-                "已采纳「结局校准」，三问都答好了，可改",
-                () => c.patch({
-                  ending: {
-                    scene: String(v.scene ?? ""),
-                    hero: String(v.hero ?? ""),
-                    tone: String(v.tone ?? ""),
-                  },
-                }),
-                () => c.patch({ ending: before }),
-              );
-            } : undefined,
-            cached: false,
-          };
-        } else if (action === "check") {
-          const checks: Array<{ name: string; status: string; note: string }> = Array.isArray(v.checks) ? v.checks : [];
-          entry = {
-            label: "AI 体检 · 主线自检",
-            kind: "report",
-            node: (
-              <div className="chk-grid" data-od-id="arc-check-lines">
-                {checks.map((ck) => (
-                  <div className="chk-line" key={ck.name}>
-                    <span className="chk-name">{ck.name}</span>
-                    <span className={`chk-res ${ck.status === "ok" ? "ok" : ck.status === "warn" ? "warn" : "miss"}`}>
-                      {ck.status === "ok" ? "达标" : ck.status === "warn" ? "风险" : "缺失"}
-                    </span>
-                    <span className="chk-note">{ck.note}</span>
-                  </div>
-                ))}
-                {v.summary ? (
-                  <p style={{ margin: "8px 0 0", fontSize: 11.5, color: "var(--muted)" }}>{String(v.summary)}</p>
-                ) : null}
-              </div>
-            ),
-            cached: false,
-          };
-        } else {
-          // tone：行内基调建议
-          entry = {
-            label: "让助手办 · 结局基调",
-            kind: "text",
-            node: <p style={{ margin: "4px 0" }}>{String(v.tone ?? "")}</p>,
-            adopt: v.tone ? () => {
-              const beforeTone = arcRef.current.ending.tone; // 采纳时刻基准
-              adoptWithReceipt(
-                "已采纳「结局基调」，可改",
-                () => c.patch({ ending: { ...arcRef.current.ending, tone: String(v.tone) } }),
-                () => c.patch({ ending: { ...arcRef.current.ending, tone: beforeTone } }),
-              );
-            } : undefined,
-            cached: false,
-          };
-        }
-        setCards((prev) => ({ ...prev, [action]: entry }));
-        setVersions((prev) => ({ ...prev, [action]: (prev[action] ?? 0) + 1 }));
-      } catch (e: unknown) {
-        const reason = aiBlockReason(e);
-        const msg =
-          reason === "member_required"
-            ? (e as Error).message || "这是会员功能——开通后可用；标准（免费）写作能力完整"
-            : reason === "no_key"
-              ? (e as Error).message || "先去「模型配置」添加 API Key"
-              : reason === "missing_model" || reason === "invalid"
-                ? "先在本书选择模型"
-                : (e as Error).message || "暂不可用，请重试";
-        if (cards[action]) setCardError(msg);
-        else {
-          // 无既有结果：挡掉原因（未配模型/会员）仍走 toast 分流，生成失败进弹窗错误体
-          if (reason === "member_required" || reason === "no_key" || reason === "missing_model" || reason === "invalid") {
-            setCardOpen(false);
-            toast.info(msg);
-          } else {
-            setCardError(msg);
-          }
-        }
-      } finally {
-        aiBusyRef.current = false;
-        setAiRunning(null);
-      }
-    },
-    [projectId, c, adoptWithReceipt, cards],
-  );
-
-  const runAi = useCallback(
-    async (action: ArcAiAction) => {
-      // 收编（c-agent-panel-consolidate）：四动作全部走对话——面板只分派，
-      // 生成与过目采纳在对话卡；旧弹窗机器退役前保持编译（休眠）
-      const command = ARC_ASK_COMMANDS[action];
-      if (command && onAskAssistant) {
-        onAskAssistant(command);
-        return;
-      }
-      if (aiBusyRef.current) return; // 在途互斥：行内 tone 与 rail 三行共用
-      if (cards[action]) {
-        openCached(action); // 重开＝展示缓存，不重复生成（D9）
-        return;
-      }
-      await runRequest(action);
-    },
-    [cards, openCached, runRequest, onAskAssistant],
-  );
 
   if (c.loading) {
     return <p className="opt">加载主线卡…</p>;
@@ -462,12 +245,12 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
                 type="button"
                 className="text-btn"
                 style={{ marginLeft: "auto", fontSize: 12 }}
-                disabled={saving || aiRunning !== null}
+                disabled={saving}
                 data-od-id="arc-tone-ai-fill"
                 onClick={() => void runAi("tone")}
                 title="让 AI 按你的题材给个建议，采不采纳你说了算"
               >
-                {aiRunning === "tone" ? "助手想着…" : "让助手办"}
+                让助手办
               </button>
             </div>
             <input
@@ -491,17 +274,6 @@ const StoryArcForm = forwardRef<ArcFormHandle, Props>(function StoryArcForm(
         主线是总方向盘，不拦写作：没填也不影响直接去建卷写章。
       </p>
 
-      {/* AI 出卡确认弹窗：右栏三行＋行内 tone 共用（关闭即弃；缓存重开免请求） */}
-      <AiCardModal
-        open={cardOpen && cardAction !== null}
-        card={cardAction ? cards[cardAction] ?? null : null}
-        running={cardAction !== null && aiRunning === cardAction}
-        error={cardAction !== null && aiRunning !== cardAction ? cardError : undefined}
-        version={cardAction ? versions[cardAction] : undefined}
-        onClose={() => setCardOpen(false)}
-        onRegenerate={cardAction ? () => void runRequest(cardAction) : undefined}
-        data-testid="arc-ai-card"
-      />
     </div>
   );
 });

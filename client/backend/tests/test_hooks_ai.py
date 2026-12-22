@@ -54,8 +54,8 @@ def _future_iso(days: int = 30) -> str:
 from auth_local.deps import require_novel_model
 from auth_local.middleware import get_current_user
 from db import Base, async_session, engine, get_db
-from main import app
 from models.user import User
+from tests.legacy_ai_test_app import app
 
 
 def _run_async(coro):
@@ -194,7 +194,7 @@ def stub_ai(monkeypatch):
     """打桩 AI 客户端；返回 fake 供断言（如调用是否发生、prompt 内容）。"""
 
     def _stub(text: str):
-        import settings.ai_router as air
+        import settings.ai_kernel as air
 
         fake = _FakeAI(text)
 
@@ -310,7 +310,7 @@ class TestHooksDraft:
         async def _failing(novel_id=None):
             return _TimeoutClient()
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _failing)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _failing)
         pid = _create_project(client)
         client.put(f"/api/novels/{pid}/story", json={"synopsis": "测试前提"})
         resp = client.post(f"/api/novels/{pid}/settings/ai/hooks/draft", json={})
@@ -345,7 +345,7 @@ class TestHooksDraft:
         pid = _create_project(client)
         client.put(f"/api/novels/{pid}/story", json={"synopsis": "有简介"})
 
-        import settings.ai_router as air
+        import settings.ai_kernel as air
 
         fake = _UsageAI('{"candidates": [{"description": "甲", "type": "clue", "priority": 2}]}')
 
@@ -454,7 +454,7 @@ class TestHooksAudit:
 
         from unittest import mock
 
-        import settings.ai_router as air
+        import settings.ai_kernel as air
 
         pid = _create_project(client)
         _add_hook(pid, description="没有计划的坑")
@@ -483,7 +483,7 @@ class TestHooksAudit:
 
         from unittest import mock
 
-        import settings.ai_router as air
+        import settings.ai_kernel as air
 
         pid = _create_project(client)
         _seed_chapters(pid, written=2, total=2)  # 有章纲但没伏笔
@@ -518,7 +518,7 @@ class TestHooksAudit:
         async def _failing(novel_id=None):
             return _TimeoutClient()
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _failing)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _failing)
         pid, _ = self._seed_full(client)
         resp = client.post(f"/api/novels/{pid}/settings/ai/hooks/audit", json={})
         assert resp.status_code == 502, resp.text
@@ -665,7 +665,7 @@ class TestHooksPayoff:
         async def _failing(novel_id=None):
             return _TimeoutClient()
 
-        monkeypatch.setattr("settings.ai_router.get_ai_client_for_novel", _failing)
+        monkeypatch.setattr("settings.ai_kernel.get_ai_client_for_novel", _failing)
         pid, hid = self._seed(client)
         resp = client.post(
             f"/api/novels/{pid}/settings/ai/hooks/payoff",
@@ -726,7 +726,7 @@ class TestHooksCheck:
 
         from unittest import mock
 
-        import settings.ai_router as air
+        import settings.ai_kernel as air
 
         pid = _create_project(client)
         hid = _add_hook(pid, description="半张车票")
@@ -818,7 +818,7 @@ class TestHooksCheck:
         _seed_world(pid, {"stage": "九十年代滨江轮埠"})
         hid = _add_hook(pid, description="半张车票")
 
-        import settings.ai_router as air
+        import settings.ai_kernel as air
 
         fake = _UsageAI(_CHECK_FULL)
 

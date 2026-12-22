@@ -39,6 +39,45 @@ export interface ChatPageScope {
   /** 章内页签键（ChapterWorkspace chTab：og|prose|settings|relations|hooks|actions|style；
    *  railData.tab 上抛——章级 chips 据此换装，原型 PAGES 每页一套的口径） */
   chapterTab?: string;
+  /** 伏笔页签当前选中的条目（HooksLedgerPanel 上报）——hooks 页签的
+   *  拟收束方案/查一致性 chips 据此带上 Agent 工具需要的选中伏笔参数。 */
+  hooksSelection?: HooksSelection | null;
+}
+
+/** 当前选中的伏笔（与 HooksLedgerPanel selected 同形；只供 Agent 指令参数）。 */
+export interface HooksSelection {
+  id: string;
+  code: string;
+  description: string;
+  type: string;
+  priority: number;
+  planned_chapter_id: string | null;
+}
+
+/** 伏笔 AI 固定指令（HooksLedgerPanel 空态按钮与 dock chips 共用一份文案）。 */
+export const HOOKS_ASK_COMMANDS = {
+  draft: "按我的简介＋题材＋世界，起草几条伏笔候选，配收束章。",
+  audit: "扫一遍活跃伏笔和已写章纲，埋了没还的点名。",
+} as const;
+
+/** 选中伏笔 → hooks_payoff / hooks_check_one 的 tool_hint 参数（字段与后端工具一致）。 */
+export function hooksSelectionArgs(
+  hook: HooksSelection | null | undefined,
+  action: "payoff" | "check",
+): Record<string, unknown> | null {
+  if (!hook) return null;
+  const args: Record<string, unknown> = {
+    hook_id: hook.id,
+    description: hook.description,
+    type: hook.type,
+    priority: hook.priority,
+    code: hook.code,
+  };
+  if (action === "payoff") {
+    // 显式传 null 表示“清空计划收束章”，与“未提供该可选参数”区分开。
+    args.planned_chapter_id = hook.planned_chapter_id;
+  }
+  return args;
 }
 
 export interface ChatPageRegistration {
@@ -126,17 +165,6 @@ const REGISTRATIONS: ChatPageRegistration[] = [
     },
   },
   {
-    id: "settings.chars",
-    label: "初始设定 · 角色",
-    match: (s) => s.view === "advanced-settings" && s.settingPanel === "chars",
-    greeting: () =>
-      "这本书记录里的主线还差一句「主角最终变成什么样」。补上后起草的角色会更贴；现在也可以先起草，要我试试吗。",
-    chips: () => [
-      { key: "draft_arc", label: "起草主线", command: "帮我起草主线。", args: { action: "draft" } },
-      { key: "check_consistency", label: "一致性体检", command: "做一次一致性体检。" },
-    ],
-  },
-  {
     id: "workbench.chapter",
     label: "工作台 · 章节",
     match: (s) => s.view === "workbench" && !!s.chapterRef,
@@ -164,6 +192,12 @@ const REGISTRATIONS: ChatPageRegistration[] = [
                 label: "生成正文",
                 command: "生成本章正文。",
                 feature: "ai-generate",
+                // no_prime 必须开：key 是旧直开入口名（保留 data-testid/白名单），
+                // 后端没有 ai_write 工具。prime 会把 key 当 tool_hint 发出去 →
+                // 首步域校验打回「不在本页签的流程里」，模型跟着复读（12-14 真机
+                // 实锤：点「生成正文」得到一句拒绝，取材一步没走）。三段式首步
+                // 读什么、怎么写查询词都由模型按本章素材现想，不发 hint。
+                no_prime: true,
                 hint: "我先按本章剧情取材、匹配文风条目，出方案卡给你过目后再生成",
               }
             : { key: "ai_write", label: "生成正文", command: "", open: "ai_write", feature: "ai-generate" },
@@ -183,16 +217,41 @@ const REGISTRATIONS: ChatPageRegistration[] = [
           { key: "cast_review", label: "人物盘点", command: "", open: "cast_review" },
         ],
         relations: [{ key: "cast_review", label: "人物盘点", command: "", open: "cast_review" }],
-        /* c-hooks-out-of-settings：伏笔 AI 四行落 dock chips（写作页 AI 入口的现役形态；
-           编辑区零 AI 按钮纪律不变）。h1/h3＝对话命令（settings_hooks_draft/check 现役
-           agent 工具）；h2/h4＝open 直开维护区 AiCardModal（经 onOpenAction→railData.
-           onHooksAi→handle.runAi，SettingsView 右栏派发架构移植；无 agent 工具故走直开） */
+        /* c-hooks-out-of-settings + c-retire-settings-ai-routes：伏笔 AI 四行全部落
+           dock chips 进 Agent 对话（settings_hooks_draft / settings_hooks_check /
+           hooks_payoff / hooks_check_one）。h2/h4 不自开旧 AiCardModal——选中条目
+           由 HooksLedgerPanel 经 scope.hooksSelection 上报，chip 指令与 tool_hint
+           带上当前选中伏笔（未选中置灰指路）。 */
         hooks: [
           { key: "check_consistency", label: "体检", command: "给本章做一次体检。" },
-          { key: "settings_hooks_draft", label: "起草伏笔", command: "按我的简介＋题材＋世界，起草几条伏笔候选，配收束章。" },
-          { key: "settings_hooks_check", label: "埋坑体检", command: "扫一遍活跃伏笔和已写章纲，埋了没还的点名。" },
-          { key: "hooks_payoff", label: "拟收束方案", command: "", open: "hooks_payoff" },
-          { key: "hooks_check_one", label: "查一致性", command: "", open: "hooks_check" },
+          { key: "settings_hooks_draft", label: "起草伏笔", command: HOOKS_ASK_COMMANDS.draft },
+          { key: "settings_hooks_check", label: "埋坑体检", command: HOOKS_ASK_COMMANDS.audit },
+          (() => {
+            const hook = s.hooksSelection ?? null;
+            return {
+              key: "hooks_payoff",
+              label: "拟收束方案",
+              command: hook
+                ? `对当前选中的伏笔 ${hook.code}「${hook.description}」拟一个收束方案。`
+                : "对伏笔台账里选中的那条伏笔拟一个收束方案。",
+              args: hooksSelectionArgs(hook, "payoff") ?? undefined,
+              disabled: !hook,
+              hint: hook ? undefined : "先在伏笔台账里选一条伏笔",
+            };
+          })(),
+          (() => {
+            const hook = s.hooksSelection ?? null;
+            return {
+              key: "hooks_check_one",
+              label: "查一致性",
+              command: hook
+                ? `检查当前选中的伏笔 ${hook.code}「${hook.description}」与简介、题材、世界是否一致。`
+                : "检查伏笔台账里选中的那条伏笔是否一致。",
+              args: hooksSelectionArgs(hook, "check") ?? undefined,
+              disabled: !hook,
+              hint: hook ? undefined : "先在伏笔台账里选一条伏笔",
+            };
+          })(),
         ],
         actions: [],
       };

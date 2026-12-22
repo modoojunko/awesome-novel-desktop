@@ -4,6 +4,10 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import GenreSettingForm, {
   type GenreHandle,
 } from "@/components/novel/settings/GenreSettingForm";
+import {
+  createVisibleFieldRegistry,
+  visibleTarget,
+} from "@/lib/visibleFieldRegistry";
 import { GENRE_FLAVORS } from "@/lib/genreVocab";
 
 /** mind（烧脑博弈）的起点句：充当「另一颗胶囊的起点原句」初始态（重载后高亮丢失的形态）。 */
@@ -383,6 +387,49 @@ describe("GenreSettingForm · 六格", () => {
     expect(screen.getByText("4 分 → 当众断骨毁名，才拿到入场券")).toBeTruthy();
     expect(container.querySelector('[data-bf="battlefield:status"]')?.className).toContain("on");
     expect(screen.getByText("街口那条巷子 ×")).toBeTruthy();
+  });
+});
+
+describe("GenreSettingForm · 服务端采纳后可见写回", () => {
+  beforeEach(() => {
+    apiState.get.mockReset();
+    apiState.put.mockReset();
+    apiState.get.mockImplementation((path: string) => {
+      if (path === "/genres/candidates") return Promise.resolve({});
+      return Promise.resolve({});
+    });
+  });
+
+  it("题材目录与吃苦指数按语义 target 填入页面控件", async () => {
+    const registry = createVisibleFieldRegistry();
+    render(
+      <GenreSettingForm
+        projectId="p1"
+        settingKey="genre"
+        visibleRegistry={registry}
+      />,
+    );
+    const themeTarget = visibleTarget("p1", "settings", "genre", "theme");
+    await waitFor(() => expect(registry.has(themeTarget)).toBe(true));
+    let receipt: string | null = null;
+    await act(async () => {
+      receipt = await registry.apply(themeTarget, "科幻");
+    });
+    expect(receipt).toBeTruthy();
+    expect(
+      document.querySelector('[data-ai-field="theme"]')?.textContent ?? "",
+    ).toContain("科幻");
+    await act(async () => {
+      receipt = await registry.apply(
+        visibleTarget("p1", "settings", "genre", "cost_ratio"),
+        7,
+      );
+    });
+    expect(receipt).toBeTruthy();
+    const slider = document.querySelector(
+      'input[data-ai-field="cost_ratio"]',
+    ) as HTMLInputElement | null;
+    expect(slider?.value).toBe("7");
   });
 });
 

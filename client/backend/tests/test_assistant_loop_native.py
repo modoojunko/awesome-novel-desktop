@@ -660,44 +660,6 @@ async def test_native_generator_exit_clean(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_native_compact_trigger_keeps_native_shapes(monkeypatch):
-    """native 压缩触发：_maybe_compact 按 native 形态装配——tool_calls/tool 行
-    进摘要 span（compact 的 _iter_tool_calls 原生认识），状态经 on_compaction
-    持久化，收口不受影响。"""
-    _fake_tool(monkeypatch)
-    client = FakeNativeClient(
-        [
-            ("", [_tc(0, "read_progress", {})]),
-            ("看完了，主线还稳。", []),
-        ]
-    )
-    saved: list = []
-
-    async def _save(st):
-        saved.append(st)
-
-    loop = AgentLoop(
-        client=client, system="sys",
-        transcript=[
-            {"role": "user", "content": "之前的讨论：" + "背景" * 3000},
-        ],
-        tool_ctx=None, config=LoopConfig(),
-        on_compaction=_save,
-        context_window=2000,  # 极小窗口逼出压缩判定
-    )
-    events = [e async for e in loop.run("继续看进度")]
-    assert saved, "压缩状态必须持久化"
-    assert loop.compaction_state is saved[0]
-    # 压缩后 native 循环照常走完：工具步＋自然收口（外发形态经 apply_to_outbound
-    # 边界切割后仍合法——remap/边界护栏在 compact 模块自测）
-    assert loop.result.tool_calls == 1
-    kinds = [e["type"] for e in events]
-    assert kinds.count("step_end") == 1
-    assert kinds[-1] == "run_end"
-    assert loop.result.final_reply == "看完了，主线还稳。"
-
-
-@pytest.mark.asyncio
 async def test_native_cancel_no_orphan_tool_calls(monkeypatch):
     """停止打断多工具步：未执行的剩余 tool_calls 必须补 tool-error 结果行——
     回喂形态不含孤儿（openai 校验链拒孤儿；openworker _interrupted_tool 同款语义）。"""
@@ -1023,6 +985,81 @@ async def test_native_invalid_args_not_executed_then_retry_succeeds(monkeypatch)
     tool_rows = [m for m in loop.transcript if m.get("role") == "tool"]
     assert any("未知参数" in (m.get("content") or "") for m in tool_rows)
     assert loop.result.final_reply == "看完了。"
+
+
+@pytest.mark.asyncio
+async def test_native_truncated_args_json_reports_reason(monkeypatch):
+    """输出被长度上限截断时，错误卡/回喂要写明「不是合法 JSON（收到 N 字）」。
+
+    2026-12-14 真机实锤：draft_prose_plan 强要求回传 7000+ 字提示词，两次
+    tokens_out=4096 截断，卡片只说「参数不符合格式」，作家/模型都看不出病因。
+    """
+
+    async def fake_run_tool(ctx, name, args):
+        raise AssertionError("不应执行")
+
+    fake = Tool(
+        name="draft_prose_plan", kind="card", description="出方案卡",
+        fn=fake_run_tool,
+        parameters={
+            "type": "object",
+            "properties": {"chapter_ref": {"type": "string"}},
+            "required": ["chapter_ref"],
+        },
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "draft_prose_plan" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    truncated = _tc(0, "draft_prose_plan", {})
+    truncated["arguments"] = None  # ai_providers 解析失败保留 args_raw
+    truncated["args_raw"] = '{"chapter_ref": "vol-1-ch-1", "prompt": "很长的开头'
+    client = FakeNativeClient([("出方案。", [truncated]), ("我先停一下。", [])])
+    loop = AgentLoop(
+        client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+    )
+    events = [_e async for _e in loop.run("重写这一章")]
+    failed = [e for e in events if e["type"] == "step_end" and e.get("ok") is False]
+    assert failed and "不是合法 JSON" in failed[0]["resultNote"]
+    assert f"{len(truncated['args_raw'])} 字" in failed[0]["resultNote"]
+    tool_rows = [m for m in loop.transcript if m.get("role") == "tool"]
+    assert any("不是合法 JSON" in (m.get("content") or "") for m in tool_rows)
+
+
+@pytest.mark.asyncio
+async def test_native_valid_non_object_args_reports_not_object(monkeypatch):
+    """合法 JSON 但非对象（[]/null/字符串）≠ 截断：不得误报「不是合法 JSON」。"""
+
+    async def fake_run_tool(ctx, name, args):
+        raise AssertionError("不应执行")
+
+    fake = Tool(
+        name="draft_prose_plan", kind="card", description="出方案卡",
+        fn=fake_run_tool,
+        parameters={
+            "type": "object",
+            "properties": {"chapter_ref": {"type": "string"}},
+            "required": ["chapter_ref"],
+        },
+    )
+    monkeypatch.setattr(
+        loop_mod, "get_tool", lambda n: fake if n == "draft_prose_plan" else None
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", fake_run_tool)
+
+    for raw, parsed in (("[]", []), ("null", None), ('"x"', "x")):
+        tc = _tc(0, "draft_prose_plan", {})
+        tc["arguments"] = parsed
+        tc["args_raw"] = raw
+        client = FakeNativeClient([("出方案。", [tc]), ("我先停一下。", [])])
+        loop = AgentLoop(
+            client=client, system="sys", transcript=[], tool_ctx=None, config=LoopConfig()
+        )
+        events = [_e async for _e in loop.run("出方案")]
+        failed = [e for e in events if e["type"] == "step_end" and e.get("ok") is False]
+        assert failed and "不是 JSON 对象" in failed[0]["resultNote"], raw
+        assert "不是合法 JSON" not in failed[0]["resultNote"], raw
 
 
 @pytest.mark.asyncio

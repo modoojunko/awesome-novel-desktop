@@ -10,6 +10,7 @@
 """
 
 import asyncio
+import datetime
 import os
 import re
 import tempfile
@@ -581,5 +582,305 @@ def test_build_context_word_target_from_chapter():
         ctx = await build_chapter_context(project.root_path, ref1, "暗流")
         assert ctx.word_target == 1800
         assert "写故事至少 1800 字" in ctx.to_user_material()
+
+    _run_async(_run())
+
+
+def test_build_context_writing_rules_only_confirmed_and_effective():
+    """c-agent-kb-memory 3.1：正文只注入有效 writing_rule，note/decision 不进。"""
+
+    async def _run():
+        from assistant import memory
+
+        project = await _new_project("cwc_memory_kind")
+        ref = await _make_chapter(project, 1, {"title": "记忆边界章"})
+        async with async_session() as session:
+            await memory.upsert_memory(
+                session, project.id, "RULE 正文第一人称", kind="writing_rule"
+            )
+            await memory.upsert_memory(
+                session, project.id, "NOTE 只给助手", kind="note"
+            )
+            await memory.upsert_memory(
+                session, project.id, "DECISION 只给助手", kind="decision"
+            )
+            cleared = await memory.upsert_memory(
+                session, project.id, "CLEARED 已清不进正文", kind="writing_rule"
+            )
+            cleared.cleared_at = datetime.datetime.now()
+            disabled = await memory.upsert_memory(
+                session, project.id, "DISABLED 停用不进正文", kind="writing_rule"
+            )
+            await memory.set_memory_disabled(
+                session, project.id, disabled.id, disabled=True
+            )
+            await session.commit()
+            assistant_section = await memory.load_book_memory_section(
+                session, project.id
+            )
+            assert "NOTE 只给助手" in assistant_section
+            assert "DECISION 只给助手" in assistant_section
+            assert "CLEARED 已清不进正文" not in assistant_section
+            assert "DISABLED 停用不进正文" not in assistant_section
+
+        ctx = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        prompt = ctx.to_user_material()
+        assert "RULE 正文第一人称" in prompt
+        assert "NOTE 只给助手" not in prompt
+        assert "DECISION 只给助手" not in prompt
+        assert "CLEARED 已清不进正文" not in prompt
+        assert "DISABLED 停用不进正文" not in prompt
+        assert ctx.writing_rules_section in prompt
+        assert "RULE 正文第一人称" in ctx.material_markdown()
+
+        # 新确认 / 修改 / 停用后存量 write-prompt 必须按当前快照重组。
+        from assistant.memory import WRITING_RULES_HEADER
+        from write.chapter_writer import should_refresh_stored_prompt
+
+        stored = "旧存稿，没有字数与场景分量节。"
+        assert should_refresh_stored_prompt(stored, ctx) is True
+        assert should_refresh_stored_prompt("x 字数与场景分量 " + ctx.writing_rules_section, ctx) is False
+        # 停用后：旧存稿里还带已确认写作规矩 → 必须刷新，后续生成不再带
+        async with async_session() as session:
+            rows = await memory.list_memories(
+                session, project.id, kind="writing_rule"
+            )
+            rule = next(r for r in rows if r.content.startswith("RULE "))
+            await memory.set_memory_disabled(
+                session, project.id, rule.id, disabled=True
+            )
+        ctx2 = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        assert ctx2.writing_rules_section == ""
+        assert "RULE 正文第一人称" not in ctx2.to_user_material()
+        stale_with_rules = "x 字数与场景分量 " + ctx.writing_rules_section
+        assert should_refresh_stored_prompt(stale_with_rules, ctx2) is True
+        assert WRITING_RULES_HEADER not in ctx2.to_user_material()
+
+    _run_async(_run())
+
+
+def test_profile_is_not_injected_into_body_prompt():
+    """3.5 负向：作家画像只用于助手起草/发散，正文 prompt 永不自动注入。"""
+
+    async def _run():
+        from assistant import profile
+
+        project = await _new_project("cwc_no_profile_in_body")
+        ref = await _make_chapter(project, 1, {"title": "画像负向章"})
+        async with async_session() as session:
+            await profile.update_sections(
+                session, user_id=USER_ID, novel_id=project.id,
+                updates={"style": ["PROFILE_SECRET_BODY_MARKER"]}, kind="manual",
+            )
+        ctx = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        # build_system_prompt 需提示词包源（无源环境 skip）；正文 user/material
+        # 两路单独断言 + 其它 context 字段均无画像。
+        assert "PROFILE_SECRET_BODY_MARKER" not in ctx.to_user_material()
+        assert "PROFILE_SECRET_BODY_MARKER" not in ctx.material_markdown()
+        assert "PROFILE_SECRET_BODY_MARKER" not in ctx.writing_rules_section
+
+    _run_async(_run())
+
+
+def test_writing_rules_context_snapshot_revision_and_stale_retention():
+    """3.4：正文写作规矩注入有来源快照/版本/预算；规则改动不篡改旧快照。"""
+
+    async def _run():
+        import hashlib
+        import json
+
+        from assistant import memory
+        from assistant.writing_context_snapshot_service import (
+            decrypt_writing_context_snapshot,
+            list_writing_context_snapshots,
+        )
+        from models.assistant import WritingContextSnapshot
+
+        project = await _new_project("cwc_rule_snapshot")
+        ref = await _make_chapter(project, 1, {"title": "快照章"})
+        async with async_session() as session:
+            await memory.upsert_memory(
+                session, project.id, "RULE SNAP 第一人称", kind="writing_rule"
+            )
+            await memory.upsert_memory(
+                session, project.id, "NOTE SNAP 不进正文", kind="note"
+            )
+        ctx = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        assert ctx.writing_rules_snapshot_id
+        assert ctx.writing_rules_revision.startswith("sha256:")
+        assert "RULE SNAP 第一人称" in ctx.writing_rules_section
+        assert "NOTE SNAP 不进正文" not in ctx.writing_rules_section
+        async with async_session() as session:
+            row = await session.get(
+                WritingContextSnapshot, ctx.writing_rules_snapshot_id
+            )
+            assert row is not None
+            assert row.novel_id == project.id and row.chapter_ref == ref
+            assert row.source == "writing_rules"
+            assert row.revision == ctx.writing_rules_revision
+            assert row.text_hash == hashlib.sha256(
+                ctx.writing_rules_section.encode("utf-8")
+            ).hexdigest()
+            content_ref = json.loads(row.content_ref_json or "{}")
+            assert content_ref["entity_type"] == "book_memory_section"
+            assert content_ref["scope"] == "chapter_body"
+            assert content_ref["budget"] == memory.MEMORY_CHAR_BUDGET
+            assert content_ref["entity_id"] == project.id
+            assert ctx.writing_rules_content_ref["memory_ids"] == content_ref["memory_ids"]
+            assert decrypt_writing_context_snapshot(row) == ctx.writing_rules_section
+            snapshots = await list_writing_context_snapshots(
+                session, novel_id=project.id, chapter_ref=ref
+            )
+            assert snapshots and snapshots[0].id == row.id
+            old_text = ctx.writing_rules_section
+
+        # 修改/新增确认规则 → 新 ctx 有新 revision，旧快照内容不变
+        async with async_session() as session:
+            await memory.upsert_memory(
+                session, project.id, "RULE SNAP 追加的新规则", kind="writing_rule"
+            )
+        ctx2 = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        assert ctx2.writing_rules_revision != ctx.writing_rules_revision
+        assert "RULE SNAP 追加的新规则" in ctx2.writing_rules_section
+        async with async_session() as session:
+            old = await session.get(WritingContextSnapshot, ctx.writing_rules_snapshot_id)
+            assert old.revision == ctx.writing_rules_revision
+            assert decrypt_writing_context_snapshot(old) == old_text
+            assert "RULE SNAP 追加的新规则" not in decrypt_writing_context_snapshot(old)
+
+    _run_async(_run())
+
+
+def test_writing_rules_budget_keeps_order_and_reports_omitted():
+    """3.4 预算：800 字以内保留最前规则；超限明确尾注不静默丢弃，并进快照。"""
+
+    async def _run():
+        import json
+
+        from assistant import memory
+        from models.assistant import WritingContextSnapshot
+
+        project = await _new_project("cwc_rule_budget")
+        ref = await _make_chapter(project, 1, {"title": "预算章"})
+        async with async_session() as session:
+            for i in range(12):
+                await memory.upsert_memory(
+                    session, project.id,
+                    f"RULE BUDGET {i} " + "规" * 90, kind="writing_rule",
+                )
+        ctx = await build_chapter_context(
+            project.root_path, ref, project.name, novel_id=project.id
+        )
+        text = ctx.writing_rules_section
+        # 新→旧保留最新规则；最旧规则被预算裁减并有明确尾注
+        assert "RULE BUDGET 11" in text
+        assert "RULE BUDGET 0" not in text
+        assert "超出预算未注入" in text
+        assert ctx.writing_rules_included_count >= 1
+        assert ctx.writing_rules_omitted_count == (
+            12 - ctx.writing_rules_included_count
+        )
+        assert ctx.writing_rules_omitted_count > 0
+        # 被省略的旧规则正文不在注入段里
+        assert "RULE BUDGET 0" not in text
+        async with async_session() as session:
+            row = await session.get(
+                WritingContextSnapshot, ctx.writing_rules_snapshot_id
+            )
+            assert row is not None
+            assert row.omitted_count == ctx.writing_rules_omitted_count
+            assert row.budget == memory.MEMORY_CHAR_BUDGET
+            ref_obj = json.loads(row.content_ref_json or "{}")
+            assert ref_obj["omitted_count"] == row.omitted_count
+            assert ref_obj["budget"] == row.budget
+            assert len(ref_obj["memory_ids"]) == ctx.writing_rules_included_count
+
+    _run_async(_run())
+
+
+def test_build_context_writing_rules_isolated_per_book_and_account():
+    """c-agent-kb-memory 5.2：同账号另一本书、别的账号的书上的写作规矩都不串入本书正文。
+
+    这是生成提示词 fixture 层的边界（真实路由的 API 级版本见
+    tests/test_writing_rules_generation_e2e.py：真实 /write 调用的模型入参断言）。
+    """
+
+    async def _run():
+        from assistant import memory
+
+        project_a = await _new_project("cwc_rules_book_a")
+        project_b = await _new_project("cwc_rules_book_b")
+        # 别的账号的书（同库、不同 user_id）：验证 prompt 装配只按 novel_id 归属取料
+        foreign_root = os.path.join(_tmp_data_root, "cwc_rules_foreign_account")
+        os.makedirs(os.path.join(foreign_root, "volumes"), exist_ok=True)
+        os.makedirs(os.path.join(foreign_root, "chapters"), exist_ok=True)
+        async with async_session() as session:
+            foreign = Novel(
+                user_id="cwc_other_account_user",
+                name="cwc_rules_foreign_account",
+                slug="cwc_rules_foreign_account",
+                root_path=foreign_root,
+                source="manual",
+                current_phase="outline",
+            )
+            session.add(foreign)
+            await session.commit()
+            await session.refresh(foreign)
+        ref_a = await _make_chapter(project_a, 1, {"title": "A 章"})
+        ref_b = await _make_chapter(project_b, 1, {"title": "B 章"})
+        ref_foreign = await _make_chapter(foreign, 1, {"title": "外账号章"})
+
+        async with async_session() as session:
+            await memory.upsert_memory(
+                session, project_a.id, "RULE_ISOLATED_A_ONLY", kind="writing_rule"
+            )
+            await memory.upsert_memory(
+                session, project_b.id, "RULE_ISOLATED_B_ONLY", kind="writing_rule"
+            )
+            await memory.upsert_memory(
+                session,
+                foreign.id,
+                "RULE_ISOLATED_OTHER_ACCOUNT_ONLY",
+                kind="writing_rule",
+            )
+
+        ctx_a = await build_chapter_context(
+            project_a.root_path, ref_a, project_a.name, novel_id=project_a.id
+        )
+        prompt_a = ctx_a.to_user_material()
+        assert "RULE_ISOLATED_A_ONLY" in ctx_a.writing_rules_section
+        assert "RULE_ISOLATED_A_ONLY" in prompt_a
+        # 另一本书 + 别的账号的规矩都没进本书 prompt
+        assert "RULE_ISOLATED_B_ONLY" not in prompt_a
+        assert "RULE_ISOLATED_OTHER_ACCOUNT_ONLY" not in prompt_a
+        assert "RULE_ISOLATED_B_ONLY" not in ctx_a.writing_rules_section
+        assert "RULE_ISOLATED_OTHER_ACCOUNT_ONLY" not in ctx_a.writing_rules_section
+
+        ctx_b = await build_chapter_context(
+            project_b.root_path, ref_b, project_b.name, novel_id=project_b.id
+        )
+        prompt_b = ctx_b.to_user_material()
+        assert "RULE_ISOLATED_B_ONLY" in prompt_b
+        assert "RULE_ISOLATED_A_ONLY" not in prompt_b
+        assert "RULE_ISOLATED_OTHER_ACCOUNT_ONLY" not in prompt_b
+
+        # 外账号自己的 context（同库）只看自己的规矩：不串账号也不串书
+        ctx_foreign = await build_chapter_context(
+            foreign.root_path, ref_foreign, foreign.name, novel_id=foreign.id
+        )
+        prompt_foreign = ctx_foreign.to_user_material()
+        assert "RULE_ISOLATED_OTHER_ACCOUNT_ONLY" in prompt_foreign
+        assert "RULE_ISOLATED_A_ONLY" not in prompt_foreign
+        assert "RULE_ISOLATED_B_ONLY" not in prompt_foreign
 
     _run_async(_run())

@@ -42,7 +42,6 @@ from genres.novel_genre_service import (
     put_novel_genre,
 )
 from genres.service import build_genre_section, resolve_genre_context
-from main import app
 from models.novel_genre import (
     GenreVocab,
     NovelGenre,
@@ -50,6 +49,7 @@ from models.novel_genre import (
     NovelGenreForbidden,
 )
 from models.user import User
+from tests.legacy_ai_test_app import app
 
 
 def _run_async(coro):

@@ -187,7 +187,11 @@ async def get_novel_genre(session: AsyncSession, novel_id: str) -> dict[str, Any
 
 
 async def put_novel_genre(
-    session: AsyncSession, novel_id: str, payload: dict[str, Any]
+    session: AsyncSession,
+    novel_id: str,
+    payload: dict[str, Any],
+    *,
+    commit: bool = True,
 ) -> None:
     """单事务：upsert novel_genre + delete/insert 两张关联表。"""
     core_promise = _clean(payload.get("core_promise"))
@@ -206,6 +210,9 @@ async def put_novel_genre(
     row.core_promise = core_promise
     row.promise_note = promise_note
     row.cost_ratio = cost
+    # 写 effect 的版本保护：任何题材字段/子表替换写入都推进一次（调用方可用
+    # commit=False 把这次写入与 effect、回执放进同一事务）。
+    row.version = int(row.version or 0) + 1
 
     # 关联表全量替换（顺序＝数组序，sort 从 0 连续）
     await session.execute(
@@ -263,7 +270,8 @@ async def put_novel_genre(
             session.add(
                 NovelGenreBattlefield(novel_id=novel_id, custom_text=val, sort=i)
             )
-    await session.commit()
+    if commit:
+        await session.commit()
 
 
 async def genre_is_filled(session: AsyncSession, novel_id: str) -> bool:
@@ -281,4 +289,3 @@ async def genre_is_filled(session: AsyncSession, novel_id: str) -> bool:
         or g["cost_ratio"] is not None
         or g["battlefield"]
     )
-

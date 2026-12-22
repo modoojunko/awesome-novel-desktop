@@ -121,7 +121,7 @@ describe("request() 403 member_required", () => {
     const onBlock = (e: Event) => seen.push((e as CustomEvent<{ message: string }>).detail.message);
     window.addEventListener("member-block", onBlock);
     fetchMock.mockResolvedValue(jsonRes(403, { detail: { reason: "member_required", message: "AI 是会员功能" } }));
-    const err = (await mod.request("/novels/1/settings/ai/arc/draft", { method: "POST" }).catch((e) => e)) as Error & {
+    const err = (await mod.request("/novels/1/assistant/turn", { method: "POST" }).catch((e) => e)) as Error & {
       reason?: string;
       status?: number;
     };
@@ -135,7 +135,7 @@ describe("request() 403 member_required", () => {
     const spy = vi.fn();
     window.addEventListener("member-block", spy);
     fetchMock.mockResolvedValue(jsonRes(403, { detail: { reason: "member_required" } }));
-    await mod.request("/novels/1/settings/ai/arc/draft", { method: "POST", quiet: true }).catch(() => {});
+    await mod.request("/novels/1/assistant/turn", { method: "POST", quiet: true }).catch(() => {});
     window.removeEventListener("member-block", spy);
     expect(spy).not.toHaveBeenCalled();
   });
@@ -191,7 +191,6 @@ describe("api.* 包装器逐个发得出去（URL / 方法 / body）", () => {
     await mod.api.updateStory("n1", "简介");
     await mod.api.fetchStoryArc("n1");
     await mod.api.updateStoryArc("n1", { fullstory: "x" });
-    await mod.api.runArcAi("n1", "draft", { input: "词" });
     const calls = fetchMock.mock.calls as Array<[string, RequestInit]>;
     expect(calls.map(([u, i]) => `${i.method ?? "GET"} ${String(u).replace(/^.*\/api/, "")}`)).toEqual([
       "GET /novels/n1/workflow/phase-status",
@@ -201,12 +200,10 @@ describe("api.* 包装器逐个发得出去（URL / 方法 / body）", () => {
       "PUT /novels/n1/story",
       "GET /novels/n1/story/arc",
       "PUT /novels/n1/story/arc",
-      "POST /novels/n1/settings/ai/arc/draft",
     ]);
     expect(JSON.parse(String(calls[1][1].body))).toEqual({ name: "书", genre: "科幻" });
     expect(JSON.parse(String(calls[2][1].body))).toEqual({ name: "新名" });
     expect(JSON.parse(String(calls[4][1].body))).toEqual({ synopsis: "简介" });
-    expect(JSON.parse(String(calls[7][1].body))).toEqual({ input: "词" });
 });
 
   it("post/put/patch 不带 body：仍发得出去（body 缺省分支）", async () => {

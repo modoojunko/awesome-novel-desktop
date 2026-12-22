@@ -110,6 +110,11 @@ class HappyAsyncBackend(httpcore.AsyncNetworkBackend):
             try:
                 stream = await self._connect_addr(host_ip, port, remaining, local_address)
             except Exception as exc:  # noqa: BLE001 — 竞速收集败者
+                # 归一到 httpcore 异常族：SDK/httpx 才会识别成可重试的连接超时；
+                # anyio.fail_after 抛的是内建 TimeoutError（SDK 不认识，直接判死）。
+                mapped = ExcMap.get(type(exc))
+                if mapped is not None and not isinstance(exc, mapped):
+                    exc = mapped(str(exc) or type(exc).__name__)
                 errors.append(exc)
                 return
             if not winner:

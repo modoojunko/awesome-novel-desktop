@@ -145,6 +145,9 @@ _NETWORK_ERRORS: tuple[type[Exception], ...] = (
     AnthropicTimeoutError,
     AnthropicConnectionError,
     httpx.TimeoutException,
+    # 自定义竞速拨号器历史/底层可能冒出未包装的内建 TimeoutError；
+    # 同样按网络超时归一，避免裸异常绕过 SDK 重试并落成空文案。
+    TimeoutError,
 )
 
 
@@ -366,7 +369,10 @@ class AIClient:
         属性只在 404/405 分支读取——业务异常（含裸实例测试路径）不触碰 provider/base_url。
         """
         if isinstance(e, _NETWORK_ERRORS):
-            raise AITimeoutError(f"AI 服务连接超时或失败：{e}") from e
+            detail = str(e).strip() or (
+                "上游连接超时" if isinstance(e, TimeoutError) else "上游连接失败"
+            )
+            raise AITimeoutError(f"AI 服务连接超时或失败：{detail}") from e
         if isinstance(e, _UPSTREAM_STATUS_ERRORS) and getattr(e, "status_code", None) in (
             404,
             405,
@@ -421,6 +427,21 @@ class AIClient:
                     "ok": error is None,
                 }
             )
+        if error is None and (tokens_in or tokens_out):
+            # c-agent-runtime-sqlite 2.7：若当前任务绑定了某个 run 的预算计量器，
+            # 成功的模型调用（含工具内部/摘要/记忆等旧调用链）按 token 用量累计。
+            # 没有绑定 run（普通 router 路径）时是 no-op；计量失败不得打断模型流。
+            try:
+                from assistant.agent_budget_service import note_model_usage
+
+                note_model_usage(
+                    int(tokens_in or 0),
+                    int(tokens_out or 0),
+                    operation=operation or "",
+                    model=model or "",
+                )
+            except Exception:  # noqa: BLE001 - 记账失败不影响调用结果
+                logger.warning("event=run_usage.meter_failed", exc_info=True)
         op = operation or "-"
         mdl = model or self._model or "-"
         vendor = getattr(self, "_vendor", "") or "-"  # c-llm-call-log 身份字段

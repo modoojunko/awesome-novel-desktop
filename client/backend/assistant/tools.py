@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -42,6 +43,8 @@ from assistant.card_digest import (
     digest_text,
 )
 from assistant.scopes import tools_for_thread
+
+logger = logging.getLogger(__name__)
 
 # 转写预算（write/chapter_writer.py 判例同风格：按中文字符预算，不按 token）
 READ_CHAPTER_BUDGET_CHARS = 1500
@@ -77,6 +80,32 @@ class ToolContext:
     page_prose: str = ""
     # 本 run 私有暂存（抽卡排除上次卡名等跨调用协作；随请求生灭）
     scratch: dict = field(default_factory=dict)
+    # c-agent-runtime-sqlite 2.5：executor 为当前顶层工具调用注入的 runtime 上下文。
+    # 离线调用全为空/None（仅业务写，旧 write_log 链已退役）。runtime_write_transaction
+    # 是 RunContext 经 lease+fence 校验的短事务入口：callable(writer(db, now)) -> result。
+    runtime_run_id: str = ""
+    runtime_tool_call_id: str = ""
+    runtime_step_id: str = ""
+    runtime_attempt_id: str | None = None
+    runtime_receipt_message_id: str = ""
+    # 本 run 的当前作者消息 id（服务端从会话/请求 request_id 定位后注入，只读）。
+    # 记忆写入用它验证“记住/记下”证据，不能由模型工具参数伪造。
+    runtime_user_message_id: str = ""
+    runtime_write_transaction: Callable[..., Awaitable[Any]] | None = None
+    # ask_user_question 在 runtime 内的等待入口（executor 注入；离线为空）。
+    runtime_ask_user_question: Callable[..., Awaitable[Any]] | None = None
+    # 当前运行中工具卡的真实阶段文案入口（executor 注入；无 DB/快照开销）。
+    runtime_report_progress: Callable[[str], None] | None = None
+
+
+def report_tool_progress(ctx: ToolContext, label: str) -> None:
+    """Domain adapters/tools report a real running stage through shared layer."""
+    callback = getattr(ctx, "runtime_report_progress", None)
+    if callable(callback):
+        try:
+            callback(label)
+        except Exception:  # noqa: BLE001 - progress is best-effort only
+            pass
 
 
 @dataclass
@@ -152,34 +181,63 @@ _TYPE_HINTS = {
 }
 
 
-def _hint_of(prop: dict) -> str:
-    """单属性→入参示例文案：description 优先，枚举平铺，类型兜底。"""
-    if prop.get("description"):
-        return str(prop["description"])
-    if prop.get("enum"):
-        return "|".join(str(v) for v in prop["enum"])
-    return _TYPE_HINTS.get(str(prop.get("type")), "值")
+def _schema_example(spec: object) -> Any:
+    """从 JSON Schema 派生**类型正确**的入参示例（不是把 schema 描述塞进字符串）。
+
+    旧实现只展一层 object，把 array／integer／boolean 一律变成描述字符串，于是
+    文本协议里的「入参示例」会把 ``update_plan.items`` 教成
+    ``"items": "任务项列表（一件一行）"``；模型第一次照抄就被严格校验拒绝，
+    重试时才发对数组。native schema 虽正确，但文本提示与之冲突仍会稳定触发一次
+    失败。这里按 schema 的类型生成真正的示例值，数组就是数组、对象就是对象。
+    """
+    if not isinstance(spec, dict):
+        return "值"
+    if "example" in spec:
+        return spec["example"]
+    if "default" in spec and spec["default"] is not None:
+        return spec["default"]
+    enum = spec.get("enum")
+    if isinstance(enum, list) and enum:
+        return enum[0]
+    typ = spec.get("type")
+    if isinstance(typ, list):
+        typ = next((item for item in typ if item != "null"), None)
+    if typ == "array" or "items" in spec:
+        return [_schema_example(spec.get("items") or {})]
+    if typ == "object" or "properties" in spec:
+        properties = spec.get("properties")
+        if isinstance(properties, dict) and properties:
+            return {
+                key: _schema_example(value)
+                for key, value in properties.items()
+            }
+        return {}
+    if typ == "integer":
+        return 1
+    if typ == "number":
+        return 1
+    if typ == "boolean":
+        return True
+    if typ == "null":
+        return None
+    description = spec.get("description")
+    if isinstance(description, str) and description:
+        return description
+    return "文本"
 
 
 def _args_hint_from_schema(schema: dict | None) -> str:
-    """JSON Schema → text 协议模板的入参示例串（嵌套对象展开一层）。"""
+    """JSON Schema → text 协议模板的入参示例串（递归保真 JSON 类型）。"""
     if not schema:
         return "{}"
     props = schema.get("properties") or {}
     if not props:
         return "{}"
-    parts: list[str] = []
-    for key, spec in props.items():
-        spec = spec if isinstance(spec, dict) else {}
-        if spec.get("type") == "object" and spec.get("properties"):
-            inner = ", ".join(
-                f'"{ik}": "{_hint_of(ispec if isinstance(ispec, dict) else {})}"'
-                for ik, ispec in spec["properties"].items()
-            )
-            parts.append(f'"{key}": {{{inner}}}')
-        else:
-            parts.append(f'"{key}": "{_hint_of(spec)}"')
-    return "{" + ", ".join(parts) + "}"
+    sample = {
+        str(key): _schema_example(spec)
+        for key, spec in props.items()
+    }
+    return json.dumps(sample, ensure_ascii=False, separators=(", ", ": "))
 
 
 # ── 读类工具实现（全部薄包装既有实现；工具自开自关短会话）─────────────────
@@ -619,7 +677,16 @@ async def _preview_write_volume_fields(args: dict, project):
 
 async def _write_volume_fields(ctx: ToolContext, ref: str, fields: dict[str, Any]) -> ToolResult:
     """改一卷的字段（白名单内）。走 volumes.service.update_volume 既有校验链；
-    写前抓 previous 值进 write_log（撤销=按 previous 回写）。"""
+
+    新 runtime executor 注入 runtime_* 上下文时改走同事务写链（业务写 +
+    agent_write_effects + tool_result 回执 + write.effect 事件）；无 runtime 注入
+    的离线调用路径仅完成业务写（撤销数据源仅 v2 write effect）。
+    """
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_volume_fields_runtime(ctx, ref, fields)
+
     from assistant.page_schema import volume_field_labels
     from db import async_session
     from novels.service import get_novel
@@ -649,29 +716,56 @@ async def _write_volume_fields(ctx: ToolContext, ref: str, fields: dict[str, Any
         vol = await volume_repo.get_by_volume_no(session, project.id, vol_no)
         if vol is None:
             return ToolResult(ok=False, summary=f"卷不存在：{clean_ref}")
-        previous = {k: getattr(vol, k, None) for k in fields}
         body = VolumeUpdate(**fields)
         await update_volume(session, project, clean_ref, body)
     return ToolResult(
         ok=True,
         summary=f"已写入 {clean_ref}：{'、'.join(labels.get(k, k) for k in fields)}",
-        meta={
-            "write_log": {
-                "entity": f"volume:{clean_ref}",
-                "fields": fields,
-                "previous": _jsonable(previous),
-            }
-        },
     )
 
 
-def _jsonable(value: Any) -> Any:
-    """SQL 标量→JSON 安全（Decimal/datetime 等 str 化）。"""
+async def _write_volume_fields_runtime(
+    ctx: ToolContext, ref: str, fields: dict[str, Any]
+) -> ToolResult:
+    """runtime 写卷字段：由 executor 注入的事务入口完成业务写 + effect + 回执。"""
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_volume_effect_adapter import (
+        write_volume_fields_with_runtime_receipt,
+    )
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not run_id or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await write_volume_fields_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            ref=ref,
+            fields=fields,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
     try:
-        json.dumps(value, ensure_ascii=False)
-        return value
-    except (TypeError, ValueError):
-        return str(value)
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            )
+        },
+    )
 
 
 # ── 正文方案读侧（c-agent-dialog-prose）：服务端组装稿＝结论卡提示词基底 ──────
@@ -703,7 +797,7 @@ async def _read_write_prompt(ctx: ToolContext, chapter_ref: str) -> ToolResult:
             ok=False, summary="提示词组装结果为空（章纲可能还没拆）——先补章纲再生成。"
         )
     warns = list(data.get("warnings") or [])
-    lines = [f"本章用户提示词（{len(prompt)} 字，服务端组装稿——方案卡提示词的基底）：", prompt]
+    lines = [f"本章用户提示词（{len(prompt)} 字，服务端组装稿）：", prompt]
     if not data.get("has_outline"):
         # 章纲空信号透出（review P2）：agent 据此先补章纲再出卡，别对空章纲硬生成
         lines.append("注意：本章章纲还是空的（概要/剧情条目都没有）——先补章纲再出方案卡。")
@@ -757,7 +851,11 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
         parameters={
             "type": "object",
             "properties": {
-                "scope": {"type": "string", "enum": ["volume", "chapter"]},
+                "scope": {
+                    "type": "string",
+                    "enum": ["volume", "chapter"],
+                    "description": "读卷纲传 volume；读章纲传 chapter",
+                },
                 "ref": {"type": "string", "description": "卷号或章 ref（可空）"},
             },
             "required": ["scope"],
@@ -775,6 +873,7 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
                 "area": {
                     "type": "string",
                     "enum": ["premise", "world", "cast", "hooks", "genre", "intro"],
+                    "description": "设定分区：premise 主线前提 / world 世界 / cast 角色 / hooks 伏笔 / genre 题材 / intro 简介",
                 },
             },
             "required": ["area"],
@@ -822,8 +921,8 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
         },
         description=(
             "读服务端组装的本章用户提示词全文（与写作端点同源；可带组装告警）。"
-            "出正文方案卡前必调——方案卡里展示给作家的提示词以这份为基底，"
-            "只做增改，不凭空拼装全文。"
+            "用于核对/理解将发出去的内容——draft_prose_plan 会自动取同一份组装稿，"
+            "不需要也不要把全文回传给工具（长文本会撞输出上限被截断）。"
         ),
         fn=_read_write_prompt,
     ),
@@ -840,13 +939,28 @@ TOOL_REGISTRY: tuple[Tool, ...] = (
                     "type": "object",
                     "description": "要改的字段与值（可写字段见描述）",
                     "properties": {
-                        "title": {"type": "string"},
-                        "summary": {"type": "string"},
-                        "core_conflict": {"type": "string"},
-                        "ending": {"type": "string"},
-                        "chapter_target": {"type": "integer"},
-                        "antagonist_type": {"type": "string"},
-                        "antagonist_line": {"type": "string"},
+                        "title": {"type": "string", "description": "卷名/标题"},
+                        "summary": {"type": "string", "description": "本卷主旨概述"},
+                        "core_conflict": {
+                            "type": "string",
+                            "description": "本卷主要冲突",
+                        },
+                        "ending": {
+                            "type": "string",
+                            "description": "卷末收束方向/结局落点",
+                        },
+                        "chapter_target": {
+                            "type": "integer",
+                            "description": "本卷目标章数（正整数）",
+                        },
+                        "antagonist_type": {
+                            "type": "string",
+                            "description": "本卷坎的类型/对手类型",
+                        },
+                        "antagonist_line": {
+                            "type": "string",
+                            "description": "本卷坎的一句话概括",
+                        },
                     },
                 },
             },
@@ -917,8 +1031,15 @@ PROFILE_TOOLS: tuple[Tool, ...] = (
                     "type": "object",
                     "description": "要记住的画像字段与值（pet_peeves 雷点/naming 命名口味/节奏/文风等）",
                     "properties": {
-                        "pet_peeves": {"type": "array", "items": {"type": "string"}},
-                        "naming": {"type": "object"},
+                        "pet_peeves": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "作家明确表达过的雷点/禁忌列表",
+                        },
+                        "naming": {
+                            "type": "object",
+                            "description": "作家的命名口味（自由键值对象）",
+                        },
                     },
                 },
             },
@@ -1004,44 +1125,151 @@ async def _read_chapter_versions(ctx: ToolContext, chapter_ref: str = "") -> Too
 # risk_level="high"＝串行保序。
 
 async def _memory_recall(ctx: ToolContext) -> ToolResult:
-    """读本书我记下的全部写作规矩与项目决定（自证口径）。"""
-    from assistant.memory import list_decisions, list_memories
+    """读本书当前有效的书级记忆与项目决定（自证口径：已清除/停用不列）。"""
+    from assistant.memory import (
+        MEMORY_KIND_DECISION,
+        MEMORY_KIND_NOTE,
+        MEMORY_KIND_WRITING_RULE,
+        MEMORY_MANAGEMENT_LABEL,
+        list_decisions,
+        list_memories,
+        memory_kind,
+    )
     from db import async_session
 
     async with async_session() as session:
         memories = await list_memories(session, ctx.novel_id)
-    decisions = await list_decisions(ctx.novel_id)
+        decisions = await list_decisions(ctx.novel_id, db=session)
     if not memories and not decisions:
         return ToolResult(ok=True, summary="（这本书我还没记下什么规矩或决定。）")
-    lines = [f"- 记忆：{m.content}" for m in memories]
+    labels = {
+        MEMORY_KIND_WRITING_RULE: "写作规矩（用于正文）",
+        MEMORY_KIND_NOTE: "笔记（只用于对话）",
+        MEMORY_KIND_DECISION: "决定（只用于对话）",
+    }
+    lines = [
+        f"- [{labels.get(memory_kind(m), '笔记（只用于对话）')}] {m.content}"
+        f"（id: {m.id}）"
+        for m in memories
+    ]
     lines += [
-        f"- 决定：{d.decision}" + (f"（理由：{d.reason}）" if d.reason else "")
+        f"- [项目决定] {d.decision}"
+        + (f"（理由：{d.reason}）" if d.reason else "")
         for d in decisions
     ]
-    return ToolResult(ok=True, summary="这本书我记着：\n" + "\n".join(lines[:20]))
+    return ToolResult(
+        ok=True,
+        summary=(
+            "这本书我记着：\n" + "\n".join(lines[:20])
+            + f"\n（可在「{MEMORY_MANAGEMENT_LABEL}」查看、停用或删除。）"
+        ),
+    )
 
 
-async def _memory_remember(ctx: ToolContext, content: str, memory_id: str = "") -> ToolResult:
-    """记/改一条本书写作规矩（透明告知一句随返回摘要给作家）。"""
-    from assistant.memory import upsert_memory
+async def _memory_remember(
+    ctx: ToolContext, content: str, memory_id: str = "",
+    kind: str | None = None, memory_kind: str | None = None,
+    **_ignored: Any,
+) -> ToolResult:
+    """记/改一条书级记忆（3.1 分类 + 3.2 writing_rule 确认/证据协议）。
+
+    note/decision 不打扰式直写（只用于对话）；writing_rule 只有服务端验证到
+    作者当前消息的明确“记住/记下”指令才直写，否则生成待确认卡（不写、不注入、
+    不阻塞 run）。工具参数里自报的同意/证据一律忽略（**_ignored）。
+    """
+    from assistant.memory import (
+        MEMORY_KIND_DECISION,
+        MEMORY_KIND_WRITING_RULE,
+        MEMORY_MANAGEMENT_LABEL,
+    )
+    from assistant.memory import memory_kind as memory_kind_of
+    from assistant.memory_consent_service import MANAGEMENT_ENTRY, remember_memory
     from db import async_session
 
-    async with async_session() as session:
-        row = await upsert_memory(session, ctx.novel_id, content, memory_id or None)
-    verb = "更新了" if memory_id else "记下了"
-    return ToolResult(ok=True, summary=f"{verb}一条规矩：「{row.content[:60]}」。之后我都按这个来。")
+    message_id = str(getattr(ctx, "runtime_user_message_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    if kind is None:
+        kind = memory_kind
+    try:
+        async with async_session() as session:
+            result = await remember_memory(
+                session,
+                user_id=ctx.user_id,
+                novel_id=ctx.novel_id,
+                content=content,
+                kind=kind,
+                memory_id=memory_id or None,
+                message_id=message_id or None,
+                run_id=run_id or None,
+            )
+    except ValueError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+
+    if result.get("outcome") == "pending":
+        interaction = result.get("interaction")
+        iid = str(getattr(interaction, "id", "") or "")
+        return ToolResult(
+            ok=True,
+            summary=(
+                "这条写作规矩需要你确认后才会生效（待确认卡 "
+                f"{iid}；确认前不会写入，也不会进入正文或后续对话）。"
+                f"确认后从下一次生成/下一轮对话起生效；可在「{MEMORY_MANAGEMENT_LABEL}」"
+                "查看、停用或删除。"
+            ),
+            meta={
+                "kind": MEMORY_KIND_WRITING_RULE,
+                "status": "pending",
+                "pending": True,
+                "interaction_id": iid,
+                "management_entry": MANAGEMENT_ENTRY,
+            },
+        )
+
+    row = result.get("memory")
+    row_kind = memory_kind_of(row)
+    is_update = bool(memory_id)
+    if row_kind == MEMORY_KIND_WRITING_RULE:
+        summary = (
+            f"{'更新了' if is_update else '记下了'}一条已确认的写作规矩："
+            f"「{row.content[:60]}」。下一轮对话 / 下一次正文生成起生效；"
+            f"可在「{MEMORY_MANAGEMENT_LABEL}」查看、停用或删除。"
+        )
+    elif row_kind == MEMORY_KIND_DECISION:
+        summary = (
+            f"{'更新了' if is_update else '记下了'}一条决定（只用于对话）："
+            f"「{row.content[:60]}」。可在「{MEMORY_MANAGEMENT_LABEL}」查看。"
+        )
+    else:
+        summary = (
+            f"{'更新了' if is_update else '记下了'}一条笔记（只用于对话，不进正文）："
+            f"「{row.content[:60]}」。可在「{MEMORY_MANAGEMENT_LABEL}」查看。"
+        )
+    return ToolResult(
+        ok=True,
+        summary=summary,
+        meta={
+            "kind": row_kind,
+            "status": "saved",
+            "memory_id": row.id,
+            "entry_id": row.id,
+            "management_entry": MANAGEMENT_ENTRY,
+        },
+    )
 
 
 async def _memory_forget(ctx: ToolContext, memory_id: str) -> ToolResult:
-    """删一条本书写作规矩。"""
-    from assistant.memory import delete_memory
+    """删一条本书记忆。"""
+    from assistant.memory import MEMORY_MANAGEMENT_LABEL, delete_memory
     from db import async_session
 
     async with async_session() as session:
         removed = await delete_memory(session, ctx.novel_id, memory_id)
     if not removed:
-        return ToolResult(ok=False, summary="这条规矩没找到（可能已经删过了）。")
-    return ToolResult(ok=True, summary="好，这条规矩我不再记着了。")
+        return ToolResult(ok=False, summary="这条记忆没找到（可能已经删过了）。")
+    return ToolResult(
+        ok=True,
+        summary=f"好，这条记忆我不再记着了（可在「{MEMORY_MANAGEMENT_LABEL}」查看其它有效条目）。",
+    )
 
 
 async def _memory_decide(ctx: ToolContext, decision: str, reason: str = "") -> ToolResult:
@@ -1112,19 +1340,30 @@ MEMORY_TOOLS: tuple[Tool, ...] = (
             "properties": {
                 "content": {
                     "type": "string",
-                    "description": "要长期记住的写作规矩或特化知识（如：全程第一人称；结尾留钩子）",
+                    "description": "要长期记住的内容（如：全程第一人称；结尾留钩子）",
                 },
                 "memory_id": {
                     "type": "string",
                     "description": "要修改的已有记忆 id（来自 recall；空＝新增）",
                 },
+                "kind": {
+                    "type": "string",
+                    "enum": ["writing_rule", "decision", "note"],
+                    "description": (
+                        "记忆分类：writing_rule＝写作规矩（影响正文，须作者确认或"
+                        "当前作者消息明确记住）；note＝只用于对话的笔记（默认）；"
+                        "decision＝只用于对话的决定"
+                    ),
+                },
             },
             "required": ["content"],
         },
         description=(
-            "作家说「记住……」「以后都……」类要求时，把规矩记到这本书上（增改皆此工具）。"
-            "写入后透明告知一句。只记长期成立的约定（视角/禁忌/手法这类），"
-            "一次性任务指令不进记忆——任务活在当前会话里。"
+            "作家明确要求记住/记下或要沉淀一条写作约定时调用。kind=writing_rule "
+            "会进入正文，必须有服务端验证的作者确认：当前作者消息明确说「记住/记下」"
+            "才可直接写入，否则生成待确认卡（不写、不注入、不阻塞对话）；"
+            "kind=note/decision 只用于助手对话。只记长期成立的约定，"
+            "一次性任务指令不进记忆。成功回执告知可在「设定 › 写作记忆」管理。"
         ),
         fn=_memory_remember,
     ),
@@ -1211,6 +1450,10 @@ async def _confirm_chapter(ctx, chapter_ref: str = ""):
     ref = str(chapter_ref or "").strip()
     if not ref:
         return _struct_fail("告诉我章号（例：vol-1-ch-7）。")
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_chapter_status_runtime(ctx, "confirm", ref)
     result = await confirm_chapter_cap(ctx.novel_id, ref, ctx.user_id)
     warnings = result.get("warnings") or []
     extra = f"门槛提醒：{'、'.join(warnings)}" if warnings else "门槛已满足。"
@@ -1223,6 +1466,10 @@ async def _unconfirm_chapter(ctx, chapter_ref: str = ""):
     ref = str(chapter_ref or "").strip()
     if not ref:
         return _struct_fail("告诉我章号。")
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_chapter_status_runtime(ctx, "unconfirm", ref)
     await unconfirm_chapter_cap(ctx.novel_id, ref, ctx.user_id)
     return _struct_ok(f"《{ref}》的章纲确认已撤回，回到草稿态，改完可以再确认。")
 
@@ -1244,6 +1491,10 @@ async def _unarchive_chapter(ctx, chapter_ref: str = ""):
     ref = str(chapter_ref or "").strip()
     if not ref:
         return _struct_fail("告诉我章号。")
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_chapter_status_runtime(ctx, "unarchive", ref)
     await unarchive_chapter_cap(ctx.novel_id, ref, ctx.user_id)
     return _struct_ok(f"《{ref}》已恢复为可编辑态。")
 
@@ -1289,6 +1540,50 @@ async def _add_chapter(
     # 只建壳：回执不说「可以直接去写正文」这种跳过章纲的话——章纲还空着，
     # 下一步补纲由模型按对话里的剧情决策（write_chapter_fields 或继续讨论）。
     return _struct_ok(f"已新增 {ref}《{title}》（章壳）。章纲还是空的——确认剧情后补进章纲，这章才算立起来。")
+
+
+async def _write_chapter_status_runtime(
+    ctx: ToolContext, action: str, chapter_ref: str
+) -> ToolResult:
+    """runtime confirm/unconfirm/unarchive：同事务状态写 + 聚合 effect + 回执。"""
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_chapter_effect_adapter import (
+        write_chapter_status_with_runtime_receipt,
+    )
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not run_id or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await write_chapter_status_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            action=action,
+            chapter_ref=chapter_ref,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            )
+        },
+    )
 
 
 # ── 世界观三件（读/产卡类，不写回）────────────────────────────────────
@@ -1358,12 +1653,21 @@ async def _saved_world_current(ctx: ToolContext, topic: str) -> str:
     return _world_text(raw.get(key))
 
 
-async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: str = ""):
+async def _world_draft_generate(
+    ctx: ToolContext,
+    inputs: dict[str, str],
+    skipped: bool = False,
+) -> ToolResult:
+    """DraftAdapter.generate(settings.world): topic 已由共享面板收集，仅保留领域生成。"""
     from assistant.caps.world import draft_world_cap
 
-    topic_text = str(topic or "").strip()
+    topic_text = str(inputs.get("topic") or "").strip()
     if not topic_text:
-        return _struct_fail("告诉我要素名（力量体系/代价/历史/势力/铁律……）。")
+        return ToolResult(ok=False, summary="还没有选要起草的世界观要素，先不生成。")
+    scratch = getattr(ctx, "scratch", None)
+    opts = scratch.get("world_draft_options") or {} if isinstance(scratch, dict) else {}
+    shape = str(opts.get("shape") or "")
+    current = str(opts.get("current") or "")
     # 面板端点会把当前格作者底稿直传 current（未保存的半稿也算，AI 在其上补全
     # 不推翻）。agent 侧模型未必主动读页面——这里兜底读已保存的这格，防止
     # 「作者写了半截，AI 当没看见从零编」。
@@ -1374,7 +1678,11 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: s
     # 面板 chips 只传 topic；条目格形状按题名补默认（与 WorldSettingPanel SINK_SHAPE
     # 同口径）——否则势力/铁律被当成一段话生成，写回时没有结构化条目。
     # 只在**没传**时推断；模型显式要 text（写一段话）必须尊重。
-    shape_text = str(shape or "").strip()
+    shape_raw = str(shape or "").strip().lower()
+    # 模型偶尔把 shape 写成 entries/list 等同义猜测；严格 enum 会让参数校验
+    # 直接拒掉整次调用（真机连续失败）。只认三种合法值，其余按未传处理，
+    # 由 topic 推断落格形状，避免把模型的表述差异变成工具失败。
+    shape_text = shape_raw if shape_raw in ("text", "kv", "faction") else ""
     if not shape_text:
         if topic_text in ("势力",):
             shape_text = "faction"
@@ -1433,6 +1741,70 @@ async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: s
     )
 
 
+async def _draft_worldbuilding(ctx, topic: str = "", shape: str = "", current: str = ""):
+    """世界观起草薄入口：必填 topic 统一由已注册 DraftAdapter 收集。"""
+    from assistant.draft_flow import get_draft_adapter, run_draft
+
+    scratch = getattr(ctx, "scratch", None)
+    if isinstance(scratch, dict):
+        scratch["world_draft_options"] = {"shape": shape, "current": current}
+    supplied = {"topic": str(topic or "").strip()} if str(topic or "").strip() else None
+    try:
+        return await run_draft(
+            ctx,
+            get_draft_adapter("settings.world"),
+            supplied=supplied,
+        )
+    finally:
+        if isinstance(scratch, dict):
+            scratch.pop("world_draft_options", None)
+
+
+def _register_world_draft_adapter() -> None:
+    from assistant.draft_flow import (
+        DraftAdapter,
+        DraftOption,
+        DraftSlot,
+        DraftSpec,
+        register_draft,
+    )
+
+    register_draft(
+        DraftAdapter(
+            id="settings.world",
+            spec=DraftSpec(
+                id="world.topic",
+                slots=(
+                    DraftSlot(
+                        id="topic",
+                        header="世界观要素",
+                        question="这次想起草哪个世界观要素？",
+                        detail="选定后工具会按该要素的格式给出候选，过目后再采纳写入。",
+                        options=(
+                            DraftOption("力量体系"),
+                            DraftOption("代价"),
+                            DraftOption("世界舞台"),
+                            DraftOption("历史与旧账"),
+                            DraftOption("势力"),
+                            DraftOption("世界铁律"),
+                            DraftOption("更多世界细节"),
+                        ),
+                        allow_custom=False,
+                        multiple=False,
+                        required=True,
+                    ),
+                ),
+                skip_policy="require_answers",
+            ),
+            generate=_world_draft_generate,
+            stage="正在起草世界观候选…",
+        )
+    )
+
+
+_register_world_draft_adapter()
+
+
 def _world_check_rows(result: dict) -> list[dict[str, str]]:
     """世界体检行归一：{name,status,note}（各核出参名不同，摘要统一按这三键渲染）。"""
     rows: list[dict[str, str]] = []
@@ -1466,6 +1838,7 @@ def _world_check_digest(result: dict) -> str:
 async def _check_worldbuilding(ctx):
     from assistant.caps.world import check_world_cap
 
+    report_tool_progress(ctx, "正在检查世界观一致性…")
     result = await check_world_cap(ctx.novel_id, ctx.user_id, {})
     payload_items = _as_check_items(result.get("items") or result.get("checks") or [])
     return ToolResult(
@@ -1505,6 +1878,7 @@ async def _lore_suggest(ctx, chapter_ref: str = ""):
             ok=False,
             summary="全书还没有写过正文的章——先去正文页写一章，再来提世界要素。",
         )
+    report_tool_progress(ctx, "正在查找传说候选…")
     try:
         result = await lore_suggest_cap(ctx.novel_id, ctx.user_id, {"chapter_ref": ref})
     except HTTPException as e:
@@ -1575,6 +1949,323 @@ def _as_check_items(items):
 
 # ── fn 绑定（延迟到模块底——工具函数已全量定义）────────────────────────
 
+def _preview_chapter_ref(args: dict) -> str:
+    ref = str(args.get("chapter_ref") or "").strip()
+    if not ref:
+        raise PreviewRejected(
+            "没说要处理哪一章，这一步先不写（章 ref 如 vol-1-ch-3）。"
+        )
+    if ".." in ref or "/" in ref:
+        raise PreviewRejected(f"章 ref 认不出来：{ref}（如 vol-1-ch-3）。")
+    return ref
+
+
+def _preview_dt(value):
+    return value.isoformat() if value is not None else None
+
+
+async def _preview_confirm_chapter(args: dict, project):
+    """确认章纲授权卡：读真实章和确认门，展示状态前后对比。"""
+    from chapters.store import assemble_chapter
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo
+    from workflow.gates import gate_chapter_ready
+    from workflow.tier import tier_or_gate
+
+    ref = _preview_chapter_ref(args)
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        row = await chapter_repo.get_by_ref(db, project_row.id, ref)
+        if row is None:
+            raise PreviewRejected(f"没找到 {ref} 这一章——先确认章 ref 再来。")
+        if row.status == "archived":
+            raise PreviewRejected("本章已归档，恢复编辑后再确认章纲。")
+        gate = await tier_or_gate(
+            db, project_row, gate_chapter_ready, assemble_chapter(row)
+        )
+        if not getattr(gate, "valid", False):
+            missing = "、".join(str(w) for w in (gate.warnings or []))
+            if missing:
+                raise PreviewRejected(f"章纲确认失败，请先填写：{missing}")
+            raise PreviewRejected("章纲确认失败：章纲还没填好。")
+        before = (row.status, row.outline_status)
+    status, outline_status = before
+    return {
+        "tool": "confirm_chapter",
+        "entity": f"chapter:{ref}",
+        "changes": [
+            {
+                "field": "status",
+                "label": "章状态",
+                "before": status,
+                "after": "confirmed",
+            },
+            {
+                "field": "outline_status",
+                "label": "章纲状态",
+                "before": outline_status,
+                "after": "confirmed",
+            },
+        ],
+    }
+
+
+async def _preview_unconfirm_chapter(args: dict, project):
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo
+
+    ref = _preview_chapter_ref(args)
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        row = await chapter_repo.get_by_ref(db, project_row.id, ref)
+        if row is None:
+            raise PreviewRejected(f"没找到 {ref} 这一章——先确认章 ref 再来。")
+        if row.status == "archived":
+            raise PreviewRejected("本章已归档，请先恢复编辑。")
+        before_status = row.status
+        before_outline = row.outline_status
+        before_confirmed = _preview_dt(row.confirmed_at)
+        if row.status == "confirmed":
+            after_status = "draft"
+            prose = row.content.prose if row.content is not None else ""
+            after_outline = "in_progress" if prose.strip() else "unfilled"
+            after_confirmed = None
+        else:
+            after_status = row.status
+            after_outline = row.outline_status
+            after_confirmed = before_confirmed
+    return {
+        "tool": "unconfirm_chapter",
+        "entity": f"chapter:{ref}",
+        "changes": [
+            {
+                "field": "status",
+                "label": "章状态",
+                "before": before_status,
+                "after": after_status,
+            },
+            {
+                "field": "outline_status",
+                "label": "章纲状态",
+                "before": before_outline,
+                "after": after_outline,
+            },
+            {
+                "field": "confirmed_at",
+                "label": "确认时间",
+                "before": before_confirmed,
+                "after": after_confirmed,
+            },
+        ],
+    }
+
+
+async def _preview_archive_chapter(args: dict, project):
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo
+
+    ref = _preview_chapter_ref(args)
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        row = await chapter_repo.get_by_ref(db, project_row.id, ref)
+        if row is None:
+            raise PreviewRejected(f"没找到 {ref} 这一章——先确认章 ref 再来。")
+        if row.ghost_of:
+            raise PreviewRejected("旧稿支线章只读，不能归档。")
+        prose = row.content.prose if row.content is not None else ""
+        if len(prose) < 100:
+            raise PreviewRejected(
+                "这一章正文不足 100 字，还不能归档——先把正文写够再来。"
+            )
+        before_status = row.status
+    return {
+        "tool": "archive_chapter",
+        "entity": f"chapter:{ref}",
+        "changes": [
+            {
+                "field": "status",
+                "label": "章状态",
+                "before": before_status,
+                "after": "archived",
+            }
+        ],
+    }
+
+
+async def _preview_unarchive_chapter(args: dict, project):
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo
+
+    ref = _preview_chapter_ref(args)
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        row = await chapter_repo.get_by_ref(db, project_row.id, ref)
+        if row is None:
+            raise PreviewRejected(f"没找到 {ref} 这一章——先确认章 ref 再来。")
+        before_status = row.status
+        before_archived = _preview_dt(row.archived_at)
+    return {
+        "tool": "unarchive_chapter",
+        "entity": f"chapter:{ref}",
+        "changes": [
+            {
+                "field": "status",
+                "label": "章状态",
+                "before": before_status,
+                "after": "draft",
+            },
+            {
+                "field": "archived_at",
+                "label": "归档时间",
+                "before": before_archived,
+                "after": None,
+            },
+        ],
+    }
+
+
+async def _preview_add_volume(args: dict, project):
+    from db import async_session
+    from models.project import Novel
+    from repositories import volume_repo
+
+    title = str(args.get("title") or "").strip()
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        volume_no = await volume_repo.max_volume_no(db, project_row.id) + 1
+    after_title = title or f"第{volume_no}卷"
+    return {
+        "tool": "add_volume",
+        "entity": f"volume:vol-{volume_no}",
+        "changes": [
+            {
+                "field": "volume_no",
+                "label": "卷号",
+                "before": None,
+                "after": volume_no,
+            },
+            {
+                "field": "title",
+                "label": "卷名",
+                "before": "",
+                "after": after_title,
+            },
+        ],
+    }
+
+
+async def _preview_add_chapter(args: dict, project):
+    from assistant.caps.chapter import (
+        CHAPTER_FIELD_WRITE_KEYS,
+        CapabilityError,
+        _chapter_after_value,
+        _chapter_prev_value,
+        build_chapter_patch,
+    )
+    from db import async_session
+    from models.project import Novel
+    from repositories import chapter_repo, volume_repo
+    from workflow.engine import strip_suffix
+
+    raw_fields = args.get("fields")
+    if raw_fields is not None and not isinstance(raw_fields, dict):
+        raise PreviewRejected("fields 必须是章纲字段对象，这一步先不写。")
+    fields = raw_fields or {}
+    try:
+        data = build_chapter_patch(fields, {})
+    except CapabilityError as e:
+        raise PreviewRejected(e.message) from e
+    volume_ref = str(args.get("volume_ref") or "vol-1").strip()
+    clean_ref = str(strip_suffix(volume_ref))
+    if ".." in clean_ref or "/" in clean_ref:
+        raise PreviewRejected(f"卷 ref 认不出来：{volume_ref}（如 vol-1）。")
+    try:
+        vol_no = int(clean_ref.replace("vol-", "", 1))
+    except ValueError:
+        raise PreviewRejected(
+            f"卷 ref 认不出来：{volume_ref}（如 vol-1）。"
+        ) from None
+    if project is None:
+        return {}
+    async with async_session() as db:
+        project_row = await db.get(Novel, project.id)
+        if project_row is None:
+            return {}
+        volume = await volume_repo.get_by_volume_no(
+            db, project_row.id, vol_no
+        )
+        if volume is None:
+            raise PreviewRejected(
+                f"没找到 {volume_ref} 这一卷——先确认卷 ref 再来。"
+            )
+        chapter_no = await chapter_repo.max_chapter_no(
+            db, project_row.id, volume.id
+        ) + 1
+        volume_no = int(volume.volume_no)
+        volume_title = str(volume.title or f"第{volume_no}卷")
+        volume_ref_out = f"vol-{volume_no}"
+        chapter_ref_out = f"vol-{volume_no}-ch-{chapter_no}"
+    title = str(args.get("title") or "").strip()
+    changes = [
+        {
+            "field": "title",
+            "label": "章名",
+            "before": "",
+            "after": title,
+        },
+        {
+            "field": "volume_ref",
+            "label": "所属卷",
+            "before": "",
+            "after": f"{volume_ref_out}《{volume_title}》",
+        },
+        {
+            "field": "chapter_ref",
+            "label": "新章号",
+            "before": "",
+            "after": chapter_ref_out,
+        },
+    ]
+    for key in fields:
+        changes.append(
+            {
+                "field": key,
+                "label": CHAPTER_FIELD_WRITE_KEYS[key],
+                "before": _chapter_prev_value({}, key),
+                "after": _chapter_after_value(data, key),
+            }
+        )
+    return {
+        "tool": "add_chapter",
+        "entity": f"chapter:{chapter_ref_out}",
+        "changes": changes,
+    }
+
+
 _confirm_chapter_fn = _confirm_chapter
 _unconfirm_chapter_fn = _unconfirm_chapter
 _archive_chapter_fn = _archive_chapter
@@ -1591,40 +2282,45 @@ STRUCTURE_TOOLS: tuple = (
         name="confirm_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref（例：vol-1-ch-7）"}}, "required": ["chapter_ref"]},
         description="确认一章的章纲（作家说「确认章纲」类要求时代办）。授权卡批复后执行。",
-        fn=_confirm_chapter_fn,
+        fn=_confirm_chapter_fn, preview_builder=_preview_confirm_chapter,
     ),
     Tool(
         name="unconfirm_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref"}}, "required": ["chapter_ref"]},
         description="撤回一章的章纲确认（回到草稿态，改完可再确认）。", fn=_unconfirm_chapter_fn,
+        preview_builder=_preview_unconfirm_chapter,
     ),
     Tool(
         name="archive_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref"}}, "required": ["chapter_ref"]},
         description="归档一章（有正文的章才能归档；归档后进已归档列表）。", fn=_archive_chapter_fn,
+        preview_builder=_preview_archive_chapter,
     ),
     Tool(
         name="unarchive_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"chapter_ref": {"type": "string", "description": "章 ref"}}, "required": ["chapter_ref"]},
         description="取消一章的归档（恢复为可编辑态）。", fn=_unarchive_chapter_fn,
+        preview_builder=_preview_unarchive_chapter,
     ),
     Tool(
         name="add_volume", kind="write", risk_level="high", effect_domain="volumes", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"title": {"type": "string", "description": "卷名（可空，服务端兜底「第N卷」）"}}, "required": []},
         description="新建一卷（作家说「开新卷/新增一卷」类要求时代办）。", fn=_add_volume_fn,
+        preview_builder=_preview_add_volume,
     ),
     Tool(
         name="add_chapter", kind="write", risk_level="high", effect_domain="chapters", requires_feature="assistant-execute",
         parameters={"type": "object", "properties": {"volume_ref": {"type": "string", "description": "卷 ref（例：vol-1；缺省 vol-1）"}, "title": {"type": "string", "description": "章名（可空）"}, "fields": {"type": "object", "description": "章纲字段（可选，一次落库）：summary 概要／plot_items 剧情（字符串数组，一条一段场景描述）／required_changes 必须完成的变化（字符串数组）／prohibitions 禁止事项（字符串数组）／primary_mood 主情绪／characters 出场角色（角色名数组）。作家已确认的剧情就填这里——建壳＋写纲一次完成"}}, "required": []},
         description="新增一章（排到指定卷的下一章）。作家已确认剧情时把章纲字段一并带上（fields），只有确认标题时也可只建壳。", fn=_add_chapter_fn,
+        preview_builder=_preview_add_chapter,
     ),
 )
 
 WORLD_TOOLS: tuple = (
     Tool(
         name="draft_worldbuilding", kind="card", risk_level="high", feature_key="settings-ai-fields",
-        parameters={"type": "object", "properties": {"topic": {"type": "string", "description": "世界要素名（力量体系/代价/历史/势力/铁律……任意）"}, "shape": {"type": "string", "enum": ["text", "kv", "faction"], "description": "落格形状"}, "current": {"type": "string", "description": "当前格已有文字（作者刚说的新想法也放这里；不传＝自动读已保存的这格）"}}, "required": ["topic"]},
-        description="按主题起草世界观候选（一段话/条目/势力行）。不传 current 时自动按已保存的这格底稿补全，不推翻作者原文。设定·世界观语境用；产物过目采纳。", fn=_draft_worldbuilding_fn,
+        parameters={"type": "object", "properties": {"topic": {"type": "string", "description": "世界要素名（力量体系/代价/历史/势力/铁律……任意）"}, "shape": {"type": "string", "description": "可选落格形状：text（一段话）/kv（名目条目）/faction（势力行）；不传或不确定就省略，由 topic 推断"}, "current": {"type": "string", "description": "当前格已有文字（作者刚说的新想法也放这里；不传＝自动读已保存的这格）"}}, "required": ["topic"]},
+        description="按主题起草世界观候选（一段话/条目/势力行）。shape 通常省略，由 topic 自动推断（势力→faction、铁律/历史等→kv、其余→text）。不传 current 时自动按已保存的这格底稿补全，不推翻作者原文。设定·世界观语境用；产物过目采纳。", fn=_draft_worldbuilding_fn,
     ),
     Tool(
         name="check_worldbuilding", kind="card", risk_level="high", feature_key="settings-ai-fields",
@@ -1658,7 +2354,7 @@ def _struct_ok(msg: str):
 
 
 # 书结构总览读工具并入（零内容元数据——agent 不拉全文也能答进度/状态问题）
-from assistant.tools import Tool as _ToolCls  # noqa: E402
+_ToolCls = Tool  # 同模块别名（避免自导入）
 
 
 async def _read_book_structure(ctx: ToolContext) -> ToolResult:
@@ -1879,6 +2575,9 @@ from assistant.tools_plan import PLAN_TOOLS  # noqa: E402
 
 TOOL_REGISTRY: tuple[Tool, ...] = TOOL_REGISTRY + PLAN_TOOLS
 
+from assistant.tools_questions import ASK_USER_QUESTION_TOOL  # noqa: E402
+
+TOOL_REGISTRY: tuple[Tool, ...] = TOOL_REGISTRY + (ASK_USER_QUESTION_TOOL,)
 
 
 _KIND_LABEL = {"read": "读", "card": "产卡·不写书", "write": "写·授权"}
@@ -1889,12 +2588,18 @@ _BOUNDARY_LINES = (
     "清单外不存在：不得声称调用或承诺清单外的工具。",
     (
         "生成正文走方案卡：先按本章剧情取材（read_chapter＋kb_search_craft 匹配写法条目），"
-        "再 read_write_prompt 取提示词基底，draft_prose_plan 出卡（含提示词全文与选中条目）；"
-        "作家点卡上「开始生成」才生成——不得在对话里直接输出章节正文代笔。"
+        "draft_prose_plan 出卡（含提示词全文与选中条目）——提示词由服务端按本章素材自动"
+        "组装，只传 chapter_ref（＋picks／extra_requirements），不要把提示词全文回传进参数"
+        "（长文本会撞输出长度上限被截断）；作家点卡上「开始生成」才生成——不得在对话里"
+        "直接输出章节正文代笔。"
     ),
     (
         "产卡类工具只出草稿，不写书：不得说「已落库／已保存／我写完了」；"
         "写入走对应面板或授权卡。"
+    ),
+    (
+        "需要作家本人选方向/偏好/取舍时用 ask_user_question 把选项收成一个会等待的问题；"
+        "不要把同一个决策拆成多张产物卡。能自己查到的资料不要问。"
     ),
 )
 
@@ -1906,16 +2611,22 @@ def tool_catalog_text(thread: str = "") -> str:
     清单）；空＝全量（兼容旧调用与启动校验路径）。清单末尾附能力边界块
     （c-agent-action-contract）：负向能力与产卡语义不靠模型自行推断。"""
     allowed = tools_for_thread(thread) if thread else None
+    from assistant.tool_contracts import CONTRACTS
+
     lines = []
     has_plan = False
     for t in TOOL_REGISTRY:
         if allowed is not None and t.name not in allowed:
             continue
-        gate = f"（{t.feature_key}）" if t.feature_key else ""
-        kind = _KIND_LABEL.get(t.kind, t.kind)
-        lines.append(
-            f"- {t.name}〔{kind}〕{gate}：{t.description} 入参示例：{t.args_hint}"
-        )
+        contract = CONTRACTS.get(t.name)
+        if contract is not None:
+            lines.append(contract.text_catalog_line())
+        else:
+            gate = f"（{t.feature_key}）" if t.feature_key else ""
+            kind = _KIND_LABEL.get(t.kind, t.kind)
+            lines.append(
+                f"- {t.name}〔{kind}〕{gate}：{t.description} 入参示例：{t.args_hint}"
+            )
         if t.name == "update_plan":
             has_plan = True
     boundary = list(_BOUNDARY_LINES)
@@ -1932,12 +2643,35 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> ToolResult:
     tool = get_tool(name)
     if tool is None or tool.fn is None:
         return ToolResult(ok=False, summary=f"未知工具：{name}")
+    from assistant.tool_contracts import format_arg_error, prepare_tool_args
+
+    normalized, violations = prepare_tool_args(tool, args or {})
+    # 写工具的契约在直接调用入口也要先挡住（授权前校验之外的纵深防御）；
+    # 读/卡类交给业务实现时可给更具体的人话（如 switch_tab 列出可选页签）。
+    if violations and tool.kind == "write":
+        return ToolResult(ok=False, summary=format_arg_error(tool, violations))
     try:
-        return await tool.fn(ctx, **(args or {}))
-    except TypeError as e:
-        return ToolResult(ok=False, summary=f"参数不匹配：{e}")
+        return await tool.fn(ctx, **normalized)
     except Exception as e:  # 工具失败不炸循环，作为结果回填（BLE001 豁免）
-        return ToolResult(ok=False, summary=f"工具执行失败：{e}")
+        if violations:
+            return ToolResult(ok=False, summary=format_arg_error(tool, violations))
+        # 校验已通过后仍抛异常＝实现/环境内部错误，不能回给模型一个像
+        # “参数写错”的原文让它反复改参重试；完整堆栈留日志，面向模型的
+        # 文案明确“内部错误、已记录”。保留旧前缀兼容既有轨迹断言。
+        logger.exception(
+            "tool_internal_error tool=%s exc=%s args_keys=%s",
+            name,
+            type(e).__name__,
+            sorted(normalized) if isinstance(normalized, dict) else [],
+        )
+        return ToolResult(
+            ok=False,
+            summary=(
+                "工具执行失败（内部错误，已记录，不是入参格式问题）。"
+                "不要反复改写参数重试；向作家说明这一步暂时没做成。"
+            ),
+            meta={"error_class": "tool_internal_error", "tool": name},
+        )
 
 
 # ── 书结构总览读工具（c-agent-tools-expand 批9 续：agent 不拉全文也能答进度/状态问题）──
@@ -1946,7 +2680,7 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> ToolResult:
 
 # ── 字段级页面写（c-agent-page-ops）：作家字段级写改，全过 write_gate 授权策略 ──
 # 形态：读现值→构造字段前后对比 preview（确认档弹卡逐字段可见）→caps 落库
-# （patch-gates/merge，未提及字段零触碰）→write_log 进撤销数据源。均无 feature_key
+# （patch-gates/merge，未提及字段零触碰）；撤销数据源为 v2 write effect。均无 feature_key
 # （作家改自己的字段不吃付费闸，同结构工具惯例）。effect：写后域刷新（dirty 守卫
 # 在前端）。
 
@@ -2093,6 +2827,11 @@ async def _preview_write_settings_field(args: dict, project):
 
 
 async def _write_chapter_fields(ctx, chapter_ref: str = "", fields: dict | None = None):
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_chapter_fields_runtime(ctx, chapter_ref, fields)
+
     from assistant.caps.chapter import write_chapter_fields_cap
 
     ref = str(chapter_ref or "").strip()
@@ -2105,25 +2844,117 @@ async def _write_chapter_fields(ctx, chapter_ref: str = "", fields: dict | None 
     return ToolResult(
         ok=True,
         summary=f"已写入：{labels}（{ref}）。",
-        meta={"write_log": {"entity": res["entity"], "changes": res["changes"]}},
+    )
+
+
+async def _write_chapter_fields_runtime(
+    ctx: ToolContext, chapter_ref: str = "", fields: dict | None = None
+) -> ToolResult:
+    """runtime 写章纲字段：executor 注入的短事务里业务写 + effect + 回执。"""
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_chapter_effect_adapter import (
+        write_chapter_fields_with_runtime_receipt,
+    )
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not run_id or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await write_chapter_fields_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            chapter_ref=str(chapter_ref or ""),
+            fields=fields if isinstance(fields, dict) else {},
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            )
+        },
     )
 
 
 async def _write_settings_field(ctx, stype: str = "", field: str = "", value=None):
+    if getattr(ctx, "runtime_write_transaction", None) is not None and getattr(
+        ctx, "runtime_run_id", ""
+    ):
+        return await _write_settings_field_runtime(ctx, stype, field, value)
+
     from assistant.caps.settings import write_settings_field_cap
 
     st = str(stype or "").strip()
     fd = str(field or "").strip()
     if not st or not fd:
         return ToolResult(ok=False, summary="没说要写哪个面板的哪个字段。")
-    res = await write_settings_field_cap(ctx.novel_id, st, fd, value, ctx.user_id)
+    await write_settings_field_cap(ctx.novel_id, st, fd, value, ctx.user_id)
     panel = SETTINGS_PANEL_ZH.get(st, st)
     shown = SETTINGS_FIELD_WRITE.get(st, {}).get(fd, fd)
     where = shown if shown == panel else f"{panel} · {shown}"
     return ToolResult(
         ok=True,
         summary=f"已写入：{where}。",
-        meta={"write_log": {"entity": res["entity"], "changes": [{"field": fd, "before": res["before"], "after": res["after"]}]}},
+    )
+
+
+async def _write_settings_field_runtime(
+    ctx: ToolContext, stype: str = "", field: str = "", value=None
+) -> ToolResult:
+    """runtime 写设定字段：executor 注入的短事务里业务写 + effect + 回执。"""
+    from assistant import agent_write_effect_service as effect_service
+    from assistant.agent_setting_effect_adapter import (
+        write_settings_field_with_runtime_receipt,
+    )
+
+    receipt_id = str(getattr(ctx, "runtime_receipt_message_id", "") or "")
+    tool_call_id = str(getattr(ctx, "runtime_tool_call_id", "") or "")
+    run_id = str(getattr(ctx, "runtime_run_id", "") or "")
+    tx = getattr(ctx, "runtime_write_transaction", None)
+    if tx is None or not run_id or not tool_call_id or not receipt_id:
+        return ToolResult(ok=False, summary="运行时写上下文缺失，这一步没有写入。")
+
+    async def _writer(db, _now):
+        return await write_settings_field_with_runtime_receipt(
+            db,
+            run_id=run_id,
+            user_id=ctx.user_id,
+            stype=str(stype or ""),
+            field=str(field or ""),
+            value=value,
+            tool_call_id=tool_call_id,
+            receipt_message_id=receipt_id,
+            step_id=str(getattr(ctx, "runtime_step_id", "") or ""),
+            attempt_id=getattr(ctx, "runtime_attempt_id", None),
+        )
+
+    try:
+        result = await tx(_writer)
+    except effect_service.WriteEffectError as exc:
+        return ToolResult(ok=False, summary=str(exc))
+    return ToolResult(
+        ok=True,
+        summary=str(result.get("summary") or ""),
+        meta={
+            "runtime_receipt_message_id": str(
+                result.get("receipt_message_id") or receipt_id
+            )
+        },
     )
 
 

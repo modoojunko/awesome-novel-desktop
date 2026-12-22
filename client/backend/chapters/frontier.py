@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -273,6 +275,8 @@ async def revert_to_chapter(db: AsyncSession, novel_id: str, ref: str) -> dict:
                 h.mentioned_chapter_id = None
                 changed = True
         if changed:
+            if h.introduced_chapter_id not in ghosts_set:
+                h.updated_at = datetime.now(UTC).replace(tzinfo=None)
             hooks_reactivated += 1 if h.status == "active" else 0
 
     # 收尾提案与归档行：支线章的一并删除

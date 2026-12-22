@@ -9,7 +9,7 @@ import threading
 import time
 
 import pytest
-from httpcore._exceptions import ConnectError
+from httpcore._exceptions import ConnectError, ConnectTimeout
 
 from net import dialer
 from net.dialer import HappyAsyncBackend, HappySyncBackend
@@ -196,3 +196,21 @@ async def test_resolve_failure_maps_to_connect_error(monkeypatch):
     sb = HappySyncBackend(stagger=0.05)
     with pytest.raises(ConnectError):
         sb.connect_tcp("no-such-host.invalid", 443, timeout=4)
+
+
+@pytest.mark.asyncio
+async def test_race_timeout_maps_to_connect_timeout_for_sdk_retry(monkeypatch):
+    """竞速拨号 AnyIO 的 builtin TimeoutError 须归一 httpcore.ConnectTimeout，
+    否则 SDK 不识别为超时、不重试，直接以裸 TimeoutError 判死模型调用。"""
+    monkeypatch.setattr(
+        dialer, "_resolve_addrs", lambda h, p: [(DEAD_V6, p, 0, 0), (OK_V4, p, 0, 0)]
+    )
+    b = HappyAsyncBackend(stagger=0.05)
+
+    async def fake_connect(addr, port, timeout, local_address):
+        raise TimeoutError("connect window elapsed")
+
+    monkeypatch.setattr(b, "_connect_addr", fake_connect)
+    with pytest.raises(ConnectTimeout) as ei:
+        await b.connect_tcp("example.com", 443, timeout=2)
+    assert "connect window elapsed" in str(ei.value)

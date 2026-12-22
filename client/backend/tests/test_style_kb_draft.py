@@ -319,3 +319,297 @@ def test_同题材基线优先于跨题材通用_即使它走instruction兜底()
                  instruction="同题材值身份")
     data = _get(_client(seed), seed)
     assert data["role"] == "同题材值身份"
+
+
+# ── 按题材填文风采纳（kb-adopt）：服务端唯一写入口 ────────────────────────
+
+
+_STABLE_STYLE = {
+    "role": "",
+    "rules": [],
+    "craft": [],
+    "style_samples": [],
+    "banned_words": [],
+    "tic_patterns": [],
+    "_banned_migrated": True,
+}
+
+
+def _seed_style(seed: dict, raw: dict | None = None) -> None:
+    from filesystem.db_storage import write_yaml_in_session
+    from filesystem.paths import KEY_TO_PATH
+
+    async def _go():
+        async with async_session() as db:
+            novel = await db.get(Novel, seed["novel_id"])
+            await write_yaml_in_session(
+                db,
+                novel.root_path,
+                KEY_TO_PATH["style"],
+                dict(_STABLE_STYLE if raw is None else raw),
+            )
+            await db.commit()
+
+    _run(_go())
+
+
+def _style_state(seed: dict) -> tuple[dict, int]:
+    from filesystem.db_storage import read_yaml_in_session
+    from filesystem.paths import KEY_TO_PATH
+    from models.project_setting import ProjectSetting
+
+    async def _go():
+        async with async_session() as db:
+            novel = await db.get(Novel, seed["novel_id"])
+            raw = await read_yaml_in_session(
+                db, novel.root_path, KEY_TO_PATH["style"]
+            )
+            row = await db.get(ProjectSetting, (novel.root_path, "style"))
+            return raw, int(row.version or 0) if row is not None else 0
+
+    return _run(_go())
+
+
+def _post_adopt(c: TestClient, seed: dict, body: dict):
+    _service.save_local_config({"tier": "pro", "expires_at": "2099-01-01"})
+    return c.post(
+        f"/api/novels/{seed['novel_id']}/settings/style/kb-adopt", json=body
+    )
+
+
+def test_adopt_写回并返回归一后的权威字段_同值重放不推版本():
+    seed = _run(_seed("悬疑"))
+    _seed_style(seed)
+    c = _client(seed)
+    body = {
+        "role": "  贴着主角写的第三人称  ",
+        "rules": ["  规则一  ", "规则一", "", "规则二"],
+        "craft": ["手法一", "手法二", "手法一"],
+        "banned": ["与此同时", "与此同时", "ＡＢＣ", " ABC "],
+        "tics": [
+            {
+                "pattern": "不是.{1,10}而是",
+                "name": " 不是而是 ",
+                "threshold": 4,
+                "severity": "high",
+                "description": " 改 ",
+            },
+            {"pattern": "不是.{1,10}而是", "name": "重复", "threshold": 3,
+             "severity": "low", "description": ""},
+            {"pattern": "(", "name": "坏正则", "threshold": 3,
+             "severity": "medium", "description": ""},
+        ],
+        "styleSamples": ["示范段一", "示范段一", " ", "示范段二"],
+    }
+    r = _post_adopt(c, seed, body)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    expected_style = {
+        "role": "贴着主角写的第三人称",
+        "rules": ["规则一", "规则二"],
+        "craft": ["手法一", "手法二"],
+        "banned": ["与此同时", "ＡＢＣ"],
+        "tics": [
+            {
+                "pattern": "不是.{1,10}而是",
+                "name": "不是而是",
+                "threshold": 4,
+                "severity": "high",
+                "description": "改",
+            }
+        ],
+        "styleSamples": ["示范段一", "示范段二"],
+    }
+    assert out == {
+        "ok": True,
+        "changed": True,
+        "version": 2,
+        "style": expected_style,
+    }
+    raw, version = _style_state(seed)
+    assert version == 2
+    assert raw["role"] == expected_style["role"]
+    assert raw["rules"] == expected_style["rules"]
+    assert raw["tic_patterns"] == expected_style["tics"]
+    assert raw["_banned_migrated"] is True
+
+    # GET 读到同一权威值，且读路径不再推进版本。
+    got = c.get(f"/api/novels/{seed['novel_id']}/settings/style").json()
+    assert got["role"] == expected_style["role"]
+    assert got["banned_words"] == expected_style["banned"]
+    assert got["tic_patterns"] == expected_style["tics"]
+    assert got["style_samples"] == expected_style["styleSamples"]
+    assert _style_state(seed)[1] == 2
+
+    # 同值重放：changed=false、不写、不推版本；之后真改动再推进一版。
+    replay = _post_adopt(c, seed, body)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == {
+        "ok": True,
+        "changed": False,
+        "version": 2,
+        "style": expected_style,
+    }
+    assert _style_state(seed)[1] == 2
+
+    third = _post_adopt(c, seed, {"role": "新的身份"})
+    assert third.status_code == 200, third.text
+    assert third.json()["changed"] is True
+    assert third.json()["version"] == 3
+    assert third.json()["style"]["role"] == "新的身份"
+    assert third.json()["style"]["rules"] == ["规则一", "规则二"]
+    assert _style_state(seed)[1] == 3
+
+    # 空数组字段＝本次没选，不当成清空；有其它有效字段仍可采纳。
+    fourth = _post_adopt(
+        c,
+        seed,
+        {
+            "role": "第三版",
+            "rules": [],
+            "craft": [],
+            "banned": [],
+            "tics": [],
+            "styleSamples": [],
+        },
+    )
+    assert fourth.status_code == 200, fourth.text
+    assert fourth.json()["changed"] is True
+    assert fourth.json()["version"] == 4
+    assert fourth.json()["style"]["role"] == "第三版"
+    assert fourth.json()["style"]["rules"] == ["规则一", "规则二"]
+    assert fourth.json()["style"]["banned"] == ["与此同时", "ＡＢＣ"]
+
+
+def test_adopt_非法请求一律400且不改库不推版本():
+    seed = _run(_seed("悬疑"))
+    _seed_style(seed)
+    c = _client(seed)
+    bad_bodies = [
+        {},
+        {"wat": "x"},
+        {"role": 12},
+        {"role": "   "},
+        {"role": None},
+        {"rules": "规则一"},
+        {"rules": [1]},
+        {"rules": []},
+        {"rules": ["  "]},
+        {"craft": "手法一"},
+        {"banned": [None]},
+        {"styleSamples": "示范段"},
+        {"tics": "x"},
+        {"tics": []},
+        {"tics": ["不是而是"]},
+        {"tics": [{"pattern": ""}]},
+        {"tics": [{"pattern": 1}]},
+        {"tics": [{"pattern": "a", "extra": 1}]},
+        {"tics": [{"pattern": "a", "name": 1}]},
+        {"tics": [{"pattern": "a", "severity": 1}]},
+        {"tics": [{"pattern": "a", "description": 1}]},
+        {"tics": [{"pattern": "a", "threshold": "3"}]},
+        {"tics": [{"pattern": "a", "threshold": True}]},
+    ]
+    for body in bad_bodies:
+        r = _post_adopt(c, seed, body)
+        assert r.status_code == 400, (body, r.text)
+    for body in ([], "不是对象", None):
+        _service.save_local_config({"tier": "pro", "expires_at": "2099-01-01"})
+        r = c.post(
+            f"/api/novels/{seed['novel_id']}/settings/style/kb-adopt",
+            json=body,
+        )
+        assert r.status_code == 400, (body, r.text)
+    _service.save_local_config({"tier": "pro", "expires_at": "2099-01-01"})
+    no_body = c.post(
+        f"/api/novels/{seed['novel_id']}/settings/style/kb-adopt"
+    )
+    assert no_body.status_code == 400, no_body.text
+    raw, version = _style_state(seed)
+    assert raw["role"] == ""
+    assert version == 1
+
+
+def test_adopt_同事务先迁移anti_ai旧词和旧键():
+    """存量 anti-ai 数据在采纳前先迁入文风并在同一事务提交，不被采纳写覆盖。"""
+    from filesystem.db_storage import write_yaml_in_session
+
+    seed = _run(_seed("悬疑"))
+    legacy = {
+        "role": "旧身份",
+        "core_principles": ["旧原则"],
+        "banned_words": ["已有词"],
+    }
+    _seed_style(seed, legacy)
+
+    async def _seed_anti():
+        async with async_session() as db:
+            novel = await db.get(Novel, seed["novel_id"])
+            await write_yaml_in_session(
+                db,
+                novel.root_path,
+                "settings/anti-ai.yaml",
+                {
+                    "fatigue_words_zh": {"腔调": ["旧AI腔"]},
+                    "structural_tic_patterns": [
+                        {"pattern": "不是.{1,5}而是", "threshold": 2,
+                         "severity": "high"}
+                    ],
+                },
+            )
+            await db.commit()
+
+    _run(_seed_anti())
+    r = _post_adopt(_client(seed), seed, {"role": " 新身份 "})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["changed"] is True
+    assert out["style"]["role"] == "新身份"
+    assert out["style"]["rules"] == ["旧原则"]
+    assert out["style"]["banned"] == ["已有词", "旧AI腔"]
+    assert [t["pattern"] for t in out["style"]["tics"]] == ["不是.{1,5}而是"]
+    raw, version = _style_state(seed)
+    assert raw["_banned_migrated"] is True
+    assert raw["role"] == "新身份"
+    assert raw["banned_words"] == ["已有词", "旧AI腔"]
+    assert version == out["version"]
+
+
+def test_adopt_书不存在或不是自己的书404():
+    seed = _run(_seed("悬疑"))
+    _seed_style(seed)
+    c = _client(seed)
+    missing = _post_adopt(c, {"novel_id": "no-such-novel"}, {"role": "身份"})
+    assert missing.status_code == 404
+
+    other = _run(_seed("悬疑"))
+    _seed_style(other)
+    foreign = c.post(
+        f"/api/novels/{other['novel_id']}/settings/style/kb-adopt",
+        json={"role": "身份"},
+    )
+    assert foreign.status_code == 404
+    assert _style_state(other)[0]["role"] == ""
+    assert _style_state(other)[1] == 1
+
+
+def test_adopt_免费或标准档403_kb_official需PRO():
+    seed = _run(_seed("悬疑"))
+    _seed_style(seed)
+    c = _client(seed)
+    prev = _service.get_local_config()
+    try:
+        _service.save_local_config({"tier": "standard", "expires_at": "2099-01-01"})
+        r = c.post(
+            f"/api/novels/{seed['novel_id']}/settings/style/kb-adopt",
+            json={"role": "身份"},
+        )
+        assert r.status_code == 403, r.text
+        detail = r.json()["detail"]
+        assert detail["reason"] == "feature_required"
+        assert detail["feature"] == "kb-official"
+        assert detail["tier_required"] == "pro"
+        assert _style_state(seed)[0]["role"] == ""
+        assert _style_state(seed)[1] == 1
+    finally:
+        _service.save_local_config(prev)

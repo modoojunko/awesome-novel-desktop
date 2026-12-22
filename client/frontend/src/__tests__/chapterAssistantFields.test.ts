@@ -3,6 +3,7 @@ import {
   chapterAssistantFieldsToOgForm,
   chapterAssistantFieldsToPartial,
   ogFormToAssistantFlat,
+  ogUncapturedDirtyFields,
   ogToForm,
   ogToPartial,
 } from "@/components/novel/workbench/chapterForm";
@@ -144,5 +145,21 @@ describe("ogFormToAssistantFlat（章纲 dirty 判定）", () => {
     expect(flat.must_hold).toEqual(["吊着真相"]);
     expect(flat.word_target).toBe(3000);
     expect(flat.plot_items).toEqual(["场景一"]);
+  });
+
+  it("读者获得/标题未被助手快照 specs 覆盖：dirty 时必须可判定为非捕获字段", () => {
+    const base = ogToForm({ outline: { summary: "概要", characters: [] } } as never);
+    expect(ogUncapturedDirtyFields(base, base)).toEqual([]);
+    expect(
+      ogUncapturedDirtyFields(
+        { ...base, payoffs: [{ k: "clue", d: "钥匙上刻着旧楼门牌" }] },
+        base,
+      ),
+    ).toEqual(["payoffs"]);
+    expect(ogUncapturedDirtyFields({ ...base, title: "新章名" }, base)).toEqual([
+      "title",
+    ]);
+    // 已捕获的 summary 变化不算 uncaptured
+    expect(ogUncapturedDirtyFields({ ...base, summary: "新概要" }, base)).toEqual([]);
   });
 });

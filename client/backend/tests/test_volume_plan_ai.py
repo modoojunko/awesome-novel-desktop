@@ -545,6 +545,76 @@ class TestVolumeCheck:
         _hard, crit = _rules_sections()
         assert crit in _layered_prompt(fake.last_kwargs)
 
+    def test_get_volume_chapter_key_works_for_archived_and_pacing(self, client, monkeypatch):
+        """真实 get_volume 的章节视图键是 chapter（不是 chapter_no）：卷体检不得 KeyError。"""
+        from models.chapter import Chapter
+        from models.volume import Volume
+
+        pid = _mk_project(client)
+        # 新建作品会按未登录默认值重写本地 config；档位夹具要放在建书之后。
+        _set_tier("pro")
+        r = client.post(f"/api/novels/{pid}/volumes", json={"title": "第一卷"})
+        assert r.status_code in (200, 201), r.text
+
+        async def _seed():
+            async with async_session() as session:
+                vol = (
+                    await session.execute(
+                        select(Volume).where(
+                            Volume.project_id == pid, Volume.volume_no == 1
+                        )
+                    )
+                ).scalar_one()
+                vol.chapter_target = 6
+                vol.pacing_json = json.dumps(
+                    {
+                        "preset": "upgrade",
+                        "steps_len": 3,
+                        "planned": True,
+                        "steps": [
+                            {"n": "遇麻烦", "t": "麻烦当场落下来"},
+                            {"n": "用金手指解决", "t": "把麻烦真解掉"},
+                            {"n": "变强收尾", "t": "变强并埋新麻烦"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+                session.add(
+                    Chapter(
+                        project_id=pid,
+                        volume_id=vol.id,
+                        chapter_no=1,
+                        ref="vol-1-ch-1",
+                        title="已经写完的第一章",
+                        status="archived",
+                        summary="主角已经拿到旧怀表",
+                    )
+                )
+                await session.commit()
+
+        _run_async(_seed())
+        reply = json.dumps(
+            {
+                "groups": [
+                    {"name": "对主线", "items": [{"status": "ok", "text": "主线接得上。", "evidence": "全书主线"}]},
+                    {"name": "对设定", "items": [{"status": "ok", "text": "设定一致。", "evidence": "旧怀表"}]},
+                    {
+                        "name": "对已写内容",
+                        "items": [
+                            {"status": "ok", "text": "第一卷已写章可对照。", "evidence": "第1章"}
+                        ],
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+        fake = _setup_ai(monkeypatch, [reply])
+        r = client.post(f"/api/novels/{pid}/volumes/vol-1/ai/check")
+        assert r.status_code == 200, r.text
+        prompt = _layered_prompt(fake.last_kwargs)
+        assert "已写到第1章「已经写完的第一章」" in prompt
+        assert "第1章＝段1·遇麻烦" in prompt
+
 
 class TestCheckRunEvent:
     def test_check_logs_check_run_with_warn(self, client, monkeypatch):

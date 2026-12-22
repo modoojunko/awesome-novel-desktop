@@ -311,6 +311,16 @@ def should_refresh_stored_prompt(stored: str, ctx: "ChapterContext") -> bool:
         return False
     if ctx.previous_tail and "上章结尾" not in stored:
         return True
+    # c-agent-kb-memory 3.1：写作规矩是正文生效面；新确认/修改/停用/清除后
+    # 存量 write-prompt 必须按当前快照重组，否则旧规矩会粘在存稿里继续生效。
+    from assistant.memory import WRITING_RULES_HEADER
+
+    current_rules = str(getattr(ctx, "writing_rules_section", "") or "")
+    if current_rules:
+        if current_rules not in stored:
+            return True
+    elif WRITING_RULES_HEADER in stored:
+        return True
     return SCENE_SHARE_ANCHOR not in stored
 
 
@@ -581,6 +591,15 @@ class ChapterContext:
         # 上章结尾原文（c-chapter-seam-hardcut）：≤800 字段边界＋句边界裁剪；
         # 回退块化——章纲全空时语义前情缺席，由本块承载正文尾段
         self.previous_tail: str = ""
+        # c-agent-kb-memory 3.1：已确认且有效的 writing_rule 块（正文专用；
+        # note/decision/book_decisions 永不进入；空串＝无规则，提示词逐字不变）。
+        self.writing_rules_section: str = ""
+        # 3.4 来源/版本/预算投影（正文上下文来源快照，见 writing_context_snapshots）
+        self.writing_rules_revision: str = ""
+        self.writing_rules_content_ref: dict = {}
+        self.writing_rules_included_count: int = 0
+        self.writing_rules_omitted_count: int = 0
+        self.writing_rules_snapshot_id: str = ""
         self.micro_payoffs: list[dict] = []
         self.ladder_exit: str = ""
         # c-chapter-plan-ai：拆章两格（挑战/阶段）——写正文素材消费
@@ -617,6 +636,8 @@ class ChapterContext:
             if no is not None
         )
         blocks.append(f"# {title}" + (f"（{vol_ch}）" if vol_ch else ""))
+        if self.writing_rules_section:
+            blocks.append(self.writing_rules_section)
 
         role = resolve_persona(self.style_setting)
         blocks.append(f"【叙事身份】{role}")
@@ -875,6 +896,12 @@ class ChapterContext:
         这里只组装随章变化的部分。节标题维持 ## 风格（润色锚词与 legacy 判定
         吃文本形状）。顺序按「稳定在前、易变在后」。"""
         lines: list[str] = []
+
+        # c-agent-kb-memory 3.1：已确认 writing_rule 块（与助手对话同一渲染）。
+        # 只在有规则时出现；note/decision/未确认提案不在此注入。
+        if self.writing_rules_section:
+            lines.append(self.writing_rules_section)
+            lines.append("")
 
         outline = self.chapter_outline
         lines.append("## 当前章节")
@@ -1246,6 +1273,47 @@ async def build_chapter_context(
     # 状态 = 认知层主格摘要 + 语言特征——旧 state_history 链路已随台账移除退役）
     if not novel_id:
         novel_id = await _novel_id_by_root(root_path)
+
+    # c-agent-kb-memory 3.1：正文只装载有效、已确认的 writing_rule（运行开始
+    # 取快照；note/decision/book_decisions/未确认提案一律不进正文）。
+    if novel_id:
+        try:
+            from assistant.memory import load_writing_rules_context
+
+            async with async_session() as session:
+                info = await load_writing_rules_context(session, str(novel_id))
+            ctx.writing_rules_section = str(info.get("text") or "")
+            ctx.writing_rules_revision = str(info.get("revision") or "")
+            ctx.writing_rules_content_ref = dict(info.get("content_ref") or {})
+            ctx.writing_rules_included_count = int(info.get("included_count") or 0)
+            ctx.writing_rules_omitted_count = int(info.get("omitted_count") or 0)
+        except Exception:  # noqa: BLE001 — 记忆缺席不阻塞正文组装
+            logger.warning(
+                "writing rules fetch failed: novel=%s", novel_id, exc_info=True
+            )
+            ctx.writing_rules_section = ""
+        if ctx.writing_rules_section:
+            try:
+                from assistant.writing_context_snapshot_service import (
+                    record_writing_context_snapshot,
+                )
+
+                async with async_session() as session:
+                    snap = await record_writing_context_snapshot(
+                        session, novel_id=str(novel_id),
+                        chapter_ref=str(chapter_ref),
+                        rendered_text=ctx.writing_rules_section,
+                        content_ref=ctx.writing_rules_content_ref,
+                        omitted_count=ctx.writing_rules_omitted_count,
+                        budget=int(ctx.writing_rules_content_ref.get("budget", 0) or 0),
+                    )
+                    await session.commit()
+                    ctx.writing_rules_snapshot_id = snap.id
+            except Exception:  # noqa: BLE001 — 快照失败不阻断正文生成
+                logger.warning(
+                    "writing rules context snapshot failed: novel=%s",
+                    novel_id, exc_info=True,
+                )
 
     # 故事状态（c-chapter-dossier）：截至本章（不含）的章档已采纳折叠态——
     # 只取 主线∧archived∧非 stale 章；四域全空时 ctx.story_state 留空不出块。

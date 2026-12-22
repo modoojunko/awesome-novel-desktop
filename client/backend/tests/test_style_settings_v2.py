@@ -35,12 +35,12 @@ from auth_local.deps import (  # noqa: E402
     require_project_limit,
 )
 from auth_local.middleware import get_current_user  # noqa: E402
-from main import app  # noqa: E402
 from settings.style_model import (  # noqa: E402
     normalize_style,
     put_style,
     read_style,
 )
+from tests.legacy_ai_test_app import app  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -196,7 +196,7 @@ class TestStyleEndpoints:
 
 def _install_fake_distill(monkeypatch, payloads):
     """按调用序出 JSON 的假 AI 客户端（照 test_characters_ai._install_fake 手法）。"""
-    import settings.ai_router as ar
+    import settings.ai_kernel as ar
 
     calls = {"n": 0, "prompts": []}
 

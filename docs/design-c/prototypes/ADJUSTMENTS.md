@@ -2442,3 +2442,31 @@ boss 口径：「文案太 AI 了，要用大白话」。清一遍 #949/#955/#95
 - **文案**：「收束」维持唯一系统词；空态指引改指本页签维护区（不再「到设定·伏笔里登记」）；右栏 ra-foot 顺带清「最近 5 次可切回」存量过期口径（「最近 5 次」历史切换已在 foreshadow-settings spec 退役）。
 - **AI 四行宿主（设计裁决 2026-12-08，按线上实际收敛）**：写作台右栏已是助手 dock（旧式 rail 收编完毕）——AI 入口落 **dock chips（写作页 AI 表面的现役形态）**，维护区面板保持「编辑区零 AI 按钮」现行纪律不动。四行拆两路：h1 起草/h3 埋坑体检＝对话命令（settings_hooks_draft/check 现役 agent 工具）；h2 拟收束/h4 查一致性＝chip `open` 直开维护区 AiCardModal（onOpenAction→railData.onHooksAi→handle.runAi——SettingsView 右栏经 handle 派发的既有架构移植，该两能力无 agent 工具故不走对话）。免费态＝chips 可见，点击后端 403 → MemberBlockPrompt（N7 允许路径）；no_key/缺模型由面板 runAi 预检（useModelStatus 自持）走 /config 跳转与指路 toast——SettingsView.handleAiBlocked 同口径。徽标三态落页签 seg-title 行（badge 现役词汇）；面板脚保留保存态一行（panel-foot 词汇，无确认按钮）。
 - **共享段**：零改动（业务层 L3：hooks-pane/hk-*/tree-* 家族随组件落 book.css/组件样式；base.css 令牌与 pill/notice/sk/panel/f-err 未动，免 design-cross）。
+
+## 2026-12-16 · 写作助手 Harness v2（c-agent-runtime-sqlite / c-agent-client-sync / c-agent-context-compaction / c-agent-policy-approval / c-agent-kb-memory）
+
+- **受影响屏/弹层**：右栏助手 dock（线程队列四态与继续、后台 run 与按 run 停止、历史会话只读/继续/清空、审批 `superseded` 与六态记忆确认卡、计划终态与「重新发起」）；正文/设定/卷纲等页被服务端写入覆盖时的非阻塞提示（两个动作）；账户 › 本机旧版本数据的独立「助手数据迁移」告知区；删书确认/备份恢复/登录失效文案。
+- **既有设计语言口径的显式特例（覆盖已存在内容）**：`docs/ux/design-language.html:341` 的通用规则是「AI 结果将覆盖用户已有内容时，必须 confirm 一次」。本批按用户已确认的产品口径（`docs/arc/06-agent-harness-v2-review.md` §本次评审口径）登记特例：服务端结果应用到页面前，把将被替换的本地 dirty 字段快照到**仅内存、仅页面挂载期**的撤销栈（不写服务端/队列/备份/localStorage），给**非阻塞**提示，不等待确认也不暂停 run；提示的两个动作严格分离——「载入我的未保存草稿」只把本地快照放回表单、不保存、不撤销服务端内容；「撤销助手这次更新」走服务端 `undo_effect` 的版本保护（当前值仍等于该 effect 的 after 才恢复，否则冲突提示），可从服务端回执访问、不依赖页面挂载。显式批准/硬地板确认仍走既有授权卡，不在此特例内。见 `c-agent-client-sync` design §8、`assistant-visible-write`「服务端唯一写入与可见呈现」「覆盖提示与本地未保存草稿」「服务端写效果撤销与版本冲突」。
+- **新状态复用**：队列四态/继续按钮、历史会话只读/当前标记、审批 `superseded` 追加新卡、记忆确认六态与敏感画像提案、账号清理 `pending/failed/done`、计划终态「重新发起」（只预填，不发送）——沿用既有 notice / pill / err 的词表与语气，不新增语气词、胶囊形态或字号档；不新增视觉体系。
+- **与原型关系**：本批没有可复刻的新助手对话框 HTML 原型（`docs/design-c/drafts/ai-novel-c端-写作助手对话框-原型.html` 不在仓）；已补一份状态/文案目录 `docs/design-c/drafts/ai-novel-c端-写作助手对话-状态原型.md`（队列四态、历史会话、审批 superseded、记忆确认六态、计划重新发起、覆盖两动作、账号清理），**是文档不是可交互 HTML，也没有截图对照**；助手对话框不在 `design:check` 的 parity 像素矩阵（只跑 list.html / preview.html）。因此本批以组件/契约单测 + 既有走查清单验收，不声称有新增截图对照；原型侧的完整更新仍属残余。
+- **共享段**：零改动（不新增 token、不改 `base.css` 基础类；新组件样式留在助手业务层）。`design:cross` 不因本批改变。
+- **验收**：`client/frontend/src/lib/assistantSync` 15 files / 183 tests、`Aui2DockSyncV2.test.tsx` 77 tests、后端 `test_agent_policy_cross_change_contract.py` 等 97 tests（2026-12-16 本轮实际运行）；默认开关关闭的旧路径回退用例通过。视觉/真机走查未在本轮执行。
+
+## 2026-12-16 · 助手对话与知识库记忆可交互原型（补齐 client-sync 1.2 / kb-memory 4.1 原型残余）
+
+- **交付**：新增两份可交互 HTML 原型 `docs/design-c/prototypes/ai-novel-c端-写作助手对话-原型.html`、`docs/design-c/prototypes/ai-novel-c端-知识库记忆-原型.html`；对照说明见 `docs/design-c/drafts/ai-novel-c端-助手与知识库-v2原型对照.md`；原型截图 18 张落 `docs/arc/captures/agent-harness-v2/proto-*.png`。原型自包含（内联 CSS + 原生 JS，无外部依赖），可 `file://` 直接打开。
+- **覆盖（client-sync 1.2）**：右栏助手 dock 的队列四态（queued / paused / held_after_restart / held_after_logout）与暂停/逐条继续/全部继续、队列编辑（保存/取消/空值）/移除；审批 superseded 旧卡只读 + 新卡追加（含点旧卡提示、查看新卡、允许/拒绝）；记忆确认 / 敏感画像提案六态（pending / approved / denied / expired / superseded / withdrawn）与修改后确认；计划卡终态（已中断 / 已停止 / 本轮失败 / 达到用量上限）与「重新发起」只预填并聚焦输入框；历史会话加载更多、当前标记、只读详情、继续此对话、线程忙拒绝与清空确认；非阻塞覆盖提示两个动作分离（「载入我的未保存草稿」在表单提示里，「撤销助手这次更新」在写入回执里；含版本冲突）；账号已删除清理页 pending / failed / done 与普通登录过期提示。每个场景下方可切换演示状态，所有按钮只改本页内存。
+- **覆盖（kb-memory 4.1）**：设定 › 书级知识唯一入口与徽标、六组差异固定标签/计数、本地冲突逐条三选一（不默认选中、不参与全选）、官方来源当前不可见提示；设定 › 写作记忆的用于正文 / 只用于对话（笔记、项目决定）/ 已停用已清除分组、逐条停用/恢复/删除、按组清空（各自确认、项目决定无批量清空）；记忆确认 / 敏感画像提案；作家画像状态（有效 / 已暂停学习 / 已清空 / 暂无内容）、暂停/恢复学习、保存、一键清空与清除水位、5 个分区、敏感提案四动作与修改后确认。
+- **与上一轮条目的关系**：本条对应 2026-12-16「写作助手 Harness v2」条中「与原型关系」的残余（当时只有状态/文案目录，无可交互 HTML 原型）。本轮原型为独立设计工件，不改变上一轮的实现口径；上一轮「本批以组件/契约单测 + 既有走查清单验收，不声称有新增截图对照」的结论仍是对实现验收的描述。
+- **与真实实现截图的关系**：`4.1-book-scope-sync-panel.png`、`4.1-writing-memory-panel.png`、`4.1-memory-confirm-cards-pending.png`、`4.1-memory-profile-proposal-card.png`、`4.1-writer-profile-modal.png`、`4.1-writer-profile-proposal.png`、`4.3-account-cleanup-failed.png`、`4.3-account-cleanup-done.png` 用于文案/结构/视觉语言对照。其余状态（队列四态、审批 superseded、计划卡、历史会话、覆盖提示、普通登录过期、书级同步冲突明细、清理 pending）**没有现成实现截图**，原型按状态目录与实现源码固定文案绘制并在原型下方备注里逐场景注明，不冒称有真实截图为证。
+- **已知偏差及理由**：① 原型数据全部是本地状态、不调后端，回执/终态由本页模拟（真实由服务端快照/命令推进）；② 原型应用窗固定 720 高、助手 dock 426 宽、知识库 dock 286 宽（真实截图 dock 约 350），以便 1440 视口内并置状态面板与演示条；③ 助手原型中间正文区为空书态/覆盖提示表单示意，不是完整写作台；④ 画像弹窗宽 560（真实 480），为同屏展示 5 个分区与敏感提案；⑤ 动效从简（无 180–200ms 进出场、无清理轮询）；⑥ 原型外侧的文档头/场景导航/演示条/备注为设计工件脚手架，不属于产品页面。**共享段零改动**（只用既有 token/语义词汇，不新增主题 token 或基础类）。`design:lint` 严格扫描范围新增这两份 HTML（共 32 文件）且通过；未改任何规则豁免。
+- **边界**：两份原型不是 `design:check` 的 parity 基线（该矩阵仍只跑 list.html / preview.html），不进像素比对；未改任何生产代码、未改 openspec 勾选。原型覆盖范围与未纳入的 1.2 状态（队列满、按 run 停止、审批 expired/cancelled、/new /compact 回执等）见对照说明 §1.3/§9。
+
+## 2026-12-16 · 撤回「写作助手 / 知识库记忆」独立 HTML 原型（用户裁决：以真实实现为原型）
+
+- **撤回**：上一轮（同 2026-12-16 条目）新增的两份自包含 HTML 原型 `ai-novel-c端-写作助手对话-原型.html`、`ai-novel-c端-知识库记忆-原型.html`、对照说明 `docs/design-c/drafts/ai-novel-c端-助手与知识库-v2原型对照.md` 与 18 张 `proto-*.png` 截图**作废并删除**；`design-vocab.mjs` 的 `strictGlobs` 中为这两份文件加的两项同步移除。**上一轮条目保留在历史里，不再作为有效基线**。
+- **用户裁决**：不得另画独立 HTML 原型壳并以设计稿/截图重做；**以实际代码设计和布局为准，真实实现即原型**。`client/frontend/src` 的组件、`design/chat.css` / `design/book.css` / `design/base.css` 的实际样式与真实运行界面才是状态、布局、文案的事实源。
+- **替代证据（真实运行界面）**：`docs/arc/captures/agent-harness-v2/` 现有真实实现截图（既有 `4.*` 截图继续有效）＋本轮从既有 e2e 用例真实 UI 状态补拍的 `real-1.2-*.png` / `real-kb-*.png`（共 46 张：real-1.2 36 张、real-kb 10 张）；逐状态索引见 `docs/design-c/drafts/ai-novel-c端-助手与知识库-v2真实状态图集.md`，索引列明：要求状态 → 真实截图 → 源码文件/组件 → e2e 用例名。
+- **覆盖状态（见图集逐项）**：助手 1.2（队列四态与暂停/逐条继续/全部继续、编辑/移除、审批 superseded、记忆确认/敏感画像提案、计划终态与重新发起、历史分页/当前标记/只读、覆盖提示两动作与撤销冲突、账号清理与登录过期）；知识库/记忆 4.1（书级知识入口/差异/冲突/回执/官方不可见、写作记忆管理/停用/恢复/清空、记忆确认/敏感提案、画像状态/暂停/清空/水位）。**e2e 实际采不到的状态在图集中标「未采集（仅单测覆盖）」并说明原因，不用假画代替**。
+- **偏差**：不再有「原型 vs 实现」的偏差登记；真实截图与源码不一致处属于实现缺陷，按源码/测试实际结果登记，不在本目录用原型掩掉。`design:check` 的 parity 矩阵不变（仍只跑 list.html / preview.html，这两份已撤原型从未进入矩阵）。
+- **共享段**：零改动（不新增 token / 基础类；只撤回 docs 工件与新增真实截图/e2e 截图调用）。

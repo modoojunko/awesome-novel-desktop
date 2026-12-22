@@ -433,15 +433,19 @@ export default function KnowledgeBasePage() {
       <div className="page-head">
         <div>
           <h1>知识库</h1>
-          <p className="sub">存的是拆书拆出的好写法和自己踩过的经验，写新书时能用上。</p>
+          <p className="sub" data-testid="kb-account-scope">
+            账号知识库（账号级 · 跨书共用）——存的是拆书拆出的好写法和自己踩过的经验。
+          </p>
         </div>
         <div className="flex flex-none items-center gap-2">
           <button
             data-testid="kb-baseline-entry"
+            aria-label="官方基线更新（账号级，所有书共用）"
+            title="账号级官方基线更新；不会自动改动任何已开的书"
             onClick={() => openKbSyncModal({ mode: "manual" })}
             className="rounded-md border border-[var(--border)] px-3 py-1.5 text-[12px] text-[var(--muted)] hover:text-[var(--fg)]"
           >
-            官方知识{kbProbe?.installed ? ` v${kbProbe.installed}` : ""}
+            官方基线更新{kbProbe?.installed ? ` v${kbProbe.installed}` : ""}
           </button>
           <button
             data-testid="kb-refine-btn"

@@ -15,7 +15,7 @@ vi.mock("@/lib/api", () => ({ api: apiState, request: vi.fn() }));
 const toastState = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 vi.mock("@/lib/toast", () => ({ toast: toastState }));
 
-vi.mock("@/lib/ai", () => ({ introAi: vi.fn(), genreAi: vi.fn(), aiBlockReason: () => null }));
+vi.mock("@/lib/ai", () => ({ adoptIntroSynopsis: vi.fn(), introAi: vi.fn(), genreAi: vi.fn(), aiBlockReason: () => null }));
 vi.mock("@/hooks/useTier", () => ({
   useFeature: () => true,
   useTier: () => ({ isPro: true, isFree: false, tier: "pro" }),
