@@ -192,6 +192,58 @@
     .modnav .side { display: none; }
     .memory-item { flex-direction: column; gap: 8px; }
   }
+
+  /* ── 本书知识树 / 左树右内容 ───────────────────────────── */
+  .page { max-width: 1240px; }
+  .knowledge-layout { display: grid; grid-template-columns: 282px minmax(0, 1fr); gap: 20px; align-items: start; }
+  .tree-panel { position: sticky; top: 112px; max-height: calc(100vh - 132px); overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 10px; box-shadow: var(--shadow-card); }
+  .tree-panel-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 8px 8px; color: var(--muted); font-size: 12px; }
+  .tree-panel-head .serif { color: var(--fg); font-size: 15px; font-weight: 600; }
+  .tree-search { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); margin-bottom: 8px; }
+  .tree-search:focus-within { border-color: var(--accent); }
+  .tree-search input { width: 100%; border: 0; outline: 0; background: transparent; color: var(--fg); font-size: 12px; }
+  .tree-search svg { width: 14px; height: 14px; flex: none; }
+  .knowledge-tree { display: flex; flex-direction: column; gap: 2px; }
+  .tree-node, .tree-group-head { width: 100%; display: flex; align-items: center; gap: 6px; min-height: 29px; border-radius: 7px; padding: 0 8px; color: var(--muted); font-size: 12.5px; text-align: left; }
+  .tree-node:hover, .tree-group-head:hover { background: var(--fg-soft); color: var(--fg); }
+  .tree-node.on, .tree-group-head.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .tree-root { margin-bottom: 3px; color: var(--fg); }
+  .tree-group { margin-top: 3px; }
+  .tree-group-head { color: var(--fg); font-weight: 500; }
+  .tree-label { flex: 1; }
+  .tree-count { margin-left: auto; color: var(--muted); font-family: var(--font-mono); font-size: 10.5px; font-weight: 400; }
+  .tree-node.on .tree-count, .tree-group-head.on .tree-count { color: var(--accent); }
+  .tree-chev { width: 13px; height: 13px; flex: none; color: var(--muted); }
+  .tree-children { margin: 1px 0 3px 10px; padding-left: 9px; border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 1px; }
+  .tree-children .tree-node { min-height: 26px; font-size: 12px; }
+  .content-area { min-width: 0; }
+  .view-panel[hidden] { display: none !important; }
+  .view-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 16px; }
+  .view-head h2 { margin: 0; font-family: var(--font-display); font-size: 22px; font-weight: 600; }
+  .crumb { margin: 0 0 5px; color: var(--muted); font-size: 12px; }
+  .view-sub { margin: 5px 0 0; color: var(--muted); font-size: 12.5px; }
+  .overview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .overview-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-height: 112px; padding: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); text-align: left; box-shadow: var(--shadow-card); }
+  .overview-card:hover { border-color: color-mix(in oklch, var(--accent) 35%, var(--border)); }
+  .ov-label { color: var(--muted); font-size: 12px; }
+  .ov-num { color: var(--fg); font-size: 24px; font-weight: 600; line-height: 1.2; }
+  .ov-note { color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+  .overview-note { padding: 12px 14px; border: 1px dashed var(--border); border-radius: var(--radius); color: var(--muted); font-size: 12.5px; }
+  .overview-note b { color: var(--fg); font-weight: 500; }
+  .item-list { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-card); }
+  .item-list .k-row { cursor: pointer; }
+  .item-list .k-row[hidden] { display: none !important; }
+  .view-head .btn { flex: none; }
+  @media (max-width: 900px) {
+    .knowledge-layout { grid-template-columns: 1fr; }
+    .tree-panel { position: static; max-height: none; }
+    .overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 560px) {
+    .overview-grid { grid-template-columns: 1fr; }
+    .view-head { align-items: flex-start; flex-direction: column; }
+  }
+
 </style>
 </head>
 <body>
@@ -207,8 +259,8 @@
   <button class="mtab" type="button">设定 <span class="cnt">1/7</span></button>
   <button class="mtab" type="button">写作 <span class="cnt">2 章纲</span></button>
   <button class="mtab" type="button">预览</button>
-  <button class="mtab on" type="button" aria-current="page">本书知识 <span class="cnt">12</span></button>
-  <span class="side">只属于《星海拾遗》的知识与写作记忆</span>
+  <button class="mtab on" type="button" aria-current="page">本书知识 <span class="cnt">55</span></button>
+  <span class="side">《星海拾遗》里的角色、世界、物品与写作资料</span>
 </nav>
 
 <main class="page">
@@ -216,7 +268,7 @@
     <div>
       <p class="eyebrow">书工作台 / 本书知识</p>
       <h1>本书知识</h1>
-      <p class="sub">《星海拾遗》的知识副本与写作记忆。账号知识库在「写作工具 · 知识库」，两处不会自动互相覆盖。</p>
+      <p class="sub">把这本书里已有的角色、世界、物品、剧情和写作资料放在一棵树里查看。</p>
     </div>
     <div class="head-actions">
       <button class="btn btn-ghost" type="button">打开账号知识库 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M7 17L17 7M7 7h10v10"/></svg></button>
@@ -224,138 +276,212 @@
     </div>
   </div>
 
-  <div class="tabs" role="tablist" aria-label="本书知识分类">
-    <button class="tab on" id="tab-knowledge" role="tab" aria-selected="true" aria-controls="panel-knowledge" type="button">知识副本 <span class="count">12</span></button>
-    <button class="tab" id="tab-memory" role="tab" aria-selected="false" aria-controls="panel-memory" type="button">写作记忆 <span class="count">9</span></button>
-  </div>
-
-  <section id="panel-knowledge" role="tabpanel" aria-labelledby="tab-knowledge">
-    <div class="notice">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
-      <span><b>这里只管理这本书的知识副本。</b> 账号知识库与官方基线的更新不会自动改写本书；本书同步也不会改动账号库或其它书。</span>
-    </div>
-
-    <div class="stats">
-      <div class="stat"><div class="stat-label">知识副本</div><div class="stat-value">12</div><div class="stat-note">文风 2 · 世界设定 4 · 角色设定 4 · 手法 2</div></div>
-      <div class="stat"><div class="stat-label">本地修改</div><div class="stat-value">2</div><div class="stat-note">同步时保留本地，不自动覆盖</div></div>
-      <div class="stat action"><div><div class="stat-label">来源变化</div><div class="stat-value">3</div></div><button class="btn btn-secondary btn-sm" id="openSync" type="button">查看来源变化</button></div>
-    </div>
-
-    <div class="toolbar" aria-label="筛选知识副本">
-      <label class="search">
+  <div class="knowledge-layout">
+    <aside class="tree-panel" aria-label="本书知识目录">
+      <div class="tree-panel-head"><span class="serif">目录</span><span class="num">55</span></div>
+      <label class="tree-search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
-        <input type="search" placeholder="搜索标题或内容" />
+        <input type="search" placeholder="搜索本书知识" aria-label="搜索本书知识" />
       </label>
-      <button class="chip on" type="button">全部</button>
-      <button class="chip" type="button">文风</button>
-      <button class="chip" type="button">文笔</button>
-      <button class="chip" type="button">世界设定</button>
-      <button class="chip" type="button">角色设定</button>
-      <button class="chip" type="button">手法</button>
-      <button class="chip" type="button">情节</button>
-      <select class="select" aria-label="状态筛选">
-        <option>全部状态</option>
-        <option>本地修改</option>
-        <option>来源不可见</option>
-      </select>
-    </div>
+      <nav class="knowledge-tree">
+        <button class="tree-node tree-root on" type="button" data-target="overview" data-jump="overview"><span class="tree-label">总览</span><span class="tree-count">55</span></button>
 
-    <div class="list-card" aria-label="知识副本列表">
-      <div class="list-head"><span>当前书的知识副本</span><span>按最近更新排序</span></div>
-
-      <article class="k-row" data-title="冷峻克制的叙述底色" data-concept="文风" data-summary="少形容词，以动作和物件推进；句尾收短，关键信息留到动作之后。">
-        <div>
-          <div class="k-top"><span class="k-title">冷峻克制的叙述底色</span><span class="badge concept">文风</span><span class="badge local">本地修改</span></div>
-          <p class="k-summary">少形容词，以动作和物件推进；句尾收短，关键信息留到动作之后。</p>
-          <div class="k-meta"><span>来源：账号知识库 · 文风</span><span>来源版本 v3</span><span>更新于 2 天前</span></div>
+        <div class="tree-group">
+          <button class="tree-group-head" type="button" data-target="characters" data-jump="characters"><span class="tree-label">角色</span><span class="tree-count">5</span><svg class="tree-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div class="tree-children">
+            <button class="tree-node" type="button" data-target="characters" data-role="主角" data-jump="characters">主角 <span class="tree-count">2</span></button>
+            <button class="tree-node" type="button" data-target="characters" data-role="配角" data-jump="characters">配角 <span class="tree-count">1</span></button>
+            <button class="tree-node" type="button" data-target="characters" data-role="反派" data-jump="characters">反派 <span class="tree-count">1</span></button>
+            <button class="tree-node" type="button" data-target="characters" data-role="路人" data-jump="characters">路人 <span class="tree-count">1</span></button>
+            <button class="tree-node" type="button" data-target="category" data-cat="角色关系" data-jump="characters">角色关系 <span class="tree-count">2</span></button>
+          </div>
         </div>
-        <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
-      </article>
 
-      <article class="k-row" data-title="星海势力与航道铁律" data-concept="世界设定" data-summary="三大势力的边界、跃迁限制，以及谁掌握着通往旧星区的航道。">
-        <div>
-          <div class="k-top"><span class="k-title">星海势力与航道铁律</span><span class="badge concept">世界设定</span></div>
-          <p class="k-summary">三大势力的边界、跃迁限制，以及谁掌握着通往旧星区的航道。</p>
-          <div class="k-meta"><span>来源：官方 · 拆书</span><span>来源版本 v5</span><span>更新于 5 天前</span></div>
+        <div class="tree-group">
+          <button class="tree-group-head" type="button" data-target="category" data-cat="世界" data-jump="world"><span class="tree-label">世界</span><span class="tree-count">18</span><svg class="tree-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div class="tree-children">
+            <button class="tree-node" type="button" data-target="category" data-cat="世界舞台" data-jump="world">世界舞台</button>
+            <button class="tree-node" type="button" data-target="category" data-cat="力量体系" data-jump="world">力量体系</button>
+            <button class="tree-node" type="button" data-target="category" data-cat="力量的代价" data-jump="world">力量的代价</button>
+            <button class="tree-node" type="button" data-target="category" data-cat="势力" data-jump="world">势力 <span class="tree-count">3</span></button>
+            <button class="tree-node" type="button" data-target="category" data-cat="世界铁律" data-jump="world">世界铁律</button>
+            <button class="tree-node" type="button" data-target="category" data-cat="历史" data-jump="world">历史</button>
+            <button class="tree-node" type="button" data-target="category" data-cat="地理与风物" data-jump="world">地理与风物 <span class="tree-count">4</span></button>
+            <button class="tree-node" type="button" data-target="category" data-cat="世界细节" data-jump="world">世界细节</button>
+          </div>
         </div>
-        <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
-      </article>
 
-      <article class="k-row" data-title="阿蓟：先怀疑再靠近" data-concept="角色设定" data-summary="对陌生人的第一反应是观察和试探；只有确认对方付出代价后才会靠近。">
-        <div>
-          <div class="k-top"><span class="k-title">阿蓟：先怀疑再靠近</span><span class="badge concept">角色设定</span><span class="badge hidden-source">来源当前不可见</span></div>
-          <p class="k-summary">对陌生人的第一反应是观察和试探；只有确认对方付出代价后才会靠近。</p>
-          <div class="k-meta"><span>来源：拆书</span><span>来源版本 v2</span><span>更新于 1 周前</span></div>
+        <div class="tree-group">
+          <button class="tree-group-head" type="button" data-target="category" data-cat="物品与信物" data-jump="items"><span class="tree-label">物品</span><span class="tree-count">6</span><svg class="tree-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div class="tree-children">
+            <button class="tree-node" type="button" data-target="category" data-cat="物品与信物" data-jump="items">物品与信物 <span class="tree-count">3</span></button>
+            <button class="tree-node" type="button" data-target="category" data-cat="物品变化" data-jump="items">物品变化 <span class="tree-count">3</span></button>
+          </div>
         </div>
-        <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
-      </article>
 
-      <article class="k-row" data-title="悬念递进：每章只揭开一层" data-concept="手法" data-summary="把答案拆成证据、误判、确认三步；每次只让读者比主角多知道一点。">
-        <div>
-          <div class="k-top"><span class="k-title">悬念递进：每章只揭开一层</span><span class="badge concept">手法</span></div>
-          <p class="k-summary">把答案拆成证据、误判、确认三步；每次只让读者比主角多知道一点。</p>
-          <div class="k-meta"><span>来源：账号知识库 · 手法</span><span>来源版本 v1</span><span>更新于 3 天前</span></div>
+        <div class="tree-group">
+          <button class="tree-group-head" type="button" data-target="category" data-cat="伏笔" data-jump="plot"><span class="tree-label">剧情</span><span class="tree-count">15</span><svg class="tree-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div class="tree-children">
+            <button class="tree-node" type="button" data-target="category" data-cat="伏笔" data-jump="plot">伏笔 <span class="tree-count">8</span></button>
+            <button class="tree-node" type="button" data-target="category" data-cat="时间线" data-jump="plot">时间线 <span class="tree-count">7</span></button>
+          </div>
         </div>
-        <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
-      </article>
-    </div>
-  </section>
 
-  <section id="panel-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
-    <p class="memory-intro">只影响后续生成；停用或清空不会改写书稿、知识副本或历史确认卡。作家画像在「控制中心 · 作家画像」管理。</p>
+        <div class="tree-group">
+          <button class="tree-group-head" type="button" data-target="knowledge" data-jump="knowledge"><span class="tree-label">写作知识</span><span class="tree-count">12</span><svg class="tree-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div class="tree-children">
+            <button class="tree-node" type="button" data-target="knowledge" data-jump="knowledge">文风 <span class="tree-count">2</span></button>
+            <button class="tree-node" type="button" data-target="knowledge" data-jump="knowledge">文笔 <span class="tree-count">2</span></button>
+            <button class="tree-node" type="button" data-target="knowledge" data-jump="knowledge">世界设定 <span class="tree-count">4</span></button>
+            <button class="tree-node" type="button" data-target="knowledge" data-jump="knowledge">角色设定 <span class="tree-count">3</span></button>
+            <button class="tree-node" type="button" data-target="knowledge" data-jump="knowledge">手法 <span class="tree-count">1</span></button>
+          </div>
+        </div>
 
-    <div class="memory-section">
-      <div class="memory-head">
-        <h2>用于正文</h2><span class="hint">有效 writing_rule · 4 条</span>
-        <div class="head-right"><button class="btn btn-danger btn-sm" type="button">清空写作规矩</button></div>
-      </div>
-      <div class="memory-group">
-        <article class="memory-item">
-          <div class="memory-content"><p class="memory-text">对白不放三连碎片；每句话只承担一个动作或信息。</p><div class="memory-source">来源：第 12 章确认 · 作者消息 · 版本 v3 · 生效中</div></div>
-          <div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div>
-        </article>
-        <article class="memory-item">
-          <div class="memory-content"><p class="memory-text">战斗场面优先写空间关系与代价，不写招式名称堆叠。</p><div class="memory-source">来源：第 8 章确认 · 作者消息 · 版本 v2 · 生效中</div></div>
-          <div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div>
-        </article>
-        <article class="memory-item">
-          <div class="memory-content"><p class="memory-text">主角不会主动解释计划；让结果先出现，再由旁人发问。</p><div class="memory-source">来源：对话确认 · 版本 v1 · 生效中</div></div>
-          <div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div>
-        </article>
-      </div>
-    </div>
+        <div class="tree-group">
+          <button class="tree-group-head" type="button" data-target="memory" data-jump="memory"><span class="tree-label">写作记忆</span><span class="tree-count">9</span><svg class="tree-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div class="tree-children">
+            <button class="tree-node" type="button" data-target="memory" data-jump="memory">用于正文 <span class="tree-count">3</span></button>
+            <button class="tree-node" type="button" data-target="memory" data-jump="memory">只用于对话 <span class="tree-count">6</span></button>
+          </div>
+        </div>
+      </nav>
+    </aside>
 
-    <div class="memory-section">
-      <div class="memory-head"><h2>只用于对话</h2><span class="hint">笔记与项目决定 · 6 条</span></div>
-      <div class="memory-group">
-        <div class="group-head"><h3>笔记</h3><span class="cnt">3</span><span class="hint">可逐条停用/删除，可清空笔记</span><button class="btn btn-danger btn-sm" type="button">清空笔记</button></div>
-        <article class="memory-item"><div class="memory-content"><p class="memory-text">作者想把第三卷的高潮放在旧星区入口，而不是主城。</p><div class="memory-source">来源：对话记录 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
-        <article class="memory-item"><div class="memory-content"><p class="memory-text">阿蓟的旧伤只在第二卷中段揭示。</p><div class="memory-source">来源：作者笔记 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
-      </div>
-      <div class="memory-group">
-        <div class="group-head"><h3>项目决定</h3><span class="cnt">3</span><span class="hint">只逐条停用/删除，不提供批量清空</span></div>
-        <article class="memory-item"><div class="memory-content"><p class="memory-text">本书采用第三人称限知，不进入反派内心。</p><div class="memory-source">来源：项目设定 · 版本 v2 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
-        <article class="memory-item"><div class="memory-content"><p class="memory-text">旧星区没有稳定通信，消息只能随船带回。</p><div class="memory-source">来源：项目决定 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
-      </div>
-    </div>
+    <section class="content-area">
+      <section class="view-panel" data-panel="overview">
+        <div class="view-head">
+          <div><p class="crumb">本书知识</p><h2>总览</h2><p class="view-sub">只读总览。编辑仍去原来的角色、世界、伏笔等页面完成。</p></div>
+        </div>
+        <div class="overview-grid">
+          <button class="overview-card" type="button" data-jump="characters"><span class="ov-label">角色</span><b class="ov-num num">5</b><span class="ov-note">主角 2 · 配角 1 · 反派 1 · 路人 1</span></button>
+          <button class="overview-card" type="button" data-jump="world"><span class="ov-label">世界</span><b class="ov-num num">18</b><span class="ov-note">地理与风物 · 势力 · 世界铁律 · 历史</span></button>
+          <button class="overview-card" type="button" data-jump="items"><span class="ov-label">物品</span><b class="ov-num num">6</b><span class="ov-note">物品与信物 · 物品变化</span></button>
+          <button class="overview-card" type="button" data-jump="plot"><span class="ov-label">剧情</span><b class="ov-num num">15</b><span class="ov-note">伏笔 8 · 时间线 7</span></button>
+          <button class="overview-card" type="button" data-jump="knowledge"><span class="ov-label">写作知识</span><b class="ov-num num">12</b><span class="ov-note">书级知识副本 · 有 3 条来源变化</span></button>
+          <button class="overview-card" type="button" data-jump="memory"><span class="ov-label">写作记忆</span><b class="ov-num num">9</b><span class="ov-note">用于正文 3 · 只用于对话 6</span></button>
+        </div>
+        <div class="overview-note"><b>怎么查看：</b>左侧选择分类，右侧看条目；点击条目打开详情。没有内容的分类会提供去原页面补充的入口。</div>
+      </section>
 
-    <div class="memory-section">
-      <button class="collapsed-head" id="inactiveToggle" type="button" aria-expanded="false"><span><b>已停用 / 已清除</b> <span class="num">3</span> 条 <span class="hint">（不再注入）</span></span><svg class="arrow chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></button>
-      <div id="inactiveList" hidden>
-        <article class="memory-item"><div class="memory-content"><p class="memory-text">不要在正文里出现现代网络用语。</p><div class="memory-source">来源：作者确认 · 已停用 · 版本 v1</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">启用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
-      </div>
-    </div>
-  </section>
+      <section class="view-panel" data-panel="characters" hidden>
+        <div class="view-head">
+          <div><p class="crumb" id="charactersCrumb">本书知识 / 角色</p><h2 id="charactersTitle">角色</h2><p class="view-sub">来自角色卡；关系另见「角色关系」。</p></div>
+          <button class="btn btn-secondary" type="button">去角色设定编辑</button>
+        </div>
+        <div class="item-list" id="charactersList">
+          <article class="k-row char-row" data-role="主角" data-title="林野" data-badge="主角" data-summary="主角。先做再说，嘴上不解释计划；对失去控制有很强的警惕。" data-source="角色卡 · 主角 · 首次出现第 1 章">
+            <div><div class="k-top"><span class="k-title">林野</span><span class="badge concept">主角</span></div><p class="k-summary">先做再说，嘴上不解释计划；对失去控制有很强的警惕。</p><div class="k-meta"><span>角色卡</span><span>首次出现：第 1 章</span><span>关系：阿蓟 · 沈烛</span></div></div>
+            <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+          </article>
+          <article class="k-row char-row" data-role="主角" data-title="苏澄" data-badge="主角" data-summary="第二主角。负责把发现变成可执行的计划，但不擅长说谎。" data-source="角色卡 · 主角 · 首次出现第 4 章">
+            <div><div class="k-top"><span class="k-title">苏澄</span><span class="badge concept">主角</span></div><p class="k-summary">负责把发现变成可执行的计划，但不擅长说谎。</p><div class="k-meta"><span>角色卡</span><span>首次出现：第 4 章</span></div></div>
+            <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+          </article>
+          <article class="k-row char-row" data-role="配角" data-title="阿蓟" data-badge="配角" data-summary="先怀疑再靠近。对陌生人的第一反应是观察和试探，确认对方付出代价后才交出信任。" data-source="角色卡 · 配角 · 首次出现第 3 章">
+            <div><div class="k-top"><span class="k-title">阿蓟</span><span class="badge concept">配角</span></div><p class="k-summary">先怀疑再靠近；确认对方付出代价后才交出信任。</p><div class="k-meta"><span>角色卡</span><span>首次出现：第 3 章</span><span>关系：林野 · 沈烛</span></div></div>
+            <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+          </article>
+          <article class="k-row char-row" data-role="反派" data-title="沈烛" data-badge="反派" data-summary="旧星区的守门人。坚持认为有些航线不该被重新打开。" data-source="角色卡 · 反派 · 首次出现第 6 章">
+            <div><div class="k-top"><span class="k-title">沈烛</span><span class="badge concept">反派</span></div><p class="k-summary">旧星区的守门人，坚持认为有些航线不该被重新打开。</p><div class="k-meta"><span>角色卡</span><span>首次出现：第 6 章</span></div></div>
+            <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+          </article>
+          <article class="k-row char-row" data-role="路人" data-title="老周" data-badge="路人" data-summary="灰港修理铺的老板。嘴上只说一半，但记得每一艘回来的船。" data-source="角色卡 · 路人 · 首次出现第 2 章">
+            <div><div class="k-top"><span class="k-title">老周</span><span class="badge concept">路人</span></div><p class="k-summary">灰港修理铺的老板；只说一半，但记得每一艘回来的船。</p><div class="k-meta"><span>角色卡</span><span>首次出现：第 2 章</span></div></div>
+            <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="view-panel" data-panel="category" hidden>
+        <div class="view-head">
+          <div><p class="crumb" id="categoryCrumb">本书知识 / 世界 / 地理与风物</p><h2 id="categoryTitle">地理与风物</h2><p class="view-sub" id="categorySub"></p></div>
+          <button class="btn btn-secondary" type="button" id="categoryEdit">去世界设定编辑</button>
+        </div>
+        <div class="item-list" id="categoryList"></div>
+      </section>
+
+      <section class="view-panel" data-panel="knowledge" hidden>
+        <div class="view-head">
+          <div><p class="crumb">本书知识 / 写作知识</p><h2>写作知识</h2><p class="view-sub">书级知识副本。账号知识库与官方基线的更新不会自动改写本书。</p></div>
+        </div>
+        <div class="notice">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
+          <span><b>这里只管理这本书的知识副本。</b> 账号知识库在「写作工具 · 知识库」；两边不会自动互相覆盖。</span>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="stat-label">知识副本</div><div class="stat-value">12</div><div class="stat-note">文风 2 · 世界设定 4 · 角色设定 3 · 手法 1</div></div>
+          <div class="stat"><div class="stat-label">本地修改</div><div class="stat-value">2</div><div class="stat-note">同步时保留本地，不自动覆盖</div></div>
+          <div class="stat action"><div><div class="stat-label">来源变化</div><div class="stat-value">3</div></div><button class="btn btn-secondary btn-sm" id="openSync" type="button">查看来源变化</button></div>
+        </div>
+        <div class="toolbar" aria-label="筛选知识副本">
+          <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg><input type="search" placeholder="搜索标题或内容" /></label>
+          <button class="chip on" type="button">全部</button><button class="chip" type="button">文风</button><button class="chip" type="button">文笔</button><button class="chip" type="button">世界设定</button><button class="chip" type="button">角色设定</button><button class="chip" type="button">手法</button>
+        </div>
+        <div class="list-card" aria-label="知识副本列表">
+          <div class="list-head"><span>当前书的知识副本</span><span>按最近更新排序</span></div>
+          <article class="k-row" data-title="冷峻克制的叙述底色" data-badge="文风" data-summary="少形容词，以动作和物件推进；句尾收短，关键信息留到动作之后。" data-source="账号知识库 · 文风 · 来源版本 v3 · 更新于 2 天前" data-warning="本地修改：同步来源变化时默认保留本地，不自动覆盖。">
+            <div><div class="k-top"><span class="k-title">冷峻克制的叙述底色</span><span class="badge concept">文风</span><span class="badge local">本地修改</span></div><p class="k-summary">少形容词，以动作和物件推进；句尾收短，关键信息留到动作之后。</p><div class="k-meta"><span>来源：账号知识库 · 文风</span><span>来源版本 v3</span><span>更新于 2 天前</span></div></div>
+            <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+          </article>
+          <article class="k-row" data-title="星海势力与航道铁律" data-badge="世界设定" data-summary="三大势力的边界、跃迁限制，以及谁掌握着通往旧星区的航道。" data-source="官方 · 拆书 · 来源版本 v5 · 更新于 5 天前">
+            <div><div class="k-top"><span class="k-title">星海势力与航道铁律</span><span class="badge concept">世界设定</span></div><p class="k-summary">三大势力的边界、跃迁限制，以及谁掌握着通往旧星区的航道。</p><div class="k-meta"><span>来源：官方 · 拆书</span><span>来源版本 v5</span><span>更新于 5 天前</span></div></div>
+            <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+          </article>
+          <article class="k-row" data-title="阿蓟：先怀疑再靠近" data-badge="角色设定" data-summary="对陌生人的第一反应是观察和试探；只有确认对方付出代价后才会靠近。" data-source="拆书 · 来源版本 v2 · 更新于 1 周前">
+            <div><div class="k-top"><span class="k-title">阿蓟：先怀疑再靠近</span><span class="badge concept">角色设定</span><span class="badge hidden-source">来源当前不可见</span></div><p class="k-summary">对陌生人的第一反应是观察和试探；只有确认对方付出代价后才会靠近。</p><div class="k-meta"><span>来源：拆书</span><span>来源版本 v2</span><span>更新于 1 周前</span></div></div>
+            <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+          </article>
+          <article class="k-row" data-title="悬念递进：每章只揭开一层" data-badge="手法" data-summary="把答案拆成证据、误判、确认三步；每次只让读者比主角多知道一点。" data-source="账号知识库 · 手法 · 来源版本 v1 · 更新于 3 天前">
+            <div><div class="k-top"><span class="k-title">悬念递进：每章只揭开一层</span><span class="badge concept">手法</span></div><p class="k-summary">把答案拆成证据、误判、确认三步；每次只让读者比主角多知道一点。</p><div class="k-meta"><span>来源：账号知识库 · 手法</span><span>来源版本 v1</span><span>更新于 3 天前</span></div></div>
+            <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="view-panel" data-panel="memory" hidden>
+        <div class="view-head">
+          <div><p class="crumb">本书知识 / 写作记忆</p><h2>写作记忆</h2><p class="view-sub">只影响后续生成；停用或清空不会改写书稿、知识副本或历史确认卡。</p></div>
+        </div>
+        <p class="memory-intro">作家画像在「控制中心 · 作家画像」管理，不在本书知识里重复管理。</p>
+        <div class="memory-section">
+          <div class="memory-head"><h2>用于正文</h2><span class="hint">有效 writing_rule · 3 条</span><div class="head-right"><button class="btn btn-danger btn-sm" type="button">清空写作规矩</button></div></div>
+          <div class="memory-group">
+            <article class="memory-item"><div class="memory-content"><p class="memory-text">对白不放三连碎片；每句话只承担一个动作或信息。</p><div class="memory-source">来源：第 12 章确认 · 作者消息 · 版本 v3 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+            <article class="memory-item"><div class="memory-content"><p class="memory-text">战斗场面优先写空间关系与代价，不写招式名称堆叠。</p><div class="memory-source">来源：第 8 章确认 · 作者消息 · 版本 v2 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+            <article class="memory-item"><div class="memory-content"><p class="memory-text">主角不会主动解释计划；让结果先出现，再由旁人发问。</p><div class="memory-source">来源：对话确认 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+          </div>
+        </div>
+        <div class="memory-section">
+          <div class="memory-head"><h2>只用于对话</h2><span class="hint">笔记与项目决定 · 6 条</span></div>
+          <div class="memory-group">
+            <div class="group-head"><h3>笔记</h3><span class="cnt">3</span><span class="hint">可逐条停用/删除，可清空笔记</span><button class="btn btn-danger btn-sm" type="button">清空笔记</button></div>
+            <article class="memory-item"><div class="memory-content"><p class="memory-text">作者想把第三卷的高潮放在旧星区入口，而不是主城。</p><div class="memory-source">来源：对话记录 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+            <article class="memory-item"><div class="memory-content"><p class="memory-text">阿蓟的旧伤只在第二卷中段揭示。</p><div class="memory-source">来源：作者笔记 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+          </div>
+          <div class="memory-group">
+            <div class="group-head"><h3>项目决定</h3><span class="cnt">3</span><span class="hint">只逐条停用/删除，不提供批量清空</span></div>
+            <article class="memory-item"><div class="memory-content"><p class="memory-text">本书采用第三人称限知，不进入反派内心。</p><div class="memory-source">来源：项目设定 · 版本 v2 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+            <article class="memory-item"><div class="memory-content"><p class="memory-text">旧星区没有稳定通信，消息只能随船带回。</p><div class="memory-source">来源：项目决定 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+          </div>
+        </div>
+        <div class="memory-section">
+          <button class="collapsed-head" id="inactiveToggle" type="button" aria-expanded="false"><span><b>已停用 / 已清除</b> <span class="num">3</span> 条 <span class="hint">（不再注入）</span></span><svg class="arrow chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></button>
+          <div id="inactiveList" hidden><article class="memory-item"><div class="memory-content"><p class="memory-text">不要在正文里出现现代网络用语。</p><div class="memory-source">来源：作者确认 · 已停用 · 版本 v1</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">启用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article></div>
+        </div>
+      </section>
+    </section>
+  </div>
 </main>
 
 <div class="drawer-scrim" id="drawerScrim" hidden></div>
-<aside class="drawer" id="detailDrawer" hidden aria-label="知识副本详情">
-  <div class="drawer-head"><div><h2 id="drawerTitle">冷峻克制的叙述底色</h2><div id="drawerConcept" class="badge concept">文风</div></div><button class="close" id="closeDrawer" type="button" aria-label="关闭">✕</button></div>
+<aside class="drawer" id="detailDrawer" hidden aria-label="知识详情">
+  <div class="drawer-head"><div><h2 id="drawerTitle">详情</h2><div id="drawerBadge" class="badge concept">文风</div></div><button class="close" id="closeDrawer" type="button" aria-label="关闭">✕</button></div>
   <div class="drawer-body">
     <h3>内容</h3><p class="drawer-content" id="drawerContent"></p>
-    <h3>来源</h3><dl class="detail-list"><dt>来源</dt><dd id="drawerSource">账号知识库 · 文风</dd><dt>来源版本</dt><dd>v3</dd><dt>最近更新</dt><dd>2 天前</dd></dl>
+    <h3>来源</h3><p class="drawer-content" id="drawerSource"></p>
     <div class="drawer-warning" id="drawerWarning">本地修改：同步来源变化时默认保留本地，不自动覆盖。</div>
-    <h3>可做什么</h3><p class="drawer-content">写作和助手会使用这份书级副本；修改来源请到「查看来源变化」确认。</p>
+    <h3>查看与编辑</h3><p class="drawer-content">本书知识只做总览；需要修改时请使用对应的原页面。</p>
   </div>
 </aside>
 
@@ -363,62 +489,173 @@
 <section class="modal" id="syncModal" hidden role="dialog" aria-modal="true" aria-labelledby="syncTitle">
   <div class="modal-head"><div><h2 id="syncTitle">来源变化</h2><p>只影响《星海拾遗》的知识副本。默认不勾选；确认「应用所选」前，书内副本保持不变。</p></div><button class="close" id="closeSync" type="button" aria-label="关闭">✕</button></div>
   <div class="modal-body">
-    <div class="sync-group">
-      <div class="sync-group-head">新增 <span class="cnt">1 条</span></div>
-      <div class="sync-item"><input type="checkbox" data-sync /><div><div class="sync-title">雨夜追逐的节奏控制</div><div class="sync-meta">来源：账号知识库 · 手法 · v1</div></div></div>
-    </div>
-    <div class="sync-group">
-      <div class="sync-group-head">有更新 <span class="cnt">1 条</span></div>
-      <div class="sync-item"><input type="checkbox" data-sync /><div><div class="sync-title">星海势力与航道铁律</div><div class="sync-meta">来源：官方 · 拆书 · v5 → v6</div></div></div>
-    </div>
-    <div class="sync-group">
-      <div class="sync-group-head">本地已修改 · 需选择 <span class="cnt">1 条</span></div>
-      <div class="sync-item"><div><div class="sync-title">冷峻克制的叙述底色</div><div class="sync-meta">本地修改 · 来源版本 v3 → v4</div><div class="conflict-choices"><label><input type="radio" name="conflict" data-conflict /> 保留本地</label><label><input type="radio" name="conflict" data-conflict /> 采用来源</label><label><input type="radio" name="conflict" data-conflict /> 另存新来源</label></div></div></div>
-    </div>
-    <div class="sync-group">
-      <div class="sync-group-head">来源不再提供（保留本地副本） <span class="cnt">1 条</span></div>
-      <div class="sync-item"><div><div class="sync-title">旧版星际货币</div><div class="sync-meta">来源已删除；本书副本继续可读、可用于写作与助手。</div></div></div>
-    </div>
+    <div class="sync-group"><div class="sync-group-head">新增 <span class="cnt">1 条</span></div><div class="sync-item"><input type="checkbox" data-sync /><div><div class="sync-title">雨夜追逐的节奏控制</div><div class="sync-meta">来源：账号知识库 · 手法 · v1</div></div></div></div>
+    <div class="sync-group"><div class="sync-group-head">有更新 <span class="cnt">1 条</span></div><div class="sync-item"><input type="checkbox" data-sync /><div><div class="sync-title">星海势力与航道铁律</div><div class="sync-meta">来源：官方 · 拆书 · v5 → v6</div></div></div></div>
+    <div class="sync-group"><div class="sync-group-head">本地已修改 · 需选择 <span class="cnt">1 条</span></div><div class="sync-item"><div><div class="sync-title">冷峻克制的叙述底色</div><div class="sync-meta">本地修改 · 来源版本 v3 → v4</div><div class="conflict-choices"><label><input type="radio" name="conflict" data-conflict /> 保留本地</label><label><input type="radio" name="conflict" data-conflict /> 采用来源</label><label><input type="radio" name="conflict" data-conflict /> 另存新来源</label></div></div></div></div>
+    <div class="sync-group"><div class="sync-group-head">来源不再提供（保留本地副本） <span class="cnt">1 条</span></div><div class="sync-item"><div><div class="sync-title">旧版星际货币</div><div class="sync-meta">来源已删除；本书副本继续可读、可用于写作与助手。</div></div></div></div>
   </div>
   <div class="modal-foot"><span class="selected" id="syncSelected">已选 0 条</span><button class="btn btn-secondary" id="cancelSync" type="button">取消</button><button class="btn btn-primary" id="applySync" type="button" disabled>应用所选</button></div>
 </section>
 
 <script>
-  const tabKnowledge = document.getElementById('tab-knowledge');
-  const tabMemory = document.getElementById('tab-memory');
-  const panelKnowledge = document.getElementById('panel-knowledge');
-  const panelMemory = document.getElementById('panel-memory');
-  function selectTab(tab) {
-    const isKnowledge = tab === 'knowledge';
-    tabKnowledge.classList.toggle('on', isKnowledge);
-    tabMemory.classList.toggle('on', !isKnowledge);
-    tabKnowledge.setAttribute('aria-selected', String(isKnowledge));
-    tabMemory.setAttribute('aria-selected', String(!isKnowledge));
-    panelKnowledge.hidden = !isKnowledge;
-    panelMemory.hidden = isKnowledge;
+  const CATEGORY_DATA = {
+    '世界': {
+      title: '世界', crumb: '本书知识 / 世界', sub: '世界设定中的舞台、力量、势力、铁律与地理。', edit: '去世界设定编辑',
+      items: [
+        { title: '世界舞台', badge: '世界设定', summary: '旧星区与三座主星之间的航路正在重新打开。', meta: ['来源：世界设定', '世界舞台'] },
+        { title: '地理与风物', badge: '世界设定', summary: '旧星区、灰港、北境航道与雾脊山脉。', meta: ['4 条', '世界细节'] },
+        { title: '势力', badge: '世界设定', summary: '三大势力与各自控制的航道。', meta: ['3 条', '世界细节'] },
+      ],
+    },
+    '世界舞台': {
+      title: '世界舞台', crumb: '本书知识 / 世界 / 世界舞台', sub: '故事发生的整体舞台。', edit: '去世界设定编辑',
+      items: [{ title: '星海与旧星区', badge: '世界舞台', summary: '人类只在主星附近保有稳定航道；旧星区仍是一片需要冒险进入的空白。', meta: ['来源：世界设定 · 世界舞台'] }],
+    },
+    '力量体系': {
+      title: '力量体系', crumb: '本书知识 / 世界 / 力量体系', sub: '这个世界能做什么、不能做什么。', edit: '去世界设定编辑',
+      items: [{ title: '跃迁与航标', badge: '力量体系', summary: '跃迁必须沿旧航标完成；偏离航标会失去方向，无法抵达预定坐标。', meta: ['来源：世界设定 · 力量体系'] }],
+    },
+    '力量的代价': {
+      title: '力量的代价', crumb: '本书知识 / 世界 / 力量的代价', sub: '每次使用能力都要付出的代价。', edit: '去世界设定编辑',
+      items: [{ title: '跃迁会抹去一段记忆', badge: '力量的代价', summary: '每完成一次长距离跃迁，船员都会失去一段与航线无关的近期记忆。', meta: ['来源：世界设定 · 力量的代价'] }],
+    },
+    '势力': {
+      title: '势力', crumb: '本书知识 / 世界 / 势力', sub: '世界中的组织与阵营。', edit: '去世界设定编辑',
+      items: [
+        { title: '星海议会', badge: '势力', summary: '控制主星航道的议事机构；内部对旧星区是否开放存在分裂。', meta: ['来源：世界设定 · 势力'] },
+        { title: '灰港修船帮', badge: '势力', summary: '灰港的修船人互助组织，知道每一艘归航船的秘密。', meta: ['来源：世界设定 · 势力'] },
+        { title: '旧星区守门人', badge: '势力', summary: '不让旧航线被重新打开的守护者，立场与议会相反。', meta: ['来源：世界设定 · 势力'] },
+      ],
+    },
+    '世界铁律': {
+      title: '世界铁律', crumb: '本书知识 / 世界 / 世界铁律', sub: '不可推翻的世界规则。', edit: '去世界设定编辑',
+      items: [{ title: '旧星区没有稳定通信', badge: '世界铁律', summary: '消息只能随船带回；任何“即时联系旧星区”的说法都不可信。', meta: ['来源：世界设定 · 世界铁律'] }],
+    },
+    '历史': {
+      title: '历史', crumb: '本书知识 / 世界 / 历史', sub: '发生过、影响现在的旧事。', edit: '去世界设定编辑',
+      items: [{ title: '第一次航道关闭', badge: '历史', summary: '十二年前，旧星区航标集体熄灭；此后只有少数船只能沿旧航标返回。', meta: ['来源：世界设定 · 历史'] }],
+    },
+    '地理与风物': {
+      title: '地理与风物', crumb: '本书知识 / 世界 / 地理与风物', sub: '地点、地形、气候与地方风物。', edit: '去世界设定编辑',
+      items: [
+        { title: '旧星区', badge: '地理', summary: '没有稳定通信，消息只能随船带回；航标大多已经熄灭。', meta: ['来源：世界设定 · 地理与风物', '第 12 章提及'] },
+        { title: '灰港', badge: '地理', summary: '主星边缘的修船港，所有从旧星区回来的船都会先在这里停靠。', meta: ['来源：世界设定 · 地理与风物', '第 2 章提及'] },
+        { title: '北境航道', badge: '地理', summary: '沿雾脊山脉外侧延伸的旧航路，风浪大，但比主航道短。', meta: ['来源：世界设定 · 地理与风物'] },
+        { title: '雾脊山脉', badge: '地理', summary: '北境航道的天然屏障，山腹里有废弃的旧航标站。', meta: ['来源：世界设定 · 地理与风物'] },
+      ],
+    },
+    '世界细节': {
+      title: '世界细节', crumb: '本书知识 / 世界 / 世界细节', sub: '世界设定里尚未归入主分类的细节。', edit: '去世界设定编辑',
+      items: [{ title: '物品与信物', badge: '世界细节', summary: '半块玉佩、旧钥匙、星图碎片……', meta: ['3 条', '也可在物品树中查看'] }],
+    },
+    '角色关系': {
+      title: '角色关系', crumb: '本书知识 / 角色 / 角色关系', sub: '角色之间的单向关系；可打开现有角色关系页签查看完整关系图。', edit: '去角色关系编辑',
+      items: [
+        { title: '林野 → 阿蓟', badge: '关系', summary: '互相试探的搭档；尚未完全信任。', meta: ['关系类型：搭档', '首次出现：第 3 章'] },
+        { title: '阿蓟 → 沈烛', badge: '关系', summary: '旧日师徒，因旧星区航线决裂。', meta: ['关系类型：旧日师徒', '首次出现：第 6 章'] },
+      ],
+    },
+    '物品与信物': {
+      title: '物品与信物', crumb: '本书知识 / 物品 / 物品与信物', sub: '来自世界设定「物品与信物」条目；物品变化在另一分支查看。', edit: '去世界设定编辑',
+      items: [
+        { title: '半块玉佩', badge: '信物', summary: '两半合在一起时能对上旧星区的一段航标纹路。', meta: ['当前持有人：阿蓟', '首次出现：第 3 章'] },
+        { title: '旧钥匙', badge: '信物', summary: '灰港修理铺的旧钥匙，柄上刻着一个已经停用的航标编号。', meta: ['当前持有人：老周', '首次出现：第 2 章'] },
+        { title: '星图碎片', badge: '物品', summary: '一张被撕开的旧星图，只能看出北境航道的一部分。', meta: ['当前持有人：林野', '首次出现：第 9 章'] },
+      ],
+    },
+    '物品变化': {
+      title: '物品变化', crumb: '本书知识 / 物品 / 物品变化', sub: '来自章档里已采纳的物品变化记录；当前还没有统一的物品实体。', edit: '去章档物品变化',
+      items: [
+        { title: '半块玉佩 · 易手', badge: '物品变化', summary: '阿蓟 → 林野。第 8 章，旧星区入口。', meta: ['第 8 章', 'change_type: transfer', '持有人：林野'] },
+        { title: '旧钥匙 · 损毁', badge: '物品变化', summary: '灰港修理铺的旧钥匙被毁；第 5 章。', meta: ['第 5 章', 'change_type: destroy'] },
+        { title: '星图碎片 · 获得', badge: '物品变化', summary: '林野在旧航标站找到星图碎片；第 9 章。', meta: ['第 9 章', 'change_type: obtain', '持有人：林野'] },
+      ],
+    },
+    '伏笔': {
+      title: '伏笔', crumb: '本书知识 / 剧情 / 伏笔', sub: '来自伏笔台账；计划章、收束状态与优先级见原页面。', edit: '去伏笔页签',
+      items: [
+        { title: '半块玉佩的另一半在哪里', badge: '伏笔', summary: '状态：活跃 · 计划第 12 章收束。', meta: ['类型：clue', '优先级：高'] },
+        { title: '沈烛为什么守旧星区', badge: '伏笔', summary: '状态：活跃 · 计划第 18 章收束。', meta: ['类型：mystery', '优先级：中'] },
+        { title: '老周记得每一艘归航船', badge: '伏笔', summary: '状态：活跃 · 第 7 章已经提及。', meta: ['类型：promise', '优先级：中'] },
+      ],
+    },
+    '时间线': {
+      title: '时间线', crumb: '本书知识 / 剧情 / 时间线', sub: '把已发生的事件按故事时间排在一起。', edit: '去时间线页签',
+      items: [
+        { title: '十二年前 · 第一次航道关闭', badge: '事件', summary: '旧星区航标集体熄灭，灰港开始接收归航船。', meta: ['世界历史'] },
+        { title: '第 3 章 · 阿蓟在灰港出现', badge: '事件', summary: '她带来半块玉佩，并询问旧航标编号。', meta: ['第 3 章'] },
+        { title: '第 8 章 · 旧星区入口', badge: '事件', summary: '半块玉佩易手；林野第一次看到完整航标纹路。', meta: ['第 8 章'] },
+      ],
+    },
+  };
+
+  const panels = document.querySelectorAll('.view-panel');
+  const treeButtons = document.querySelectorAll('.knowledge-tree .tree-node, .knowledge-tree .tree-group-head');
+  const charRows = document.querySelectorAll('#charactersList .char-row');
+
+  function activateTree(btn) {
+    treeButtons.forEach((b) => b.classList.toggle('on', b === btn));
   }
-  tabKnowledge.addEventListener('click', () => selectTab('knowledge'));
-  tabMemory.addEventListener('click', () => selectTab('memory'));
+
+  function showTarget(btn) {
+    activateTree(btn);
+    const target = btn.dataset.target || 'overview';
+    panels.forEach((p) => { p.hidden = p.dataset.panel !== target; });
+    if (target === 'characters') {
+      const role = btn.dataset.role || '';
+      charRows.forEach((row) => { row.hidden = Boolean(role) && row.dataset.role !== role; });
+      document.getElementById('charactersCrumb').textContent = role ? `本书知识 / 角色 / ${role}` : '本书知识 / 角色';
+      document.getElementById('charactersTitle').textContent = role || '角色';
+    }
+    if (target === 'category') renderCategory(btn.dataset.cat || '地理与风物');
+  }
+
+  function renderCategory(key) {
+    const data = CATEGORY_DATA[key] || CATEGORY_DATA['地理与风物'];
+    document.getElementById('categoryCrumb').textContent = data.crumb;
+    document.getElementById('categoryTitle').textContent = data.title;
+    document.getElementById('categorySub').textContent = data.sub || '';
+    document.getElementById('categoryEdit').textContent = data.edit || '去原页面编辑';
+    const list = document.getElementById('categoryList');
+    list.innerHTML = data.items.map((item) => `
+      <article class="k-row" data-title="${escapeHtml(item.title)}" data-badge="${escapeHtml(item.badge || '')}" data-summary="${escapeHtml(item.summary || '')}" data-source="${escapeHtml((item.meta || []).join(' · '))}">
+        <div>
+          <div class="k-top"><span class="k-title">${escapeHtml(item.title)}</span><span class="badge concept">${escapeHtml(item.badge || '')}</span></div>
+          <p class="k-summary">${escapeHtml(item.summary || '')}</p>
+          <div class="k-meta">${(item.meta || []).map((m) => `<span>${escapeHtml(m)}</span>`).join('')}</div>
+        </div>
+        <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+      </article>`).join('');
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+
+  treeButtons.forEach((btn) => btn.addEventListener('click', () => showTarget(btn)));
+  document.querySelectorAll('[data-jump]').forEach((card) => {
+    if (!card.classList.contains('overview-card')) return;
+    card.addEventListener('click', () => {
+      const btn = [...treeButtons].find((b) => b.dataset.jump === card.dataset.jump);
+      if (btn) showTarget(btn);
+    });
+  });
 
   const drawer = document.getElementById('detailDrawer');
   const drawerScrim = document.getElementById('drawerScrim');
-  const drawerTitle = document.getElementById('drawerTitle');
-  const drawerConcept = document.getElementById('drawerConcept');
-  const drawerContent = document.getElementById('drawerContent');
-  const drawerSource = document.getElementById('drawerSource');
-  const drawerWarning = document.getElementById('drawerWarning');
   function closeDrawer() { drawer.hidden = true; drawerScrim.hidden = true; }
-  document.querySelectorAll('.k-row').forEach((row) => {
-    row.addEventListener('click', () => {
-      drawerTitle.textContent = row.dataset.title;
-      drawerConcept.textContent = row.dataset.concept;
-      drawerContent.textContent = row.dataset.summary;
-      drawerSource.textContent = row.querySelector('.k-meta span')?.textContent.replace(/^来源：/, '') || '';
-      const local = row.querySelector('.badge.local');
-      drawerWarning.hidden = !local;
-      drawer.hidden = false;
-      drawerScrim.hidden = false;
-    });
+  function openDetailFromRow(row) {
+    document.getElementById('drawerTitle').textContent = row.dataset.title || '';
+    document.getElementById('drawerBadge').textContent = row.dataset.badge || '';
+    document.getElementById('drawerContent').textContent = row.dataset.summary || '';
+    document.getElementById('drawerSource').textContent = row.dataset.source || '';
+    document.getElementById('drawerWarning').hidden = !row.dataset.warning;
+    if (row.dataset.warning) document.getElementById('drawerWarning').textContent = row.dataset.warning;
+    drawer.hidden = false; drawerScrim.hidden = false;
+  }
+  document.addEventListener('click', (event) => {
+    const row = event.target.closest('.k-row, .char-row');
+    if (row && !event.target.closest('button')) openDetailFromRow(row);
   });
   document.getElementById('closeDrawer').addEventListener('click', closeDrawer);
   drawerScrim.addEventListener('click', closeDrawer);
@@ -449,6 +686,8 @@
     inactiveToggle.setAttribute('aria-expanded', String(!open));
     inactiveList.hidden = open;
   });
+
+  renderCategory('地理与风物');
 </script>
 </body>
 </html>
