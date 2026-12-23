@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>本书知识 · 星海拾遗 — 爱小说原型</title>
+<style>
+  :root {
+    --bg: oklch(98% 0.004 240);
+    --surface: oklch(100% 0 0);
+    --fg: oklch(20% 0.02 240);
+    --muted: oklch(50% 0.018 240);
+    --border: oklch(90% 0.006 240);
+    --accent: oklch(48% 0.11 170);
+    --accent-strong: oklch(41% 0.10 170);
+    --accent-soft: color-mix(in oklch, var(--accent) 12%, transparent);
+    --ok: oklch(52% 0.11 155);
+    --ok-soft: color-mix(in oklch, var(--ok) 14%, transparent);
+    --warn: oklch(50% 0.13 75);
+    --warn-soft: color-mix(in oklch, var(--warn) 16%, transparent);
+    --err: oklch(50% 0.17 25);
+    --err-soft: color-mix(in oklch, var(--err) 12%, transparent);
+    --fg-soft: color-mix(in oklch, var(--fg) 5%, transparent);
+    --shadow-card: 0 1px 2px color-mix(in oklch, var(--fg) 5%, transparent), 0 12px 32px -12px color-mix(in oklch, var(--fg) 14%, transparent);
+    --shadow-pop: 0 18px 50px -12px color-mix(in oklch, var(--fg) 26%, transparent);
+    --font-display: 'Noto Serif SC', 'Songti SC', 'STSong', 'Iowan Old Style', Georgia, serif;
+    --font-body: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+    --font-mono: ui-monospace, 'SF Mono', Menlo, 'JetBrains Mono', monospace;
+    --radius: 10px;
+    --radius-lg: 16px;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+  button, input { font: inherit; }
+  button { border: 0; background: none; color: inherit; cursor: pointer; padding: 0; }
+  a { color: inherit; text-decoration: none; }
+  svg { display: block; }
+  .serif { font-family: var(--font-display); }
+  .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 5px; }
+
+  .appbar { height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 30; }
+  .logo { display: inline-flex; align-items: center; gap: 9px; font-family: var(--font-display); font-size: 16px; font-weight: 600; letter-spacing: .08em; white-space: nowrap; }
+  .logo-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: var(--surface); display: grid; place-items: center; font-family: var(--font-display); font-size: 14px; }
+  .sep { width: 1px; height: 20px; background: var(--border); flex: none; }
+  .novel-title { font-family: var(--font-display); font-size: 15.5px; font-weight: 600; white-space: nowrap; }
+  .genre-tag { padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11.5px; color: var(--muted); background: var(--surface); }
+  .appbar .spacer { flex: 1; }
+  .appbar .account { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+  .avatar { width: 25px; height: 25px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
+
+  .modnav { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 48px; z-index: 29; }
+  .mtab { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 14px; border-radius: 9px; color: var(--muted); font-size: 13.5px; }
+  .mtab:hover { color: var(--fg); background: var(--fg-soft); }
+  .mtab.on { color: var(--accent); background: var(--accent-soft); font-weight: 500; }
+  .mtab .cnt { font-family: var(--font-mono); font-size: 11px; }
+  .modnav .side { margin-left: auto; font-size: 12px; color: var(--muted); }
+
+  .page { max-width: 1120px; margin: 0 auto; padding: 30px 24px 72px; }
+  .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+  .eyebrow { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+  h1 { margin: 0; font-family: var(--font-display); font-size: 30px; line-height: 1.25; font-weight: 600; letter-spacing: -.01em; }
+  .sub { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+  .head-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 13px; border: 1px solid transparent; border-radius: var(--radius); font-size: 13px; font-weight: 500; transition: background .15s, border-color .15s, color .15s; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); color: var(--surface); }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-strong); }
+  .btn-secondary { background: var(--surface); border-color: var(--border); color: var(--fg); }
+  .btn-secondary:hover:not(:disabled) { border-color: var(--fg); }
+  .btn-ghost { color: var(--muted); }
+  .btn-ghost:hover { color: var(--fg); background: var(--fg-soft); }
+  .btn-danger { color: var(--err); border-color: transparent; }
+  .btn-danger:hover { background: var(--err-soft); }
+  .btn-sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
+  .btn svg { width: 14px; height: 14px; }
+
+  .tabs { display: flex; align-items: center; gap: 22px; border-bottom: 1px solid var(--border); margin-bottom: 18px; }
+  .tab { position: relative; display: inline-flex; align-items: center; gap: 8px; padding: 0 2px 12px; color: var(--muted); font-size: 14px; }
+  .tab:hover { color: var(--fg); }
+  .tab.on { color: var(--fg); font-weight: 600; }
+  .tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent); border-radius: 2px; }
+  .tab .count { font-family: var(--font-mono); font-size: 11px; font-weight: 500; color: var(--muted); background: var(--fg-soft); border-radius: 999px; padding: 1px 7px; }
+
+  .notice { display: flex; align-items: flex-start; gap: 9px; padding: 10px 13px; border: 1px solid color-mix(in oklch, var(--accent) 24%, var(--border)); background: var(--accent-soft); border-radius: var(--radius); color: var(--muted); font-size: 12.5px; margin-bottom: 16px; }
+  .notice b { color: var(--fg); font-weight: 500; }
+  .notice svg { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--accent); }
+  .notice a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+  .stat-label { font-size: 11.5px; color: var(--muted); }
+  .stat-value { margin-top: 3px; font-family: var(--font-mono); font-size: 21px; font-weight: 600; }
+  .stat-note { margin-top: 1px; font-size: 11.5px; color: var(--muted); }
+  .stat.action { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-color: color-mix(in oklch, var(--warn) 30%, var(--border)); background: var(--warn-soft); }
+  .stat.action .stat-value { color: var(--warn); }
+
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .search { display: flex; align-items: center; gap: 7px; height: 34px; min-width: 230px; flex: 1 1 240px; max-width: 340px; padding: 0 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; color: var(--muted); }
+  .search:focus-within { border-color: var(--accent); }
+  .search input { width: 100%; border: 0; outline: 0; background: transparent; color: var(--fg); font-size: 12.5px; }
+  .search svg { width: 15px; height: 15px; flex: none; }
+  .chip { display: inline-flex; align-items: center; height: 28px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; }
+  .chip:hover { color: var(--fg); border-color: color-mix(in oklch, var(--fg) 35%, var(--border)); }
+  .chip.on { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in oklch, var(--accent) 30%, var(--border)); }
+  .select { height: 34px; padding: 0 28px 0 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--fg); font-size: 12.5px; }
+
+  .list-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-card); }
+  .list-head { display: flex; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 11.5px; }
+  .k-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; padding: 15px 16px; border-bottom: 1px solid var(--border); cursor: pointer; transition: background .12s; }
+  .k-row:last-child { border-bottom: 0; }
+  .k-row:hover { background: color-mix(in oklch, var(--fg) 2.5%, transparent); }
+  .k-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+  .k-title { font-size: 14px; font-weight: 600; }
+  .k-summary { color: var(--muted); font-size: 12.5px; margin: 0; max-width: 760px; }
+  .k-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; color: var(--muted); font-size: 11.5px; }
+  .k-meta span { display: inline-flex; align-items: center; gap: 4px; }
+  .k-right { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; line-height: 1.5; white-space: nowrap; }
+  .badge.local { color: var(--warn); background: var(--warn-soft); }
+  .badge.hidden-source { color: var(--muted); background: var(--fg-soft); }
+  .badge.concept { color: var(--accent); background: var(--accent-soft); }
+  .chevron { width: 15px; height: 15px; color: var(--muted); }
+
+  .memory-intro { margin: 0 0 14px; color: var(--muted); font-size: 12.5px; }
+  .memory-section { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); margin-bottom: 14px; overflow: hidden; box-shadow: var(--shadow-card); }
+  .memory-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+  .memory-head h2 { margin: 0; font-family: var(--font-display); font-size: 16px; font-weight: 600; }
+  .memory-head .hint { color: var(--muted); font-size: 11.5px; }
+  .memory-head .head-right { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+  .memory-group { border-bottom: 1px solid var(--border); }
+  .memory-group:last-child { border-bottom: 0; }
+  .group-head { display: flex; align-items: center; gap: 8px; padding: 11px 16px 8px; }
+  .group-head h3 { margin: 0; font-size: 12.5px; font-weight: 600; }
+  .group-head .cnt { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+  .group-head .hint { margin-left: auto; font-size: 11.5px; color: var(--muted); }
+  .memory-item { display: flex; gap: 16px; padding: 11px 16px 13px; border-top: 1px dashed var(--border); }
+  .memory-item:first-of-type { border-top: 0; }
+  .memory-content { flex: 1; min-width: 0; }
+  .memory-text { margin: 0; font-size: 13px; }
+  .memory-source { margin-top: 4px; color: var(--muted); font-size: 11.5px; }
+  .memory-actions { display: flex; align-items: flex-start; gap: 2px; flex: none; }
+  .collapsed-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 16px; text-align: left; }
+  .collapsed-head:hover { background: var(--fg-soft); }
+  .collapsed-head .arrow { margin-left: auto; transition: transform .15s; }
+  .collapsed-head[aria-expanded="true"] .arrow { transform: rotate(90deg); }
+
+  .scrim { position: fixed; inset: 0; z-index: 50; background: color-mix(in oklch, var(--fg) 28%, transparent); }
+  .modal { position: fixed; z-index: 51; top: 50%; left: 50%; width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 60px); transform: translate(-50%, -50%); display: flex; flex-direction: column; background: var(--surface); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); overflow: hidden; }
+  .modal-head { display: flex; align-items: flex-start; gap: 14px; padding: 18px 20px 14px; border-bottom: 1px solid var(--border); }
+  .modal-head h2 { margin: 0; font-family: var(--font-display); font-size: 18px; }
+  .modal-head p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+  .modal-head .close { margin-left: auto; width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); }
+  .modal-head .close:hover { background: var(--fg-soft); color: var(--fg); }
+  .modal-body { overflow: auto; padding: 14px 20px; }
+  .modal-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); }
+  .modal-foot .selected { color: var(--muted); font-size: 12px; margin-right: auto; }
+  .sync-group { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 10px; overflow: hidden; }
+  .sync-group-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: color-mix(in oklch, var(--fg) 2.5%, transparent); font-size: 12.5px; font-weight: 600; }
+  .sync-group-head .cnt { font-family: var(--font-mono); font-size: 11px; color: var(--muted); font-weight: 400; }
+  .sync-item { display: flex; gap: 9px; padding: 10px 12px; border-top: 1px solid var(--border); font-size: 12.5px; }
+  .sync-item input[type=checkbox] { margin-top: 3px; accent-color: var(--accent); }
+  .sync-item .sync-title { font-weight: 500; }
+  .sync-item .sync-meta { margin-top: 2px; color: var(--muted); font-size: 11.5px; }
+  .conflict-choices { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 7px; color: var(--muted); font-size: 11.5px; }
+  .conflict-choices label { display: inline-flex; align-items: center; gap: 4px; }
+  .sync-note { padding: 9px 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11.5px; background: var(--warn-soft); }
+
+  .drawer-scrim { position: fixed; inset: 0; z-index: 40; background: color-mix(in oklch, var(--fg) 16%, transparent); }
+  .drawer { position: fixed; z-index: 41; top: 0; right: 0; bottom: 0; width: min(460px, 100vw); background: var(--surface); box-shadow: var(--shadow-pop); display: flex; flex-direction: column; }
+  .drawer-head { display: flex; align-items: flex-start; gap: 12px; padding: 20px; border-bottom: 1px solid var(--border); }
+  .drawer-head h2 { margin: 0; font-family: var(--font-display); font-size: 20px; line-height: 1.35; }
+  .drawer-head .close { margin-left: auto; width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); }
+  .drawer-head .close:hover { background: var(--fg-soft); color: var(--fg); }
+  .drawer-body { padding: 18px 20px; overflow: auto; }
+  .drawer-body h3 { margin: 20px 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
+  .drawer-body h3:first-child { margin-top: 0; }
+  .drawer-content { margin: 0; font-size: 13.5px; line-height: 1.8; white-space: pre-wrap; }
+  .detail-list { margin: 0; display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 7px 12px; font-size: 12.5px; }
+  .detail-list dt { color: var(--muted); }
+  .detail-list dd { margin: 0; }
+  .drawer-warning { margin-top: 14px; padding: 10px 12px; border-radius: 9px; background: var(--warn-soft); color: var(--warn); font-size: 12px; }
+
+  @media (max-width: 720px) {
+    .page { padding: 22px 16px 48px; }
+    .page-head { align-items: flex-start; flex-direction: column; }
+    .stats { grid-template-columns: 1fr; }
+    .k-row { grid-template-columns: 1fr; gap: 8px; }
+    .k-right { justify-content: space-between; }
+    .modnav .side { display: none; }
+    .memory-item { flex-direction: column; gap: 8px; }
+  }
+</style>
+</head>
+<body>
+<header class="appbar">
+  <a class="logo" href="../../docs/design-c/prototypes/list.html"><span class="logo-mark">爱</span>爱小说</a>
+  <span class="sep"></span>
+  <span class="novel-title">星海拾遗</span>
+  <span class="genre-tag">科幻</span>
+  <span class="spacer"></span>
+  <span class="account"><span class="avatar">m</span>PRO 会员</span>
+</header>
+<nav class="modnav" aria-label="书内模块">
+  <button class="mtab" type="button">设定 <span class="cnt">1/7</span></button>
+  <button class="mtab" type="button">写作 <span class="cnt">2 章纲</span></button>
+  <button class="mtab" type="button">预览</button>
+  <button class="mtab on" type="button" aria-current="page">本书知识 <span class="cnt">12</span></button>
+  <span class="side">只属于《星海拾遗》的知识与写作记忆</span>
+</nav>
+
+<main class="page">
+  <div class="page-head">
+    <div>
+      <p class="eyebrow">书工作台 / 本书知识</p>
+      <h1>本书知识</h1>
+      <p class="sub">《星海拾遗》的知识副本与写作记忆。账号知识库在「写作工具 · 知识库」，两处不会自动互相覆盖。</p>
+    </div>
+    <div class="head-actions">
+      <button class="btn btn-ghost" type="button">打开账号知识库 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M7 17L17 7M7 7h10v10"/></svg></button>
+      <button class="btn btn-secondary" type="button">刷新</button>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="本书知识分类">
+    <button class="tab on" id="tab-knowledge" role="tab" aria-selected="true" aria-controls="panel-knowledge" type="button">知识副本 <span class="count">12</span></button>
+    <button class="tab" id="tab-memory" role="tab" aria-selected="false" aria-controls="panel-memory" type="button">写作记忆 <span class="count">9</span></button>
+  </div>
+
+  <section id="panel-knowledge" role="tabpanel" aria-labelledby="tab-knowledge">
+    <div class="notice">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
+      <span><b>这里只管理这本书的知识副本。</b> 账号知识库与官方基线的更新不会自动改写本书；本书同步也不会改动账号库或其它书。</span>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="stat-label">知识副本</div><div class="stat-value">12</div><div class="stat-note">文风 2 · 世界设定 4 · 角色设定 4 · 手法 2</div></div>
+      <div class="stat"><div class="stat-label">本地修改</div><div class="stat-value">2</div><div class="stat-note">同步时保留本地，不自动覆盖</div></div>
+      <div class="stat action"><div><div class="stat-label">来源变化</div><div class="stat-value">3</div></div><button class="btn btn-secondary btn-sm" id="openSync" type="button">查看来源变化</button></div>
+    </div>
+
+    <div class="toolbar" aria-label="筛选知识副本">
+      <label class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
+        <input type="search" placeholder="搜索标题或内容" />
+      </label>
+      <button class="chip on" type="button">全部</button>
+      <button class="chip" type="button">文风</button>
+      <button class="chip" type="button">文笔</button>
+      <button class="chip" type="button">世界设定</button>
+      <button class="chip" type="button">角色设定</button>
+      <button class="chip" type="button">手法</button>
+      <button class="chip" type="button">情节</button>
+      <select class="select" aria-label="状态筛选">
+        <option>全部状态</option>
+        <option>本地修改</option>
+        <option>来源不可见</option>
+      </select>
+    </div>
+
+    <div class="list-card" aria-label="知识副本列表">
+      <div class="list-head"><span>当前书的知识副本</span><span>按最近更新排序</span></div>
+
+      <article class="k-row" data-title="冷峻克制的叙述底色" data-concept="文风" data-summary="少形容词，以动作和物件推进；句尾收短，关键信息留到动作之后。">
+        <div>
+          <div class="k-top"><span class="k-title">冷峻克制的叙述底色</span><span class="badge concept">文风</span><span class="badge local">本地修改</span></div>
+          <p class="k-summary">少形容词，以动作和物件推进；句尾收短，关键信息留到动作之后。</p>
+          <div class="k-meta"><span>来源：账号知识库 · 文风</span><span>来源版本 v3</span><span>更新于 2 天前</span></div>
+        </div>
+        <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+      </article>
+
+      <article class="k-row" data-title="星海势力与航道铁律" data-concept="世界设定" data-summary="三大势力的边界、跃迁限制，以及谁掌握着通往旧星区的航道。">
+        <div>
+          <div class="k-top"><span class="k-title">星海势力与航道铁律</span><span class="badge concept">世界设定</span></div>
+          <p class="k-summary">三大势力的边界、跃迁限制，以及谁掌握着通往旧星区的航道。</p>
+          <div class="k-meta"><span>来源：官方 · 拆书</span><span>来源版本 v5</span><span>更新于 5 天前</span></div>
+        </div>
+        <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+      </article>
+
+      <article class="k-row" data-title="阿蓟：先怀疑再靠近" data-concept="角色设定" data-summary="对陌生人的第一反应是观察和试探；只有确认对方付出代价后才会靠近。">
+        <div>
+          <div class="k-top"><span class="k-title">阿蓟：先怀疑再靠近</span><span class="badge concept">角色设定</span><span class="badge hidden-source">来源当前不可见</span></div>
+          <p class="k-summary">对陌生人的第一反应是观察和试探；只有确认对方付出代价后才会靠近。</p>
+          <div class="k-meta"><span>来源：拆书</span><span>来源版本 v2</span><span>更新于 1 周前</span></div>
+        </div>
+        <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+      </article>
+
+      <article class="k-row" data-title="悬念递进：每章只揭开一层" data-concept="手法" data-summary="把答案拆成证据、误判、确认三步；每次只让读者比主角多知道一点。">
+        <div>
+          <div class="k-top"><span class="k-title">悬念递进：每章只揭开一层</span><span class="badge concept">手法</span></div>
+          <p class="k-summary">把答案拆成证据、误判、确认三步；每次只让读者比主角多知道一点。</p>
+          <div class="k-meta"><span>来源：账号知识库 · 手法</span><span>来源版本 v1</span><span>更新于 3 天前</span></div>
+        </div>
+        <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+      </article>
+    </div>
+  </section>
+
+  <section id="panel-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
+    <p class="memory-intro">只影响后续生成；停用或清空不会改写书稿、知识副本或历史确认卡。作家画像在「控制中心 · 作家画像」管理。</p>
+
+    <div class="memory-section">
+      <div class="memory-head">
+        <h2>用于正文</h2><span class="hint">有效 writing_rule · 4 条</span>
+        <div class="head-right"><button class="btn btn-danger btn-sm" type="button">清空写作规矩</button></div>
+      </div>
+      <div class="memory-group">
+        <article class="memory-item">
+          <div class="memory-content"><p class="memory-text">对白不放三连碎片；每句话只承担一个动作或信息。</p><div class="memory-source">来源：第 12 章确认 · 作者消息 · 版本 v3 · 生效中</div></div>
+          <div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div>
+        </article>
+        <article class="memory-item">
+          <div class="memory-content"><p class="memory-text">战斗场面优先写空间关系与代价，不写招式名称堆叠。</p><div class="memory-source">来源：第 8 章确认 · 作者消息 · 版本 v2 · 生效中</div></div>
+          <div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div>
+        </article>
+        <article class="memory-item">
+          <div class="memory-content"><p class="memory-text">主角不会主动解释计划；让结果先出现，再由旁人发问。</p><div class="memory-source">来源：对话确认 · 版本 v1 · 生效中</div></div>
+          <div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div>
+        </article>
+      </div>
+    </div>
+
+    <div class="memory-section">
+      <div class="memory-head"><h2>只用于对话</h2><span class="hint">笔记与项目决定 · 6 条</span></div>
+      <div class="memory-group">
+        <div class="group-head"><h3>笔记</h3><span class="cnt">3</span><span class="hint">可逐条停用/删除，可清空笔记</span><button class="btn btn-danger btn-sm" type="button">清空笔记</button></div>
+        <article class="memory-item"><div class="memory-content"><p class="memory-text">作者想把第三卷的高潮放在旧星区入口，而不是主城。</p><div class="memory-source">来源：对话记录 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+        <article class="memory-item"><div class="memory-content"><p class="memory-text">阿蓟的旧伤只在第二卷中段揭示。</p><div class="memory-source">来源：作者笔记 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+      </div>
+      <div class="memory-group">
+        <div class="group-head"><h3>项目决定</h3><span class="cnt">3</span><span class="hint">只逐条停用/删除，不提供批量清空</span></div>
+        <article class="memory-item"><div class="memory-content"><p class="memory-text">本书采用第三人称限知，不进入反派内心。</p><div class="memory-source">来源：项目设定 · 版本 v2 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+        <article class="memory-item"><div class="memory-content"><p class="memory-text">旧星区没有稳定通信，消息只能随船带回。</p><div class="memory-source">来源：项目决定 · 版本 v1 · 生效中</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">停用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+      </div>
+    </div>
+
+    <div class="memory-section">
+      <button class="collapsed-head" id="inactiveToggle" type="button" aria-expanded="false"><span><b>已停用 / 已清除</b> <span class="num">3</span> 条 <span class="hint">（不再注入）</span></span><svg class="arrow chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></button>
+      <div id="inactiveList" hidden>
+        <article class="memory-item"><div class="memory-content"><p class="memory-text">不要在正文里出现现代网络用语。</p><div class="memory-source">来源：作者确认 · 已停用 · 版本 v1</div></div><div class="memory-actions"><button class="btn btn-ghost btn-sm" type="button">启用</button><button class="btn btn-ghost btn-sm" type="button">删除</button></div></article>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="drawer-scrim" id="drawerScrim" hidden></div>
+<aside class="drawer" id="detailDrawer" hidden aria-label="知识副本详情">
+  <div class="drawer-head"><div><h2 id="drawerTitle">冷峻克制的叙述底色</h2><div id="drawerConcept" class="badge concept">文风</div></div><button class="close" id="closeDrawer" type="button" aria-label="关闭">✕</button></div>
+  <div class="drawer-body">
+    <h3>内容</h3><p class="drawer-content" id="drawerContent"></p>
+    <h3>来源</h3><dl class="detail-list"><dt>来源</dt><dd id="drawerSource">账号知识库 · 文风</dd><dt>来源版本</dt><dd>v3</dd><dt>最近更新</dt><dd>2 天前</dd></dl>
+    <div class="drawer-warning" id="drawerWarning">本地修改：同步来源变化时默认保留本地，不自动覆盖。</div>
+    <h3>可做什么</h3><p class="drawer-content">写作和助手会使用这份书级副本；修改来源请到「查看来源变化」确认。</p>
+  </div>
+</aside>
+
+<div class="scrim" id="syncScrim" hidden></div>
+<section class="modal" id="syncModal" hidden role="dialog" aria-modal="true" aria-labelledby="syncTitle">
+  <div class="modal-head"><div><h2 id="syncTitle">来源变化</h2><p>只影响《星海拾遗》的知识副本。默认不勾选；确认「应用所选」前，书内副本保持不变。</p></div><button class="close" id="closeSync" type="button" aria-label="关闭">✕</button></div>
+  <div class="modal-body">
+    <div class="sync-group">
+      <div class="sync-group-head">新增 <span class="cnt">1 条</span></div>
+      <div class="sync-item"><input type="checkbox" data-sync /><div><div class="sync-title">雨夜追逐的节奏控制</div><div class="sync-meta">来源：账号知识库 · 手法 · v1</div></div></div>
+    </div>
+    <div class="sync-group">
+      <div class="sync-group-head">有更新 <span class="cnt">1 条</span></div>
+      <div class="sync-item"><input type="checkbox" data-sync /><div><div class="sync-title">星海势力与航道铁律</div><div class="sync-meta">来源：官方 · 拆书 · v5 → v6</div></div></div>
+    </div>
+    <div class="sync-group">
+      <div class="sync-group-head">本地已修改 · 需选择 <span class="cnt">1 条</span></div>
+      <div class="sync-item"><div><div class="sync-title">冷峻克制的叙述底色</div><div class="sync-meta">本地修改 · 来源版本 v3 → v4</div><div class="conflict-choices"><label><input type="radio" name="conflict" data-conflict /> 保留本地</label><label><input type="radio" name="conflict" data-conflict /> 采用来源</label><label><input type="radio" name="conflict" data-conflict /> 另存新来源</label></div></div></div>
+    </div>
+    <div class="sync-group">
+      <div class="sync-group-head">来源不再提供（保留本地副本） <span class="cnt">1 条</span></div>
+      <div class="sync-item"><div><div class="sync-title">旧版星际货币</div><div class="sync-meta">来源已删除；本书副本继续可读、可用于写作与助手。</div></div></div>
+    </div>
+  </div>
+  <div class="modal-foot"><span class="selected" id="syncSelected">已选 0 条</span><button class="btn btn-secondary" id="cancelSync" type="button">取消</button><button class="btn btn-primary" id="applySync" type="button" disabled>应用所选</button></div>
+</section>
+
+<script>
+  const tabKnowledge = document.getElementById('tab-knowledge');
+  const tabMemory = document.getElementById('tab-memory');
+  const panelKnowledge = document.getElementById('panel-knowledge');
+  const panelMemory = document.getElementById('panel-memory');
+  function selectTab(tab) {
+    const isKnowledge = tab === 'knowledge';
+    tabKnowledge.classList.toggle('on', isKnowledge);
+    tabMemory.classList.toggle('on', !isKnowledge);
+    tabKnowledge.setAttribute('aria-selected', String(isKnowledge));
+    tabMemory.setAttribute('aria-selected', String(!isKnowledge));
+    panelKnowledge.hidden = !isKnowledge;
+    panelMemory.hidden = isKnowledge;
+  }
+  tabKnowledge.addEventListener('click', () => selectTab('knowledge'));
+  tabMemory.addEventListener('click', () => selectTab('memory'));
+
+  const drawer = document.getElementById('detailDrawer');
+  const drawerScrim = document.getElementById('drawerScrim');
+  const drawerTitle = document.getElementById('drawerTitle');
+  const drawerConcept = document.getElementById('drawerConcept');
+  const drawerContent = document.getElementById('drawerContent');
+  const drawerSource = document.getElementById('drawerSource');
+  const drawerWarning = document.getElementById('drawerWarning');
+  function closeDrawer() { drawer.hidden = true; drawerScrim.hidden = true; }
+  document.querySelectorAll('.k-row').forEach((row) => {
+    row.addEventListener('click', () => {
+      drawerTitle.textContent = row.dataset.title;
+      drawerConcept.textContent = row.dataset.concept;
+      drawerContent.textContent = row.dataset.summary;
+      drawerSource.textContent = row.querySelector('.k-meta span')?.textContent.replace(/^来源：/, '') || '';
+      const local = row.querySelector('.badge.local');
+      drawerWarning.hidden = !local;
+      drawer.hidden = false;
+      drawerScrim.hidden = false;
+    });
+  });
+  document.getElementById('closeDrawer').addEventListener('click', closeDrawer);
+  drawerScrim.addEventListener('click', closeDrawer);
+
+  const syncModal = document.getElementById('syncModal');
+  const syncScrim = document.getElementById('syncScrim');
+  const applySync = document.getElementById('applySync');
+  const syncSelected = document.getElementById('syncSelected');
+  function refreshSyncSelection() {
+    const checked = document.querySelectorAll('[data-sync]:checked').length;
+    const conflict = document.querySelector('[data-conflict]:checked') ? 1 : 0;
+    const total = checked + conflict;
+    syncSelected.textContent = `已选 ${total} 条`;
+    applySync.disabled = total === 0;
+  }
+  function closeSync() { syncModal.hidden = true; syncScrim.hidden = true; }
+  document.getElementById('openSync').addEventListener('click', () => { syncModal.hidden = false; syncScrim.hidden = false; });
+  document.getElementById('closeSync').addEventListener('click', closeSync);
+  document.getElementById('cancelSync').addEventListener('click', closeSync);
+  syncScrim.addEventListener('click', closeSync);
+  document.querySelectorAll('[data-sync], [data-conflict]').forEach((el) => el.addEventListener('change', refreshSyncSelection));
+  applySync.addEventListener('click', () => { closeSync(); syncSelected.textContent = '已选 0 条'; applySync.disabled = true; });
+
+  const inactiveToggle = document.getElementById('inactiveToggle');
+  const inactiveList = document.getElementById('inactiveList');
+  inactiveToggle.addEventListener('click', () => {
+    const open = inactiveToggle.getAttribute('aria-expanded') === 'true';
+    inactiveToggle.setAttribute('aria-expanded', String(!open));
+    inactiveList.hidden = open;
+  });
+</script>
+</body>
+</html>
