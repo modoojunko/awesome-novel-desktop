@@ -234,6 +234,49 @@
   .item-list .k-row { cursor: pointer; }
   .item-list .k-row[hidden] { display: none !important; }
   .view-head .btn { flex: none; }
+  .relation-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .view-switch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--fg-soft); }
+  .view-switch button { height: 28px; padding: 0 11px; border-radius: 7px; color: var(--muted); font-size: 12px; }
+  .view-switch button.on { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px color-mix(in oklch, var(--fg) 10%, transparent); }
+  .relation-toolbar .select { height: 32px; font-size: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; color: var(--fg); padding: 0 26px 0 9px; }
+  .relation-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 0 0 10px; color: var(--muted); font-size: 11.5px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .legend-line { width: 22px; height: 0; border-top: 2px solid var(--muted); }
+  .legend-line.ally { border-color: var(--ok); }
+  .legend-line.enemy { border-color: var(--err); }
+  .relation-graph-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-card); }
+  .relation-canvas { position: relative; width: 100%; aspect-ratio: 800 / 440; min-height: 340px; background-image: radial-gradient(color-mix(in oklch, var(--fg) 10%, transparent) 1px, transparent 1px); background-size: 18px 18px; }
+  .relation-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .rel-edge-hit { stroke: transparent; stroke-width: 18; fill: none; pointer-events: stroke; cursor: pointer; }
+  .rel-edge-line { fill: none; stroke: var(--muted); stroke-width: 1.6; opacity: .7; pointer-events: none; }
+  .rel-edge-group:hover .rel-edge-line, .rel-edge-group.selected .rel-edge-line { opacity: 1; stroke-width: 2.2; }
+  .rel-edge-group.ally .rel-edge-line { stroke: var(--ok); }
+  .rel-edge-group.enemy .rel-edge-line { stroke: var(--err); }
+  .rel-edge-label { font-family: var(--font-body); font-size: 10.5px; fill: var(--muted); paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+  .rel-edge-group.ally .rel-edge-label { fill: var(--ok); }
+  .rel-edge-group.enemy .rel-edge-label { fill: var(--err); }
+  .rel-node { position: absolute; z-index: 2; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 92px; padding: 7px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 2px 8px color-mix(in oklch, var(--fg) 8%, transparent); }
+  .rel-node:hover { border-color: var(--accent); }
+  .rel-node.dim { opacity: .35; }
+  .rel-node .rel-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+  .rel-node .rel-role { font-size: 10.5px; color: var(--muted); }
+  .relation-list { display: flex; flex-direction: column; gap: 12px; }
+  .rel-list-group { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-card); }
+  .rel-list-group-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: color-mix(in oklch, var(--fg) 2.5%, transparent); font-size: 12.5px; font-weight: 600; }
+  .rel-list-group-head .cnt { color: var(--muted); font-family: var(--font-mono); font-size: 11px; font-weight: 400; }
+  .rel-list-item { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 12px 14px; border-top: 1px solid var(--border); text-align: left; }
+  .rel-list-item:first-of-type { border-top: 0; }
+  .rel-list-item:hover { background: color-mix(in oklch, var(--fg) 2%, transparent); }
+  .rel-list-arrow { flex: none; min-width: 148px; display: flex; flex-direction: column; gap: 3px; }
+  .rel-list-arrow b { font-size: 12.5px; font-weight: 600; }
+  .rel-list-arrow span { font-size: 11px; color: var(--muted); }
+  .rel-list-info { flex: 1; min-width: 0; }
+  .rel-list-info .k-summary { margin: 0; }
+  .rel-list-info .k-meta { margin-top: 5px; }
+  .rel-empty { padding: 28px 18px; text-align: center; color: var(--muted); font-size: 12.5px; }
+  #arrow-neutral path { fill: var(--muted); }
+  #arrow-ally path { fill: var(--ok); }
+  #arrow-enemy path { fill: var(--err); }
   @media (max-width: 900px) {
     .knowledge-layout { grid-template-columns: 1fr; }
     .tree-panel { position: static; max-height: none; }
@@ -293,7 +336,7 @@
             <button class="tree-node" type="button" data-target="characters" data-role="配角" data-jump="characters">配角 <span class="tree-count">1</span></button>
             <button class="tree-node" type="button" data-target="characters" data-role="反派" data-jump="characters">反派 <span class="tree-count">1</span></button>
             <button class="tree-node" type="button" data-target="characters" data-role="路人" data-jump="characters">路人 <span class="tree-count">1</span></button>
-            <button class="tree-node" type="button" data-target="category" data-cat="角色关系" data-jump="characters">角色关系 <span class="tree-count">2</span></button>
+            <button class="tree-node" type="button" data-target="relations" data-jump="characters">角色关系 <span class="tree-count">7</span></button>
           </div>
         </div>
 
@@ -354,7 +397,7 @@
           <div><p class="crumb">本书知识</p><h2>总览</h2><p class="view-sub">只读总览。编辑仍去原来的角色、世界、伏笔等页面完成。</p></div>
         </div>
         <div class="overview-grid">
-          <button class="overview-card" type="button" data-jump="characters"><span class="ov-label">角色</span><b class="ov-num num">5</b><span class="ov-note">主角 2 · 配角 1 · 反派 1 · 路人 1</span></button>
+          <button class="overview-card" type="button" data-jump="characters"><span class="ov-label">角色</span><b class="ov-num num">5</b><span class="ov-note">主角 2 · 配角 1 · 反派 1 · 路人 1 · 关系 7</span></button>
           <button class="overview-card" type="button" data-jump="world"><span class="ov-label">世界</span><b class="ov-num num">18</b><span class="ov-note">地理与风物 · 势力 · 世界铁律 · 历史</span></button>
           <button class="overview-card" type="button" data-jump="items"><span class="ov-label">物品</span><b class="ov-num num">6</b><span class="ov-note">物品与信物 · 物品变化</span></button>
           <button class="overview-card" type="button" data-jump="plot"><span class="ov-label">剧情</span><b class="ov-num num">15</b><span class="ov-note">伏笔 8 · 时间线 7</span></button>
@@ -391,6 +434,49 @@
             <div class="k-right"><span>查看</span><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
           </article>
         </div>
+      </section>
+
+      <section class="view-panel" data-panel="relations" hidden>
+        <div class="view-head">
+          <div><p class="crumb">本书知识 / 角色 / 角色关系</p><h2>角色关系</h2><p class="view-sub">有向关系图：箭头从一方指向另一方，同一对角色可以有不同的双向视角。</p></div>
+          <button class="btn btn-secondary" type="button">去角色关系编辑</button>
+        </div>
+        <div class="relation-toolbar">
+          <div class="view-switch" role="tablist" aria-label="关系显示方式">
+            <button class="on" type="button" role="tab" aria-selected="true" data-rel-view="graph">关系图</button>
+            <button type="button" role="tab" aria-selected="false" data-rel-view="list">列表</button>
+          </div>
+          <select class="select" id="relationTypeFilter" aria-label="关系类型">
+            <option value="all">全部类型</option>
+            <option value="亲缘">亲缘</option>
+            <option value="师承">师承</option>
+            <option value="立场">立场</option>
+            <option value="恩怨">恩怨</option>
+            <option value="其它">其它</option>
+          </select>
+          <select class="select" id="relationPersonFilter" aria-label="角色">
+            <option value="all">全部角色</option>
+            <option value="lin">林野</option>
+            <option value="su">苏澄</option>
+            <option value="aj">阿蓟</option>
+            <option value="shen">沈烛</option>
+            <option value="zhou">老周</option>
+          </select>
+        </div>
+        <div class="relation-legend" id="relationLegend">
+          <span class="legend-item"><span class="legend-line ally"></span>友好 / 支持</span>
+          <span class="legend-item"><span class="legend-line enemy"></span>对立 / 紧张</span>
+          <span class="legend-item"><span class="legend-line"></span>中性 / 未定</span>
+          <span class="legend-item">点击箭头查看关系，点击角色查看角色</span>
+        </div>
+        <div id="relationGraphView">
+          <div class="relation-graph-wrap">
+            <div class="relation-canvas" id="relationCanvas">
+              <svg class="relation-svg" id="relationSvg" viewBox="0 0 800 440" aria-hidden="true"></svg>
+            </div>
+          </div>
+        </div>
+        <div id="relationListView" class="relation-list" hidden></div>
       </section>
 
       <section class="view-panel" data-panel="category" hidden>
@@ -589,6 +675,148 @@
     },
   };
 
+  const RELATION_CHARACTERS = [
+    { id: 'lin', name: '林野', role: '主角', x: 245, y: 168, first: '第 1 章', summary: '主角。先做再说，嘴上不解释计划；对失去控制有很强的警惕。' },
+    { id: 'su', name: '苏澄', role: '主角', x: 555, y: 88, first: '第 4 章', summary: '第二主角。负责把发现变成可执行的计划，但不擅长说谎。' },
+    { id: 'aj', name: '阿蓟', role: '配角', x: 590, y: 222, first: '第 3 章', summary: '先怀疑再靠近；确认对方付出代价后才交出信任。' },
+    { id: 'shen', name: '沈烛', role: '反派', x: 510, y: 365, first: '第 6 章', summary: '旧星区的守门人，坚持认为有些航线不该被重新打开。' },
+    { id: 'zhou', name: '老周', role: '路人', x: 180, y: 345, first: '第 2 章', summary: '灰港修理铺的老板；只说一半，但记得每一艘回来的船。' },
+  ];
+  const RELATIONS = [
+    { id: 'r1', from: 'lin', to: 'aj', relType: '搭档', group: '其它', stance: '尚未完全信任', note: '互相试探的搭档；还没有把后背交给对方。', chapter: '第 3 章', polarity: 'neutral' },
+    { id: 'r2', from: 'aj', to: 'lin', relType: '搭档', group: '其它', stance: '仍在试探', note: '确认林野愿意付出代价后才会交出信任。', chapter: '第 3 章', polarity: 'neutral' },
+    { id: 'r3', from: 'aj', to: 'shen', relType: '师承', group: '师承', stance: '旧日师徒，因航线决裂', note: '沈烛曾教她看旧航标；旧星区航线关闭后决裂。', chapter: '第 6 章', polarity: 'enemy' },
+    { id: 'r4', from: 'shen', to: 'aj', relType: '师承', group: '师承', stance: '失望，仍留一线', note: '认为她没有看懂旧星区的代价。', chapter: '第 6 章', polarity: 'enemy' },
+    { id: 'r5', from: 'lin', to: 'shen', relType: '立场', group: '立场', stance: '对立', note: '沈烛阻止林野打开旧星区航线。', chapter: '第 6 章', polarity: 'enemy' },
+    { id: 'r6', from: 'su', to: 'lin', relType: '亲缘', group: '亲缘', stance: '远房表姐弟，彼此照应', note: '苏澄比林野更早进入主星议会。', chapter: '第 4 章', polarity: 'ally' },
+    { id: 'r7', from: 'zhou', to: 'lin', relType: '恩怨', group: '恩怨', stance: '欠老周一次修船人情', note: '旧钥匙和修船账本都在老周手里。', chapter: '第 2 章', polarity: 'ally' },
+  ];
+  const RELATION_GROUPS = ['亲缘', '师承', '立场', '恩怨', '其它'];
+  const POLARITY_LABEL = { ally: '友好 / 支持', enemy: '对立 / 紧张', neutral: '中性 / 未定' };
+  let relationView = 'graph';
+
+  function relationCharacter(id) {
+    return RELATION_CHARACTERS.find((c) => c.id === id);
+  }
+
+  function filteredRelations() {
+    const type = document.getElementById('relationTypeFilter').value;
+    const person = document.getElementById('relationPersonFilter').value;
+    return RELATIONS.filter((rel) =>
+      (type === 'all' || rel.group === type) &&
+      (person === 'all' || rel.from === person || rel.to === person)
+    );
+  }
+
+  function renderRelations() {
+    const relations = filteredRelations();
+    const canvas = document.getElementById('relationCanvas');
+    const svg = document.getElementById('relationSvg');
+    const connected = new Set(relations.flatMap((rel) => [rel.from, rel.to]));
+    canvas.querySelectorAll('.rel-node').forEach((node) => node.remove());
+    const hasReverse = (rel) => RELATIONS.some((other) => other.from === rel.to && other.to === rel.from);
+    const edges = relations.map((rel) => {
+      const from = relationCharacter(rel.from);
+      const to = relationCharacter(rel.to);
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len;
+      const uy = dy / len;
+      const px = -uy;
+      const py = ux;
+      const offset = hasReverse(rel) ? (rel.from < rel.to ? 12 : -12) : 0;
+      const sx = from.x + ux * 62 + px * offset;
+      const sy = from.y + uy * 28 + py * offset;
+      const ex = to.x - ux * 66 + px * offset;
+      const ey = to.y - uy * 30 + py * offset;
+      const mx = (sx + ex) / 2;
+      const my = (sy + ey) / 2 - 7;
+      const marker = `arrow-${rel.polarity}`;
+      return `
+        <g class="rel-edge-group ${rel.polarity}" data-rel-id="${rel.id}">
+          <line class="rel-edge-hit" x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" />
+          <line class="rel-edge-line" x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" marker-end="url(#${marker})" />
+          <text class="rel-edge-label" x="${mx}" y="${my}" text-anchor="middle">${escapeHtml(rel.relType)}</text>
+        </g>`;
+    }).join('');
+    svg.innerHTML = `
+      <defs>
+        <marker id="arrow-neutral" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker>
+        <marker id="arrow-ally" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker>
+        <marker id="arrow-enemy" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker>
+      </defs>${edges}`;
+    canvas.insertAdjacentHTML('beforeend', RELATION_CHARACTERS.map((c) => {
+      const dim = relations.length > 0 && !connected.has(c.id);
+      return `<button class="rel-node${dim ? ' dim' : ''}" type="button" data-char-id="${c.id}" style="left:${(c.x / 800) * 100}%;top:${(c.y / 440) * 100}%"><span class="rel-name">${c.name}</span><span class="rel-role">${c.role}</span></button>`;
+    }).join(''));
+
+    const list = document.getElementById('relationListView');
+    if (!relations.length) {
+      list.innerHTML = '<div class="rel-empty">没有符合筛选条件的关系</div>';
+    } else {
+      list.innerHTML = RELATION_GROUPS.map((group) => {
+        const items = relations.filter((rel) => rel.group === group);
+        if (!items.length) return '';
+        return `<section class="rel-list-group">
+          <div class="rel-list-group-head">${group}<span class="cnt">${items.length} 条</span></div>
+          ${items.map((rel) => {
+            const from = relationCharacter(rel.from);
+            const to = relationCharacter(rel.to);
+            return `<button class="rel-list-item" type="button" data-rel-id="${rel.id}">
+              <div class="rel-list-arrow"><b>${from.name} → ${to.name}</b><span>${rel.relType} · ${POLARITY_LABEL[rel.polarity]}</span></div>
+              <div class="rel-list-info"><p class="k-summary">${escapeHtml(rel.stance)}</p><p class="k-summary">${escapeHtml(rel.note)}</p><div class="k-meta"><span>来源：${rel.chapter}</span><span>关系类型：${rel.group}</span></div></div>
+              <div class="k-right"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 5l7 7-7 7"/></svg></div>
+            </button>`;
+          }).join('')}
+        </section>`;
+      }).join('');
+    }
+  }
+
+  function setRelationView(view) {
+    relationView = view;
+    document.querySelectorAll('[data-rel-view]').forEach((btn) => {
+      const on = btn.dataset.relView === view;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+    document.getElementById('relationGraphView').hidden = view !== 'graph';
+    document.getElementById('relationListView').hidden = view !== 'list';
+    document.getElementById('relationLegend').hidden = view !== 'graph';
+  }
+
+  function openDetailData({ title, badge, content, source, warning }) {
+    document.getElementById('drawerTitle').textContent = title || '';
+    document.getElementById('drawerBadge').textContent = badge || '';
+    document.getElementById('drawerContent').textContent = content || '';
+    document.getElementById('drawerSource').textContent = source || '';
+    document.getElementById('drawerWarning').hidden = !warning;
+    if (warning) document.getElementById('drawerWarning').textContent = warning;
+    document.getElementById('detailDrawer').hidden = false;
+    document.getElementById('drawerScrim').hidden = false;
+  }
+
+  function openRelationDetail(rel) {
+    const from = relationCharacter(rel.from);
+    const to = relationCharacter(rel.to);
+    openDetailData({
+      title: `${from.name} → ${to.name}`,
+      badge: rel.relType,
+      content: `关系类型：${rel.group} · ${rel.relType}\n立场：${rel.stance}\n说明：${rel.note}`,
+      source: `来源：${rel.chapter} · 角色关系`,
+    });
+  }
+
+  function openCharacterDetail(character) {
+    openDetailData({
+      title: character.name,
+      badge: character.role,
+      content: character.summary,
+      source: `角色卡 · ${character.role} · 首次出现：${character.first}`,
+    });
+  }
+
   const panels = document.querySelectorAll('.view-panel');
   const treeButtons = document.querySelectorAll('.knowledge-tree .tree-node, .knowledge-tree .tree-group-head');
   const charRows = document.querySelectorAll('#charactersList .char-row');
@@ -607,6 +835,7 @@
       document.getElementById('charactersCrumb').textContent = role ? `本书知识 / 角色 / ${role}` : '本书知识 / 角色';
       document.getElementById('charactersTitle').textContent = role || '角色';
     }
+    if (target === 'relations') renderRelations();
     if (target === 'category') renderCategory(btn.dataset.cat || '地理与风物');
   }
 
@@ -645,13 +874,13 @@
   const drawerScrim = document.getElementById('drawerScrim');
   function closeDrawer() { drawer.hidden = true; drawerScrim.hidden = true; }
   function openDetailFromRow(row) {
-    document.getElementById('drawerTitle').textContent = row.dataset.title || '';
-    document.getElementById('drawerBadge').textContent = row.dataset.badge || '';
-    document.getElementById('drawerContent').textContent = row.dataset.summary || '';
-    document.getElementById('drawerSource').textContent = row.dataset.source || '';
-    document.getElementById('drawerWarning').hidden = !row.dataset.warning;
-    if (row.dataset.warning) document.getElementById('drawerWarning').textContent = row.dataset.warning;
-    drawer.hidden = false; drawerScrim.hidden = false;
+    openDetailData({
+      title: row.dataset.title || '',
+      badge: row.dataset.badge || '',
+      content: row.dataset.summary || '',
+      source: row.dataset.source || '',
+      warning: row.dataset.warning || '',
+    });
   }
   document.addEventListener('click', (event) => {
     const row = event.target.closest('.k-row, .char-row');
@@ -659,6 +888,31 @@
   });
   document.getElementById('closeDrawer').addEventListener('click', closeDrawer);
   drawerScrim.addEventListener('click', closeDrawer);
+
+  document.querySelectorAll('[data-rel-view]').forEach((btn) => {
+    btn.addEventListener('click', () => setRelationView(btn.dataset.relView));
+  });
+  document.getElementById('relationTypeFilter').addEventListener('change', renderRelations);
+  document.getElementById('relationPersonFilter').addEventListener('change', renderRelations);
+  document.getElementById('relationCanvas').addEventListener('click', (event) => {
+    const node = event.target.closest('.rel-node');
+    if (node) {
+      const character = relationCharacter(node.dataset.charId);
+      if (character) openCharacterDetail(character);
+      return;
+    }
+    const edge = event.target.closest('.rel-edge-group');
+    if (edge) {
+      const relation = RELATIONS.find((rel) => rel.id === edge.dataset.relId);
+      if (relation) openRelationDetail(relation);
+    }
+  });
+  document.getElementById('relationListView').addEventListener('click', (event) => {
+    const item = event.target.closest('[data-rel-id]');
+    if (!item) return;
+    const relation = RELATIONS.find((rel) => rel.id === item.dataset.relId);
+    if (relation) openRelationDetail(relation);
+  });
 
   const syncModal = document.getElementById('syncModal');
   const syncScrim = document.getElementById('syncScrim');
@@ -688,6 +942,8 @@
   });
 
   renderCategory('地理与风物');
+  setRelationView('graph');
+  renderRelations();
 </script>
 </body>
 </html>
