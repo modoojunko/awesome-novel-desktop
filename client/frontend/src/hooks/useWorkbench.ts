@@ -17,10 +17,11 @@ import { landingViewFor, stageFromChapters } from "@/lib/novelStage";
 export type WorkspaceView =
   | "workbench"
   | "advanced-settings"
-  | "archives";
+  | "archives"
+  | "knowledge";
 
 /** 落点覆盖白名单（location state `landingView` 的合法值）。 */
-const LANDING_VIEWS: WorkspaceView[] = ["workbench", "advanced-settings", "archives"];
+const LANDING_VIEWS: WorkspaceView[] = ["workbench", "advanced-settings", "archives", "knowledge"];
 
 export interface WorkbenchChapter {
   chapter: number;

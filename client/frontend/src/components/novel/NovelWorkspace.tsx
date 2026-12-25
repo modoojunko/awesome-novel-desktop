@@ -58,6 +58,7 @@ import {
   type ProseHandle,
 } from "@/components/novel/workbench/ProsePane";
 import { useWorkbench } from "@/hooks/useWorkbench";
+import BookKnowledgeView from "@/components/novel/knowledge/BookKnowledgeView";
 import { useOutline } from "@/hooks/useOutline";
 import { useProject } from "@/hooks/useProject";
 import { useNovelState } from "@/hooks/useNovelState";
@@ -300,7 +301,7 @@ export default function NovelWorkspace() {
   // 预览页退役助手（boss 12-12 拍板）：archives 视图右栏整体隐藏。保活不卸载——
   // 写作页发起的在途流切到预览不打断（chatStreaming 锁树口径不变），只不再露面；
   // 窄屏 FAB/抽屉入口一并隐藏（chat.css .as-off）。
-  const assistantOff = view === "archives";
+  const assistantOff = view === "archives" || view === "knowledge";
 
   // ── 页签回默认主页（c-write-home-rail-anchor）：三个 modnav 页签都是「回该页默认落点」──
   //   写作＝书主页（清选中）；设定＝默认面板（第一项「题材」）；预览＝全书首章。
@@ -311,7 +312,7 @@ export default function NovelWorkspace() {
   // 按 seq 派发到面板句柄 runAi（kb=按题材填文风勾选卡 / distill=量化向导）
   const [styleAi, setStyleAi] = useState({ seq: 0, key: "" });
   const goTab = useCallback(
-    (next: "workbench" | "advanced-settings" | "archives") => {
+    (next: "workbench" | "advanced-settings" | "archives" | "knowledge", payload?: Record<string, any>) => {
       const leavingSettings = view === "advanced-settings" && next !== "advanced-settings";
       if (leavingSettings && settingsDirtyRef.current) {
         const ok = window.confirm(
@@ -333,14 +334,19 @@ export default function NovelWorkspace() {
           return;
         }
         settingsDirtyRef.current = false;
-        setView(next);
+        setView(next, payload);
         return;
       }
 
       if (next === "archives") {
         // 进预览：定档一律首章（PreviewView 不再继承写作页当前章）
         if (view === "archives") setPreviewHomeSeq((n) => n + 1);
-        setView(next);
+        setView(next, payload);
+        return;
+      }
+
+      if (next === "knowledge") {
+        setView(next, payload);
         return;
       }
 
@@ -396,7 +402,9 @@ export default function NovelWorkspace() {
       ? "设定 · 若干项，确认即作为 AI 上下文（可选）"
       : view === "archives"
         ? "预览 · 只读正文，通读全篇"
-        : "写作 · 卷有卷纲；点章即可配章纲、提示词并写正文";
+        : view === "knowledge"
+          ? "本书知识 · 角色、世界、物品、剧情与写作资料"
+          : "写作 · 卷有卷纲；点章即可配章纲、提示词并写正文";
 
   // ── 升级弹窗（本书偏好 / 右栏行级出口共用；目标档＝被点那行所需档，无 key 回退下一档） ──
   const [showUpgrade, setShowUpgrade] = useState(false);
@@ -1569,6 +1577,15 @@ export default function NovelWorkspace() {
           </svg>
           预览
         </button>
+        <button
+          className={`mtab${view === "knowledge" ? " on" : ""}`}
+          onClick={() => goTab("knowledge")}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" width="15" height="15">
+            <path d="M4 19.5A2.5 2.5 0 016.5 17H20M4 19.5A2.5 2.5 0 006.5 22H20V2H6.5A2.5 2.5 0 004 4.5z" />
+          </svg>
+          本书知识
+        </button>
         <span className="spacer" />
         <span className="side">{sideText}</span>
       </nav>
@@ -1880,6 +1897,12 @@ export default function NovelWorkspace() {
           onRefresh={handleArchivesRefresh}
           onGoWrite={() => goTab("workbench")}
           onDownload={() => setShowDownload(true)}
+        />
+      )}
+      {view === "knowledge" && (
+        <BookKnowledgeView
+          projectId={projectId}
+          onOpenSettings={(panel) => goTab("advanced-settings", { panel })}
         />
       )}
       </div>
