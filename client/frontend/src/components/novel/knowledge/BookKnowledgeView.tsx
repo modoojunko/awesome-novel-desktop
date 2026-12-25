@@ -14,7 +14,12 @@ import {
   type BookMemoryManagement,
 } from "@/lib/chatApi";
 import { hooksApi, type HookEntry } from "@/lib/hooksApi";
-import { kbApi, type BookScopeEntry } from "@/lib/kbApi";
+import {
+  kbApi,
+  type BookScopeEntry,
+  type BookScopeSyncPreview,
+  type BookSyncDecision,
+} from "@/lib/kbApi";
 import { toast } from "@/lib/toast";
 import "./BookKnowledgeView.css";
 
@@ -71,11 +76,59 @@ export default function BookKnowledgeView({
   const [hooks, setHooks] = useState<HookEntry[]>([]);
   const [memory, setMemory] = useState<BookMemoryManagement | null>(null);
   const [entries, setEntries] = useState<BookScopeEntry[]>([]);
+  const [syncPreview, setSyncPreview] = useState<BookScopeSyncPreview | null>(null);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncSels, setSyncSels] = useState<Record<string, string>>({});
+  const [syncBusy, setSyncBusy] = useState(false);
   const [sel, setSel] = useState<Sel>({ kind: "overview" });
   const [detail, setDetail] = useState<Detail | null>(null);
   const [relView, setRelView] = useState<"graph" | "list">("graph");
   const [relType, setRelType] = useState("all");
   const [relPerson, setRelPerson] = useState("all");
+
+  const openSyncPreview = async () => {
+    setSyncBusy(true);
+    try {
+      const preview = await kbApi.bookScopeSyncPreview(projectId);
+      setSyncPreview(preview);
+      setSyncSels({});
+      setSyncOpen(true);
+    } catch (e) {
+      toast.error(errMessage(e, "来源变化读取失败"));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const applySyncSelection = async () => {
+    if (!syncPreview) return;
+    const decisions: BookSyncDecision[] = [];
+    for (const group of syncPreview.groups) {
+      for (const item of group.items) {
+        const action = syncSels[item.id];
+        if (!action) continue;
+        decisions.push({
+          copy_id: item.copy_id || undefined,
+          source_key: item.source_key || undefined,
+          action,
+          group: item.group,
+        });
+      }
+    }
+    if (!decisions.length) return;
+    setSyncBusy(true);
+    try {
+      const result = await kbApi.bookScopeSyncApply(projectId, decisions);
+      toast.success(result.message || "已应用所选来源变化");
+      setSyncOpen(false);
+      setSyncPreview(null);
+      await load();
+    } catch (e) {
+      toast.error(errMessage(e, "同步未完成，旧副本保持不变"));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -332,11 +385,12 @@ export default function BookKnowledgeView({
           {sel.kind === "characters" ? characterView(sel.role) : null}
           {sel.kind === "relations" ? renderRelations() : null}
           {sel.kind === "category" ? (["伏笔", "时间线"].includes(sel.key) ? <><div className="bk-view-head"><div><p className="bk-crumb">本书知识 / 剧情 / {sel.key}</p><h2>{sel.key}</h2><p className="bk-view-sub">{sel.key === "伏笔" ? "来自伏笔台账。" : "时间线尚无独立数据；章档事件仍在章节页签。"}</p></div></div><div className="bk-list">{sel.key === "伏笔" && hookRows.length ? hookRows.map((r, i) => <div key={i}>{card({ title: r.title, badge: "伏笔", content: r.summary, source: r.meta.join(" · ") })}</div>) : <div className="bk-empty">暂无可展示的{sel.key}条目。</div>}</div></> : renderCategory(sel.key)) : null}
-          {sel.kind === "knowledge" ? <><div className="bk-view-head"><div><p className="bk-crumb">本书知识 / 写作知识</p><h2>写作知识</h2><p className="bk-view-sub">书级知识副本。账号知识库与官方基线的更新不会自动改写本书。</p></div></div><div className="bk-notice"><b>这里只管理这本书的知识副本。</b> 账号知识库在「写作工具 · 知识库」；两边不会自动互相覆盖。</div><div className="bk-list">{entries.length ? entries.map((e) => <div key={e.id}>{card({ title: e.title || "未命名知识", badge: e.concept || "知识", content: e.definition || e.instruction || "暂无摘要", source: `来源：${e.source_layer === "baseline" ? "官方基线" : "账号知识库"} · 版本 v${e.source_version || 0}${e.local_modified ? " · 本地修改" : ""}${e.source_state !== "available" ? " · 来源当前不可见" : ""}` })}</div>) : <div className="bk-empty">这本书还没有知识副本。</div>}</div></> : null}
+          {sel.kind === "knowledge" ? <><div className="bk-view-head"><div><p className="bk-crumb">本书知识 / 写作知识</p><h2>写作知识</h2><p className="bk-view-sub">书级知识副本。账号知识库与官方基线的更新不会自动改写本书。</p></div><button className="bk-btn" disabled={syncBusy} onClick={() => void openSyncPreview()}>查看来源变化</button></div><div className="bk-notice"><b>这里只管理这本书的知识副本。</b> 账号知识库在「写作工具 · 知识库」；两边不会自动互相覆盖。</div><div className="bk-list">{entries.length ? entries.map((e) => <div key={e.id}>{card({ title: e.title || "未命名知识", badge: e.concept || "知识", content: e.definition || e.instruction || "暂无摘要", source: `来源：${e.source_layer === "baseline" ? "官方基线" : "账号知识库"} · 版本 v${e.source_version || 0}${e.local_modified ? " · 本地修改" : ""}${e.source_state !== "available" ? " · 来源当前不可见" : ""}` })}</div>) : <div className="bk-empty">这本书还没有知识副本。</div>}</div></> : null}
           {sel.kind === "memory" ? renderMemory() : null}
         </section>
       </div>
       {detail ? <><div className="bk-drawer-scrim" onClick={() => setDetail(null)} /><aside className="bk-drawer"><div className="bk-drawer-head"><div><h3>{detail.title}</h3>{detail.badge ? <span className="bk-badge">{detail.badge}</span> : null}</div><button className="close" onClick={() => setDetail(null)}>✕</button></div><div className="bk-drawer-body"><h4>内容</h4><p>{detail.content}</p>{detail.source ? <><h4>来源</h4><p>{detail.source}</p></> : null}<h4>查看与编辑</h4><p>本书知识只做总览；需要修改时请使用对应的原页面。</p></div></aside></> : null}
+      {syncOpen && syncPreview ? <><div className="bk-drawer-scrim" onClick={() => !syncBusy && setSyncOpen(false)} /><section className="bk-modal" role="dialog" aria-modal="true" aria-label="来源变化"><div className="bk-drawer-head"><div><h3>来源变化</h3><p className="bk-view-sub">只影响《{projectId ? "当前书" : "本书"}》的知识副本。默认不勾选；确认「应用所选」前，书内副本保持不变。</p></div><button className="close" onClick={() => !syncBusy && setSyncOpen(false)}>✕</button></div><div className="bk-modal-body">{syncPreview.groups.map((group) => <div key={group.key} className="bk-rel-group"><div className="bk-rel-group-head">{group.label}<span>{group.count} 条</span></div>{group.items.map((item) => { const conflict = item.group === "conflict"; const actionLabels: Record<string, string> = { add: "加入本书", update: "更新副本", hide: "隐藏", restore: "恢复", mark_removed: "标记来源不再提供", keep_local: "保留本地", adopt_source: "采用来源", save_as_new: "另存新来源" }; return <div key={item.id} className="bk-sync-item">{conflict ? <div><b>{item.title || "未命名条目"}</b><div className="bk-meta"><span>本地已修改 · {item.source_version ? `来源 v${item.source_version}` : "来源变化需选择"}</span></div><div className="bk-meta">{item.actions.map((a) => <label key={a}><input type="radio" name={`sync-${item.id}`} checked={syncSels[item.id] === a} onChange={() => setSyncSels((s) => ({ ...s, [item.id]: a }))} /> {actionLabels[a] || a}</label>)}</div></div> : <label className="bk-sync-check"><input type="checkbox" checked={syncSels[item.id] === item.actions[0]} onChange={(e) => setSyncSels((s) => { const next = { ...s }; if (e.target.checked && item.actions[0]) next[item.id] = item.actions[0]; else delete next[item.id]; return next; })} /><span><b>{item.title || "未命名条目"}</b><small>{item.group === "source_removed" ? "来源不再提供（保留本地副本）" : item.group === "hidden" ? "来源当前不可见" : item.group === "added" ? "来源中新增、尚未复制进本书" : "来源有新版本"}</small></span></label>}</div>; })}</div>)}</div><div className="bk-modal-foot"><span>已选 {Object.keys(syncSels).length} 条</span><button className="bk-btn" disabled={syncBusy} onClick={() => setSyncOpen(false)}>取消</button><button className="bk-btn primary" disabled={syncBusy || !Object.keys(syncSels).length} onClick={() => void applySyncSelection()}>应用所选</button></div></section></> : null}
     </div>
   );
 }
