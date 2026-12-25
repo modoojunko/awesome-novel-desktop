@@ -1218,6 +1218,77 @@ async def book_scope_sync_preview_api(
     return {"ok": True, "data": data}
 
 
+@router.get("/book-scope/entries")
+async def book_scope_entries_api(
+    novel_id: str = "",
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """本书知识副本的只读列表（c-book-knowledge）：按书隔离，仅返回 active 副本。"""
+    import json
+
+    from models.kb import KbBookEntry
+    from models.project import Novel as _Novel
+
+    uid = _user(user)
+    novel = await db.get(_Novel, novel_id)
+    if novel is None or novel.user_id != uid or novel.status == "deleted":
+        raise HTTPException(404, "Book not found")
+    rows = (
+        await db.execute(
+            select(KbBookEntry)
+            .where(
+                KbBookEntry.novel_id == novel_id,
+                KbBookEntry.user_id == uid,
+                KbBookEntry.status == "active",
+            )
+            .order_by(KbBookEntry.updated_at.desc(), KbBookEntry.id)
+        )
+    ).scalars().all()
+
+    def _json_obj(raw: str) -> dict:
+        try:
+            value = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    items = []
+    for row in rows:
+        baseline = _json_obj(row.source_baseline_json)
+        items.append(
+            {
+                "id": row.id,
+                "novel_id": row.novel_id,
+                "title": row.title or "",
+                "concept": row.concept or "",
+                "concept_id": row.concept_id or "",
+                "genre": row.genre or "",
+                "definition": row.definition or "",
+                "instruction": row.instruction or "",
+                "example": row.example or "",
+                "negative_example": row.negative_example or "",
+                "payload": _json_obj(row.payload_json),
+                "when": _json_obj(row.when_json),
+                "evidence": row.evidence or "",
+                "source_kind": row.src_kind or "",
+                "source_key": row.src_key or "",
+                "source_ref": row.src_ref or "",
+                "source_novel_name": row.src_novel_name or "",
+                "origin": row.origin or "",
+                "source_layer": str(baseline.get("layer") or "account"),
+                "source_version": int(row.source_version or 0),
+                "local_modified": bool(row.local_modified),
+                "source_state": row.source_state or "available",
+                "resolved_source_version": row.resolved_source_version,
+                "version": int(row.version or 0),
+                "rev": int(row.rev or 0),
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+        )
+    return {"ok": True, "data": {"count": len(items), "items": items}}
+
+
 @router.post("/book-scope/sync-apply")
 async def book_scope_sync_apply_api(
     body: dict = Body(...),
