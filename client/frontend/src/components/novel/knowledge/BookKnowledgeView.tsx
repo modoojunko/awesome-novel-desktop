@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errMessage } from "@/lib/api";
 import {
   charactersApi,
@@ -90,6 +90,10 @@ export default function BookKnowledgeView({
   const [search, setSearch] = useState("");
   const [treeOpen, setTreeOpen] = useState(false);
   const [inactiveOpen, setInactiveOpen] = useState(false);
+  const detailDrawerRef = useRef<HTMLElement | null>(null);
+  const syncModalRef = useRef<HTMLElement | null>(null);
+  const detailCloseRef = useRef<HTMLButtonElement | null>(null);
+  const syncCloseRef = useRef<HTMLButtonElement | null>(null);
 
   const openSyncPreview = async () => {
     setSyncBusy(true);
@@ -194,13 +198,37 @@ export default function BookKnowledgeView({
     void load();
   }, [load]);
   useEffect(() => {
+    const dialog = detail ? detailDrawerRef.current : syncOpen ? syncModalRef.current : null;
+    if (!dialog) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const getFocusable = () => Array.from(
+      dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+    );
+    getFocusable()[0]?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (detail) setDetail(null);
-      else if (syncOpen && !syncBusy) setSyncOpen(false);
+      if (e.key === "Escape") {
+        if (detail) setDetail(null);
+        else if (syncOpen && !syncBusy) setSyncOpen(false);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const items = getFocusable();
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (previous && previous.isConnected) previous.focus();
+    };
   }, [detail, syncOpen, syncBusy]);
 
   const roleCounts = useMemo(() => {
@@ -429,8 +457,8 @@ export default function BookKnowledgeView({
           </>)}
         </section>
       </div>
-      {detail ? <><div className="bkk-drawer-scrim" onClick={() => setDetail(null)} /><aside className="bkk-drawer" role="dialog" aria-modal="true" aria-label={detail.title}><div className="bkk-drawer-head"><div><h3>{detail.title}</h3>{detail.badge ? <span className="bkk-badge">{detail.badge}</span> : null}</div><button className="close" onClick={() => setDetail(null)}>✕</button></div><div className="bkk-drawer-body"><h4>内容</h4><p>{detail.content}</p>{detail.source ? <><h4>来源</h4><p>{detail.source}</p></> : null}<h4>查看与编辑</h4><p>本书知识只做总览；需要修改时请使用对应的原页面。</p></div></aside></> : null}
-      {syncOpen && syncPreview ? <><div className="bkk-drawer-scrim" onClick={() => !syncBusy && setSyncOpen(false)} /><section className="bkk-modal" role="dialog" aria-modal="true" aria-label="来源变化"><div className="bkk-drawer-head"><div><h3>来源变化</h3><p className="bkk-view-sub">只影响《{projectId ? "当前书" : "本书"}》的知识副本。默认不勾选；确认「应用所选」前，书内副本保持不变。</p></div><button className="close" onClick={() => !syncBusy && setSyncOpen(false)}>✕</button></div><div className="bkk-modal-body">{syncPreview.groups.map((group) => <div key={group.key} className="bkk-rel-group"><div className="bkk-rel-group-head">{group.label}<span>{group.count} 条</span></div>{group.items.map((item) => { const conflict = item.group === "conflict"; const actionLabels: Record<string, string> = { add: "加入本书", update: "更新副本", hide: "隐藏", restore: "恢复", mark_removed: "标记来源不再提供", keep_local: "保留本地", adopt_source: "采用来源", save_as_new: "另存新来源" }; return <div key={item.id} className="bkk-sync-item">{conflict ? <div><b>{item.title || "未命名条目"}</b><div className="bkk-meta"><span>本地已修改 · {item.source_version ? `来源 v${item.source_version}` : "来源变化需选择"}</span></div><div className="bkk-meta">{item.actions.map((a) => <label key={a}><input type="radio" name={`sync-${item.id}`} checked={syncSels[item.id] === a} onChange={() => setSyncSels((s) => ({ ...s, [item.id]: a }))} /> {actionLabels[a] || a}</label>)}</div></div> : <label className="bkk-sync-check"><input type="checkbox" checked={syncSels[item.id] === item.actions[0]} onChange={(e) => setSyncSels((s) => { const next = { ...s }; if (e.target.checked && item.actions[0]) next[item.id] = item.actions[0]; else delete next[item.id]; return next; })} /><span><b>{item.title || "未命名条目"}</b><small>{item.group === "source_removed" ? "来源不再提供（保留本地副本）" : item.group === "hidden" ? "来源当前不可见" : item.group === "added" ? "来源中新增、尚未复制进本书" : "来源有新版本"}</small></span></label>}</div>; })}</div>)}</div><div className="bkk-modal-foot"><span>已选 {Object.keys(syncSels).length} 条</span><button className="bkk-btn" disabled={syncBusy} onClick={() => setSyncOpen(false)}>取消</button><button className="bkk-btn primary" disabled={syncBusy || !Object.keys(syncSels).length} onClick={() => void applySyncSelection()}>应用所选</button></div></section></> : null}
+      {detail ? <><div className="bkk-drawer-scrim" onClick={() => setDetail(null)} /><aside ref={detailDrawerRef} className="bkk-drawer" role="dialog" aria-modal="true" aria-label={detail.title}><div className="bkk-drawer-head"><div><h3>{detail.title}</h3>{detail.badge ? <span className="bkk-badge">{detail.badge}</span> : null}</div><button ref={detailCloseRef} className="close" onClick={() => setDetail(null)}>✕</button></div><div className="bkk-drawer-body"><h4>内容</h4><p>{detail.content}</p>{detail.source ? <><h4>来源</h4><p>{detail.source}</p></> : null}<h4>查看与编辑</h4><p>本书知识只做总览；需要修改时请使用对应的原页面。</p></div></aside></> : null}
+      {syncOpen && syncPreview ? <><div className="bkk-drawer-scrim" onClick={() => !syncBusy && setSyncOpen(false)} /><section ref={syncModalRef} className="bkk-modal" role="dialog" aria-modal="true" aria-label="来源变化"><div className="bkk-drawer-head"><div><h3>来源变化</h3><p className="bkk-view-sub">只影响《{projectId ? "当前书" : "本书"}》的知识副本。默认不勾选；确认「应用所选」前，书内副本保持不变。</p></div><button ref={syncCloseRef} className="close" onClick={() => !syncBusy && setSyncOpen(false)}>✕</button></div><div className="bkk-modal-body">{syncPreview.groups.map((group) => <div key={group.key} className="bkk-rel-group"><div className="bkk-rel-group-head">{group.label}<span>{group.count} 条</span></div>{group.items.map((item) => { const conflict = item.group === "conflict"; const actionLabels: Record<string, string> = { add: "加入本书", update: "更新副本", hide: "隐藏", restore: "恢复", mark_removed: "标记来源不再提供", keep_local: "保留本地", adopt_source: "采用来源", save_as_new: "另存新来源" }; return <div key={item.id} className="bkk-sync-item">{conflict ? <div><b>{item.title || "未命名条目"}</b><div className="bkk-meta"><span>本地已修改 · {item.source_version ? `来源 v${item.source_version}` : "来源变化需选择"}</span></div><div className="bkk-meta">{item.actions.map((a) => <label key={a}><input type="radio" name={`sync-${item.id}`} checked={syncSels[item.id] === a} onChange={() => setSyncSels((s) => ({ ...s, [item.id]: a }))} /> {actionLabels[a] || a}</label>)}</div></div> : <label className="bkk-sync-check"><input type="checkbox" checked={syncSels[item.id] === item.actions[0]} onChange={(e) => setSyncSels((s) => { const next = { ...s }; if (e.target.checked && item.actions[0]) next[item.id] = item.actions[0]; else delete next[item.id]; return next; })} /><span><b>{item.title || "未命名条目"}</b><small>{item.group === "source_removed" ? "来源不再提供（保留本地副本）" : item.group === "hidden" ? "来源当前不可见" : item.group === "added" ? "来源中新增、尚未复制进本书" : "来源有新版本"}</small></span></label>}</div>; })}</div>)}</div><div className="bkk-modal-foot"><span>已选 {Object.keys(syncSels).length} 条</span><button className="bkk-btn" disabled={syncBusy} onClick={() => setSyncOpen(false)}>取消</button><button className="bkk-btn primary" disabled={syncBusy || !Object.keys(syncSels).length} onClick={() => void applySyncSelection()}>应用所选</button></div></section></> : null}
     </div>
   );
 }
