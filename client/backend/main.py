@@ -55,10 +55,10 @@ from kb.router import router as kb_router
 from library.router import router as character_library_router
 from manuscript.router import router as manuscript_router
 from models.user import User
+from novels.book_knowledge_router import router as book_knowledge_router
 from novels.events_router import router as events_router
 from novels.router import ai_router
 from novels.router import router as novels_router
-from novels.book_knowledge_router import router as book_knowledge_router
 from prompt.router import book_router as prompt_book_router
 from prompt.router import router as prompt_router
 from prompt_pack.router import router as prompt_pack_router  # c-prompt-pack-client
