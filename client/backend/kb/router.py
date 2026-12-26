@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth_local.deps import ai_access_granted, get_current_user
@@ -1221,28 +1221,47 @@ async def book_scope_sync_preview_api(
 @router.get("/book-scope/entries")
 async def book_scope_entries_api(
     novel_id: str = "",
+    limit: int = 200,
+    offset: int = 0,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """本书知识副本的只读列表（c-book-knowledge）：按书隔离，仅返回 active 副本。"""
     import json
 
-    from models.kb import KbBookEntry
+    from models.kb import KbBaselineEntry, KbBookEntry
     from models.project import Novel as _Novel
 
     uid = _user(user)
     novel = await db.get(_Novel, novel_id)
     if novel is None or novel.user_id != uid or novel.status == "deleted":
         raise HTTPException(404, "Book not found")
+    limit = max(1, min(int(limit), 500))
+    offset = max(0, int(offset))
+    base_conds = (
+        KbBookEntry.novel_id == novel_id,
+        KbBookEntry.user_id == uid,
+        KbBookEntry.status == "active",
+    )
+    total = int(
+        await db.scalar(select(func.count()).select_from(KbBookEntry).where(*base_conds))
+        or 0
+    )
+    concept_order = case(
+        (KbBookEntry.concept == "手法", 0),
+        (KbBookEntry.concept == "文风", 1),
+        (KbBookEntry.concept == "文笔", 2),
+        (KbBookEntry.concept == "世界设定", 3),
+        (KbBookEntry.concept == "角色设定", 4),
+        else_=99,
+    )
     rows = (
         await db.execute(
             select(KbBookEntry)
-            .where(
-                KbBookEntry.novel_id == novel_id,
-                KbBookEntry.user_id == uid,
-                KbBookEntry.status == "active",
-            )
-            .order_by(KbBookEntry.updated_at.desc(), KbBookEntry.id)
+            .where(*base_conds)
+            .order_by(concept_order, KbBookEntry.title, KbBookEntry.id)
+            .offset(offset)
+            .limit(limit)
         )
     ).scalars().all()
 
@@ -1253,6 +1272,22 @@ async def book_scope_entries_api(
             return {}
         return value if isinstance(value, dict) else {}
 
+    missing_source_keys = [
+        row.src_key
+        for row in rows
+        if row.src_key and not _json_obj(row.source_baseline_json).get("layer")
+    ]
+    baseline_keys: set[str] = set()
+    if missing_source_keys:
+        baseline_keys = set(
+            (
+                await db.scalars(
+                    select(KbBaselineEntry.entry_id).where(
+                        KbBaselineEntry.entry_id.in_(missing_source_keys)
+                    )
+                )
+            ).all()
+        )
     items = []
     for row in rows:
         baseline = _json_obj(row.source_baseline_json)
@@ -1276,7 +1311,10 @@ async def book_scope_entries_api(
                 "source_ref": row.src_ref or "",
                 "source_novel_name": row.src_novel_name or "",
                 "origin": row.origin or "",
-                "source_layer": str(baseline.get("layer") or "account"),
+                "source_layer": str(
+                    baseline.get("layer")
+                    or ("baseline" if row.src_key in baseline_keys else "account")
+                ),
                 "source_version": int(row.source_version or 0),
                 "local_modified": bool(row.local_modified),
                 "source_state": row.source_state or "available",
@@ -1286,7 +1324,15 @@ async def book_scope_entries_api(
                 "updated_at": row.updated_at.isoformat() if row.updated_at else None,
             }
         )
-    return {"ok": True, "data": {"count": len(items), "items": items}}
+    return {
+        "ok": True,
+        "data": {
+            "count": len(items),
+            "total": total,
+            "has_more": offset + len(items) < total,
+            "items": items,
+        },
+    }
 
 
 @router.post("/book-scope/sync-apply")
