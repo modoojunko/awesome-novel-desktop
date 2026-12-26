@@ -21,6 +21,12 @@ import {
   type BookSyncDecision,
 } from "@/lib/kbApi";
 import { toast } from "@/lib/toast";
+import {
+  bookKnowledgeApi,
+  type BookKnowledgeItem,
+  type BookKnowledgeItemsData,
+  type BookKnowledgeTimelineEvent,
+} from "@/lib/bookKnowledgeApi";
 import "./BookKnowledgeView.css";
 
 type WorldRow = { key?: string; value?: string; origin?: string };
@@ -62,6 +68,7 @@ const polarityOf = (r: CharacterRelation): "ally" | "enemy" | "neutral" => {
   return "neutral";
 };
 const lines = (v?: string) => String(v ?? "").split(/\n+/).map((s) => s.trim()).filter(Boolean);
+const chapterLabel = (c: { volume_no?: number; chapter_no?: number; chapter_title?: string }) => `${c.volume_no ? `第${c.volume_no}卷 · ` : ""}第${c.chapter_no ?? "?"}章${c.chapter_title ? ` ${c.chapter_title}` : ""}`;
 
 export default function BookKnowledgeView({
   projectId,
@@ -78,6 +85,8 @@ export default function BookKnowledgeView({
   const [hooks, setHooks] = useState<HookEntry[]>([]);
   const [memory, setMemory] = useState<BookMemoryManagement | null>(null);
   const [entries, setEntries] = useState<BookScopeEntry[]>([]);
+  const [bookItems, setBookItems] = useState<BookKnowledgeItemsData | null>(null);
+  const [timeline, setTimeline] = useState<BookKnowledgeTimelineEvent[]>([]);
   const [syncPreview, setSyncPreview] = useState<BookScopeSyncPreview | null>(null);
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncSels, setSyncSels] = useState<Record<string, string>>({});
@@ -147,12 +156,14 @@ export default function BookKnowledgeView({
     setLoading(true);
     setError("");
     const errs: string[] = [];
-    const [charRes, worldRes, hookRes, memRes, kbRes] = await Promise.allSettled([
+    const [charRes, worldRes, hookRes, memRes, kbRes, itemsRes, timelineRes] = await Promise.allSettled([
       charactersApi.list(projectId),
       api.get(`/novels/${projectId}/settings/world`) as Promise<WorldData>,
       hooksApi.list(projectId),
       loadBookMemoryManagement(projectId),
       kbApi.bookScopeEntries(projectId),
+      bookKnowledgeApi.items(projectId),
+      bookKnowledgeApi.timeline(projectId),
     ]);
     let cards: CharacterCard[] = [];
     if (charRes.status === "fulfilled") {
@@ -190,6 +201,10 @@ export default function BookKnowledgeView({
     else errs.push(`写作记忆读取失败：${errMessage(memRes.reason, "请稍后重试")}`);
     if (kbRes.status === "fulfilled") setEntries(kbRes.value.items ?? []);
     else errs.push(`写作知识读取失败：${errMessage(kbRes.reason, "请稍后重试")}`);
+    if (itemsRes.status === "fulfilled") setBookItems(itemsRes.value);
+    else errs.push(`物品读取失败：${errMessage(itemsRes.reason, "请稍后重试")}`);
+    if (timelineRes.status === "fulfilled") setTimeline(timelineRes.value.events ?? []);
+    else errs.push(`时间线读取失败：${errMessage(timelineRes.reason, "请稍后重试")}`);
     setError(errs.join("；"));
     setLoading(false);
   }, [projectId]);
@@ -255,14 +270,26 @@ export default function BookKnowledgeView({
   }, [world]);
 
   const itemsData = useMemo(() => {
-    const itemRows = (world.extra ?? []).filter((e) => /物品|信物/.test(e.key ?? ""));
-    return {
-      物品与信物: itemRows.flatMap((r) =>
-        lines(r.value).map((v, i) => ({ title: `${r.key || "物品"}${lines(r.value).length > 1 ? ` ${i + 1}` : ""}`, summary: v, meta: ["来源：世界设定"] })),
-      ),
-      物品变化: [] as Array<{ title: string; summary: string; meta: string[] }>,
-    };
-  }, [world]);
+    type Row = { title: string; summary: string; meta: string[] };
+    const fallbackManual = (world.extra ?? []).filter((e) => /物品|信物/.test(e.key ?? "")).flatMap((r) => lines(r.value).map((v, i) => ({ title: `${r.key || "物品"}${lines(r.value).length > 1 ? ` ${i + 1}` : ""}`, summary: v, meta: ["来源：世界设定"] })));
+    if (!bookItems) return { 物品与信物: fallbackManual, 物品变化: [] as Row[] };
+    const itemRows: Row[] = bookItems.items.map((item: BookKnowledgeItem) => ({
+      title: item.name,
+      summary: item.summary,
+      meta: [
+        `当前持有人：${item.status === "destroyed" ? "已损毁" : item.holder || "未记录"}`,
+        `首次出现：${chapterLabel(item.first_chapter)}`,
+        `变化 ${item.changes.length} 条`,
+      ],
+    }));
+    const manualRows: Row[] = bookItems.manual_entries.map((e) => ({ title: e.key, summary: e.value, meta: ["来源：世界设定 · 物品与信物"] }));
+    const changeRows: Row[] = bookItems.items.flatMap((item) => item.changes.map((change) => ({
+      title: `${item.name} · ${change.change_type_label}`,
+      summary: change.detail,
+      meta: [`${chapterLabel(change)}${change.holder_name ? ` · 持有人：${change.holder_name}` : ""}`],
+    })));
+    return { 物品与信物: [...itemRows, ...manualRows], 物品变化: changeRows };
+  }, [world, bookItems]);
 
   const hookRows = useMemo(
     () => hooks.map((h) => ({
@@ -309,7 +336,7 @@ export default function BookKnowledgeView({
     const title = key;
     const crumb = isItems ? `本书知识 / 物品 / ${key}` : `本书知识 / 世界 / ${key}`;
     const sub = isItems
-      ? key === "物品变化" ? "章档里的物品变化仍在章节页签确认；这里先展示本书物品资料。" : "来自世界设定中的物品与信物条目。"
+      ? key === "物品变化" ? "来自章档已采纳的物品变化，按卷章与排序展示；待确认变化不进入总览。" : "来自章档 accepted 变化的物品聚合，并附带世界设定里的手写「物品与信物」。"
       : "来自本书世界设定。";
     return (
       <>
@@ -424,6 +451,7 @@ export default function BookKnowledgeView({
     for (const [k, rows] of Object.entries(itemsData)) for (const r of rows) if (hit(k) || hit(r.title) || hit(r.summary)) searchRows.push({ title: r.title, badge: k, content: r.summary, source: `本书知识 / 物品 / ${k}` });
     for (const h of hookRows) if (hit(h.title) || hit(h.summary)) searchRows.push({ title: h.title, badge: "伏笔", content: h.summary, source: "本书知识 / 剧情 / 伏笔" });
     for (const e of entries) if (hit(e.title) || hit(e.definition) || hit(e.instruction) || hit(e.concept)) searchRows.push({ title: e.title || "未命名知识", badge: e.concept || "知识", content: e.definition || e.instruction || "暂无摘要", source: `本书知识 / 写作知识 / ${e.concept || "其它"}` });
+    for (const e of timeline) if (hit(e.title) || hit(e.detail) || hit(e.kind_label)) searchRows.push({ title: e.title, badge: e.kind_label, content: e.detail, source: `本书知识 / 剧情 / 时间线 · ${chapterLabel(e)}` });
     for (const it of [...(memory?.groups ?? []).flatMap((g) => [...(g.items ?? []), ...(g.subgroups ?? []).flatMap((s) => s.items ?? [])]), ...(memory?.inactive?.items ?? [])]) if (hit(it.content)) searchRows.push({ title: it.content, badge: it.kind === "writing_rule" ? "写作规矩" : it.kind === "decision" ? "项目决定" : "笔记", content: it.content, source: "本书知识 / 写作记忆" });
   }
   return (
@@ -440,18 +468,18 @@ export default function BookKnowledgeView({
             <div className="bkk-tree-children">{WORLD_CATS.map((k) => treeBtn(k, active("category", k), () => setSel({ kind: "category", key: k }), worldData.rows[k]?.length ?? 0, true))}</div></div>
           <div className="bkk-tree-group">{treeBtn("物品", sel.kind === "category" && ["物品与信物", "物品变化"].includes((sel as any).key), () => setSel({ kind: "category", key: "物品与信物" }), itemsData.物品与信物.length + itemsData.物品变化.length)}
             <div className="bkk-tree-children">{["物品与信物", "物品变化"].map((k) => treeBtn(k, active("category", k), () => setSel({ kind: "category", key: k }), (itemsData as any)[k]?.length ?? 0, true))}</div></div>
-          <div className="bkk-tree-group">{treeBtn("剧情", sel.kind === "category" && ["伏笔", "时间线"].includes((sel as any).key), () => setSel({ kind: "category", key: "伏笔" }), hooks.length)}
-            <div className="bkk-tree-children">{treeBtn("伏笔", active("category", "伏笔"), () => setSel({ kind: "category", key: "伏笔" }), hooks.length, true)}{treeBtn("时间线", active("category", "时间线"), () => setSel({ kind: "category", key: "时间线" }), 0, true)}</div></div>
+          <div className="bkk-tree-group">{treeBtn("剧情", sel.kind === "category" && ["伏笔", "时间线"].includes((sel as any).key), () => setSel({ kind: "category", key: "伏笔" }), hooks.length + timeline.length)}
+            <div className="bkk-tree-children">{treeBtn("伏笔", active("category", "伏笔"), () => setSel({ kind: "category", key: "伏笔" }), hooks.length, true)}{treeBtn("时间线", active("category", "时间线"), () => setSel({ kind: "category", key: "时间线" }), timeline.length, true)}</div></div>
           <div className="bkk-tree-group">{treeBtn("写作知识", sel.kind === "knowledge" && !sel.concept, () => setSel({ kind: "knowledge" }), entries.length)}
             <div className="bkk-tree-children">{knowledgeGroups.map((g) => treeBtn(g, sel.kind === "knowledge" && sel.concept === g, () => setSel({ kind: "knowledge", concept: g }), entries.filter((e) => (e.concept || "其它") === g).length, true))}</div></div>
           <div className="bkk-tree-group">{treeBtn("写作记忆", sel.kind === "memory", () => setSel({ kind: "memory" }), (memory?.inactive?.count ?? 0) + (memory?.counts?.for_body ?? 0) + (memory?.counts?.notes ?? 0) + (memory?.counts?.decisions ?? 0))}</div>
         </aside>
         <section className="bkk-content">
           {search.trim() ? (<><div className="bkk-view-head"><div><p className="bkk-crumb">本书知识</p><h2>搜索：{search.trim()}</h2><p className="bkk-view-sub">共 {searchRows.length} 条结果</p></div></div><div className="bkk-list">{searchRows.length ? searchRows.map((r, i) => <div key={i}>{card(r)}</div>) : <div className="bkk-empty">没有找到相关内容。</div>}</div></>) : (<>
-          {sel.kind === "overview" ? <><div className="bkk-view-head"><div><p className="bkk-crumb">本书知识</p><h2>总览</h2><p className="bkk-view-sub">只读总览；编辑仍去原页面完成。</p></div></div><div className="bkk-overview-grid">{[{ l: "角色", n: characters.length, d: `主角 ${roleCounts["主角"] ?? 0} · 关系 ${relations.length}`, f: () => setSel({ kind: "characters" }) }, { l: "世界", n: Object.values(worldData.rows).reduce((n, a) => n + a.length, 0), d: "世界舞台 · 势力 · 地理与风物", f: () => setSel({ kind: "category", key: "世界舞台" }) }, { l: "物品", n: itemsData.物品与信物.length, d: "物品与信物 · 物品变化", f: () => setSel({ kind: "category", key: "物品与信物" }) }, { l: "剧情", n: hooks.length, d: "伏笔 · 时间线", f: () => setSel({ kind: "category", key: "伏笔" }) }, { l: "写作知识", n: entries.length, d: "本书知识副本", f: () => setSel({ kind: "knowledge" }) }, { l: "写作记忆", n: (memory?.counts?.for_body ?? 0) + (memory?.counts?.notes ?? 0) + (memory?.counts?.decisions ?? 0) + (memory?.inactive?.count ?? 0), d: `用于正文 ${memory?.counts?.for_body ?? 0} · 只用于对话 ${(memory?.counts?.notes ?? 0) + (memory?.counts?.decisions ?? 0)}`, f: () => setSel({ kind: "memory" }) }].map((c) => <button key={c.l} className="bkk-overview-card" onClick={c.f}><span className="bkk-ov-label">{c.l}</span><b className="bkk-ov-num">{c.n}</b><span className="bkk-ov-note">{c.d}</span></button>)}</div><div className="bkk-notice" style={{ marginTop: 14 }}>怎么查看：左侧选择分类，右侧看条目；点击条目打开详情。</div></> : null}
+          {sel.kind === "overview" ? <><div className="bkk-view-head"><div><p className="bkk-crumb">本书知识</p><h2>总览</h2><p className="bkk-view-sub">只读总览；编辑仍去原页面完成。</p></div></div><div className="bkk-overview-grid">{[{ l: "角色", n: characters.length, d: `主角 ${roleCounts["主角"] ?? 0} · 关系 ${relations.length}`, f: () => setSel({ kind: "characters" }) }, { l: "世界", n: Object.values(worldData.rows).reduce((n, a) => n + a.length, 0), d: "世界舞台 · 势力 · 地理与风物", f: () => setSel({ kind: "category", key: "世界舞台" }) }, { l: "物品", n: itemsData.物品与信物.length, d: "物品与信物 · 物品变化", f: () => setSel({ kind: "category", key: "物品与信物" }) }, { l: "剧情", n: hooks.length + timeline.length, d: "伏笔 · 时间线", f: () => setSel({ kind: "category", key: "伏笔" }) }, { l: "写作知识", n: entries.length, d: "本书知识副本", f: () => setSel({ kind: "knowledge" }) }, { l: "写作记忆", n: (memory?.counts?.for_body ?? 0) + (memory?.counts?.notes ?? 0) + (memory?.counts?.decisions ?? 0) + (memory?.inactive?.count ?? 0), d: `用于正文 ${memory?.counts?.for_body ?? 0} · 只用于对话 ${(memory?.counts?.notes ?? 0) + (memory?.counts?.decisions ?? 0)}`, f: () => setSel({ kind: "memory" }) }].map((c) => <button key={c.l} className="bkk-overview-card" onClick={c.f}><span className="bkk-ov-label">{c.l}</span><b className="bkk-ov-num">{c.n}</b><span className="bkk-ov-note">{c.d}</span></button>)}</div><div className="bkk-notice" style={{ marginTop: 14 }}>怎么查看：左侧选择分类，右侧看条目；点击条目打开详情。</div></> : null}
           {sel.kind === "characters" ? characterView(sel.role) : null}
           {sel.kind === "relations" ? renderRelations() : null}
-          {sel.kind === "category" ? (["伏笔", "时间线"].includes(sel.key) ? <><div className="bkk-view-head"><div><p className="bkk-crumb">本书知识 / 剧情 / {sel.key}</p><h2>{sel.key}</h2><p className="bkk-view-sub">{sel.key === "伏笔" ? "来自伏笔台账。" : "时间线尚无独立数据；章档事件仍在章节页签。"}</p></div></div><div className="bkk-list">{sel.key === "伏笔" && hookRows.length ? hookRows.map((r, i) => <div key={i}>{card({ title: r.title, badge: "伏笔", content: r.summary, source: r.meta.join(" · ") })}</div>) : <div className="bkk-empty">暂无可展示的{sel.key}条目。</div>}</div></> : renderCategory(sel.key)) : null}
+          {sel.kind === "category" ? (["伏笔", "时间线"].includes(sel.key) ? <><div className="bkk-view-head"><div><p className="bkk-crumb">本书知识 / 剧情 / {sel.key}</p><h2>{sel.key}</h2><p className="bkk-view-sub">{sel.key === "伏笔" ? "来自伏笔台账。" : "来自章档已采纳变化与伏笔引入/收束，按卷章顺序排列；待确认变化不进入时间线。"}</p></div></div><div className="bkk-list">{sel.key === "伏笔" ? (hookRows.length ? hookRows.map((r, i) => <div key={i}>{card({ title: r.title, badge: "伏笔", content: r.summary, source: r.meta.join(" · ") })}</div>) : <div className="bkk-empty">暂无可展示的伏笔条目。</div>) : (timeline.length ? timeline.map((e) => <div key={e.id}>{card({ title: e.title, badge: e.kind_label, content: `${e.detail}${e.evidence ? `\n证据：${e.evidence}` : ""}`, source: `${chapterLabel(e)} · ${e.source}` })}</div>) : <div className="bkk-empty">暂无可展示的时间线事件。</div>)}</div></> : renderCategory(sel.key)) : null}
           {sel.kind === "knowledge" ? (() => { const shown = entries.filter((e) => !sel.concept || (e.concept || "其它") === sel.concept); return <><div className="bkk-view-head"><div><p className="bkk-crumb">本书知识 / 写作知识{sel.concept ? ` / ${sel.concept}` : ""}</p><h2>{sel.concept ? `写作知识 · ${sel.concept}` : "写作知识"}</h2><p className="bkk-view-sub">共 {entries.length} 条 · 本地修改 {entries.filter((e) => e.local_modified).length} 条 · 书级知识副本，账号知识库与官方基线不会自动改写本书。</p></div><button className="bkk-btn" disabled={syncBusy} onClick={() => void openSyncPreview()}>查看来源变化</button></div><div className="bkk-notice"><b>这里只管理这本书的知识副本。</b> 账号知识库在「写作工具 · 知识库」；两边不会自动互相覆盖。</div><div className="bkk-list">{shown.length ? shown.map((e) => <div key={e.id}>{card({ title: e.title || "未命名知识", badge: e.concept || "知识", content: e.definition || e.instruction || "暂无摘要", source: `来源：${e.source_layer === "baseline" ? "官方基线" : "账号知识库"} · 版本 v${e.source_version || 0}${e.local_modified ? " · 本地修改" : ""}${e.source_state !== "available" ? " · 来源当前不可见" : ""}` })}</div>) : <div className="bkk-empty">这一分类还没有知识副本。</div>}</div></>; })() : null}
           {sel.kind === "memory" ? renderMemory() : null}
           </>)}

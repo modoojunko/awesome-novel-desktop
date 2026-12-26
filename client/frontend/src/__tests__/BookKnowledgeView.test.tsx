@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   listHooks: vi.fn(),
   loadMemory: vi.fn(),
   entries: vi.fn(),
+  bookItems: vi.fn(),
+  timeline: vi.fn(),
   syncPreview: vi.fn(),
   syncApply: vi.fn(),
   disable: vi.fn(),
@@ -27,6 +29,7 @@ vi.mock("@/lib/chatApi", () => ({
   clearBookMemoryGroup: (...a: unknown[]) => mocks.clear(...a),
 }));
 vi.mock("@/lib/kbApi", () => ({ kbApi: { bookScopeEntries: (...a: unknown[]) => mocks.entries(...a), bookScopeSyncPreview: (...a: unknown[]) => mocks.syncPreview(...a), bookScopeSyncApply: (...a: unknown[]) => mocks.syncApply(...a) } }));
+vi.mock("@/lib/bookKnowledgeApi", () => ({ bookKnowledgeApi: { items: (...a: unknown[]) => mocks.bookItems(...a), timeline: (...a: unknown[]) => mocks.timeline(...a) } }));
 vi.mock("@/lib/toast", () => ({ toast: { success: (...a: unknown[]) => mocks.toast(...a), error: (...a: unknown[]) => mocks.toast(...a), info: (...a: unknown[]) => mocks.toast(...a) } }));
 
 const charBase = { novel_id: "p1", seq: 1, code: "#C-1", aliases: [], dossier: {}, cog: {}, rev: 1, created_at: null, updated_at: null, first_chapter: 1 };
@@ -40,6 +43,8 @@ beforeEach(() => {
   mocks.loadMemory.mockResolvedValue({ novel_id: "p1", entry: {}, main_entry: {}, groups: [{ key: "for_body", label: "用于正文", count: 1, items: [{ id: "m1", kind: "writing_rule", content: "对白不放三连碎片", status: "active", status_label: "有效", disabled: false, cleared: false, actions: ["disable", "delete"], source: { kind: "interaction" } }] }, { key: "for_chat", label: "只用于对话", count: 0, items: [], subgroups: [{ key: "notes", label: "笔记", count: 0, items: [] }, { key: "decisions", label: "项目决定", count: 0, items: [] }] }], inactive: { key: "inactive", label: "已停用/已清除", count: 1, items: [{ id: "m2", kind: "writing_rule", content: "已清除的旧规矩", status: "cleared", status_label: "已清除", disabled: false, cleared: true, actions: ["delete"], source: { kind: "interaction" } }] }, counts: { for_body: 1, notes: 0, decisions: 0, inactive: 1 }, clear_groups: [] });
   mocks.entries.mockResolvedValue({ count: 2, items: [{ ...entryBase, id: "k1", title: "冷峻底色", concept: "文风", definition: "少形容词" }, { ...entryBase, id: "k2", title: "星海铁律", concept: "世界设定", definition: "旧星区没有稳定通信" }] });
   mocks.syncPreview.mockResolvedValue({ novel_id: "p1", include_baseline: false, groups: [], pending_count: 0, has_changes: false, summary: "" });
+  mocks.bookItems.mockResolvedValue({ count: 1, items: [{ name: "半块玉佩", summary: "一块旧航标玉佩", holder: "林野", status: "active", first_chapter: { chapter_id: "c1", chapter_ref: "vol-1-ch-1", chapter_no: 1, chapter_title: "灰港" }, changes: [{ id: "ch1", chapter_id: "c1", chapter_ref: "vol-1-ch-1", chapter_no: 1, chapter_title: "灰港", volume_id: "v1", volume_no: 1, volume_title: "第一卷", change_type: "obtain", change_type_label: "获得", holder_name: "阿蓟", detail: "灰港得到半块玉佩", evidence: "她拾起半块玉佩", sort_order: 1, is_current: false }, { id: "ch2", chapter_id: "c2", chapter_ref: "vol-1-ch-2", chapter_no: 2, chapter_title: "旧星区", volume_id: "v1", volume_no: 1, volume_title: "第一卷", change_type: "transfer", change_type_label: "易手", holder_name: "林野", detail: "旧星区入口交给林野", evidence: "阿蓟把玉佩递了过去", sort_order: 2, is_current: true }] }], manual_entries: [] });
+  mocks.timeline.mockResolvedValue({ count: 2, events: [{ id: "item:ch2", chapter_id: "c2", chapter_ref: "vol-1-ch-2", chapter_no: 2, chapter_title: "旧星区", volume_id: "v1", volume_no: 1, volume_title: "第一卷", kind: "item", kind_label: "物品", title: "半块玉佩 · 易手", detail: "旧星区入口交给林野", source: "章档 · 物品变化", evidence: "阿蓟把玉佩递了过去", sort_order: 2, kind_order: 2 }, { id: "hook:1", chapter_id: "c1", chapter_ref: "vol-1-ch-1", chapter_no: 1, chapter_title: "灰港", volume_id: "v1", volume_no: 1, volume_title: "第一卷", kind: "hook", kind_label: "伏笔", title: "伏笔 #0001 · 悬念 · 引入：旧航标熄灭", detail: "旧航标熄灭", source: "伏笔台账 · 引入", evidence: "", sort_order: 1, kind_order: 4 }] });
   mocks.syncApply.mockResolvedValue({ message: "已同步" });
   Object.values(mocks).forEach((m) => { if (typeof m.mockClear === "function") m.mockClear(); });
 });
@@ -71,6 +76,19 @@ describe("BookKnowledgeView", () => {
     fireEvent.click(screen.getByRole("button", { name: "列表" }));
     expect(screen.getAllByText(/林野 → 阿蓟/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/阿蓟 → 林野/).length).toBeGreaterThan(0);
+  });
+
+  it("物品变化与时间线使用聚合接口数据", async () => {
+    render(<BookKnowledgeView projectId="p1" />);
+    await screen.findByRole("heading", { name: "本书知识" });
+    const tree = screen.getByLabelText("本书知识目录");
+    fireEvent.click(within(tree).getByRole("button", { name: /^物品变化/ }));
+    expect(screen.getByText("半块玉佩 · 易手")).toBeDefined();
+    expect(screen.getByText("旧星区入口交给林野")).toBeDefined();
+    fireEvent.click(within(tree).getByRole("button", { name: /^时间线/ }));
+    expect(screen.getByRole("heading", { name: "时间线" })).toBeDefined();
+    expect(screen.getByText("半块玉佩 · 易手")).toBeDefined();
+    expect(screen.getByText(/第1卷 · 第2章 旧星区 · 章档/)).toBeDefined();
   });
 
   it("已清除记忆默认折叠且只显示删除，不显示停用", async () => {
