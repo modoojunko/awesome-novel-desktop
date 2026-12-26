@@ -363,7 +363,7 @@ export default function BookKnowledgeView({
 
   return (
     <div className="bk-page">
-      <div className="bk-head"><div><p className="bk-eyebrow">书工作台 / 本书知识</p><h1>本书知识</h1><p className="sub">把这本书里已有的角色、世界、物品、剧情和写作资料放在一棵树里查看。</p></div><div><button className="bk-btn" onClick={() => window.open("/tools/kb", "_blank")}>打开账号知识库</button> <button className="bk-btn" onClick={() => void load()}>刷新</button></div></div>
+      <div className="bk-head"><div><p className="bk-eyebrow">书工作台 / 本书知识</p><h1>本书知识</h1><p className="sub">把这本书里已有的角色、世界、物品、剧情和写作资料放在一棵树里查看。</p></div><div><button className="bk-btn" onClick={() => window.open(`${window.location.origin}${window.location.pathname}#/tools/kb`, "_blank", "noopener,noreferrer")}>打开账号知识库</button> <button className="bk-btn" onClick={() => void load()}>刷新</button></div></div>
       <div className="bk-layout">
         <aside className="bk-tree"><div className="bk-tree-head"><b>目录</b><span>{characters.length + relations.length + entries.length + hooks.length + Object.values(worldData.rows).reduce((n, a) => n + a.length, 0) + (memory?.counts ? Object.values(memory.counts).reduce((a, b) => a + b, 0) : 0)}</span></div>
           <label className="bk-tree-search"><input placeholder="搜索本书知识" aria-label="搜索本书知识" /></label>
