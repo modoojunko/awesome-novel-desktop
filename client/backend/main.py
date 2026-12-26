@@ -55,6 +55,7 @@ from kb.router import router as kb_router
 from library.router import router as character_library_router
 from manuscript.router import router as manuscript_router
 from models.user import User
+from novels.book_knowledge_router import router as book_knowledge_router
 from novels.events_router import router as events_router
 from novels.router import ai_router
 from novels.router import router as novels_router
@@ -791,6 +792,7 @@ app.include_router(prompt_pack_router)
 # 业务路由
 app.include_router(ai_router)
 app.include_router(novels_router)
+app.include_router(book_knowledge_router)
 app.include_router(deconstruct_router)  # c-deconstruct-book
 app.include_router(events_router)  # 度量落点（PRD §7）：前端意图事件白名单收口
 app.include_router(settings_status_router)  # 先注册：GET /settings/status 不能被 /{type} 抢先匹配

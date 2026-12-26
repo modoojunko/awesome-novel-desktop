@@ -19,7 +19,7 @@
 export type NovelStage = "setting" | "writing" | "ready" | "done";
 
 /** 书内视图名（与 useWorkbench 的 WorkspaceView 同构）。 */
-export type LandingView = "advanced-settings" | "workbench" | "archives";
+export type LandingView = "advanced-settings" | "workbench" | "archives" | "knowledge";
 
 export const STAGE_LABEL: Record<NovelStage, string> = {
   setting: "设定中",

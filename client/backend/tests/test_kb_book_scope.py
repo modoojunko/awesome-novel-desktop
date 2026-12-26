@@ -712,3 +712,61 @@ def test_基线层纳入开书导入_merged快照():
     finally:
         # 基线层是设备级共享表（不按账号隔离）——不清会污染后续同题材用例
         _run(_cleanup())
+
+
+def test_book_scope_entries_api_lists_only_current_book():
+    from fastapi.testclient import TestClient
+
+    from auth_local.middleware import get_current_user
+    from main import app
+
+    uid = f"be{uuid.uuid4().hex[:8]}"
+    _run(_seed_user(uid))
+    _run(_seed_master(uid, [ENTRY_HIT, ENTRY_COMMON]))
+    novel_id = _run(_seed_book(uid))
+    _run(_set_genre(novel_id, "玄幻"))
+    _run(_import(novel_id, uid))
+
+    async def _override():
+        return {"id": uid}
+
+    app.dependency_overrides[get_current_user] = _override
+    try:
+        with TestClient(app) as c:
+            r = c.get(f"/api/kb/book-scope/entries?novel_id={novel_id}")
+            assert r.status_code == 200, r.text
+            data = r.json()["data"]
+            assert data["count"] == 2
+            hit = next(i for i in data["items"] if i["title"] == ENTRY_HIT["title"])
+            assert hit["concept"] == "手法"
+            assert hit["instruction"]
+            assert hit["local_modified"] is False
+            assert hit["source_state"] == "available"
+            assert hit["source_layer"] in ("account", "baseline")
+            assert hit["source_version"] >= 0
+            assert "novel_id" in hit and "payload" in hit
+            assert data["total"] == 2 and data["has_more"] is False
+            p1 = c.get(f"/api/kb/book-scope/entries?novel_id={novel_id}&limit=1").json()["data"]
+            assert p1["count"] == 1 and p1["total"] == 2 and p1["has_more"] is True
+            p2 = c.get(f"/api/kb/book-scope/entries?novel_id={novel_id}&limit=1&offset=1").json()["data"]
+            assert p2["count"] == 1 and p2["has_more"] is False
+            r404 = c.get("/api/kb/book-scope/entries?novel_id=missing")
+            assert r404.status_code == 404
+            uid2 = f"be2{uuid.uuid4().hex[:8]}"
+            _run(_seed_user(uid2))
+            other_novel = _run(_seed_book(uid2))
+            assert c.get(f"/api/kb/book-scope/entries?novel_id={other_novel}").status_code == 404
+
+            async def _archive_one():
+                async with async_session() as db:
+                    row = (await db.execute(
+                        sel(KbBookEntry).where(KbBookEntry.novel_id == novel_id)
+                    )).scalars().first()
+                    row.status = "archived"
+                    await db.commit()
+
+            _run(_archive_one())
+            after = c.get(f"/api/kb/book-scope/entries?novel_id={novel_id}").json()["data"]
+            assert after["count"] == 1 and after["total"] == 1
+    finally:
+        app.dependency_overrides.clear()

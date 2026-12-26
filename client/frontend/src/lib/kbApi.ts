@@ -546,6 +546,12 @@ export const kbApi = {
       request(`${BASE}/book-scope/diff?novel_id=${encodeURIComponent(novelId)}`),
     ),
 
+  /** 本书知识副本只读列表（c-book-knowledge）。 */
+  bookScopeEntries: (novelId: string) =>
+    unwrap<{ count: number; items: BookScopeEntry[] }>(
+      request(`${BASE}/book-scope/entries?novel_id=${encodeURIComponent(novelId)}`),
+    ),
+
   /** 「我自己设定」：落 declined 标记，设定页不再自动弹导入弹窗（可再改口） */
   bookScopeDecline: (novelId: string, declined = true) =>
     unwrap<{ declined: boolean }>(
@@ -683,6 +689,35 @@ export interface BookScopeSyncPreview {
   pending_count: number;
   has_changes: boolean;
   summary: string;
+}
+
+export interface BookScopeEntry {
+  id: string;
+  novel_id: string;
+  title: string;
+  concept: string;
+  concept_id: string;
+  genre: string;
+  definition: string;
+  instruction: string;
+  example: string;
+  negative_example: string;
+  payload: Record<string, unknown>;
+  when: Record<string, unknown>;
+  evidence: string;
+  source_kind: string;
+  source_key: string;
+  source_ref: string;
+  source_novel_name: string;
+  origin: string;
+  source_layer: string;
+  source_version: number;
+  local_modified: boolean;
+  source_state: string;
+  resolved_source_version: number | null;
+  version: number;
+  rev: number;
+  updated_at: string | null;
 }
 
 export interface BookSyncDecision {
